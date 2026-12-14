@@ -3,7 +3,7 @@ import { createIndependentFinalistPanel, auditProgressiveRecommendationSet } fro
 import { candidateEncodingKey } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
 import { test } from 'node:test'
 import { calibrateJointDecisionResolution, replayJointDecision } from './optimstream-adaptive-calibration.mjs'
-import { boundJointRecommendationGap, estimateFidelityAction, matchedFidelityFrameEvidence, measuredFidelityPair, recommendationQuality, selectAnchoredRecommendationSet, measuredRecommendationSet, prepareAnchoredReplacementGain, prepareJointQualityDiscovery, measureMarginalUtility, estimateMarginalUtilityRate, estimatedEconomicBound } from '../src/main/services/OptimStreamRecommendationSet.mjs'
+import { boundJointRecommendationGap, estimateFidelityAction, matchedFidelityFrameEvidence, measuredFidelityPair, recommendationQuality, selectAnchoredRecommendationSet, measuredRecommendationSet, prepareAnchoredReplacementGain, prepareJointQualityDiscovery, measureMarginalUtility, estimateMarginalUtilityRate, estimateTitleMarginalUtilityRate, estimatedEconomicBound } from '../src/main/services/OptimStreamRecommendationSet.mjs'
 
 const p = (key, mean, p5, savings, effort) => ({ key, mean, p5, savings, effort })
 const sample = [p('quality', .99, .98, .1, 2), p('compact', .9, .89, .8, 1),
@@ -345,4 +345,21 @@ test('joint decision replay enforces full catalogue, independent evidence and nu
   assert.equal(replayJointDecision({calibration:{...calibration,calibration:calibration.calibration.slice(1)},
     decision}).replayComplete,false)
   assert.equal(run({coordinates:[{...decision.coordinates[0],center:[.9,.9,.5]}]}).statisticallyAdequate,false)
+})
+
+test('historical opportunity cost weights titles rather than probe counts and exposes censoring',()=>{
+  const r=(gain,phase='recommendation-search',effortReference=2)=>({phase,effortReference,gainPerSecond:gain})
+  const history=[{sourceKey:'a',complete:true,receipts:Array(100).fill(r(.8))},
+    {sourceKey:'b',complete:false,receipts:[r(0)]},
+    {sourceKey:'c',complete:true,receipts:[r(.2)]},
+    {sourceKey:'d',complete:false,receipts:[r(.9,'recommendation-search',3)]}]
+  const out=estimateTitleMarginalUtilityRate([],history,'recommendation-search',2)
+  assert.equal(out.rate,.2)
+  assert.equal(out.historicalTitles,3)
+  assert.equal(out.incompleteTitles,1)
+  assert.equal(out.samples,102)
+  assert.equal(estimateTitleMarginalUtilityRate([r(.4)],history,'recommendation-search',2).rate,.30000000000000004)
+  assert.equal(estimateTitleMarginalUtilityRate([],history,'quality-discovery'),undefined)
+  assert.equal(estimateTitleMarginalUtilityRate([r(0)],[],'recommendation-search',2).rate,0)
+  assert.throws(()=>estimateTitleMarginalUtilityRate([],[history[0],history[0]],'recommendation-search',2),/Duplicate/)
 })

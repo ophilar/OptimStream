@@ -1,6 +1,6 @@
 import { dispatchBudgetBlock as optimStreamDispatchBudgetBlock, paretoEnvelope as sharedParetoEnvelope, paretoCoverGap, normalizedParetoGap, normalCdf, logNormalCdf, boundedExpectedImprovement, logBoundedExpectedImprovement, softWithinGroupSlope, createCovarianceFactor, fitCensoredGaussianSteps, logCostAwareImprovement, prefersAcquisition, type CovarianceFactor, uncoveredParetoBoxes, prepareParetoGain, bayesianProbeValue, twoStepNetUpperBound, positiveGainUpperBound, preparePositiveParetoPayoffBound, twoStepParetoValuesSteps, twoStepParetoRefinementSteps, type ParetoRefinementOptions, type ParetoRefinementResult, type GaussianUtilityAxis } from '@fluxcommon/optimization'
 export { logNormalCdf, lowerBoundGaussianUpdate } from '@fluxcommon/optimization'
-import { prepareAnchoredReplacementGain, prepareJointQualityDiscovery, estimateMarginalUtilityRate, estimatedEconomicBound, recommendationQuality, type RecommendationQualityBasis, type MarginalUtilityReceipt } from './OptimStreamRecommendationSet.mjs'
+import { prepareAnchoredReplacementGain, prepareJointQualityDiscovery, estimateTitleMarginalUtilityRate, estimatedEconomicBound, recommendationQuality, type RecommendationQualityBasis, type MarginalUtilityReceipt, type MarginalUtilityTrajectory } from './OptimStreamRecommendationSet.mjs'
 import { vmafIncludesCambi } from './OptimizationMetricContract.mjs'
 import { isSourceContentDescriptor, type SourceContentDescriptor } from './transcoding/MeasuredSamplePlan'
 import type { CandidateEncodingParameters, MeasuredCandidate } from './MeasuredOptimizationPolicy'
@@ -115,7 +115,7 @@ export type OptimStreamRecommendationPhase = {
   total: number
   missingMeasuredQuality?: number
   optimalityCertified: false
-  marginalValuation?: { samples: number; rate: number; effortReference?: number; phase: 'quality-discovery' | 'recommendation-search' }
+  marginalValuation?: { samples: number; rate: number; historicalTitles: number; incompleteTitles: number; currentTitle: boolean; evidence: 'observed-title-prefixes'; effortReference?: number; phase: 'quality-discovery' | 'recommendation-search' }
   economicBound?: { remainingUtility: number; minimumCost: number; stop: boolean; pricedForecasts: number; minimumProbeSeconds: number }
 }
 export type OptimStreamFeasibilityPolicy = {
@@ -125,6 +125,7 @@ export type OptimStreamFeasibilityPolicy = {
   recommendationAcquisition?: boolean
   recommendationQualityBasis?: RecommendationQualityBasis
   marginalUtilityReceipts?: readonly MarginalUtilityReceipt[]
+  marginalUtilityHistory?: readonly MarginalUtilityTrajectory[]
   /** Actual completed live dispatch order; cached rows are conditioning evidence, not prequential scores. */
   liveObservationOrder?: ReadonlyMap<string, number>
   onRecommendationPhase?: (receipt: OptimStreamRecommendationPhase) => void
@@ -1285,7 +1286,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
     const chosen = qualityChoice ?? recommendationChoice ?? bestQuality ?? best ?? fallback
     const valuationPhase = covered ? 'recommendation-search' : 'quality-discovery'
     const valuationReference = covered ? replacement?.effortReference : undefined
-    const valuation = estimateMarginalUtilityRate(policy.marginalUtilityReceipts ?? [], valuationPhase, valuationReference)
+    const valuation = estimateTitleMarginalUtilityRate(policy.marginalUtilityReceipts ?? [], policy.marginalUtilityHistory ?? [], valuationPhase, valuationReference)
     // Upper bound the utility of ANY future set within this frozen reference.
     // The first probe alone must cost more than the entire remaining volume.
     // A lower acquisition gain cannot support economic stopping. Require

@@ -52,6 +52,14 @@ export function measureMarginalUtility(before: readonly RecommendationPoint[], a
 }): MarginalUtilityReceipt | undefined
 export function estimateMarginalUtilityRate(receipts: readonly MarginalUtilityReceipt[], phase: MarginalUtilityPhase,
   effortReference?: number): { samples: number; rate: number } | undefined
+export interface MarginalUtilityTrajectory {
+  sourceKey: string
+  complete: boolean
+  receipts: MarginalUtilityReceipt[]
+}
+export function estimateTitleMarginalUtilityRate(current: readonly MarginalUtilityReceipt[], history: readonly MarginalUtilityTrajectory[],
+  phase: MarginalUtilityPhase, effortReference?: number): { rate: number; samples: number; historicalTitles: number;
+  incompleteTitles: number; currentTitle: boolean; evidence: 'observed-title-prefixes' } | undefined
 export function estimatedEconomicBound(options: { baseline: number; maximumUtility: number; minimumProbeSeconds: number;
   valuation: number; complete: boolean }): { remainingUtility: number; minimumCost: number; stop: boolean } | undefined
 

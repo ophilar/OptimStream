@@ -5,6 +5,7 @@ import { configuredOptimStreamDataDirectory } from './OptimStreamDataDirectory.m
 import path from 'node:path'
 
 import { candidateEncodingKey, type CandidateEncodingParameters, type MeasuredCandidate } from '../MeasuredOptimizationPolicy'
+import type { MarginalUtilityTrajectory } from '../OptimStreamRecommendationSet.mjs'
 import type { OptimStreamSizeLowerBound, OptimStreamTransferObservation } from '../OptimStreamObjective'
 import type { FileAnalysisResult } from '../MediaFileAnalyzer'
 import { parseMeasuredEncoderControl } from './OptimizationEncoderPolicy'
@@ -333,7 +334,11 @@ export function createOptimStreamObservationStore(directory: string, options: Op
         compatibility TEXT NOT NULL, source_sha256 TEXT NOT NULL, source_rate REAL NOT NULL,
         payload TEXT NOT NULL, PRIMARY KEY(identity, candidate_key, timing_mode)
       );
-      CREATE INDEX IF NOT EXISTS size_rejections_compatibility ON size_rejections(compatibility, source_rate);`)
+      CREATE INDEX IF NOT EXISTS size_rejections_compatibility ON size_rejections(compatibility, source_rate);
+      CREATE TABLE IF NOT EXISTS marginal_utility_trajectories (
+        scope TEXT NOT NULL, source_key TEXT NOT NULL, complete INTEGER NOT NULL,
+        receipt_count INTEGER NOT NULL, payload TEXT NOT NULL, PRIMARY KEY(scope, source_key)
+      );`)
       // Schema migration is atomic. Archive only the recognized older
       // metric schema, byte-for-byte in the same database; malformed evidence
       // still fails explicitly. Archived rows never enter exact or transfer
@@ -648,8 +653,41 @@ export function createOptimStreamObservationStore(directory: string, options: Op
     return scored
   })
 
+
+  // Prefer complete trajectories, then longer observed prefixes, regardless of gain.
+  const validTrajectory = (row: MarginalUtilityTrajectory) =>
+    row && SHA256.test(row.sourceKey) && typeof row.complete === 'boolean' &&
+    Array.isArray(row.receipts) && row.receipts.length > 0 && row.receipts.every(r =>
+      (r.phase === 'quality-discovery' || r.phase === 'recommendation-search') &&
+      (r.effortReference === undefined || (r.phase === 'recommendation-search' && isFinitePositive(r.effortReference))) &&
+      isFinitePositive(r.costSeconds) && [r.before,r.after].every(v => Number.isFinite(v) && v >= 0 && v <= 1) &&
+      Number.isFinite(r.gain) && Number.isFinite(r.gainPerSecond) &&
+      r.gain === r.after - r.before && r.gainPerSecond === r.gain / r.costSeconds)
+  const upsertMarginalUtilityTrajectory = async (scope: string, row: MarginalUtilityTrajectory) => {
+    if (!SHA256.test(scope) || !validTrajectory(row)) throw new Error('Invalid marginal utility trajectory')
+    await withDatabase(db => {
+      db.prepare(`INSERT INTO marginal_utility_trajectories VALUES (?,?,?,?,?)
+        ON CONFLICT(scope,source_key) DO UPDATE SET complete=excluded.complete,
+        receipt_count=excluded.receipt_count,payload=excluded.payload
+        WHERE excluded.complete > marginal_utility_trajectories.complete OR
+        (excluded.complete = marginal_utility_trajectories.complete AND
+         excluded.receipt_count > marginal_utility_trajectories.receipt_count)`)
+        .run(scope,row.sourceKey,Number(row.complete),row.receipts.length,JSON.stringify(row))
+    })
+  }
+  const readMarginalUtilityHistory = (scope: string, sourceKey: string): Promise<MarginalUtilityTrajectory[]> => {
+    if (!SHA256.test(scope) || !SHA256.test(sourceKey)) throw new Error('Invalid marginal utility scope')
+    return withDatabase(db => db.prepare<[string,string,number], { payload: string; source_key: string }>(
+      'SELECT payload,source_key FROM marginal_utility_trajectories WHERE scope=? AND source_key<>? ORDER BY source_key LIMIT ?')
+      .all(scope,sourceKey,Math.min(maxEntries,DEFAULT_WARM_START_LIMIT)).map(({payload,source_key}) => {
+        const row: MarginalUtilityTrajectory = JSON.parse(payload)
+        if (!validTrajectory(row) || row.sourceKey !== source_key) throw new Error('Invalid stored marginal utility trajectory')
+        return row
+      }))
+  }
+
   const archivedObservationCount = () => withDatabase(db => db.prepare<[], { count: number }>(
     'SELECT count(*) AS count FROM archived_observations').get()!.count)
 
-  return { read, readExact, upsert, upsertMany, upsertMeasured, readWarmStarts, readSameSourceWarmStarts, readTransferObservations, upsertSizeRejection, readSizeRejections, archivedObservationCount }
+  return { read, readExact, upsert, upsertMany, upsertMeasured, readWarmStarts, readSameSourceWarmStarts, readTransferObservations, upsertSizeRejection, readSizeRejections, archivedObservationCount, upsertMarginalUtilityTrajectory, readMarginalUtilityHistory }
 }

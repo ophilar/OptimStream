@@ -1453,6 +1453,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     let measurementKey, warmSource, sizeRejectionSource
     let warmStarts = []
     let transferHistory = []
+    let marginalUtilityScope, marginalUtilityHistory = []
     const scopeForWindows = (windows, purpose = 'tuning') => optimStreamMeasurementScope({
       sourceSha256: sourceKey, measurementVersion: policy.MEASUREMENT_VERSION,
       capabilityFingerprint: fingerprint, measurementFingerprint, metricBasis, windows,
@@ -1678,6 +1679,14 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       controlPreflight.push(row)
       trace?.('control-preflight', row)
     })
+    // Do not contaminate matched comparisons with historical economic learning.
+    if (warmSource && !session && !capture && !reviewDirectory &&
+        modules.options.solverKind === 'anchored-replacement-experimental') {
+      marginalUtilityScope = optimStreamMeasurementKey(['marginal-utility-title-prefix-v1',warmSource.compatibility,
+        policy.OPTIMIZATION_SEARCH_VERSION, timingMode, modules.options.experiment?.sampling ?? 'native',
+        samplePositions,sampleDurationSeconds,adaptiveCatalogueDigest(catalogue)])
+      marginalUtilityHistory = await modules.observationStore.readMarginalUtilityHistory(marginalUtilityScope,sourceKey)
+    }
     const search = modules.engine.createOptimizationEngine(() => budget.tuningDeadline, modules.options.solverKind)
     const completeProbeMs = []
     let coldPreparationMs = 0
@@ -1803,7 +1812,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       // economic stop decide whether another measurement is worthwhile.
       feasibilityPolicy: calibrationPath
         ? calibratedPolicy
-        : { history: transferHistory, metricModel: metricBasis?.model, sourceContent,
+        : { history: transferHistory, metricModel: metricBasis?.model, sourceContent, marginalUtilityHistory,
           recommendationQualityBasis: grainPolicy === 'remove' ? 'primary-reference' : 'symmetric-filtered',
           recommendationSource: { sourceRate: Number(input.size) * 1000 / analysis.durationMs, retainedRate: retainedBytesPerSecond },
           economics: qualification || capture ? undefined : policy.optimStreamEconomicSearch(analysis.durationMs / 1000) },
@@ -1904,6 +1913,11 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     const tuningElapsedMs = Math.round(performance.now() - startedAt)
     const stopping = search.stoppingEvidence(catalogue.length, resolvedCount, searchTimedOut)
     const partialSearch = !policy.isOptimizationSearchComplete(stopping)
+    if (marginalUtilityScope && search.recommendationMarginalUtility.length) {
+      if (!await sourceUnchanged()) throw new Error('Source changed before persisting marginal utility evidence')
+      await modules.observationStore.upsertMarginalUtilityTrajectory(marginalUtilityScope,{
+        sourceKey,complete:!partialSearch,receipts:search.recommendationMarginalUtility})
+    }
     const searchStop = stopping.reason === 'operational-budget' ? 'measurement-deadline'
       : stopping.reason === 'catalogue-exhausted' ? 'configured-catalogue-exhausted' : stopping.reason
     trace?.('search-stop', { reason: searchStop, searchElapsedMs: tuningElapsedMs, finalistValidationReserveMs: budget.reserveMs, attempted: attempted.size, resolved: resolvedCount,
@@ -2199,7 +2213,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       domains: summarizeSolverDomains(policy, modules.registry.ENCODER_PROBES, families, measured, sampledSavingsRejections, search.unsupportedKeys),
       algorithm: 'OptimStream', algorithmRevision: legacyCapture ? 1 : policy.OPTIMIZATION_SEARCH_VERSION, searchBudgetMs: searchBudgetMs ?? null, probeFailures, measurementCache,
       ...(capture ? {} : { solverKind: search.solverKind }),
-      ...(search.solverKind === 'anchored-replacement-experimental' ? { marginalUtilityReceipts: search.recommendationMarginalUtility } : {}),
+      ...(search.solverKind === 'anchored-replacement-experimental' ? { marginalUtilityReceipts: search.recommendationMarginalUtility, marginalUtilityHistoryTitles: marginalUtilityHistory.length } : {}),
       toolSource: modules.toolSource, capabilityDiagnostics: [...modules.capabilityDiagnostics],
       sampledSavingsPruning: !reviewDirectory && !capture && Number.isFinite(maximumOutputBytesPerSecond) && maximumOutputBytesPerSecond > 0,
       catalogueCoverage: {

@@ -234,6 +234,31 @@ export function estimateMarginalUtilityRate(receipts, phase, effortReference) {
     values[Math.floor((values.length-1)/2)]) / 2) }
 }
 
+
+/** Equal weight per compatible source, irrespective of probe count.
+ * Partial trajectories contribute observed prefixes, with censoring disclosed.
+ * This is an estimated opportunity cost, not a calibrated stopping bound. */
+export function estimateTitleMarginalUtilityRate(current, history, phase, effortReference) {
+  const rates=[], seen=new Set()
+  let incompleteTitles=0, samples=0
+  for(const title of history){
+    if(seen.has(title.sourceKey))throw new Error('Duplicate marginal utility title')
+    seen.add(title.sourceKey)
+    const estimate=estimateMarginalUtilityRate(title.receipts,phase,effortReference)
+    if(!estimate)continue
+    rates.push(estimate.rate)
+    samples+=estimate.samples
+    if(!title.complete)incompleteTitles++
+  }
+  const historicalTitles=rates.length
+  const local=estimateMarginalUtilityRate(current,phase,effortReference)
+  if(local){rates.push(local.rate);samples+=local.samples}
+  if(!rates.length)return undefined
+  rates.sort((a,b)=>a-b)
+  return {rate:rates[Math.floor((rates.length-1)/2)]/2+rates[Math.floor(rates.length/2)]/2,
+    samples,historicalTitles,incompleteTitles,currentTitle:local!==undefined,evidence:'observed-title-prefixes'}
+}
+
 /** Frozen-box ceiling on all possible utility gains, including replacements
  * and continuation. Cost is the cheapest MODEL-predicted probe cost, not a
  * verified lower bound on actual compute. No stopping from acquisition's

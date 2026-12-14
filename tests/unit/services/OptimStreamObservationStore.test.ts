@@ -446,3 +446,18 @@ it('preserves optional source content and distinct structural quality in transfe
     expect(rows[0]).toMatchObject({sourceContent:content,p5:94,structuralP5:96,structuralMean:98})
   } finally {await rm(directory,{recursive:true,force:true})}
 })
+
+it('stores one compatible marginal utility trajectory per title without replacing complete evidence with partial runs', async () => {
+  const directory=await mkdtemp(path.join(os.tmpdir(),'optimstream-marginal-'))
+  try {
+    const store=createOptimStreamObservationStore(directory),scope='d'.repeat(64),sourceKey='b'.repeat(64)
+    const receipt={phase:'recommendation-search' as const,before:.25,after:.5,costSeconds:2,gain:.25,gainPerSecond:.125}
+    const complete={sourceKey,complete:true,receipts:[receipt]}
+    await store.upsertMarginalUtilityTrajectory(scope,complete)
+    await store.upsertMarginalUtilityTrajectory(scope,{...complete,complete:false,receipts:[receipt,receipt]})
+    expect(await store.readMarginalUtilityHistory(scope,'a'.repeat(64))).toEqual([complete])
+    expect(await store.readMarginalUtilityHistory(scope,sourceKey)).toEqual([])
+    expect(await store.readMarginalUtilityHistory('e'.repeat(64),'a'.repeat(64))).toEqual([])
+    await expect(store.upsertMarginalUtilityTrajectory(scope,{...complete,receipts:[{...receipt,gain:1}]})).rejects.toThrow('Invalid')
+  } finally { await rm(directory,{recursive:true,force:true}) }
+})
