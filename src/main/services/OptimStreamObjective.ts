@@ -37,6 +37,7 @@ export type OptimStreamAdaptiveForecast = {
   logRateLower: number
   logRateUpper: number
   qualityUpper: number
+  jointCenter?: { logRate: number; mean?: number; p5?: number; logEncodeEffort?: number }
 }
 export type OptimStreamAdaptiveCalibration = { residual: number; toleranceParetoPercent: number }
 export type OptimStreamForecastResiduals = { logRate: number; p5: number; mean: number; logCambi: number; logEncodeEffort?: number }
@@ -730,7 +731,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
     } else cachedPredictions++
     const { rate, q, cost, mean, banding, encode } = channels as HierarchicalChannels
     const z = 1.6448536269514722
-    const forecast = { point: candidate, logRateLower: rate.mean - z * rate.sd,
+    const forecast = { point: candidate, ...(policy.recommendationAcquisition && policy.onForecast ? {jointCenter:{logRate:rate.mean,mean:mean?.mean,p5:q?.mean,logEncodeEffort:encode?.mean}} : {}), logRateLower: rate.mean - z * rate.sd,
       logRateUpper: rate.mean + z * rate.sd, qualityUpper: q ? Math.min(1, Math.max(0, q.mean + z * q.sd)) : 1 }
     if (policy.calibration) forecasts.push(forecast)
     policy.onForecast?.(forecast)

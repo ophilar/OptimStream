@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { createIndependentFinalistPanel, auditProgressiveRecommendationSet, captureMatchedCataloguePanels } from '../src/main/services/OptimizationFinalistValidation.mjs'
 import { candidateEncodingKey } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
 import { test } from 'node:test'
-import { calibrateJointDecisionResolution, replayJointDecision } from './optimstream-adaptive-calibration.mjs'
+import { calibrateJointDecisionResolution, replayJointDecision, replayJointCatalogueTrajectory } from './optimstream-adaptive-calibration.mjs'
 import { matchedRecommendationPanelEvidence, boundJointRecommendationGap, estimateFidelityAction, matchedFidelityFrameEvidence, measuredFidelityPair, recommendationQuality, selectAnchoredRecommendationSet, measuredRecommendationSet, prepareAnchoredReplacementGain, prepareJointQualityDiscovery, measureMarginalUtility, estimateMarginalUtilityRate, estimateTitleMarginalUtilityRate, estimatedEconomicBound } from '../src/main/services/OptimStreamRecommendationSet.mjs'
 
 const p = (key, mean, p5, savings, effort) => ({ key, mean, p5, savings, effort })
@@ -409,4 +409,11 @@ test('full catalogue panel capture measures oversized coordinates and fails clos
   assert.equal((await captureMatchedCataloguePanels({...args,tuning:tuning.slice(0,1)})).reason,'incomplete-tuning-catalogue')
   assert.equal((await captureMatchedCataloguePanels({...args,plan:{independent:true,windows:args.tuningWindows}})).reason,'missing-disjoint-audit-plan')
   assert.equal((await captureMatchedCataloguePanels({...args,measureAudit:async()=>undefined})).reason,'incomplete-audit-coordinate')
+})
+
+test('joint trajectory does not certify missing or cold-start forecasts',async()=>{
+ const result=await replayJointCatalogueTrajectory({}, {nextProbe:()=>{throw Error('unexpected probe')},comparable:()=>true})
+ assert.equal(result.replayComplete,false)
+ assert.equal(result.completeCalibrationTrajectory,false)
+ assert.equal(result.reason,'missing-catalogue-panels')
 })

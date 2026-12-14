@@ -2199,7 +2199,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       ...(capture ? { benchmarkCapture: catalogue, benchmarkCaptureMetric: capture.metric } : {}),
       ...(adaptiveQualification ? { adaptiveQualification: { ...adaptiveQualification, catalogue } } : {}),
       ...(jointCataloguePanels ? { jointCataloguePanels: { ...jointCataloguePanels, catalogue, tuningWindows:searchWindows,
-        auditWindows:auditPlan?.windows,sourceBytes:Number(input.size),durationSeconds:analysis.durationMs/1000,
+        auditWindows:auditPlan?.windows,probeWallMs:[...probeWallMsByCandidate],sourceBytes:Number(input.size),durationSeconds:analysis.durationMs/1000,
         retainedBytesPerSecond,maximumVideoRate:maximumOutputBytesPerSecond } } : {}),
       samplePlan: { durationMs: analysis.durationMs, sampleDurationSeconds, samplePositions,
         startsSeconds: searchWindows.map(window => window.startSeconds),

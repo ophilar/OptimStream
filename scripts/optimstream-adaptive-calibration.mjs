@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { boundJointRecommendationGap } from '../src/main/services/OptimStreamRecommendationSet.mjs'
+import { boundJointRecommendationGap, matchedRecommendationPanelEvidence } from '../src/main/services/OptimStreamRecommendationSet.mjs'
 import { candidateEncodingKey } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
 
 const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex')
@@ -283,4 +283,60 @@ export function replayJointDecision({calibration, decision}) {
   return {evidenceKind:'joint-decision-replay',status:statisticallyAdequate?'statistical-criteria-met':'statistical-criteria-unresolved',
     envelope,bounds,gapWithNumericalError,statisticallyAdequate,
     liveQualification:false,economicStoppingEvaluated:false,replayComplete:true}
+}
+
+/** Replay new-coordinate decisions against hidden audit measurements.
+ * Missing forecasts (including cold starts and restricted seed stages) are
+ * counted explicitly. Fixed-fidelity replay is not the full adaptive policy. */
+export async function replayJointCatalogueTrajectory(report, {nextProbe,comparable}) {
+  const p=report.jointCataloguePanels
+  const incomplete=reason=>({evidenceKind:'joint-catalogue-trajectory',reason,replayComplete:false,completeCalibrationTrajectory:false})
+  if(p?.status!=='catalogue-panels-observed'||!validHash(report.sourceIdentity?.sha256)||
+    !Array.isArray(p.catalogue)||!Array.isArray(report.measurements)||!Array.isArray(p.audit)||
+    !Array.isArray(p.probeWallMs)||!positive(p.sourceBytes)||!positive(p.durationSeconds)||
+    !positive(p.maximumVideoRate)||!Number.isFinite(p.retainedBytesPerSecond)||p.retainedBytesPerSecond<0)
+    return incomplete('missing-catalogue-panels')
+  const keys=p.catalogue.map(candidateEncodingKey), domain=new Set(keys)
+  const tuning=new Map(report.measurements.map(row=>[candidateEncodingKey(row),row]))
+  const costs=new Map(p.probeWallMs)
+  if(domain.size!==keys.length||tuning.size!==keys.length||tuning.size!==report.measurements.length||
+    costs.size!==p.probeWallMs.length||keys.some(k=>!tuning.has(k)||!positive(costs.get(k))))
+    return incomplete('incomplete-tuning-or-timing')
+  const evidence=matchedRecommendationPanelEvidence(report.measurements,p.audit,{
+    sourceBytes:p.sourceBytes,durationSeconds:p.durationSeconds,retainedBytesPerSecond:p.retainedBytesPerSecond,
+    maximumVideoRate:p.maximumVideoRate,candidateKey:candidateEncodingKey,comparable,
+    qualityBasis:'symmetric-filtered',includeEffort:p.evidence?.axes?.length===4,effortReference:p.evidence?.effortReference})
+  if(!evidence)return incomplete('incompatible-audit-panel')
+  const truth=new Map(evidence.pairs.map(row=>[row.key,row.audit]))
+  const observations=[],attempted=new Set(),probeWallMs=new Map(),liveObservationOrder=new Map()
+  const maxima=Array(evidence.axes.length).fill(0),epochs=[]
+  let missingForecasts=0,stop='catalogue-exhausted'
+  while(attempted.size<keys.length){
+    const predictions=new Map()
+    const point=await nextProbe(p.catalogue,observations,attempted,{maximumOutputBytesPerSecond:p.maximumVideoRate,
+      probeWallMs,feasibilityPolicy:{history:[],recommendationAcquisition:true,liveObservationOrder,
+        metricModel:report.scoringEvidence?.model,recommendationQualityBasis:'symmetric-filtered',
+        recommendationSource:{sourceRate:p.sourceBytes/p.durationSeconds,retainedRate:p.retainedBytesPerSecond},
+        economics:{sourceDurationSeconds:p.durationSeconds},
+        onForecast(forecast){predictions.set(candidateEncodingKey(forecast.point),forecast.jointCenter)}}})
+    let missing=0
+    for(const key of keys){
+      if(attempted.has(key))continue
+      const g=predictions.get(key)
+      const center=g&&[g.mean,g.p5,1-(Math.exp(g.logRate)*p.maximumVideoRate+p.retainedBytesPerSecond)*p.durationSeconds/p.sourceBytes,
+        ...(evidence.axes.length===4?[Math.max(0,1-Math.expm1(g.logEncodeEffort)/evidence.effortReference)]:[])]
+      if(!center||!center.every(Number.isFinite)){missing++;continue}
+      center.forEach((v,i)=>{maxima[i]=Math.max(maxima[i],Math.abs(v-truth.get(key)[i]))})
+    }
+    missingForecasts+=missing
+    epochs.push({observed:attempted.size,missingForecasts:missing})
+    if(!point){stop='solver-stopped';break}
+    const key=candidateEncodingKey(point)
+    if(!domain.has(key)||attempted.has(key))throw new Error('Replay proposed invalid coordinate')
+    liveObservationOrder.set(key,attempted.size);attempted.add(key);observations.push(tuning.get(key));probeWallMs.set(key,costs.get(key))
+  }
+  return {evidenceKind:'joint-catalogue-trajectory',sourceSha256:report.sourceIdentity.sha256,axes:evidence.axes,
+    forecastResidualMaxima:maxima,missingForecasts,epochs,stop,observed:attempted.size,
+    replayComplete:attempted.size===keys.length&&missingForecasts===0,completeCalibrationTrajectory:false,
+    evidenceScope:'fixed-fidelity-current-title-replay; retrospective effort projection',statisticalCoverage:false}
 }
