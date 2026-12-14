@@ -1,5 +1,5 @@
 import { measuredRecommendationSet, recommendationQuality, measuredFidelityPair, matchedFidelityFrameEvidence, estimateFidelityAction } from '../src/main/services/OptimStreamRecommendationSet.mjs'
-import { independentComparisonPlan, independentValidationPlan, isAbortFrom, createOptimizationTimeBudget, estimateFinalistPanelMs, FINALIST_VALIDATION_POSITIONS, FINALIST_VALIDATION_WINDOW_SECONDS, COMPLETED_OUTPUT_VALIDATION_POSITIONS, createIndependentFinalistPanel, selectIndependentPanelFinalist } from '../src/main/services/OptimizationFinalistValidation.mjs'
+import { independentComparisonPlan, independentValidationPlan, isAbortFrom, createOptimizationTimeBudget, estimateFinalistPanelMs, FINALIST_VALIDATION_POSITIONS, FINALIST_VALIDATION_WINDOW_SECONDS, COMPLETED_OUTPUT_VALIDATION_POSITIONS, createIndependentFinalistPanel, selectIndependentPanelFinalist, auditProgressiveRecommendationSet } from '../src/main/services/OptimizationFinalistValidation.mjs'
 import { link, lstat, mkdir, mkdtemp, open, readFile, readdir, stat, statfs } from 'node:fs/promises'
 import { createOptimStreamScratch, cleanOptimStreamScratch } from '../src/main/services/transcoding/OptimStreamScratch.mjs'
 import path from 'node:path'
@@ -1367,7 +1367,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       return []
     }
     const softwareDecodeByProbe = []
-    const measureRows = async (rows, { positions, durationSeconds, preparation, requestSignal, maximumSampleRate, onSourcePrepared, phase = 'tuning', sampleWindows, onFidelityFrames }) => {
+    const measureRows = async (rows, { positions, durationSeconds, preparation, requestSignal, maximumSampleRate, onSourcePrepared, phase = 'tuning', sampleWindows, onFidelityFrames, onScoredSample }) => {
       // Local search and audit both submit a single coordinate and visit its windows in planner order.
       const windows = sampleWindows ?? (phase === 'tuning' ? searchWindows :
         measurement.planMeasuredSampleWindows(analysis.durationMs, positions, durationSeconds))
@@ -1400,7 +1400,8 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
           allowSdrBitDepthChange: metricBasis?.domain === 'sdr',
           captureQualityWindows: phase === 'audit',
           captureFidelityFrames: Boolean(onFidelityFrames),
-          onSampleScored: (trace || onFidelityFrames) && (sample => {
+          onSampleScored: (trace || onFidelityFrames || onScoredSample) && (sample => {
+            onScoredSample?.(sample)
             if (onFidelityFrames && sample.fidelityReference && !sample.screeningOnly) {
               const scores = grainPolicy === 'remove' ? sample.vmafScores : sample.structuralVmafScores
               if (scores) onFidelityFrames(sample.sampleIndex, { ...windows[sample.sampleIndex], ...sample.fidelityReference, scores })
@@ -1637,21 +1638,24 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     const auditPreparation = { samples: [] }
     const auditMeasurementScope = auditPlan?.independent ? scopeForWindows(auditPlan.windows, 'finalist-audit') : undefined
     const auditCache = { saved: 0 }
-    const measureFinalist = async (candidate, auditSignal) => {
+    const measureFinalist = async (candidate, auditSignal, block) => {
           const measure = async () => {
             const started = performance.now()
             const result = await measureRows([candidate], {
-          positions: auditPlan.positions, durationSeconds: FINALIST_VALIDATION_WINDOW_SECONDS, preparation: auditPreparation, requestSignal: auditSignal, phase: 'audit',
-          sampleWindows: auditPlan.windows, maximumSampleRate: maximumOutputBytesPerSecond,
+          positions: block?.positions ?? auditPlan.positions, durationSeconds: block?.windows[0].durationSeconds ?? FINALIST_VALIDATION_WINDOW_SECONDS,
+          preparation: block?.preparation ?? auditPreparation, requestSignal: auditSignal, phase: 'audit',
+          sampleWindows: block?.windows ?? auditPlan.windows, maximumSampleRate: block ? undefined : maximumOutputBytesPerSecond,
+          onScoredSample: block?.onScoredSample,
         })
             const probeWallMs = performance.now() - started
             // Persist completed audit measurements under their actual panel.
             // Do not expose them as tuning or historical-transfer evidence,
             // or reuse revealed holdouts as fresh independent validation.
-            if (measurementKey && auditMeasurementScope && !session && result.candidates.length) {
+            const scope = block?.scope ?? auditMeasurementScope
+            if (measurementKey && scope && !session && result.candidates.length) {
               if (!await sourceUnchanged()) throw new Error('Source changed before persisting finalist evidence')
               for (const row of result.candidates) {
-                if (await modules.observationStore.upsertMeasured(auditMeasurementScope, row,
+                if (await modules.observationStore.upsertMeasured(scope, row,
                   { probeWallMs, timingMode }, () => commandFor(row))) auditCache.saved++
               }
             }
@@ -1917,8 +1921,20 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       qualityBasis: grainPolicy === 'remove' ? 'primary-reference' : 'symmetric-filtered' }
     const tuningRecommendationSet = !capture && metricBasis?.model === 'vmaf_v1.0.16_3d0h'
       ? measuredRecommendationSet(measured, recommendationOptions) : undefined
+    // Keep the predeclared audit order; reuse source preparation for all
+    // candidates within each block. Persist each completed block separately.
+    const progressiveBlocks = anchoredSolver && auditPlan?.independent
+      ? auditPlan.windows.map((window,index)=>({windows:[window],positions:[auditPlan.positions[index]],
+        preparation:{samples:[]},scope:scopeForWindows([window],'finalist-audit')})) : []
     const recommendationPanel = anchoredSolver && finalistPanel && tuningRecommendationSet
-      ? await finalistPanel.auditRecommendationSet(measured, tuningRecommendationSet, recommendationOptions) : undefined
+      ? await auditProgressiveRecommendationSet({tuningCandidates:measured,tuningSet:tuningRecommendationSet,
+        options:recommendationOptions,windows:auditPlan.windows,signal:budget.validationSignal,
+        async measureBlock(candidate,index) {
+          let sample
+          const result=await measureFinalist(candidate,budget.validationSignal,{...progressiveBlocks[index],
+            onScoredSample:row=>{sample=row}})
+          return {candidate:result?.candidates[0],sample}
+        },poolBlocks:measurement.poolProgressiveAuditCandidate}) : undefined
     const diagnosticChoices = capture || anchoredSolver ? undefined : policy.inBudgetOptimStreamChoices(measured, maximumOutputBytesPerSecond, economics)
     const diagnostics = finalistPanel && diagnosticChoices ? await finalistPanel.auditProfiles(
       policy, maximumOutputBytesPerSecond, economics, measured, diagnosticChoices) : undefined
@@ -1954,7 +1970,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       // Do not authorize export from an unqualified panel or substitute a legacy winner.
       selected = recommendationPanel?.recommendations[0]
       decision = selected ? 'independently-measured-relative-recommendation' : 'insufficient-validation'
-      validation = { status: 'insufficient-validation', reason: 'anchored-sequential-qualification-pending',
+      validation = { status: 'insufficient-validation', reason: 'anchored-calibrated-qualification-pending',
         observations: recommendationPanel?.observations ?? [] }
     } else if (requiresIndependentValidation && auditPlan) {
       validation = !observedBest ? { status: 'not-started-no-observed-qualifier', observations: [] }
@@ -2175,7 +2191,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       diagnosticChoices,
       ...(tuningRecommendationSet ? { experimentalRecommendationSet: tuningRecommendationSet } : {}),
       ...(anchoredSolver ? { recommendationPanel, recommendations: recommendationPanel?.recommendations ?? [],
-        recommendationQualification: 'sequential-qualification-pending',
+        recommendationQualification: 'calibrated-qualification-pending',
         fidelityLearning: fidelityLearning ?? { status: 'not-dispatched' }, fidelityHistory } : {}),
       ...(auditMeasurementScope ? { auditMeasurementScope, auditCache } : {}),
       ...(profileValidation ? { profileValidation: { plan: auditPlan, ...profileValidation, heldOutChoices } } : {}),

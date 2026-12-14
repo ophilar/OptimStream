@@ -76,3 +76,16 @@ export function selectIndependentPanelFinalist(
   economics: Parameters<typeof import('./MeasuredOptimizationPolicy').selectMeasuredCandidate>[3],
   panel: Awaited<ReturnType<ReturnType<typeof createIndependentFinalistPanel>['auditChoices']>>,
 ): FinalistOutcome
+
+export function auditProgressiveRecommendationSet(options: {
+  tuningCandidates: readonly MeasuredCandidate[];
+  tuningSet: import('./OptimStreamRecommendationSet.mjs').RecommendationSet;
+  options: Parameters<typeof import('./OptimStreamRecommendationSet.mjs').measuredRecommendationSet<MeasuredCandidate>>[1];
+  windows: readonly SampleWindow[]; signal: AbortSignal;
+  measureBlock(candidate: MeasuredCandidate, index: number, window: SampleWindow): Promise<{
+    candidate?: MeasuredCandidate; sample?: import('./MeasuredOptimizationPolicy').MeasuredCandidateSample } | undefined>;
+  poolBlocks(blocks: readonly {candidate:MeasuredCandidate;sample:import('./MeasuredOptimizationPolicy').MeasuredCandidateSample}[]): MeasuredCandidate | undefined;
+}): Promise<{
+  status:string;reason?:string;observations:unknown[];prefixes:unknown[];
+  recommendations:MeasuredCandidate[];qualification:string;statisticalCoverage:false
+}>

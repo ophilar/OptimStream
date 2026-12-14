@@ -215,6 +215,34 @@ export function poolMeasuredStructuralVmaf(samples: readonly MeasuredCandidateSa
   return { frames: scores.length, vmafMean, vmafP5: scores[Math.floor(scores.length * VMAF_LOW_PERCENTILE)] }
 }
 
+/** Pool completed single-window audit receipts with the existing frame scorer.
+ * Individual sample paths and response fingerprints do not identify the prefix. */
+export function poolProgressiveAuditCandidate(blocks: readonly { candidate: MeasuredCandidate; sample: MeasuredCandidateSample }[]): MeasuredCandidate | undefined {
+  if (!blocks.length) return undefined
+  const first=blocks[0].candidate
+  const key=candidateEncodingKey(first)
+  if (blocks.some(({candidate:row,sample})=>candidateEncodingKey(row)!==key ||
+      candidateEncodingKey(sample)!==key || !sameOptimizationMetricContract(first.metricBasis,row.metricBasis) ||
+      !sameOptimizationMetricContract(row.metricBasis,sample.metricBasis) ||
+      row.incompleteMeasurement || row.qualityRejectedReason || row.playbackBlockers?.length || sample.screeningOnly ||
+      row.outputBytes!==sample.outputBytes || row.sampledDurationSeconds!==sample.sampledDurationSeconds ||
+      row.encodingDurationMs!==sample.encodingDurationMs || !sample.vmafScores.length)) return undefined
+  const samples=blocks.map(({sample},sampleIndex)=>({...sample,sampleIndex}))
+  const scores=summarizeFrameScores(samples.flatMap(row=>row.vmafScores),samples.flatMap(row=>row.cambiScores))
+  const structural=poolMeasuredStructuralVmaf(samples,samples.map(row=>row.vmafScores.length))
+  const {samplePaths:_paths,sampleResponseFingerprint:_fingerprint,pooledStructuralVmaf:_structural,
+    qualityWindows:_windows,grainDiagnostics:_grain,...base}=first
+  return {...base,...scores,...(structural?{pooledStructuralVmaf:structural}:{}),
+    outputBytes:samples.reduce((sum,row)=>sum+row.outputBytes,0),
+    sampledDurationSeconds:samples.reduce((sum,row)=>sum+row.sampledDurationSeconds,0),
+    encodingDurationMs:samples.reduce((sum,row)=>sum+row.encodingDurationMs,0),
+    grainDiagnostics:blocks.flatMap(({candidate})=>candidate.grainDiagnostics??[]),
+    qualityWindows:blocks.flatMap(({candidate})=>candidate.qualityWindows??[]),
+    ...poolSourceControlMetrics(samples.map(row=>({frames:row.vmafScores.length,
+      sourceSelfVmaf:row.sourceSelfVmaf,sourceCambiMean:row.sourceCambiMean}))),
+    incompleteMeasurement:false}
+}
+
 type QualityScores = Pick<MeasuredCandidate, 'vmafMean' | 'vmafP5' | 'cambiMean'>
 
 function qualityScoreDelta(actual: QualityScores, approved: QualityScores): QualityScores {

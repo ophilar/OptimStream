@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { createIndependentFinalistPanel } from '../src/main/services/OptimizationFinalistValidation.mjs'
+import { createIndependentFinalistPanel, auditProgressiveRecommendationSet } from '../src/main/services/OptimizationFinalistValidation.mjs'
 import { candidateEncodingKey } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
 import { test } from 'node:test'
 import { boundJointRecommendationGap, estimateFidelityAction, matchedFidelityFrameEvidence, measuredFidelityPair, recommendationQuality, selectAnchoredRecommendationSet, measuredRecommendationSet, prepareAnchoredReplacementGain, prepareJointQualityDiscovery, measureMarginalUtility, estimateMarginalUtilityRate, estimatedEconomicBound } from '../src/main/services/OptimStreamRecommendationSet.mjs'
@@ -265,4 +265,32 @@ test('joint interval coverage requires the same feasible measured point and all 
  assert.equal(complete.anchored,true)
  assert.equal(complete.gap,0)
  assert.equal(complete.possiblyFeasible,1)
+})
+
+test('progressive finalist audit shares frozen blocks and withholds incomplete prefixes',async()=>{
+  const metricBasis={model:'vmaf_v1.0.16_3d0h',domain:'sdr',vmafMaximum:100,
+    qualityContract:'uncalibrated',colorEvidence:'embedded',rangeEvidence:'embedded'}
+  const row=(quality,vmafMean,vmafP5,outputBytes)=>({encoder:'x265',preset:'medium',quality,metricBasis,
+    vmafMean,vmafP5,outputBytes,sampledDurationSeconds:1,encodingDurationMs:100,incompleteMeasurement:false})
+  const rows=[row(20,99,98,80),row(30,90,89,20)]
+  const options={sourceBytes:1000,durationSeconds:10,retainedBytesPerSecond:10,maximumVideoRate:90,
+    candidateKey:candidateEncodingKey,comparable:r=>!r.incompleteMeasurement}
+  const tuningSet=measuredRecommendationSet(rows,options)
+  const calls=[]
+  const args={tuningCandidates:rows,tuningSet,options,
+    windows:[{startSeconds:1,durationSeconds:1},{startSeconds:4,durationSeconds:1}],
+    signal:new AbortController().signal,
+    async measureBlock(candidate,index){calls.push([candidateEncodingKey(candidate),index]);return {candidate,sample:{}}},
+    poolBlocks:blocks=>blocks[0].candidate}
+  const result=await auditProgressiveRecommendationSet(args)
+  assert.deepEqual(calls,[...tuningSet.keys.map(key=>[key,0]),...tuningSet.keys.map(key=>[key,1])])
+  assert.equal(result.status,'panel-observed')
+  assert.equal(result.prefixes.length,2)
+  assert.equal(result.statisticalCoverage,false)
+  assert.equal(result.qualification,'independent-panel-measured')
+  const incomplete=await auditProgressiveRecommendationSet({...args,measureBlock:async(candidate,index)=>index===0?{candidate,sample:{}}:undefined})
+  assert.equal(incomplete.status,'panel-incomplete')
+  assert.equal(incomplete.prefixes.length,1)
+  assert.deepEqual(incomplete.recommendations,[])
+  assert.equal(incomplete.qualification,'insufficient-validation')
 })

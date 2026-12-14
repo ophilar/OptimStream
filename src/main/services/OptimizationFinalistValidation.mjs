@@ -1,4 +1,4 @@
-import { measuredRecommendationSet } from './OptimStreamRecommendationSet.mjs'
+import { measuredRecommendationSet, recommendationQuality } from './OptimStreamRecommendationSet.mjs'
 import { candidateEncodingKey } from './transcoding/OptimStreamSourceIdentity.mjs'
 import { OPTIMIZATION_DECISION_MARGINS, sameOptimizationMetricContract, vmafIncludesCambi } from './OptimizationMetricContract.mjs'
 
@@ -283,4 +283,70 @@ export function selectIndependentPanelFinalist(policy, profile, cap, economics, 
     if (!(error instanceof policy.MeasuredQualityError)) throw error
     return { status: 'no-audited-qualifier', observations }
   }
+}
+
+/** Visit frozen finalists on common, predeclared, disjoint temporal blocks.
+ * Only completed common prefixes are comparable. Temporal disjointness is
+ * not statistical independence; these diagnostics cannot authorize export. */
+export async function auditProgressiveRecommendationSet({tuningCandidates,tuningSet,options,
+  windows,signal,measureBlock,poolBlocks}) {
+  const observations=[],prefixes=[]
+  const incomplete=(reason,status='panel-incomplete')=>({status,reason,observations,prefixes,
+    recommendations:[],qualification:'insufficient-validation',statisticalCoverage:false})
+  if(!tuningSet?.keys.length)return incomplete('no-tuning-set','no-observed-recommendations')
+  if(!windows?.length||windows.some(w=>!Number.isFinite(w.startSeconds)||w.startSeconds<0||
+    !Number.isFinite(w.durationSeconds)||w.durationSeconds<=0)||
+    windows.some((w,i)=>windows.slice(0,i).some(p=>w.startSeconds<p.startSeconds+p.durationSeconds&&
+      p.startSeconds<w.startSeconds+w.durationSeconds)))throw new Error('Invalid progressive audit block plan')
+  const byKey=new Map(tuningCandidates.map(row=>[candidateEncodingKey(row),row]))
+  const frozen=tuningSet.keys.map(key=>{
+    const candidate=byKey.get(key)
+    if(!candidate)throw new Error('Recommendation finalist lacks tuning evidence')
+    return {key,candidate,blocks:[],rejected:false}
+  })
+  const projection={...options,effortReference:tuningSet.effortReference,includeEffort:tuningSet.axes.includes('encode-effort')}
+  let last
+  for(const [index,window] of windows.entries()){
+    for(const entry of frozen){
+      if(entry.rejected)continue
+      if(signal.aborted)return incomplete('search-deadline')
+      let result
+      try{result=await measureBlock(entry.candidate,index,window)}
+      catch(error){if(!isAbortFrom(error,signal))throw error;return incomplete('search-deadline')}
+      if(signal.aborted)return incomplete('search-deadline')
+      const row=result?.candidate
+      if(row&&(candidateEncodingKey(row)!==entry.key||!sameOptimizationMetricContract(entry.candidate.metricBasis,row.metricBasis)))
+        throw new Error('Progressive finalist coordinate or metric contract mismatch')
+      // One large block does not prove that the complete audit panel is oversized.
+      if(row&&(row.qualityRejectedReason||row.playbackBlockers?.length)){
+        entry.rejected=true
+        observations.push({candidate:auditCoordinate(entry.candidate),block:index,status:'rejected',
+          reason:row.qualityRejectedReason??row.playbackBlockers.join('; ')})
+        continue
+      }
+      if(!row||!options.comparable(row)||!result.sample||!recommendationQuality(row,options.qualityBasis)){
+        observations.push({candidate:auditCoordinate(entry.candidate),block:index,status:'insufficient'})
+        return incomplete('incomplete-audit-block')
+      }
+      entry.blocks.push(result)
+      observations.push({candidate:auditCoordinate(entry.candidate),block:index,status:'observed',measurement:row})
+    }
+    const rows=[]
+    for(const entry of frozen.filter(e=>!e.rejected)){
+      const pooled=poolBlocks(entry.blocks)
+      if(!pooled||candidateEncodingKey(pooled)!==entry.key||!options.comparable(pooled)||
+        !recommendationQuality(pooled,options.qualityBasis))return incomplete('incomplete-pooled-prefix')
+      rows.push(pooled)
+    }
+    const set=measuredRecommendationSet(rows,projection)
+    if(!set||(set.keys.length&&set.axes.length!==tuningSet.axes.length))
+      return incomplete('incompatible-objective-projection')
+    const audited=new Map(rows.map(row=>[candidateEncodingKey(row),row]))
+    last={set,recommendations:set.keys.map(key=>audited.get(key))}
+    prefixes.push({blocks:index+1,keys:set.keys,axes:set.axes,bounds:set.bounds,
+      status:'provisional',statisticalCoverage:false})
+    if(frozen.every(e=>e.rejected))break
+  }
+  return {status:'panel-observed',observations,prefixes,...last,
+    qualification:'independent-panel-measured',statisticalCoverage:false}
 }
