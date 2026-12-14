@@ -139,7 +139,7 @@ export type OptimStreamProbePrediction = {
   meanUpper?: number
   cambiLower?: number
   encodeEffortLower?: number
-  recommendationAcquisition?: { axes: readonly ['mean', 'p5', 'savings']; incumbentKeys: readonly string[]; expectedGainLower: number; gainPerSecond: number }
+  recommendationAcquisition?: { axes: readonly string[]; effortReference?: number; incumbentKeys: readonly string[]; expectedGainLower: number; gainPerSecond: number }
   selectionMode?: 'conservative' | 'feasibility-discovery'
 }
 type CensoredProbe = { point: CandidateEncodingParameters; waitedMs: number }
@@ -334,7 +334,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
   resolvedTrajectory: boolean, decisionDeadline: number): Generator<void, HierarchicalPrediction | undefined> {
   const calibrationEligible = resolvedTrajectory && !budget && (!policy.calibration || !policy.unsupportedKeys?.size)
   const requested: OptimStreamTerminalObjectives = policy.economics?.terminalObjectives ?? ['savings', 'p5', 'mean', 'banding']
-  const encodingEffort = hasOptimStreamObjective(requested, 'encode-effort')
+  const encodingEffort = Boolean(policy.recommendationAcquisition) || hasOptimStreamObjective(requested, 'encode-effort')
   const metricModel = policy.metricModel ?? measured[0]?.point.metricBasis?.model
   const includeBanding = hasOptimStreamObjective(requested, 'banding') && !vmafIncludesCambi(metricModel)
   const objectives: OptimStreamTerminalObjectives = includeBanding
@@ -418,7 +418,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
     ? prepareAnchoredReplacementGain(measured.flatMap(({ point }) => {
       const rate = point.outputBytes / point.sampledDurationSeconds
       return rate > 0 && rate < cap && [point.vmafMean, point.vmafP5].every(q => Number.isFinite(q) && q >= 0 && q <= 100)
-        ? [{ key: candidateEncodingKey(point), mean: point.vmafMean / 100, p5: point.vmafP5 / 100, savings: 1 - rate / cap }] : []
+        ? [{ key: candidateEncodingKey(point), mean: point.vmafMean / 100, p5: point.vmafP5 / 100, savings: 1 - rate / cap, effort: measuredEncodeEffort(point) }] : []
     })) : undefined
   let bestReplacement: HierarchicalPrediction | undefined, bestReplacementRate = 0
   const economicValue = economic && (economic.bytesPerComputeSecond ?? observedComputeOpportunity(measured.map(row => row.point), history, cap))
@@ -721,7 +721,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
       } : undefined,
       ...(budget && Number.isFinite(seconds) ? { completionProbability: Math.exp(logFinish), expectedProbeMs: seconds * 1000 } : {}) }
     }
-    if (replacement && scope && q && mean) {
+    if (replacement && scope && q && mean && (replacement.effortReference === undefined || encode)) {
       const probeSeconds = Number.isFinite(seconds) && seconds > 0 ? seconds : meanMeasuredSeconds
       if (probeSeconds !== undefined && probeSeconds > 0) {
         const residual = modelEconomics?.observedResiduals
@@ -730,13 +730,14 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
         const gain = replacement.expectedGain([
           widen(mean, residual?.mean, 'identity'), widen(q, residual?.p5, 'identity'),
           widen(rate, residual?.logRate, 'survival'),
+          ...(replacement.effortReference === undefined ? [] : [widen(encode!, residual?.logEncodeEffort, 'survival')]),
         ]) * cap / scope.sourceRate
         const perSecond = gain * Math.exp(logFinish) / probeSeconds
         if (perSecond > bestReplacementRate) {
           const choice = proposal()
           bestReplacementRate = perSecond
           bestReplacement = { ...choice, gainPerSecond: perSecond, prediction: choice.prediction && {
-            ...choice.prediction, recommendationAcquisition: { axes: ['mean', 'p5', 'savings'],
+            ...choice.prediction, recommendationAcquisition: { axes: replacement.axes, effortReference: replacement.effortReference,
               incumbentKeys: replacement.keys, expectedGainLower: gain, gainPerSecond: perSecond },
           } }
         }

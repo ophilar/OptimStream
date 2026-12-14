@@ -75,6 +75,31 @@ test('replacement acquisition charges the removed slot and preserves the measure
   assert.ok(one.expectedGain(deterministic(.8,.8,.5)) > 0)
 })
 
+test('effort gain uses linear reference, including posterior tails and missing effort', () => {
+  const rows = [p('anchor', .9, .9, .5, 1)]
+  const estimate = prepareAnchoredReplacementGain(rows, { effortReference: 4 })
+  const fixed = [{ mean:.9, sd:0, transform:'identity' }, { mean:.9, sd:0, transform:'identity' },
+    { mean:Math.log(.5), sd:0, transform:'survival' }]
+  const gain = (mean,sd=0) => estimate.expectedGain([...fixed,{ mean,sd,transform:'survival' }])
+  assert.equal(estimate.effortReference, 4)
+  assert.equal(estimate.axes.length, 4)
+  assert.ok(Math.abs(gain(Math.log1p(.5)) - .9*.9*.5*.5/4) < 1e-12)
+  assert.ok(gain(Math.log1p(2)) < 1e-12)
+  assert.ok(gain(Math.log1p(5)) < 1e-12)
+  assert.ok(Math.abs(gain(-1) - .9*.9*.5/4) < 1e-12)
+  const mean = Math.log1p(.8), sd=.5, step=.001
+  let numerical = 0
+  for (let z=-9+step/2; z<9; z+=step) {
+    const e = Math.max(0, Math.expm1(mean+sd*z))
+    numerical += .9*.9*.5*Math.max(0,(1-e)/4)*Math.exp(-z*z/2)/Math.sqrt(2*Math.PI)*step
+  }
+  assert.ok(Math.abs(gain(mean,sd)-numerical) < 1e-6)
+  const missing = prepareAnchoredReplacementGain([rows[0], p('unknown',.8,.8,.8)], { effortReference:4 })
+  assert.equal(missing.axes.length,3)
+  assert.equal(missing.effortReference,undefined)
+  assert.throws(() => estimate.expectedGain(fixed), /frozen objective axes/)
+})
+
 test('uses whole-container savings and requires known retained rates', () => {
   const row = { key: 'a', outputBytes: 60, sampledDurationSeconds: 1, vmafMean: 100, vmafP5: 100, encodingDurationMs: 1000 }
   const options = { sourceBytes: 1000, durationSeconds: 10, retainedBytesPerSecond: 20, maximumVideoRate: 80,

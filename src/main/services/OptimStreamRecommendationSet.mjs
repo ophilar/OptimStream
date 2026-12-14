@@ -102,34 +102,50 @@ export function measuredRecommendationSet(measurements, { sourceBytes, durationS
   return selectAnchoredRecommendationSet(points, { effortReference })
 }
 
-/** Three-axis acquisition, with a frozen measured anchor and incumbent set.
- * Candidate savings is relative to the full projected video-rate ceiling;
- * the caller scales by video ceiling/source rate to recover file utility.
- * For each retained subset, max(0,E[improvement]) is a lower bound on
- * E[max(0,improvement)] under the modeled independent marginals. This is
- * not global reoptimization or an upper bound for stopping. */
-export function prepareAnchoredReplacementGain(points) {
-  const selection = selectAnchoredRecommendationSet(points.map(({ effort, ...point }) => point))
+/** Acquisition uses the same frozen linear effort reference and normalized
+ * boxes as selection. The candidate's savings is relative to the full video
+ * ceiling; the caller scales by video ceiling/source rate for file utility.
+ * The fourth Gaussian, when present, models log(1 + encode effort).
+ * Fixed retained subsets give a lower estimate of modeled replacement gain,
+ * not global reoptimization or a statistical stopping bound. */
+export function prepareAnchoredReplacementGain(points, options = {}) {
+  const selection = selectAnchoredRecommendationSet(points, options)
   if (!selection.keys.length) return undefined
+  const { effortReference, axes } = selection
+  const dimensions = axes.length
   const byKey = new Map(points.map(point => [point.key, point]))
   const selected = selection.keys.map(key => byKey.get(key))
   const anchors = new Set(selection.qualityAnchorKeys)
   const baseline = selection.bounds.at(-1).lower
-  const values = row => [row.mean, row.p5, row.savings]
+  const values = row => [row.mean, row.p5, row.savings,
+    ...(effortReference === undefined ? [] : [Math.max(0, 1 - row.effort / effortReference)])]
   const retained = selected.length < 3 ? [selected] :
     selected.map((_, i) => selected.filter((_, j) => i !== j))
       .filter(rows => rows.some(row => anchors.has(row.key)))
+  // Let X=log(1+e), r=effortReference and a=r/(1+r).
+  // P(clamp(1-e/r,0,1)>u) = P(1-exp(X-log(1+r))>a*u)
+  // for 0<=u<1. Change variables in the fourth box integral, using
+  // FluxCommon's existing survival transform instead of inverse speed.
+  const effortScale = effortReference === undefined ? 1 : effortReference / (1 + effortReference)
   const alternatives = retained.map(rows => {
-    const boxes = uncoveredParetoBoxes(rows.map(values), 3)
+    const boxes = uncoveredParetoBoxes(rows.map(values), dimensions)
     const utility = rows.reduce((sum, row, i) =>
-      sum + marginal(values(row), uncoveredParetoBoxes(rows.slice(0, i).map(values), 3)), 0)
-    return { loss: Math.max(0, baseline - utility), gain: prepareParetoGain(boxes, 3) }
+      sum + marginal(values(row), uncoveredParetoBoxes(rows.slice(0, i).map(values), dimensions)), 0)
+    const scaledBoxes = effortReference === undefined ? boxes : boxes.map(box => ({
+      lower: box.lower.map((v, i) => i === 3 ? v * effortScale : v),
+      upper: box.upper.map((v, i) => i === 3 ? v * effortScale : v),
+    }))
+    return { loss: Math.max(0, baseline - utility), gain: prepareParetoGain(scaledBoxes, dimensions) }
   })
   return {
-    keys: selection.keys, baseline,
-    expectedGain(axes) {
-      if (axes.length !== 3) throw new Error('Replacement acquisition requires mean, P5 and savings axes')
-      return Math.max(0, ...alternatives.map(({ loss, gain }) => gain(axes) - loss))
+    keys: selection.keys, baseline, axes, effortReference,
+    expectedGain(channels) {
+      if (channels.length !== dimensions) throw new Error('Replacement acquisition requires the frozen objective axes')
+      const normalized = effortReference === undefined ? channels : [
+        ...channels.slice(0, 3),
+        { ...channels[3], mean: channels[3].mean - Math.log1p(effortReference), transform: 'survival' },
+      ]
+      return Math.max(0, ...alternatives.map(({ loss, gain }) => gain(normalized) / effortScale - loss))
     },
   }
 }

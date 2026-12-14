@@ -17,9 +17,11 @@ export interface RecommendationSet {
   optimalityCertified: false
 }
 export function selectAnchoredRecommendationSet(points: readonly RecommendationPoint[], options?: { effortReference?: number }): RecommendationSet
-export function prepareAnchoredReplacementGain(points: readonly RecommendationPoint[]): {
+export function prepareAnchoredReplacementGain(points: readonly RecommendationPoint[], options?: { effortReference?: number }): {
   keys: string[]
   baseline: number
+  axes: string[]
+  effortReference?: number
   expectedGain(axes: readonly GaussianUtilityAxis[]): number
 } | undefined
 export function measuredRecommendationSet<T>(measurements: readonly T[], options: {
