@@ -39,6 +39,11 @@ export type OptimStreamTerminalObjectives = readonly ['savings', 'p5', 'mean'] |
   readonly ['savings', 'p5', 'mean', 'encode-effort'] |
   readonly ['savings', 'p5', 'mean', 'banding'] |
   readonly ['savings', 'p5', 'mean', 'banding', 'encode-effort']
+/** Widen tuple membership while preserving the supported objective contracts. */
+export function hasOptimStreamObjective(axes: OptimStreamTerminalObjectives | undefined, axis: OptimStreamTerminalObjectives[number]): boolean {
+  const list: readonly OptimStreamTerminalObjectives[number][] | undefined = axes
+  return list?.includes(axis) ?? false
+}
 export type OptimStreamEconomicSearch = {
   sourceDurationSeconds: number
   /** Strategy-owned terminal utility contract, distinct from probe cost. */
@@ -324,9 +329,9 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
   resolvedTrajectory: boolean, decisionDeadline: number): Generator<void, HierarchicalPrediction | undefined> {
   const calibrationEligible = resolvedTrajectory && !budget && (!policy.calibration || !policy.unsupportedKeys?.size)
   const requested: OptimStreamTerminalObjectives = policy.economics?.terminalObjectives ?? ['savings', 'p5', 'mean', 'banding']
-  const encodingEffort = requested.some(axis => axis === 'encode-effort')
+  const encodingEffort = hasOptimStreamObjective(requested, 'encode-effort')
   const metricModel = policy.metricModel ?? measured[0]?.point.metricBasis?.model
-  const includeBanding = requested.some(axis => axis === 'banding') && !vmafIncludesCambi(metricModel)
+  const includeBanding = hasOptimStreamObjective(requested, 'banding') && !vmafIncludesCambi(metricModel)
   const objectives: OptimStreamTerminalObjectives = includeBanding
     ? encodingEffort ? ['savings', 'p5', 'mean', 'banding', 'encode-effort'] : ['savings', 'p5', 'mean', 'banding']
     : encodingEffort ? ['savings', 'p5', 'mean', 'encode-effort'] : ['savings', 'p5', 'mean']
@@ -1096,10 +1101,10 @@ function economicEvidence(measured: readonly MeasuredCandidate[], cap: number, o
     const rate = row.outputBytes / row.sampledDurationSeconds
     if (!(rate > 0 && rate < cap && Number.isFinite(row.vmafP5) && row.vmafP5 >= 0 && row.vmafP5 <= 100 &&
         Number.isFinite(row.vmafMean) && row.vmafMean >= 0 && row.vmafMean <= 100 &&
-        (!objectives.some(axis => axis === 'banding') || Number.isFinite(row.cambiMean) && row.cambiMean >= 0))) return []
+        (!hasOptimStreamObjective(objectives, 'banding') || Number.isFinite(row.cambiMean) && row.cambiMean >= 0))) return []
     const utility = [1 - rate / cap, row.vmafP5 / 100, row.vmafMean / 100]
-    if (objectives.some(axis => axis === 'banding')) utility.push(1 / (1 + row.cambiMean))
-    if (objectives.some(axis => axis === 'encode-effort')) {
+    if (hasOptimStreamObjective(objectives, 'banding')) utility.push(1 / (1 + row.cambiMean))
+    if (hasOptimStreamObjective(objectives, 'encode-effort')) {
       const effort = measuredEncodeEffort(row)
       if (effort === undefined) return []
       utility.push(1 / (1 + effort))

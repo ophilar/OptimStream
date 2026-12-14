@@ -2,7 +2,7 @@ import { selectWarmStart } from '@fluxcommon/optimization'
 import { CandidateMeasurementError, UnsupportedEncoderControlError } from './transcoding/CandidateMeasurementError'
 import type { OptimizationStoppingDecision } from './OptimizationStoppingDecision'
 import { setImmediate } from 'node:timers/promises'
-import { optimStreamObjectiveSteps, type OptimStreamTimeBudget, type OptimStreamProbePrediction, type OptimStreamPosteriorCache, type OptimStreamSizeLowerBound, type OptimStreamFeasibilityPolicy, type OptimStreamEconomicStop, type OptimStreamEconomicAssessment } from './OptimStreamObjective'
+import { hasOptimStreamObjective, optimStreamObjectiveSteps, type OptimStreamTimeBudget, type OptimStreamProbePrediction, type OptimStreamPosteriorCache, type OptimStreamSizeLowerBound, type OptimStreamFeasibilityPolicy, type OptimStreamEconomicStop, type OptimStreamEconomicAssessment } from './OptimStreamObjective'
 import { vmafIncludesCambi } from './OptimizationMetricContract.mjs'
 import { hasValidMeasuredCandidateMetrics, isOptimizationMetricBasis, LEGACY_VMAF_MODEL, SDR_VMAF_V1_MODEL, type OptimizationMetricBasis } from './OptimizationMetricBasis'
 import type { OptimizationEncoderPolicy } from '../../shared/optimizationEncoderPolicies'
@@ -981,7 +981,7 @@ export async function nextOptimStreamProbeAsync(
     !reservedSoftware.length
     ? pending.filter(point => point.gpuId !== undefined && !attemptsByDevice.has(candidateDepthLaneKey(point)) &&
         !point.measuredEncoderControl && !point.measuredRateControlMode && timeAllowed(point)) : []
-  const hybrid = options.feasibilityPolicy?.economics?.terminalObjectives?.some(axis => axis === 'encode-effort') && !options.feasibilityPolicy.calibration
+  const hybrid = hasOptimStreamObjective(options.feasibilityPolicy?.economics?.terminalObjectives, 'encode-effort') && !options.feasibilityPolicy.calibration
   const baselineHardware = (point: CandidateEncodingParameters) => point.gpuId !== undefined &&
     !point.measuredEncoderControl && !point.measuredRateControlMode
   const hardwareFamilies = new Set(catalogue.filter(point => baselineHardware(point) && !options.unsupportedKeys?.has(candidateEncodingKey(point))).map(candidateFamilyKey))
