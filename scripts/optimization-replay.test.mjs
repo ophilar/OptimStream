@@ -1698,3 +1698,22 @@ test('public identity request uses the canonical resolver without media probing'
     assert.deepEqual(readdirSync(directory), ['not-a-video.bin'])
   } finally { rmSync(directory, { recursive: true, force: true }) }
 })
+
+test('standalone anchored learning route rejects publication and incompatible evidence modes before media execution', () => {
+  const input=path.resolve('fixture.mkv')
+  for(const conflicting of [
+    ['--encode-to',path.resolve('output.mkv')],
+    ['--compare-solvers','--timeout-seconds','10'],
+    ['--replay-seed-only'],
+    ['--expected-source-key','a'.repeat(64)]
+  ]){
+    const result=runStandalone(['--measure-file',input,'--anchored-search',...conflicting])
+    assert.notEqual(result.status,0)
+    assert.match(result.stderr,/--anchored-search requires standalone measurement-only search/)
+  }
+  const legacy=runStandalone(['--measure-file',input,'--anchored-search'],{
+    env:{...process.env,TOTALITY_OPTIMSTREAM_ADAPTIVE_QUALIFICATION:'1'}})
+  assert.notEqual(legacy.status,0)
+  assert.match(legacy.stderr,/--anchored-search requires standalone measurement-only search/)
+  assert.match(runStandalone(['--help']).stdout,/--anchored-search/)
+})

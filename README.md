@@ -25,6 +25,16 @@ The JSON request interface uses protocol version 2 and validates against the [pu
 
 Set `TOTALITY_OPTIMSTREAM_DATA_DIR` to the existing absolute canonical observation directory to reuse existing measurements. Keep the same directory during migration. The mathematical specification is in [docs/optimstream-mathematical-model.html](docs/optimstream-mathematical-model.html).
 
+## Anchored design research
+
+Run the native measurement path with the anchored strategy and durable historical learning:
+
+```sh
+optimstream --measure-file /absolute/input.mkv --anchored-search --trace-search
+```
+
+This explicit research mode uses source content identity (including the cost of hashing), reuses compatible content-bound measurements and retains title-level marginal utility evidence in the canonical database. Identical file content is counted once; distinct content hashes alone do not establish statistical independence. A compatible historical scope is required, and the production filesystem-identity cache is not treated as content-bound evidence. An optional `--timeout-seconds` is an operational resource limit rather than a convergence criterion. Export remains gated; production JSON requests and isolated comparison/experiment arms are unchanged.
+
 ## Integration cutover
 
 The executable accepts `encoderPolicy` (automatic, hardware or software) and an optional explicit `gpuId` for hardware. With a request file, `--supervised` uses the open stdin pipe as the caller's lifetime; closing it cancels the search and media processes cooperatively. The caller must wait for exit, including cleanup; capability discovery may finish an outstanding probe before cancellation is observed.

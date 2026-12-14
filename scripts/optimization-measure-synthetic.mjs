@@ -1058,7 +1058,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     expectedSha256: modules.options.expectedSourceSha256,
     expectedSourceKey: modules.options.expectedSourceKey,
     sessionIdentity: session?.identity,
-    identityMode: session || modules.options.capture || process.env.TOTALITY_OPTIMSTREAM_ADAPTIVE_QUALIFICATION === '1' ||
+    identityMode: session || modules.options.capture || modules.options.anchoredSearch || process.env.TOTALITY_OPTIMSTREAM_ADAPTIVE_QUALIFICATION === '1' ||
       process.env.TOTALITY_OPTIMSTREAM_ADAPTIVE_CALIBRATION ? 'content' : 'filesystem',
     signal: parentSignal,
   })
@@ -1681,8 +1681,8 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     })
     // Do not contaminate matched comparisons with historical economic learning.
     if (warmSource && !session && !capture && !reviewDirectory &&
-        modules.options.solverKind === 'anchored-replacement-experimental') {
-      marginalUtilityScope = optimStreamMeasurementKey(['marginal-utility-title-prefix-v1',warmSource.compatibility,
+        modules.options.anchoredSearch && sourceIdentity.sha256 === sourceKey) {
+      marginalUtilityScope = optimStreamMeasurementKey(['marginal-utility-content-title-prefix-v2',warmSource.compatibility,
         policy.OPTIMIZATION_SEARCH_VERSION, timingMode, modules.options.experiment?.sampling ?? 'native',
         samplePositions,sampleDurationSeconds,adaptiveCatalogueDigest(catalogue)])
       marginalUtilityHistory = await modules.observationStore.readMarginalUtilityHistory(marginalUtilityScope,sourceKey)

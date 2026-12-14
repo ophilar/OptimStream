@@ -541,7 +541,7 @@ async function main() {
     return
   }
   if (args.length === 1 && args[0] === '--help') {
-    console.log('Usage: node scripts/optimization-replay.mjs --version | --verify-affinity | --request <json-file|-> [--supervised] | --fixture | --fixture-input | --measure-synthetic | --measure-mixed | --benchmark-prefix | --calibrate-vmaf|--calibrate-vmaf-hdr <reference> <encoded> [start-seconds] | --assess-grain <reference> <encoded> [start-seconds|auto] | --assess-hdr-grain-removal <reference> <encoded> [start-seconds] | --assess-output <reference> <encoded> [preserve|remove] | --measure-file <absolute-path> [--expected-source-key HEX] [--expected-source-sha256 HEX (research only)] [--timeout-seconds N] [--trace-search] [--replay-seed-only] [--experiment <manifest.json>] [--compare-solvers [--comparison-checkpoint <new-absolute-jsonl>]] [--noise-diagnostics] [--libaom-noise-model <absolute-executable>] [--grain-policy preserve|remove] [--diagnose-qsv <manifest.json> | --benchmark-capture <plan.json> | --encode-to <new-absolute-output> [--encode-timeout-seconds N] [--verification-timeout-seconds N]] | --measure-folder <absolute-path> [--timeout-seconds N] [--trace-search] [--noise-diagnostics] [--libaom-noise-model <absolute-executable>] [--grain-policy preserve|remove] [--parallel-devices] [--file-limit N] [--throughput-capture <plan.json>] | --capabilities [--refresh-capabilities] | --benchmark-os-replay <json-file|-> | --replay-capture <report.json> <trace.jsonl> <budget.json> | --compare-external-outputs <manifest.json> | --replay-search <trace.jsonl> [--lookahead-refinement <options.json>] | --compare-search <trace.jsonl> <options.json> | --replay-stopping <report.json> <trace.jsonl> | --replay-joint-decision <json-file|-> | --evidence <json-file|->')
+    console.log('Usage: node scripts/optimization-replay.mjs --version | --verify-affinity | --request <json-file|-> [--supervised] | --fixture | --fixture-input | --measure-synthetic | --measure-mixed | --benchmark-prefix | --calibrate-vmaf|--calibrate-vmaf-hdr <reference> <encoded> [start-seconds] | --assess-grain <reference> <encoded> [start-seconds|auto] | --assess-hdr-grain-removal <reference> <encoded> [start-seconds] | --assess-output <reference> <encoded> [preserve|remove] | --measure-file <absolute-path> [--expected-source-key HEX] [--expected-source-sha256 HEX (research only)] [--timeout-seconds N] [--trace-search] [--replay-seed-only] [--experiment <manifest.json> | --anchored-search] [--compare-solvers [--comparison-checkpoint <new-absolute-jsonl>]] [--noise-diagnostics] [--libaom-noise-model <absolute-executable>] [--grain-policy preserve|remove] [--diagnose-qsv <manifest.json> | --benchmark-capture <plan.json> | --encode-to <new-absolute-output> [--encode-timeout-seconds N] [--verification-timeout-seconds N]] | --measure-folder <absolute-path> [--timeout-seconds N] [--trace-search] [--noise-diagnostics] [--libaom-noise-model <absolute-executable>] [--grain-policy preserve|remove] [--parallel-devices] [--file-limit N] [--throughput-capture <plan.json>] | --capabilities [--refresh-capabilities] | --benchmark-os-replay <json-file|-> | --replay-capture <report.json> <trace.jsonl> <budget.json> | --compare-external-outputs <manifest.json> | --replay-search <trace.jsonl> [--lookahead-refinement <options.json>] | --compare-search <trace.jsonl> <options.json> | --replay-stopping <report.json> <trace.jsonl> | --replay-joint-decision <json-file|-> | --evidence <json-file|->')
     return
   }
   if (args.length === 1 && args[0] === '--fixture-input') {
@@ -578,7 +578,11 @@ async function main() {
   else if (args.length >= 2 && (args[0] === '--measure-file' || args[0] === '--measure-folder')) {
     const options = {}
     for (let index = 2; index < args.length; index++) {
-      if (args[0] === '--measure-file' && args[index] === '--experiment' && !options.experiment && args[index + 1]) {
+      if (args[0] === '--measure-file' && args[index] === '--anchored-search' && !options.anchoredSearch) {
+        options.anchoredSearch = true
+        options.solverKind = 'anchored-replacement-experimental'
+      }
+      else if (args[0] === '--measure-file' && args[index] === '--experiment' && !options.experiment && args[index + 1]) {
         options.experiment = z.strictObject({ sampling: z.enum(['native', 'equal-gap', 'content-aware']), workspace: z.enum(['auto', 'system']).optional() }).parse(await readEvidence(args[++index]))
         if (options.experiment.sampling === 'content-aware') options.solverKind = 'anchored-replacement-experimental'
       }
@@ -641,6 +645,10 @@ async function main() {
       else if (args[0] === '--measure-file' && args[index] === '--encode-to' && !options.encodeTo && args[index + 1]) options.encodeTo = args[++index]
       else throw new Error('Unknown or repeated measurement option; use --help for usage')
     }
+    if (options.anchoredSearch && (options.experiment || options.compareSolvers || options.capture ||
+        options.encodeTo || options.replaySeedOnly || options.qsvDiagnostic || options.expectedSourceKey ||
+        process.env.TOTALITY_OPTIMSTREAM_ADAPTIVE_QUALIFICATION === '1' || process.env.TOTALITY_OPTIMSTREAM_ADAPTIVE_CALIBRATION))
+      throw new Error('--anchored-search requires standalone measurement-only search with content identity and no comparison, capture, publication or legacy calibration')
     if (options.qsvDiagnostic && (options.capture || options.encodeTo || options.compareSolvers ||
         options.experiment || options.replaySeedOnly || options.grainPolicy === 'remove' ||
         options.timeoutSeconds === undefined || process.env.TOTALITY_OPTIMSTREAM_ADAPTIVE_QUALIFICATION === '1' || process.env.TOTALITY_OPTIMSTREAM_ADAPTIVE_CALIBRATION))
@@ -665,7 +673,7 @@ async function main() {
     if (options.throughputCapture && options.capture.metric !== 'v1') throw new Error('Throughput capture requires v1 measurement')
     if (options.libaomNoiseModel) options.noiseDiagnostics = true
     if (options.capture && options.encodeTo) throw new Error('Benchmark capture is measurement-only and cannot use --encode-to')
-    if (options.expectedSourceSha256 && !options.capture && !options.compareSolvers && process.env.TOTALITY_OPTIMSTREAM_ADAPTIVE_QUALIFICATION !== '1' && !process.env.TOTALITY_OPTIMSTREAM_ADAPTIVE_CALIBRATION)
+    if (options.expectedSourceSha256 && !options.capture && !options.compareSolvers && !options.anchoredSearch && process.env.TOTALITY_OPTIMSTREAM_ADAPTIVE_QUALIFICATION !== '1' && !process.env.TOTALITY_OPTIMSTREAM_ADAPTIVE_CALIBRATION)
       throw new Error('--expected-source-sha256 is restricted to research captures and comparisons')
     if (options.expectedSourceKey && (options.capture || options.compareSolvers || process.env.TOTALITY_OPTIMSTREAM_ADAPTIVE_QUALIFICATION === '1' || process.env.TOTALITY_OPTIMSTREAM_ADAPTIVE_CALIBRATION))
       throw new Error('--expected-source-key is for local production measurement')
