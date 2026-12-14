@@ -3,7 +3,7 @@ import { createIndependentFinalistPanel, auditProgressiveRecommendationSet, capt
 import { candidateEncodingKey } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
 import { test } from 'node:test'
 import { calibrateJointDecisionResolution, replayJointDecision, replayJointCatalogueTrajectory } from './optimstream-adaptive-calibration.mjs'
-import { measureBatchMarginalUtility, matchedRecommendationPanelEvidence, boundJointRecommendationGap, estimateFidelityAction, matchedFidelityFrameEvidence, measuredFidelityPair, recommendationQuality, selectAnchoredRecommendationSet, measuredRecommendationSet, prepareAnchoredReplacementGain, prepareJointQualityDiscovery, measureMarginalUtility, estimateMarginalUtilityRate, estimateTitleMarginalUtilityRate, estimatedEconomicBound } from '../src/main/services/OptimStreamRecommendationSet.mjs'
+import { nominateAuditReplacementPool, measureBatchMarginalUtility, matchedRecommendationPanelEvidence, boundJointRecommendationGap, estimateFidelityAction, matchedFidelityFrameEvidence, measuredFidelityPair, recommendationQuality, selectAnchoredRecommendationSet, measuredRecommendationSet, prepareAnchoredReplacementGain, prepareJointQualityDiscovery, measureMarginalUtility, estimateMarginalUtilityRate, estimateTitleMarginalUtilityRate, estimatedEconomicBound } from '../src/main/services/OptimStreamRecommendationSet.mjs'
 
 const p = (key, mean, p5, savings, effort) => ({ key, mean, p5, savings, effort })
 const sample = [p('quality', .99, .98, .1, 2), p('compact', .9, .89, .8, 1),
@@ -430,4 +430,18 @@ test('concurrent utility receipts use one joint gain over elapsed wall time',()=
   assert.equal(measureBatchMarginalUtility(before,after,[action,{...action,phase:'recommendation-search'}],800),undefined)
   assert.equal(measureBatchMarginalUtility(before,after,[action,{...action,effortReference:2}],800),undefined)
   assert.equal(measureBatchMarginalUtility(before,after,[action,{...action,selectionMs:undefined}],800),undefined)
+})
+
+test('freezes utility-selected replacement alternatives before audit',()=>{
+ const rows=[{key:'a',vmafMean:99,vmafP5:98,outputBytes:50,sampledDurationSeconds:1,encodingDurationMs:100},
+ {key:'b',vmafMean:95,vmafP5:94,outputBytes:55,sampledDurationSeconds:1,encodingDurationMs:100},
+ {key:'c',vmafMean:90,vmafP5:89,outputBytes:60,sampledDurationSeconds:1,encodingDurationMs:100}]
+ const opts={sourceBytes:1000,durationSeconds:10,retainedBytesPerSecond:10,maximumVideoRate:90,candidateKey:r=>r.key,comparable:()=>true}
+ const tuning=measuredRecommendationSet(rows,opts)
+ assert.deepEqual(tuning.keys,['a'])
+ const pool=nominateAuditReplacementPool(rows,tuning,opts)
+ assert.deepEqual(pool.keys,['a','b'])
+ assert.equal(pool.omitted,1)
+ assert.equal(pool.statisticalCoverage,false)
+ assert.equal(nominateAuditReplacementPool(rows.slice(1),tuning,opts),undefined)
 })

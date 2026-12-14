@@ -157,6 +157,23 @@ export function matchedRecommendationPanelEvidence(tuning, audit, options) {
     evidence:'matched-candidate-panel-prefix',completeCalibrationTrajectory:false,statisticalCoverage:false}
 }
 
+
+/** Freeze measured counterfactual replacements before revealing audit evidence.
+ * This is a restricted measured-domain nomination, not a coverage certificate. */
+export function nominateAuditReplacementPool(measurements, tuningSet, options) {
+  const projection={...options,effortReference:tuningSet.effortReference,includeEffort:tuningSet.axes.includes('encode-effort')}
+  const points=measuredRecommendationPoints(measurements,projection)
+  if(!points||!tuningSet.keys.every(key=>points.some(row=>row.key===key)))return undefined
+  const keys=new Set(tuningSet.keys)
+  for(const excluded of tuningSet.keys){
+    const alternative=selectAnchoredRecommendationSet(points.filter(p=>p.key!==excluded),{effortReference:tuningSet.effortReference})
+    if(alternative.keys.length&&alternative.axes.length!==tuningSet.axes.length)continue
+    for(const key of alternative.keys)keys.add(key)
+  }
+  return {keys:[...keys],initialKeys:[...tuningSet.keys],measuredDomainSize:points.length,
+    omitted:points.length-keys.size,evidence:'frozen-single-exclusion-counterfactuals',statisticalCoverage:false}
+}
+
 /** Joint quality discovery on the feasible measured frontier. Mean and P5
  * both maximize; no scalar quality ordering or savings reward. Predictions
  * are independent Gaussian marginals under the existing surrogate. */

@@ -1955,7 +1955,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         }}) : undefined
     const recommendationPanel = !modules.options.jointPanelCapture && anchoredSolver && finalistPanel && tuningRecommendationSet
       ? await auditProgressiveRecommendationSet({tuningCandidates:measured,tuningSet:tuningRecommendationSet,
-        options:recommendationOptions,windows:auditPlan.windows,signal:budget.validationSignal,
+        options:recommendationOptions,windows:auditPlan.windows,signal:budget.validationSignal,includeReplacements:true,
         async measureBlock(candidate,index) {
           let sample
           const result=await measureFinalist(candidate,budget.validationSignal,{...progressiveBlocks[index],

@@ -1,4 +1,4 @@
-import { measuredRecommendationSet, recommendationQuality, matchedRecommendationPanelEvidence } from './OptimStreamRecommendationSet.mjs'
+import { measuredRecommendationSet, recommendationQuality, matchedRecommendationPanelEvidence, nominateAuditReplacementPool } from './OptimStreamRecommendationSet.mjs'
 import { candidateEncodingKey } from './transcoding/OptimStreamSourceIdentity.mjs'
 import { OPTIMIZATION_DECISION_MARGINS, sameOptimizationMetricContract, vmafIncludesCambi } from './OptimizationMetricContract.mjs'
 
@@ -289,17 +289,20 @@ export function selectIndependentPanelFinalist(policy, profile, cap, economics, 
  * Only completed common prefixes are comparable. Temporal disjointness is
  * not statistical independence; these diagnostics cannot authorize export. */
 export async function auditProgressiveRecommendationSet({tuningCandidates,tuningSet,options,
-  windows,signal,measureBlock,poolBlocks}) {
+  windows,signal,measureBlock,poolBlocks,includeReplacements=false}) {
   const observations=[],prefixes=[]
+  let replacementPool
   const incomplete=(reason,status='panel-incomplete')=>({status,reason,observations,prefixes,
-    recommendations:[],qualification:'insufficient-validation',statisticalCoverage:false})
+    recommendations:[],qualification:'insufficient-validation',statisticalCoverage:false,replacementPool})
   if(!tuningSet?.keys.length)return incomplete('no-tuning-set','no-observed-recommendations')
   if(!windows?.length||windows.some(w=>!Number.isFinite(w.startSeconds)||w.startSeconds<0||
     !Number.isFinite(w.durationSeconds)||w.durationSeconds<=0)||
     windows.some((w,i)=>windows.slice(0,i).some(p=>w.startSeconds<p.startSeconds+p.durationSeconds&&
       p.startSeconds<w.startSeconds+w.durationSeconds)))throw new Error('Invalid progressive audit block plan')
   const byKey=new Map(tuningCandidates.map(row=>[candidateEncodingKey(row),row]))
-  const frozen=tuningSet.keys.map(key=>{
+  replacementPool=includeReplacements?nominateAuditReplacementPool(tuningCandidates,tuningSet,options):undefined
+  if(includeReplacements&&!replacementPool)return incomplete('unavailable-replacement-projection')
+  const frozen=(replacementPool?.keys??tuningSet.keys).map(key=>{
     const candidate=byKey.get(key)
     if(!candidate)throw new Error('Recommendation finalist lacks tuning evidence')
     return {key,candidate,blocks:[],rejected:false}
@@ -352,7 +355,7 @@ export async function auditProgressiveRecommendationSet({tuningCandidates,tuning
       status:'provisional',statisticalCoverage:false})
     if(frozen.every(e=>e.rejected))break
   }
-  return {status:'panel-observed',observations,prefixes,...last,
+  return {status:'panel-observed',observations,prefixes,...last,replacementPool,
     qualification:'independent-panel-measured',statisticalCoverage:false}
 }
 
