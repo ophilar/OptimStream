@@ -632,6 +632,23 @@ test('versioned OptimStream requests reject incompatible contracts before runnin
   }
 })
 
+test('supervised request cancels when its caller closes stdin', () => {
+  const directory = mkdtempSync(path.join(os.tmpdir(), 'optimstream-supervised-'))
+  try {
+    const sourcePath = path.join(directory, 'source.mkv')
+    const requestPath = path.join(directory, 'request.json')
+    // Cancellation must precede source probing, even when the input is a regular file.
+    const bytes = Buffer.from('supervision test')
+    writeFileSync(sourcePath, bytes)
+    writeFileSync(requestPath, JSON.stringify({ protocolVersion: 1, sourcePath }))
+    const result = runStandalone(['--request', requestPath, '--supervised'], { input: '' })
+    assert.equal(result.status, 1, result.stderr)
+    assert.equal(result.stdout, '')
+    assert.match(result.stderr, /OptimStream caller disconnected/)
+    assert.deepEqual(readFileSync(sourcePath), bytes)
+  } finally { rmSync(directory, { recursive: true, force: true }) }
+})
+
 test('standalone help does not require a switch to explore encoder controls', () => {
   const result = runStandalone(['--help'])
   assert.equal(result.status, 0, result.stderr)
