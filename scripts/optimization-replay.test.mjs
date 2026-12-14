@@ -924,6 +924,42 @@ test('public file CLI scans and samples its explicit input without writing media
     assert.equal(stop.attempted, probes.length)
     assert.equal(trace.at(-1).decision, measured.decision)
     assert.ok(!file.stderr.includes(temp))
+    // Real-media review must retain its scored samples even when the short
+    // source cannot qualify an independent publication panel.
+    const review = runStandalone(['--request', '-'], {
+      env, timeout: 120_000, input: JSON.stringify({
+        protocolVersion: 1, sourcePath: fixture, expectedSourceSha256: expected.sha256,
+        reviewDirectory: nested, targetCodec: 'hevc', encoderPolicy: 'software',
+        videoRateCeiling: original.length / 2, timeoutSeconds: 30,
+      }),
+    })
+    assert.ok([0, 2].includes(review.status), review.stderr)
+    const retained = JSON.parse(review.stdout).report
+    assert.equal(retained.measurementCache.reused, 0)
+    assert.equal(retained.sampledSavingsPruning, false)
+    const events = review.stderr.split(/\r?\n/).filter(line => line.startsWith('{"protocolVersion":1,"event":"review-')).map(line => JSON.parse(line))
+    const started = events.find(event => event.event === 'review-started')
+    assert.ok(started)
+    assert.equal(started.directory, retained.reviewArtifacts.directory)
+    assert.equal(path.dirname(started.directory), nested)
+    const samples = events.filter(event => event.event === 'review-sample-scored')
+    assert.ok(samples.length > 0)
+    assert.equal(samples.length, retained.reviewArtifacts.sampleCount)
+    for (const event of events) {
+      assert.equal(event.sourceIdentity.sha256, expected.sha256)
+      assert.equal(event.measurementScope, retained.measurementScope)
+      assert.equal(event.directory, started.directory)
+    }
+    for (const event of samples) {
+      assert.equal(path.dirname(event.sample.samplePath), started.directory)
+      const identity = await hashOptimStreamSourceIdentity(event.sample.samplePath)
+      assert.equal(identity.sha256, event.sha256)
+      assert.equal(Number(identity.bytes), event.sample.outputBytes)
+    }
+    const retainedPaths = new Set(samples.map(event => event.sample.samplePath))
+    assert.ok(retained.measurements.length > 0)
+    assert.ok(retained.measurements.every(candidate => candidate.samplePaths?.every(file => retainedPaths.has(file))))
+    assert.deepEqual(readFileSync(fixture), original)
     const folder = runStandalone(['--measure-folder', temp, '--timeout-seconds', '8'], { env, timeout })
     assert.equal(folder.status, 2, folder.stderr)
     assert.ok(!folder.stderr.includes('{"trace":"optimstream"'))
