@@ -1935,7 +1935,9 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       qualityChoices: policy.summarizeMeasuredOptimizationQualityChoices({
         candidates: measured, complete: !partialSearch, sourceSize: Number(input.size),
         sourceDurationSeconds: analysis.durationMs / 1000, nonVideoBytesPerSecond: retainedBytesPerSecond,
-      }),
+        maximumVideoBytesPerSecond: maximumOutputBytesPerSecond,
+      }).map(choice => choice.candidate ? { ...choice, outputContainer: outputExtension.slice(1),
+        ffmpegArgs: commandFor(choice.candidate), projectionBasis: 'sample video rate plus retained stream metadata; final mux not measured' } : choice),
       ...(capture ? { benchmarkCapture: catalogue, benchmarkCaptureMetric: capture.metric } : {}),
       ...(adaptiveQualification ? { adaptiveQualification: { ...adaptiveQualification, catalogue } } : {}),
       samplePlan: { durationMs: analysis.durationMs, sampleDurationSeconds, samplePositions,

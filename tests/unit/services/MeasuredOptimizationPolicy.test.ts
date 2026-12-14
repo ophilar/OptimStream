@@ -201,7 +201,7 @@ describe('OptimStream search catalogue', () => {
     const candidate: MeasuredCandidate = {
       encoder: 'nvenc_h265', gpuId: 'gpu', preset: 'p7', quality: 20,
       outputBytes: 75, sampledDurationSeconds: 1, vmafMean: 94, vmafP5: 89,
-      cambiMean: 9, incompleteMeasurement: false,
+      cambiMean: 9, incompleteMeasurement: false, encodingDurationMs: 250,
     }
     const source = { complete: true, sourceSize: 1000, sourceDurationSeconds: 10, nonVideoBytesPerSecond: 10 }
     const choices = summarizeMeasuredOptimizationQualityChoices({ ...source, candidates: [candidate] })
@@ -210,7 +210,14 @@ describe('OptimStream search catalogue', () => {
       ['balanced', 'Balanced', 'available'],
       ['maximum_savings', 'Smaller file', 'available'],
     ])
-    expect(choices[2]).toMatchObject({ estimatedSavingsBytes: 150, candidate: { gpuId: 'gpu', quality: 20 } })
+    expect(choices[2]).toMatchObject({ estimatedOutputBytes: 850, estimatedSavingsBytes: 150,
+      estimatedSavingsPercent: 15, estimatedEncodingSeconds: 2.5, candidate: { gpuId: 'gpu', quality: 20 } })
+    expect(summarizeMeasuredOptimizationQualityChoices({ ...source, maximumVideoBytesPerSecond: 70, candidates: [candidate] })
+      .every(choice => choice.status === 'no_positive_savings')).toBe(true)
+    expect(summarizeMeasuredOptimizationQualityChoices({ ...source, candidates: [{ ...candidate, encodingDurationMs: undefined }] })[2]
+      .estimatedEncodingSeconds).toBeUndefined()
+    expect(summarizeMeasuredOptimizationQualityChoices({ ...source, nonVideoBytesPerSecond: undefined, candidates: [candidate] })
+      .every(choice => choice.status === 'measurement_incomplete' && choice.estimatedSavingsBytes === undefined)).toBe(true)
     const oversized = summarizeMeasuredOptimizationQualityChoices({ ...source, candidates: [{ ...candidate, outputBytes: 91 }] })
     expect(oversized[2].status).toBe('no_positive_savings')
     const v1 = { ...candidate, vmafMean: 99, vmafP5: 99, cambiMean: 0,

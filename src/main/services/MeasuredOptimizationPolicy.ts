@@ -15,7 +15,7 @@ import type { MeasurementSourcePreparation } from './MeasuredOptimizationService
 import type { MediaItem } from '@main/types/database'
 import { normalizeVideoCodec } from './MediaNormalizer'
 import { OPTIMIZATION_QUALITY_PROFILES, OPTIMIZATION_QUALITY_PROFILE_LABELS, type OptimizationQualityProfile } from '../../shared/optimizationQualityProfiles'
-import { projectMeasuredSavingsBytes } from './OptimizationSavingsService'
+import { projectMeasuredOutputBytes, projectMeasuredSavingsBytes } from './OptimizationSavingsService'
 import { candidateDeviceKey, candidateFamilyKey, candidateEncodingKey } from './transcoding/OptimStreamSourceIdentity.mjs'
 export { candidateDeviceKey, candidateFamilyKey, candidateEncodingKey } from './transcoding/OptimStreamSourceIdentity.mjs'
 
@@ -1598,7 +1598,12 @@ export interface OptimizationQualityChoice {
   status: 'available' | 'quality_threshold_unmet' | 'no_positive_savings' | 'incompatible' | 'measurement_incomplete'
   reason?: string
   qualification?: 'relative-sample-recommendation'
+  estimatedOutputBytes?: number
   estimatedSavingsBytes?: number
+  estimatedSavingsPercent?: number
+  estimatedEncodingSeconds?: number
+  metricBasis?: OptimizationMetricBasis
+  structuralVmaf?: { mean: number; worstSceneP5: number }
   candidate?: ReturnType<typeof qualityChoiceCandidate>
   alternatives?: Array<ReturnType<typeof qualityChoiceCandidate>>
 }
@@ -1610,6 +1615,7 @@ export function summarizeMeasuredOptimizationQualityChoices(options: {
   sourceSize?: number
   sourceDurationSeconds?: number
   nonVideoBytesPerSecond?: number
+  maximumVideoBytesPerSecond?: number
   searchedProfile?: OptimizationQualityProfile
   unavailableReason?: string
 }): OptimizationQualityChoice[] {
@@ -1627,16 +1633,24 @@ export function summarizeMeasuredOptimizationQualityChoices(options: {
         nonVideoBytesPerSecond === undefined || !Number.isFinite(nonVideoBytesPerSecond) || nonVideoBytesPerSecond < 0) {
       return { ...result, status: 'measurement_incomplete', reason: 'unknown-source-size-ceiling' }
     }
-    const maximumOutputBytesPerSecond = sourceSize / sourceDurationSeconds - nonVideoBytesPerSecond
+    const maximumOutputBytesPerSecond = Math.min(sourceSize / sourceDurationSeconds - nonVideoBytesPerSecond,
+      options.maximumVideoBytesPerSecond ?? Infinity)
     try {
       const candidate = selectMeasuredCandidate(profile, candidates, maximumOutputBytesPerSecond, {
         sourceDurationSeconds, sourceSizeBytes: sourceSize,
         bytesPerComputeSecond: configuredOptimStreamComputeValue(),
       })
+      const sampleOutputBytes = candidate.outputBytes + nonVideoBytesPerSecond * candidate.sampledDurationSeconds
+      const estimatedOutputBytes = projectMeasuredOutputBytes(sourceDurationSeconds, sampleOutputBytes, candidate.sampledDurationSeconds)
+      const estimatedSavingsBytes = projectMeasuredSavingsBytes(sourceSize, sourceDurationSeconds, sampleOutputBytes, candidate.sampledDurationSeconds)
+      const effort = measuredEncodeMillisecondsPerSecond(candidate)
+      const structural = structuralVmafForRanking(candidate)
       return {
         ...result, status: 'available', qualification: 'relative-sample-recommendation',
-        estimatedSavingsBytes: projectMeasuredSavingsBytes(sourceSize, sourceDurationSeconds,
-          candidate.outputBytes + nonVideoBytesPerSecond * candidate.sampledDurationSeconds, candidate.sampledDurationSeconds),
+        estimatedOutputBytes, estimatedSavingsBytes, estimatedSavingsPercent: 100 * estimatedSavingsBytes / sourceSize,
+        ...(effort === undefined ? {} : { estimatedEncodingSeconds: effort * sourceDurationSeconds / 1000 }),
+        ...(candidate.metricBasis ? { metricBasis: candidate.metricBasis } : {}),
+        ...(structural ? { structuralVmaf: { mean: structural.mean, worstSceneP5: structural.worstSceneP5 } } : {}),
         candidate: qualityChoiceCandidate(candidate),
         alternatives: getNonDominatedMeasuredCandidates(profile, candidates, maximumOutputBytesPerSecond).map(qualityChoiceCandidate),
       }
