@@ -70,8 +70,8 @@ const verifyOutputRequest = z.strictObject({
       metricBasis: z.looseObject({ model: z.string() }),
     }),
   }),
-  ffmpegPath: absoluteLocalPath,
-  ffprobePath: absoluteLocalPath,
+  ffmpegPath: z.union([absoluteLocalPath, z.literal('ffmpeg')]),
+  ffprobePath: z.union([absoluteLocalPath, z.literal('ffprobe')]),
 })
 const productionRequest = z.union([optimizeRequest, verifyOutputRequest])
 
