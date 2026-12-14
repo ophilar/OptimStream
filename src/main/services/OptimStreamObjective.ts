@@ -125,6 +125,8 @@ export type OptimStreamFeasibilityPolicy = {
   recommendationAcquisition?: boolean
   recommendationQualityBasis?: RecommendationQualityBasis
   marginalUtilityReceipts?: readonly MarginalUtilityReceipt[]
+  /** Actual completed live dispatch order; cached rows are conditioning evidence, not prequential scores. */
+  liveObservationOrder?: ReadonlyMap<string, number>
   onRecommendationPhase?: (receipt: OptimStreamRecommendationPhase) => void
   recommendationSource?: { sourceRate: number; retainedRate?: number }
   sourceContent?: SourceContentDescriptor
@@ -250,7 +252,7 @@ export function logBoundedQualityImprovement(incumbent: number, mean: number, sd
 }
 
 type SourceCoordinate = { coordinate: Coordinate; source: string; logCapRatio: number; sourceContent?: SourceContentDescriptor }
-type HierarchicalRow = SourceCoordinate & { value: number; censored?: true }
+type HierarchicalRow = SourceCoordinate & { value: number; censored?: true; revealedAt?: number }
 type Gaussian = { mean: number; sd: number }
 // The existing cold log-rate prior: unit scale in natural-log rate/cap.
 const weakLogRatePrior: Gaussian = { mean: 0, sd: 1 }
@@ -335,13 +337,14 @@ function* fitHierarchicalChannel(rows: HierarchicalRow[], channel: 'rate' | 'qua
   return { ...fit, noiseVariance }
 }
 
-/** Predictive density includes the observation noise of the fitted model.
- * Evaluate only actually revealed exact values, never a training residual. */
-export function transferPredictiveLogScore(prediction: Gaussian, value: number, noiseVariance: number): number | undefined {
+/** Exact observations use predictive density; a censored lower bound uses
+ * the predictive probability of exceeding that bound. Both include noise. */
+export function transferPredictiveLogScore(prediction: Gaussian, value: number, noiseVariance: number, censored = false): number | undefined {
   const variance = prediction.sd ** 2 + noiseVariance
   if (![prediction.mean,prediction.sd,value,noiseVariance,variance].every(Number.isFinite) ||
       prediction.sd < 0 || noiseVariance < 0 || variance <= 0) return undefined
-  const score = -.5 * (Math.log(2*Math.PI) + Math.log(variance) + (value-prediction.mean)**2/variance)
+  const score = censored ? logNormalCdf((prediction.mean-value)/Math.sqrt(variance)) :
+    -.5 * (Math.log(2*Math.PI) + Math.log(variance) + (value-prediction.mean)**2/variance)
   return Number.isFinite(score) ? score : undefined
 }
 
@@ -371,27 +374,28 @@ function* guardedHierarchicalChannel(rows: HierarchicalRow[], channel: Parameter
   parameters: TransferKernel, cache: OptimStreamPosteriorCache): Generator<void, HierarchicalFit> {
   const historical = rows.filter(row=>row.source!=='')
   const target = rows.filter(row=>row.source==='')
-  const exact = target.filter(row=>!row.censored)
+  const baseline = target.filter(row=>row.revealedAt===undefined)
+  const live = target.filter(row=>row.revealedAt!==undefined).sort((a,b)=>a.revealedAt!-b.revealedAt!)
   // Fixed weak priors use the existing cold channel scales. Do not use a
   // prior derived from later target rows or other lanes to score old prefixes.
   const prior = channel==='rate' ? weakLogRatePrior :
     channel==='quality'||channel==='mean' ? {mean:.5,sd:1/Math.sqrt(12)} : {mean:0,sd:1}
   const independent = {shared:0,bandwidth:1}
-  const key=JSON.stringify([channel,parameters,historical.map(transferRowSignature)])
-  const signature=exact.map(transferRowSignature)
+  const key=JSON.stringify([channel,parameters,historical.map(transferRowSignature),baseline.map(transferRowSignature)])
+  const signature=live.map(transferRowSignature)
   let receipt=cache.transferScores.get(key)
   if (!receipt || receipt.prefix.length>signature.length || receipt.prefix.some((v,i)=>v!==signature[i]))
     receipt={prefix:[],logOdds:0,scored:0}
-  // Target rows arrive in measurement order. Censored target size receipts
-  // lack interleaved chronology in the current API; condition final experts
-  // on them, but do not fabricate their prequential score order.
-  for(let i=receipt.prefix.length;i<exact.length;i++){
+  // Score only genuinely revealed live outcomes, including censored probes,
+  // against predictions conditioned on earlier evidence. Unknown chronology
+  // (e.g. imported cache rows) remains conditioning-only evidence.
+  for(let i=receipt.prefix.length;i<live.length;i++){
     yield
-    const prefix=exact.slice(0,i), next=exact[i]
+    const prefix=[...baseline,...live.slice(0,i)], next=live[i]
     const targetFit=yield* fitHierarchicalChannel(prefix,channel,independent,prior)
     const transferFit=yield* fitHierarchicalChannel([...historical,...prefix],channel,parameters,prior)
-    const a=transferPredictiveLogScore(targetFit.predict(next),next.value,targetFit.noiseVariance)
-    const b=transferPredictiveLogScore(transferFit.predict(next),next.value,transferFit.noiseVariance)
+    const a=transferPredictiveLogScore(targetFit.predict(next),next.value,targetFit.noiseVariance,next.censored)
+    const b=transferPredictiveLogScore(transferFit.predict(next),next.value,transferFit.noiseVariance,next.censored)
     if(a!==undefined&&b!==undefined&&Number.isFinite(receipt.logOdds+b-a)){
       receipt.logOdds+=b-a
       receipt.scored++
@@ -400,8 +404,8 @@ function* guardedHierarchicalChannel(rows: HierarchicalRow[], channel: Parameter
     cache.transferScores.set(key,receipt)
   }
   const weight=transferModelWeight(receipt.logOdds)
-  const targetFit=yield* fitHierarchicalChannel(target,channel,independent,prior)
-  const transferFit=yield* fitHierarchicalChannel(rows,channel,parameters,prior)
+  const targetFit=yield* fitHierarchicalChannel([...baseline,...live],channel,independent,prior)
+  const transferFit=yield* fitHierarchicalChannel([...historical,...baseline,...live],channel,parameters,prior)
   return {
     transferGuard:{weight,scored:receipt.scored},
     predict(point){return mixTransferPrediction(targetFit.predict(point),transferFit.predict(point),weight)},
@@ -504,7 +508,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
   const frontier: { x: number; y: number }[] = []
   for (const row of measured) {
     const { point, probeMs, rankingP5 } = row
-    const g = group(candidateDeviceKey(point)), x = current(point)
+    const g = group(candidateDeviceKey(point)), x = { ...current(point), revealedAt: policy.liveObservationOrder?.get(candidateEncodingKey(point)) }
     const ratio = point.outputBytes / point.sampledDurationSeconds / cap
     if (!(ratio > 0 && Number.isFinite(ratio))) continue
     g.rate.push({ ...x, value: Math.log(ratio) })
@@ -526,7 +530,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
   }
   for (const row of bounds) {
     const ratio = row.prefixOutputBytes / row.plannedSampleDurationSeconds / cap
-    if (Number.isFinite(ratio) && ratio > 1) group(candidateDeviceKey(row)).rate.push({ ...current(row), value: Math.log(ratio), censored: true })
+    if (Number.isFinite(ratio) && ratio > 1) group(candidateDeviceKey(row)).rate.push({ ...current(row), revealedAt: policy.liveObservationOrder?.get(candidateEncodingKey(row)), value: Math.log(ratio), censored: true })
   }
   type Fit = { rate: HierarchicalFit; quality?: HierarchicalFit; mean?: HierarchicalFit;
     banding?: HierarchicalFit; time?: HierarchicalFit; encode?: HierarchicalFit }
@@ -682,7 +686,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
       // change this channel's fitted posterior.
       const signature = (rows: HierarchicalRow[], prior?: Gaussian) => JSON.stringify([
         rows.map(row => [row.source, row.logCapRatio, row.sourceContent, row.coordinate.numeric,
-          row.coordinate.categorical, [...row.coordinate.controls].sort(), row.value, Boolean(row.censored)]), prior, useContentHistory ? targetContent : undefined, Boolean(policy.recommendationAcquisition),
+          row.coordinate.categorical, [...row.coordinate.controls].sort(), row.value, Boolean(row.censored), row.revealedAt]), prior, useContentHistory ? targetContent : undefined, Boolean(policy.recommendationAcquisition),
       ])
       const signatures = { rate: signature(g.rate, priors.rate), q: signature(g.quality, priors.quality),
         cost: signature(g.time), mean: signature(g.mean, priors.mean), banding: signature(g.banding), encode: signature(g.encode, effortPrior) }

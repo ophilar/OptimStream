@@ -101,6 +101,7 @@ export function createOptimizationEngine(deadline: number | (() => number), solv
   let optimalityGapTolerance: number | undefined
   let dispatchEstimateMs: number | undefined
   const marginalUtilityReceipts: MarginalUtilityReceipt[] = []
+  const liveObservationOrder = new Map<string, number>()
   let lastRecommendationPhase: Parameters<NonNullable<OptimStreamProbeOptions['onDecision']>>[0]['recommendationPhase']
   let lastPrediction: Parameters<NonNullable<OptimStreamProbeOptions['onDecision']>>[0]['prediction']
   let observedForecasts = 0
@@ -151,7 +152,7 @@ export function createOptimizationEngine(deadline: number | (() => number), solv
           posteriorCache,
           feasibilityPolicy: context.probeOptions?.feasibilityPolicy?.economics ? {
             ...context.probeOptions.feasibilityPolicy,
-            ...(solver.kind === 'anchored-replacement-experimental' ? { marginalUtilityReceipts } : {}),
+            ...(solver.kind === 'anchored-replacement-experimental' ? { marginalUtilityReceipts, liveObservationOrder } : {}),
             economics: { ...context.probeOptions.feasibilityPolicy.economics, observedResiduals: { ...observedResiduals }, observedForecasts,
               ...(solver.kind === 'hybrid-adaptive-lexicographic' ? { previousSelectionMs, previousLookahead } : {}) },
           } : context.probeOptions?.feasibilityPolicy,
@@ -259,6 +260,10 @@ export function createOptimizationEngine(deadline: number | (() => number), solv
           }
           const before = measurements.length
           await options.measure(point, dispatchStartedAt)
+          if (solver.kind === 'anchored-replacement-experimental') {
+            const key = candidateEncodingKey(point)
+            if (!liveObservationOrder.has(key)) liveObservationOrder.set(key, liveObservationOrder.size)
+          }
           // Compare predictions only against newly acquired evidence. Widen
           // subsequent economic envelopes on misses; never label these
           // adaptively selected residuals an independent-title certificate.

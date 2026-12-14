@@ -906,6 +906,13 @@ it('learns transfer odds from predictive scores and retains disagreement varianc
   expect(transferModelWeight(-Infinity)).toBeGreaterThan(0)
   expect(transferModelWeight(Infinity)).toBeLessThan(1)
   expect(transferPredictiveLogScore({mean:0,sd:0},0,0)).toBeUndefined()
+  // Censored size evidence is a survival probability, not an exact density.
+  expect(transferPredictiveLogScore({mean:0,sd:1},0,0,true)).toBeCloseTo(Math.log(.5),6)
+  const likely=transferPredictiveLogScore({mean:2,sd:1},1,0,true)!
+  const unlikely=transferPredictiveLogScore({mean:0,sd:1},1,0,true)!
+  expect(likely).toBeGreaterThan(unlikely)
+  expect(transferModelWeight(unlikely-likely)).toBeLessThan(.5)
+  expect(transferPredictiveLogScore({mean:0,sd:1},40,0,true)).toBeLessThan(-700)
   const mixed=mixTransferPrediction(good,bad,.5)
   expect(mixed.mean).toBeCloseTo(.5)
   expect(mixed.sd**2).toBeCloseTo(.05**2+.4**2)
