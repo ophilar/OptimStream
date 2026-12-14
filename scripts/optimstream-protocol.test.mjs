@@ -7,6 +7,8 @@ const minimal = { protocolVersion, sourcePath: path.resolve('input.mkv') }
 
 test('minimal public request needs only the protocol and a source file', () => {
   assert.deepEqual(productionRequest.parse(minimal), minimal)
+  assert.deepEqual(productionRequest.parse({ ...minimal, sourceIdentityMode: 'content' }), { ...minimal, sourceIdentityMode: 'content' })
+  assert.equal(productionRequest.safeParse({ ...minimal, sourceIdentityMode: 'sparse' }).success, false)
   for (const request of [{ ...minimal, protocolVersion: protocolVersion + 1 },
     { protocolVersion }, { ...minimal, sourcePath: 'relative.mkv' },
     { ...minimal, unknownOption: true }]) {

@@ -9,6 +9,7 @@ export const optimizeRequest = z.strictObject({
   protocolVersion: z.literal(protocolVersion),
   sourcePath: absoluteLocalPath,
   expectedSourceSha256: z.string().regex(/^[a-f0-9]{64}$/i).optional(),
+  sourceIdentityMode: z.enum(['filesystem', 'content']).optional(),
   outputPath: absoluteLocalPath.optional(),
   reviewDirectory: absoluteLocalPath.optional(),
   reviewResume: z.strictObject({

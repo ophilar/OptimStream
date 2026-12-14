@@ -1,5 +1,5 @@
 import { buildLocalSearchCatalogue, resolveBenchmarkCapturePoints, packReplayCatalogue, unpackReplayCatalogue, summarizeSolverDomains, withComparisonCheckpoint, compactComparisonReport } from './optimization-measure-synthetic.mjs'
-import { candidateDeviceKey, candidateFamilyKey, candidateEncodingKey, optimStreamMeasurementKey, optimStreamMeasurementScope, optimStreamCommandFingerprint, optimStreamObservationMatches, hashOptimStreamSourceIdentity, sameOptimStreamSourceStat } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
+import { candidateDeviceKey, candidateFamilyKey, candidateEncodingKey, optimStreamMeasurementKey, optimStreamMeasurementScope, optimStreamCommandFingerprint, optimStreamObservationMatches, hashOptimStreamSourceIdentity, resolveOptimStreamSourceIdentity, optimStreamSourceKey, sameOptimStreamSourceStat } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
 import { summarizeSoftwareDecodeChecks } from './optimization-measure-synthetic.mjs'
 import { auditRankedFinalists, independentComparisonPlan, independentValidationPlan, finalistValidationReserveMs, createOptimizationTimeBudget, estimateFinalistPanelMs, evaluateFinalistMeasurement, createIndependentFinalistPanel, selectIndependentPanelFinalist } from '../src/main/services/OptimizationFinalistValidation.mjs'
 import { optimStreamReportBinding } from './optimization-measure-synthetic.mjs'
@@ -71,6 +71,34 @@ test('content SHA-256 binds exact bytes across identical copies and rejects stal
   } finally {
     rmSync(directory, { recursive: true, force: true })
   }
+})
+
+test('ordinary local identity is metadata-bound while explicit content identity remains portable', async () => {
+  const directory = mkdtempSync(path.join(os.tmpdir(), 'optimstream-stat-identity-'))
+  try {
+    const a = path.join(directory, 'first.bin'), b = path.join(directory, 'copy.bin')
+    writeFileSync(a, 'abc123'); writeFileSync(b, 'abc123')
+    const before = statSync(a, { bigint: true })
+    const local = await resolveOptimStreamSourceIdentity(a, { expectedStat: before })
+    assert.equal(local.kind, 'filesystem-v1')
+    assert.equal(local.sha256, undefined)
+    assert.equal(local.filesystem.ino, String(before.ino))
+    assert.equal(local.bytes, '6')
+    assert.deepEqual(await resolveOptimStreamSourceIdentity(a), local)
+    assert.notEqual(optimStreamSourceKey(await resolveOptimStreamSourceIdentity(b)), local.key)
+    const exact = await resolveOptimStreamSourceIdentity(a, { identityMode: 'content' })
+    assert.deepEqual(exact, await hashOptimStreamSourceIdentity(b))
+    assert.notEqual(optimStreamSourceKey(exact), local.key)
+    assert.deepEqual(await resolveOptimStreamSourceIdentity(a, { expectedSha256: exact.sha256 }), exact)
+    const report = { sourceIdentity: local, measurementScope: optimStreamMeasurementKey([local.key, 'scope']) }
+    assert.equal(optimStreamReportBinding(report, { ...report }), 'exact')
+    assert.equal(optimStreamReportBinding(report, { ...report, sourceIdentity: exact }), 'mismatch')
+    writeFileSync(a, 'modified content')
+    await assert.rejects(resolveOptimStreamSourceIdentity(a, { expectedStat: before }), /Source changed/)
+    await assert.rejects(resolveOptimStreamSourceIdentity(a, { sessionIdentity: local }), /Source identity changed/)
+    assert.notEqual(optimStreamSourceKey(await resolveOptimStreamSourceIdentity(a)), local.key)
+    await assert.rejects(resolveOptimStreamSourceIdentity(a, { expectedSha256: exact.sha256 }), /Source SHA-256 mismatch/)
+  } finally { rmSync(directory, { recursive: true, force: true }) }
 })
 
 test('pinned capture matches depth and control against the live catalogue and starts on GPU', () => {

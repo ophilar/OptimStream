@@ -3,14 +3,15 @@ import { link, lstat, mkdir, mkdtemp, open, readFile, readdir, stat, statfs } fr
 import { createOptimStreamScratch, cleanOptimStreamScratch } from '../src/main/services/transcoding/OptimStreamScratch.mjs'
 import path from 'node:path'
 import { admitCompletedReviewCheckpoint } from './optimstream-review-resume.mjs'
-import { hashOptimStreamSourceIdentity, resolveOptimStreamSourceIdentity, sameOptimStreamSourceStat, optimStreamMeasurementKey, optimStreamMeasurementScope } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
+import { hashOptimStreamSourceIdentity, resolveOptimStreamSourceIdentity, optimStreamSourceKey, sameOptimStreamSourceStat, optimStreamMeasurementKey, optimStreamMeasurementScope } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
 
 export function optimStreamReportBinding(report, trace) {
-  const complete = record => /^[a-f0-9]{64}$/.test(record?.sourceIdentity?.sha256 ?? '') &&
+  const complete = record => /^[a-f0-9]{64}$/.test(optimStreamSourceKey(record?.sourceIdentity) ?? '') &&
     /^[1-9]\d*$/.test(record?.sourceIdentity?.bytes ?? '') &&
     /^[a-f0-9]{64}$/.test(record?.measurementScope ?? '')
   if (!complete(report) || !complete(trace)) return 'unbound'
-  if (report.sourceIdentity.sha256 !== trace.sourceIdentity.sha256 ||
+  if (optimStreamSourceKey(report.sourceIdentity) !== optimStreamSourceKey(trace.sourceIdentity) ||
+      report.sourceIdentity.kind !== trace.sourceIdentity.kind ||
       report.sourceIdentity.bytes !== trace.sourceIdentity.bytes ||
       report.measurementScope !== trace.measurementScope) return 'mismatch'
   return 'exact'
@@ -868,7 +869,7 @@ export async function compareLocalSolvers(policy, measurement, modules, sourcePa
   const input = await lstat(sourcePath, { bigint: true })
   if (!input.isFile()) throw new Error('Solver comparison requires a regular source file')
   const hashStarted = performance.now()
-  const identity = await resolveOptimStreamSourceIdentity(sourcePath, { expectedStat: input, expectedSha256: modules.options.expectedSourceSha256 })
+  const identity = await resolveOptimStreamSourceIdentity(sourcePath, { expectedStat: input, expectedSha256: modules.options.expectedSourceSha256, identityMode: 'content' })
   const initialHashWallMs = performance.now() - hashStarted
   const session = { sourcePath, input, identity }
   const solverKinds = modules.options.comparisonSolverKinds ?? modules.solver.optimizationSolverKinds
@@ -1038,15 +1039,18 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
   const session = modules.comparisonSession
   if (session && (session.sourcePath !== sourcePath || !sameOptimStreamSourceStat(session.input, input)))
     throw new Error('Source changed between solver arms')
-  // The expected digest is a verification contract. Compute one actual
-  // identity for this process before accepting it.
+  // Ordinary local searches use stat identity. Preserve exact content binding
+  // for explicit digests, portable research captures and calibration.
   const sourceIdentity = await resolveOptimStreamSourceIdentity(sourcePath, {
     expectedStat: input,
     expectedSha256: modules.options.expectedSourceSha256,
     sessionIdentity: session?.identity,
+    identityMode: modules.options.capture || process.env.TOTALITY_OPTIMSTREAM_ADAPTIVE_QUALIFICATION === '1' ||
+      process.env.TOTALITY_OPTIMSTREAM_ADAPTIVE_CALIBRATION ? 'content' : modules.options.sourceIdentityMode,
     signal: parentSignal,
   })
-  trace?.('preflight', { stage: 'source-identity-complete', reused: Boolean(session),
+  const sourceKey = optimStreamSourceKey(sourceIdentity)
+  trace?.('preflight', { stage: 'source-identity-complete', reused: Boolean(session), identityKind: sourceIdentity.kind ?? 'content-sha256',
     wallMs: Math.round(performance.now() - identityStartedAt), bytes: sourceIdentity.bytes })
   let signal = within(AbortSignal.timeout(10_000))
   const formats = 'matroska,webm,mov,mp4,m4a,3gp,3g2,mj2'
@@ -1274,7 +1278,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         const started = performance.now()
         trace?.('qsv-diagnostic-start', { route, point, windows, template })
         const result = await service.measure({
-          metricMode: 'automatic', sourceSha256: sourceIdentity.sha256, sourcePreparation: preparation,
+          metricMode: 'automatic', sourceSha256: sourceKey, sourcePreparation: preparation,
           inputPath: sourcePath, outputDirectory: directory, outputExtension, durationMs: analysis.durationMs,
           signal: diagnosticSignal, retainSamples: false, samplePositions: [.5], sampleDurationSeconds: durationSeconds,
           sampleWindows: windows, allowSdrBitDepthChange: true, candidates: [{ ...point, ffmpegArgs: template }],
@@ -1328,7 +1332,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       const retainReview = Boolean(reviewDirectory && phase === 'tuning')
       try {
         const result = await service.measure({
-          metricMode, referenceFilter, sourceSha256: sourceIdentity.sha256,
+          metricMode, referenceFilter, sourceSha256: sourceKey,
           inputPath: sourcePath, outputDirectory: retainReview ? reviewDirectory : reviewDirectory ? path.join(reviewDirectory, 'audit') : directory, durationMs: analysis.durationMs,
           outputExtension, sourcePreparation: preparation, referenceClips, signal: requestSignal,
           previouslyMeasuredSamples: retainReview ? resumedPartialSamples.get(policy.candidateEncodingKey(rows[0])) : undefined,
@@ -1400,7 +1404,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     let warmStarts = []
     let transferHistory = []
     const measurementScope = optimStreamMeasurementScope({
-      sourceSha256: sourceIdentity.sha256, measurementVersion: policy.MEASUREMENT_VERSION,
+      sourceSha256: sourceKey, measurementVersion: policy.MEASUREMENT_VERSION,
       capabilityFingerprint: fingerprint, measurementFingerprint, metricBasis, windows: searchWindows,
       outputExtension, grainPolicy, referenceFilter,
     })
@@ -1425,10 +1429,10 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     if (!capture && (!experimentalMeasurement || nativeComparison) && modules.observationStore) {
       trace?.('preflight', { stage: 'measurement-cache-identity' })
       try {
-        if (!await sourceUnchanged()) throw new Error('source changed after hashing')
+        if (!await sourceUnchanged()) throw new Error('source changed after identity resolution')
         // Keep the source-rate baseline independent of the job's retained-stream cap.
         // Denoised size proofs have their own scope and are not preserve-grain priors.
-        sizeRejectionSource = modules.optimStreamWarmSource(sourceIdentity.sha256, analysis.video,
+        sizeRejectionSource = modules.optimStreamWarmSource(sourceKey, analysis.video,
           [policy.MEASUREMENT_VERSION, fingerprint, measurementFingerprint, metricBasis, outputExtension,
             ...(grainPolicy === 'remove' ? [grainPolicy, referenceFilter] : [])],
           Number(input.size) * 1000 / analysis.durationMs)
@@ -1451,7 +1455,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       const scope = adaptiveCalibrationScope(warmSource, timingMode, samplePositions, sampleDurationSeconds)
       if (qualification) adaptiveQualification = { scope, catalogueDigest: adaptiveCatalogueDigest(catalogue) }
       else calibratedPolicy = prepareAdaptiveCalibration(JSON.parse(await readFile(calibrationPath, 'utf8')), {
-        scope, catalogue, sourceSha256: sourceIdentity.sha256, cap: maximumOutputBytesPerSecond,
+        scope, catalogue, sourceSha256: sourceKey, cap: maximumOutputBytesPerSecond,
       })
     }
     if (nativeComparison && session.seed) {
@@ -1485,7 +1489,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         attempted.add(policy.candidateEncodingKey(bound))
       }
       if (maximumOutputBytesPerSecond > 0) {
-        warmStarts = await modules.observationStore.readSameSourceWarmStarts(sourceIdentity.sha256,
+        warmStarts = await modules.observationStore.readSameSourceWarmStarts(sourceKey,
           maximumOutputBytesPerSecond)
       }
       // Ordinary adaptive search admits only same-source warm starts.
@@ -1510,11 +1514,11 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     if (modules.options.reviewResume) {
       if (!reviewDirectory || !modules.cacheEvidence) throw new Error('Review resume has no qualified workspace')
       const preparationIdentity = measurement.measurementSourcePreparationIdentity({
-        sourceSha256: sourceIdentity.sha256, measurement: measurementFingerprint,
+        sourceSha256: sourceKey, measurement: measurementFingerprint,
         metricMode, durationMs: analysis.durationMs, referenceFilter, samplePositions, sampleDurationSeconds,
       })
       const resumed = await admitCompletedReviewCheckpoint(modules.options.reviewResume, {
-        root: reviewRoot, measurementScope, sourceSha256: sourceIdentity.sha256,
+        root: reviewRoot, measurementScope, sourceSha256: sourceKey,
         preparationIdentity, windows: searchWindows, catalogue, commandFor,
         assertCacheEvidence: modules.cacheEvidence.assertCurrentMeasurementCacheEvidence, signal: searchSignal,
       })
@@ -1822,11 +1826,13 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
             const options = optionsFor(selected)
             const template = modules.command.TranscodeCommandFactory.buildMeasuredCandidateTemplate(options, analysis, outputExtension)
             await spend('encoding', () => exportStage('encoding', async () => {
+              if (!await sourceUnchanged()) throw new Error('The input changed before encoding')
               const encoded = await modules.fullFileEncoder.encode({ binary: modules.ffmpeg, inputPath: sourcePath,
                 outputPath: staged, template, outputMode: 'new', inputArgs: localInput,
                 maxOutputBytes: Number(input.size), durationMs: analysis.durationMs, signal })
               if (!encoded) signal.throwIfAborted()
               if (!encoded) throw new Error('Full-file encoding did not complete')
+              if (!await sourceUnchanged()) throw new Error('The input changed during encoding')
             }))
             await spend('verification', async () => {
               const stagedStat = await stat(staged, { bigint: true })
