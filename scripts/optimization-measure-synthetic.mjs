@@ -1,5 +1,5 @@
 import { independentComparisonPlan, independentValidationPlan, isAbortFrom, createOptimizationTimeBudget, estimateFinalistPanelMs, FINALIST_VALIDATION_POSITIONS, FINALIST_VALIDATION_WINDOW_SECONDS, COMPLETED_OUTPUT_VALIDATION_POSITIONS, createIndependentFinalistPanel, selectIndependentPanelFinalist } from '../src/main/services/OptimizationFinalistValidation.mjs'
-import { link, lstat, mkdtemp, open, readFile, readdir, stat, statfs } from 'node:fs/promises'
+import { link, lstat, mkdir, mkdtemp, open, readFile, readdir, stat, statfs } from 'node:fs/promises'
 import { createOptimStreamScratch, cleanOptimStreamScratch } from '../src/main/services/transcoding/OptimStreamScratch.mjs'
 import path from 'node:path'
 import { hashOptimStreamSourceIdentity, resolveOptimStreamSourceIdentity, sameOptimStreamSourceStat, optimStreamMeasurementKey, optimStreamMeasurementScope } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
@@ -1176,6 +1176,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       if (capture || session || experimentalMeasurement || qualification || calibrationPath || modules.deviceScheduler)
         throw new Error('Review artifacts require the ordinary isolated production search')
       reviewDirectory = await mkdtemp(path.join(reviewRoot, 'optimstream-review-'))
+      await mkdir(path.join(reviewDirectory, 'audit'))
     }
     const runner = {
       run(binary, args, requestSignal, cwd) {
@@ -1282,7 +1283,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       try {
         const result = await service.measure({
           metricMode, referenceFilter, sourceSha256: sourceIdentity.sha256,
-          inputPath: sourcePath, outputDirectory: retainReview ? reviewDirectory : directory, durationMs: analysis.durationMs,
+          inputPath: sourcePath, outputDirectory: retainReview ? reviewDirectory : reviewDirectory ? path.join(reviewDirectory, 'audit') : directory, durationMs: analysis.durationMs,
           outputExtension, sourcePreparation: preparation, referenceClips, signal: requestSignal,
           onSourcePrepared: async evidence => {
             trace?.('source-preparation', { phase, identity: evidence.identity, samples: evidence.samples.length })
@@ -1298,7 +1299,10 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
             await reviewEvent('review-sample-scored', { sample, sha256: identity.sha256 })
             reviewSampleCount++
           } : undefined,
-          onProgress: trace && (stage => trace('probe-stage', { phase, point: policy.candidateEncodingKey(rows[0]), stage })),
+          onProgress: (trace || reviewDirectory) ? async stage => {
+            trace?.('probe-stage', { phase, point: policy.candidateEncodingKey(rows[0]), stage })
+            if (reviewDirectory) await reviewEvent('review-progress', { phase, stage })
+          } : undefined,
           allowSdrBitDepthChange: metricBasis?.domain === 'sdr',
           captureQualityWindows: phase === 'audit',
           onSampleScored: trace && (sample => {
@@ -1319,7 +1323,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
           },
           /* Retained artifacts use separate validation; the combined path
            * is deliberately restricted to fresh ephemeral samples. */
-          ...(capture || retainReview ? { onSampleSoftwareDecode: undefined, async validateSample(filePath) {
+          ...(capture || reviewDirectory ? { onSampleSoftwareDecode: undefined, async validateSample(filePath) {
             const started = performance.now()
             const record = status => {
               const window = windows[checks.length]
@@ -1333,12 +1337,19 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
               record('failed')
               return ['Sample failed software decode: ' + error.stderr.trim()]
             }
-            if (retainReview) {
+            if (reviewDirectory) {
               const sampleMetadata = await readProbeMetadata(measurement, modules.ffprobe,
                 ['-v', 'error', ...localInput, '-show_format', '-show_streams', '-of', 'json', filePath], requestSignal)
               const sampleAnalysis = modules.parser.parseFFprobeOutput(filePath, sampleMetadata)
               try { modules.verify.verifyPlannedVideo(sampleAnalysis, { optimizationMode: 'transcode', targetCodec: modules.options.targetCodec }) }
               catch (error) { return [error.message] }
+              const before = await lstat(filePath, { bigint: true })
+              const identity = await hashOptimStreamSourceIdentity(filePath, before, requestSignal)
+              const blockers = await reviewEvent('review-validate-sample', { phase, samplePath: filePath, sha256: identity.sha256 })
+              requestSignal?.throwIfAborted()
+              if (!sameOptimStreamSourceStat(before, await lstat(filePath, { bigint: true })))
+                throw new Error('Review sample changed during application playback validation')
+              return blockers ?? []
             }
             return []
           } } : {}),

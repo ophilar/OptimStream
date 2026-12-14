@@ -945,6 +945,8 @@ test('public file CLI scans and samples its explicit input without writing media
     const samples = events.filter(event => event.event === 'review-sample-scored')
     assert.ok(samples.length > 0)
     assert.equal(samples.length, retained.reviewArtifacts.sampleCount)
+    assert.deepEqual(events.map(event => event.sequence), events.map((_, i) => i + 1))
+    assert.ok(events.some(event => event.event === 'review-validate-sample'))
     for (const event of events) {
       assert.equal(event.sourceIdentity.sha256, expected.sha256)
       assert.equal(event.measurementScope, retained.measurementScope)

@@ -6,6 +6,7 @@ import { pathToFileURL } from 'node:url'
 import { createServer } from 'vite'
 import { z } from 'zod'
 import { isDeepStrictEqual } from 'node:util'
+import { createInterface } from 'node:readline'
 import { candidateEncodingKey, sameOptimStreamSourceStat } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
 import { optimStreamReportBinding, calibrateLocalVmaf, compareOptimStreamReplay, replayEconomicStopping, replaySeededSearch, compareSeededSearchPolicies, compareSameFamilyCatalogue, measureLocalFolder, measureLocalVideo, compareLocalSolvers, measureSyntheticCatalogue } from './optimization-measure-synthetic.mjs'
 import { benchmarkPrefixScoring } from './optimization-screening-benchmark.mjs'
@@ -522,6 +523,9 @@ async function main() {
     // Closing it requests cancellation without killing FFmpeg's supervisor.
     const supervisor = args[2] === '--supervised' ? new AbortController() : undefined
     const cancel = () => supervisor?.abort(new DOMException('OptimStream caller disconnected', 'AbortError'))
+    const reviewAcknowledgements = supervisor && request.reviewDirectory ? createInterface({ input: process.stdin, crlfDelay: Infinity }) : undefined
+    const acknowledgements = reviewAcknowledgements?.[Symbol.asyncIterator]()
+    let reviewSequence = 0
     if (supervisor) {
       process.stdin.once('end', cancel)
       process.stdin.once('error', cancel)
@@ -538,14 +542,32 @@ async function main() {
       }
       const { sourcePath, outputPath, protocolVersion: version, ...options } = request
       options.expectedSourceSha256 = options.expectedSourceSha256?.toLowerCase()
-      const reviewEvent = options.reviewDirectory
-        ? event => new Promise((resolve, reject) => process.stderr.write(JSON.stringify(event) + '\n', error => error ? reject(error) : resolve()))
-        : undefined
+      const reviewEvent = options.reviewDirectory ? async event => {
+        supervisor?.signal.throwIfAborted()
+        const sequence = ++reviewSequence
+        await new Promise((resolve, reject) => process.stderr.write(JSON.stringify({ ...event, sequence }) + '\n', error => error ? reject(error) : resolve()))
+        if (!acknowledgements) return
+        const response = await acknowledgements.next()
+        supervisor.signal.throwIfAborted()
+        if (response.done) throw new Error('Review acknowledgement stream closed')
+        const ack = z.strictObject({
+          sequence: z.literal(sequence),
+          blockers: z.array(z.string()).optional(),
+          error: z.string().min(1).optional(),
+        }).parse(JSON.parse(response.value))
+        if (ack.error) throw new Error('Application rejected review checkpoint: ' + ack.error)
+        if (event.event === 'review-validate-sample' && ack.blockers === undefined)
+          throw new Error('Review sample acknowledgement requires playback findings')
+        if (event.event !== 'review-validate-sample' && ack.blockers !== undefined)
+          throw new Error('Unexpected playback findings for review checkpoint')
+        return ack.blockers
+      } : undefined
       const report = await withPolicy((policy, measurement, _, modules) => measureLocalVideo(policy, measurement, modules, sourcePath),
         true, { ...options, encodeTo: outputPath, signal: supervisor?.signal, reviewEvent })
       console.log(JSON.stringify({ protocolVersion: version, report }))
       process.exitCode = optimizationResultExitCode(report)
     } finally {
+      reviewAcknowledgements?.close()
       if (supervisor) {
         process.stdin.off('end', cancel)
         process.stdin.off('error', cancel)
