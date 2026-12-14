@@ -6,6 +6,14 @@ import { admitCompletedReviewCheckpoint } from './optimstream-review-resume.mjs'
 import { protocolVersion } from '../src/shared/optimstream-protocol.mjs'
 import { hashOptimStreamSourceIdentity, resolveOptimStreamSourceIdentity, optimStreamSourceKey, sameOptimStreamSourceStat, optimStreamMeasurementKey, optimStreamMeasurementScope } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
 
+/** Metadata-based video-rate projection, not a full-container size certificate. */
+export function projectedVideoRateCeiling(sourceBytes, durationMs, retainedBytesPerSecond, requestedCeiling = Infinity) {
+  if (!Number.isFinite(sourceBytes) || sourceBytes <= 0 || !Number.isFinite(durationMs) || durationMs <= 0 ||
+      !Number.isFinite(retainedBytesPerSecond) || retainedBytesPerSecond < 0) return undefined
+  if (!(requestedCeiling > 0)) throw new Error('Requested video rate ceiling must be positive')
+  return Math.max(0, Math.min(requestedCeiling, sourceBytes * 1000 / durationMs - retainedBytesPerSecond))
+}
+
 export function optimStreamReportBinding(report, trace) {
   const complete = record => /^[a-f0-9]{64}$/.test(optimStreamSourceKey(record?.sourceIdentity) ?? '') &&
     /^[1-9]\d*$/.test(record?.sourceIdentity?.bytes ?? '') &&
@@ -1165,11 +1173,13 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
   let retainedBytesPerSecond = knownRetainedRates
     ? retainedStreams.reduce((sum, stream) => sum + Number(stream.bit_rate) / 8, 0) : undefined
   let retainedRateEvidence = knownRetainedRates ? 'stream-metadata' : 'unmeasured'
-  // Candidate probes are video-only. When streams are not being retained by
-  // this optimization-only run, they must not trigger an O(file-size) scan.
-  // Encode-to output remains responsible for exact final-container accounting.
-  const maximumOutputBytesPerSecond = Math.min(modules.options.videoRateCeiling ?? Infinity, Number(input.size) * 1000 / analysis.durationMs -
-    (output && retainedBytesPerSecond !== undefined ? retainedBytesPerSecond : 0))
+  // Production discovery and encode-to project the same retained-stream plan.
+  // Do not treat missing metadata as zero, or scan the full input just for a
+  // projection. Capture retains its historical video-only benchmark basis.
+  const maximumOutputBytesPerSecond = projectedVideoRateCeiling(Number(input.size), analysis.durationMs,
+    capture ? 0 : retainedBytesPerSecond, modules.options.videoRateCeiling)
+  if ((qualification || calibrationPath) && !(maximumOutputBytesPerSecond > 0))
+    throw new Error('Adaptive qualification requires a known positive projected video-rate ceiling')
   const searchBudgetMs = modules.options.timeoutSeconds === undefined
     ? capture ? policy.OPTIMSTREAM_DEFAULT_SEARCH_BUDGET_MS : undefined
     : modules.options.timeoutSeconds * 1_000
@@ -1187,7 +1197,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
   const sampleDurationSeconds = capture?.durationSeconds ?? modules.options.sampleDurationSeconds ?? modules.config.transcoding.searchSampleDurationSeconds
   const sourcePreparation = { samples: [] }
   const workspaceMode = capture || qualification || calibrationPath ? 'system' : modules.options.experiment?.workspace ?? 'auto'
-  const minimumFreeBytes = Math.ceil(Math.max(0, maximumOutputBytesPerSecond) *
+  const minimumFreeBytes = Math.ceil(Math.max(0, maximumOutputBytesPerSecond ?? Number(input.size) * 1000 / analysis.durationMs) *
     Math.min(analysis.durationMs / 1000, sampleDurationSeconds * samplePositions.length))
   const directory = await createOptimStreamScratch({ mode: workspaceMode, minimumFreeBytes })
   const workspaceDevice = String((await stat(directory, { bigint: true })).dev)
@@ -1953,7 +1963,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         ...(experimentalMeasurement ? { windows: searchWindows, planningWallMs: samplingPlanWallMs } : {}) },
       ...(modules.options.experiment ? { experiment: { ...modules.options.experiment, solverKind: search.solverKind, workspace: workspaceMode }, workspaceDevice, totalWallMs: performance.now() - traceStarted } : {}),
       retainedRateEvidence,
-      savingsBasis: maximumOutputBytesPerSecond === undefined ? 'unknown; retained streams and final mux not measured' : 'sample projection before encode; actual savings are reported only for a verified encoded output',
+      savingsBasis: capture ? 'video-only benchmark ceiling; retained streams not included' : maximumOutputBytesPerSecond === undefined ? 'unknown; retained streams and final mux not measured' : 'sample video rate plus retained stream metadata; final mux not measured; actual savings require verified output',
       maximumOutputBytesPerSecond,
       ...(sampledSavingsRejections.length ? { sampledSavingsRejections } : {}),
       observedFrontier,

@@ -2,7 +2,7 @@ import { buildLocalSearchCatalogue, resolveBenchmarkCapturePoints, packReplayCat
 import { candidateDeviceKey, candidateFamilyKey, candidateEncodingKey, optimStreamMeasurementKey, optimStreamMeasurementScope, optimStreamCommandFingerprint, optimStreamObservationMatches, hashOptimStreamSourceIdentity, resolveOptimStreamSourceIdentity, optimStreamSourceKey, sameOptimStreamSourceStat } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
 import { summarizeSoftwareDecodeChecks } from './optimization-measure-synthetic.mjs'
 import { auditRankedFinalists, independentComparisonPlan, independentValidationPlan, finalistValidationReserveMs, createOptimizationTimeBudget, estimateFinalistPanelMs, evaluateFinalistMeasurement, createIndependentFinalistPanel, selectIndependentPanelFinalist } from '../src/main/services/OptimizationFinalistValidation.mjs'
-import { optimStreamReportBinding } from './optimization-measure-synthetic.mjs'
+import { optimStreamReportBinding, projectedVideoRateCeiling } from './optimization-measure-synthetic.mjs'
 import { spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, rmdirSync, writeFileSync, statSync, symlinkSync } from 'node:fs'
 import os from 'node:os'
@@ -10,6 +10,17 @@ import path from 'node:path'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { withPolicy, replayOptimizationEvidence, replayOptimizationFixture, replayOptimStreamBenchmark, replayOptimStreamCapture, replaySingleFamilyBenchmark, replayOptimStreamStopping, replayOptimStreamSeed, compareOptimStreamSeedPolicies, optimizationResultExitCode } from './optimization-replay.mjs'
+
+test('projected video-rate ceiling includes retained streams in discovery and encoding', () => {
+  assert.equal(projectedVideoRateCeiling(1000, 10000, 20), 80)
+  assert.equal(projectedVideoRateCeiling(1000, 10000, 20, 50), 50)
+  assert.equal(projectedVideoRateCeiling(1000, 10000, 0), 100)
+  assert.equal(projectedVideoRateCeiling(1000, 10000, undefined), undefined)
+  assert.equal(projectedVideoRateCeiling(1000, 10000, NaN), undefined)
+  assert.equal(projectedVideoRateCeiling(1000, 10000, 100), 0)
+  assert.equal(projectedVideoRateCeiling(1000, 10000, 120), 0)
+  assert.equal(projectedVideoRateCeiling(1000, 0, 20), undefined)
+})
 
 const fixtureResult = await replayOptimizationFixture()
 
