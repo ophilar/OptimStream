@@ -1,5 +1,5 @@
 import { activeOptimStreamSearchCatalogue, candidateEncodingKey, resolvedOptimizationCoordinateKeys, isComparableOptimStreamObservation, type CandidateEncodingParameters, type MeasuredCandidate, type OptimStreamProbeOptions, type createOptimStreamControlVerification } from './MeasuredOptimizationPolicy'
-import { measureMarginalUtility, type MarginalUtilityReceipt, type RecommendationPoint } from './OptimStreamRecommendationSet.mjs'
+import { measureMarginalUtility, recommendationQuality, type MarginalUtilityReceipt, type RecommendationPoint } from './OptimStreamRecommendationSet.mjs'
 import { createOptimStreamPosteriorCache, type OptimStreamSizeLowerBound, type OptimStreamForecastResiduals } from './OptimStreamObjective'
 import { runMeasuredSearchRounds, isSampledSavingsImpossible } from './MeasuredOptimizationService'
 import { createOptimizationSolver, type OptimizationSolverContext, type OptimizationSolverKind } from './OptimizationSolver'
@@ -258,8 +258,9 @@ export function createOptimizationEngine(deadline: number | (() => number), solv
               scope.retainedRate !== undefined && cap !== undefined && cap > 0 &&
               scope.sourceRate - scope.retainedRate === cap) {
             const key = candidateEncodingKey(point)
+            const qualityBasis = options.feasibilityPolicy?.recommendationQualityBasis ?? 'symmetric-filtered'
             const observed = measurements.slice(before).some(row => candidateEncodingKey(row) === key &&
-              isComparableOptimStreamObservation(row))
+              isComparableOptimStreamObservation(row) && recommendationQuality(row, qualityBasis))
             const rejected = options.sizeLowerBounds?.some(row => candidateEncodingKey(row) === key &&
               isSampledSavingsImpossible(row.prefixOutputBytes, row.plannedSampleDurationSeconds, cap))
             // A proven sample-size rejection is a zero-gain observation.
@@ -267,9 +268,10 @@ export function createOptimizationEngine(deadline: number | (() => number), solv
             if (observed || rejected) {
               const toPoints = (rows: readonly MeasuredCandidate[]): RecommendationPoint[] => rows.flatMap(row => {
                 const rate = row.outputBytes / row.sampledDurationSeconds
-                if (!isComparableOptimStreamObservation(row) || !(rate > 0 && rate < cap)) return []
+                const quality = recommendationQuality(row, qualityBasis)
+                if (!quality || !isComparableOptimStreamObservation(row) || !(rate > 0 && rate < cap)) return []
                 const effort = (row.encodingDurationMs ?? NaN) / 1000 / row.sampledDurationSeconds
-                return [{ key: candidateEncodingKey(row), mean: row.vmafMean / 100, p5: row.vmafP5 / 100,
+                return [{ key: candidateEncodingKey(row), mean: quality.mean / 100, p5: quality.p5 / 100,
                   savings: (cap - rate) / scope.sourceRate, effort: Number.isFinite(effort) && effort > 0 ? effort : undefined }]
               })
               const receipt = measureMarginalUtility(toPoints(measurements.slice(0, before)), toPoints(measurements), {
@@ -279,18 +281,20 @@ export function createOptimizationEngine(deadline: number | (() => number), solv
               if (receipt) marginalUtilityReceipts.push(receipt)
             }
           }
-          if (options.feasibilityPolicy?.economics && prediction?.qualityBasis === 'primary-reference' &&
+          if (options.feasibilityPolicy?.economics && prediction && (prediction.qualityBasis === 'primary-reference' ||
+              solver.kind === 'anchored-replacement-experimental' && prediction.qualityBasis === 'symmetric-filtered') &&
               prediction.sizeLowerBytesPerSecond !== undefined && prediction.sizeLowerBytesPerSecond > 0 &&
               prediction.qualityUpper !== undefined) {
             const actual = measurements.slice(before).find(row => candidateEncodingKey(row) === candidateEncodingKey(point) &&
               isComparableOptimStreamObservation(row))
-            if (actual) {
+            const quality = actual && recommendationQuality(actual, prediction.qualityBasis)
+            if (actual && quality) {
               observedForecasts++
               observedResiduals.logRate = Math.max(observedResiduals.logRate, Math.log(prediction.sizeLowerBytesPerSecond /
                 (actual.outputBytes / actual.sampledDurationSeconds)))
-              observedResiduals.p5 = Math.max(observedResiduals.p5, actual.vmafP5 / 100 - prediction.qualityUpper)
-              if (prediction.meanUpper !== undefined && Number.isFinite(actual.vmafMean))
-                observedResiduals.mean = Math.max(observedResiduals.mean, actual.vmafMean / 100 - prediction.meanUpper)
+              observedResiduals.p5 = Math.max(observedResiduals.p5, quality.p5 / 100 - prediction.qualityUpper)
+              if (prediction.meanUpper !== undefined)
+                observedResiduals.mean = Math.max(observedResiduals.mean, quality.mean / 100 - prediction.meanUpper)
               if (prediction.cambiLower !== undefined && Number.isFinite(actual.cambiMean) && actual.cambiMean >= 0)
                 observedResiduals.logCambi = Math.max(observedResiduals.logCambi,
                   Math.log1p(prediction.cambiLower) - Math.log1p(actual.cambiMean))

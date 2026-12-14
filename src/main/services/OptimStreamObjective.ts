@@ -1,6 +1,6 @@
 import { dispatchBudgetBlock as optimStreamDispatchBudgetBlock, paretoEnvelope as sharedParetoEnvelope, paretoCoverGap, normalizedParetoGap, normalCdf, logNormalCdf, boundedExpectedImprovement, logBoundedExpectedImprovement, softWithinGroupSlope, createCovarianceFactor, fitCensoredGaussianSteps, logCostAwareImprovement, prefersAcquisition, type CovarianceFactor, uncoveredParetoBoxes, prepareParetoGain, bayesianProbeValue, twoStepNetUpperBound, positiveGainUpperBound, preparePositiveParetoPayoffBound, twoStepParetoValuesSteps, twoStepParetoRefinementSteps, type ParetoRefinementOptions, type ParetoRefinementResult, type GaussianUtilityAxis } from '@fluxcommon/optimization'
 export { logNormalCdf, lowerBoundGaussianUpdate } from '@fluxcommon/optimization'
-import { prepareAnchoredReplacementGain, prepareJointQualityDiscovery, estimateMarginalUtilityRate, estimatedEconomicBound, type MarginalUtilityReceipt } from './OptimStreamRecommendationSet.mjs'
+import { prepareAnchoredReplacementGain, prepareJointQualityDiscovery, estimateMarginalUtilityRate, estimatedEconomicBound, recommendationQuality, type RecommendationQualityBasis, type MarginalUtilityReceipt } from './OptimStreamRecommendationSet.mjs'
 import { vmafIncludesCambi } from './OptimizationMetricContract.mjs'
 import type { CandidateEncodingParameters, MeasuredCandidate } from './MeasuredOptimizationPolicy'
 import { candidateDeviceKey, candidateEncodingKey } from './transcoding/OptimStreamSourceIdentity.mjs'
@@ -118,6 +118,7 @@ export type OptimStreamFeasibilityPolicy = {
   metricModel?: string
   /** Experimental replacement acquisition; does not inherit baseline convergence. */
   recommendationAcquisition?: boolean
+  recommendationQualityBasis?: RecommendationQualityBasis
   marginalUtilityReceipts?: readonly MarginalUtilityReceipt[]
   onRecommendationPhase?: (receipt: OptimStreamRecommendationPhase) => void
   recommendationSource?: { sourceRate: number; retainedRate?: number }
@@ -363,7 +364,8 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
   }
   const current = (point: CandidateEncodingParameters): SourceCoordinate =>
     ({ coordinate: coordinate(point), source: '', logCapRatio: 0 })
-  const filtered = measured.some(row => row.rankingP5 !== undefined)
+  const recommendationBasis = policy.recommendationAcquisition ? policy.recommendationQualityBasis ?? 'symmetric-filtered' : undefined
+  const filtered = recommendationBasis !== undefined ? recommendationBasis === 'symmetric-filtered' : measured.some(row => row.rankingP5 !== undefined)
   const sampleSeconds = measured.length ? measured.reduce((sum, row) => sum + row.point.sampledDurationSeconds, 0) / measured.length : undefined
   // Historical rows are never current-file observations or incumbents.
   for (const row of history) {
@@ -384,12 +386,14 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
     const ratio = point.outputBytes / point.sampledDurationSeconds / cap
     if (!(ratio > 0 && Number.isFinite(ratio))) continue
     g.rate.push({ ...x, value: Math.log(ratio) })
-    const q = filtered ? rankingP5 : point.vmafP5
+    const quality = recommendationBasis ? recommendationQuality(point, recommendationBasis) : undefined
+    const q = recommendationBasis ? quality?.p5 : filtered ? rankingP5 : point.vmafP5
     if (q !== undefined && Number.isFinite(q)) {
       g.quality.push({ ...x, value: q / 100 })
       if (ratio < 1 && q >= 0 && q <= 100) frontier.push({ x: q / 100, y: 1 - ratio })
     }
-    if (policy.economics && !filtered && Number.isFinite(point.vmafMean)) g.mean.push({ ...x, value: point.vmafMean / 100 })
+    const meanScore = recommendationBasis ? quality?.mean : filtered ? undefined : point.vmafMean
+    if (policy.economics && meanScore !== undefined && Number.isFinite(meanScore)) g.mean.push({ ...x, value: meanScore / 100 })
     if (includeBanding && policy.economics && Number.isFinite(point.cambiMean) && point.cambiMean >= 0) g.banding.push({ ...x, value: Math.log1p(point.cambiMean) })
     if (encodingEffort) {
       const effort = measuredEncodeEffort(point)
@@ -420,7 +424,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
   let fallback: HierarchicalPrediction | undefined, fallbackProbability = -Infinity
   let best: HierarchicalPrediction | undefined, bestTier = -1, bestProbability = -Infinity,
     bestGain = -Infinity, bestRate = Infinity, bestSeconds = Infinity, bestCompression = -Infinity
-  const modelEconomics = policy.economics && !policy.calibration && !filtered ? policy.economics : undefined
+  const modelEconomics = policy.economics && !policy.calibration && (!filtered || recommendationBasis !== undefined) ? policy.economics : undefined
   const economic = policy.recommendationAcquisition ? undefined : modelEconomics
   const scope = policy.recommendationSource
   const fullCeiling = scope && Number.isFinite(scope.sourceRate) && scope.sourceRate > 0 &&
@@ -429,8 +433,9 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
   const recommendationPoints = policy.recommendationAcquisition && modelEconomics && vmafIncludesCambi(metricModel) && fullCeiling
     ? measured.flatMap(({ point }) => {
       const rate = point.outputBytes / point.sampledDurationSeconds
-      return rate > 0 && rate < cap && [point.vmafMean, point.vmafP5].every(q => Number.isFinite(q) && q >= 0 && q <= 100)
-        ? [{ key: candidateEncodingKey(point), mean: point.vmafMean / 100, p5: point.vmafP5 / 100, savings: 1 - rate / cap, effort: measuredEncodeEffort(point) }] : []
+      const quality = recommendationQuality(point, recommendationBasis)
+      return rate > 0 && rate < cap && quality
+        ? [{ key: candidateEncodingKey(point), mean: quality.mean / 100, p5: quality.p5 / 100, savings: 1 - rate / cap, effort: measuredEncodeEffort(point) }] : []
     }) : []
   const replacement = prepareAnchoredReplacementGain(recommendationPoints)
   const jointQuality = prepareJointQualityDiscovery(recommendationPoints)

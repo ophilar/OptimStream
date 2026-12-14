@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { createIndependentFinalistPanel } from '../src/main/services/OptimizationFinalistValidation.mjs'
 import { candidateEncodingKey } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
 import { test } from 'node:test'
-import { selectAnchoredRecommendationSet, measuredRecommendationSet, prepareAnchoredReplacementGain, prepareJointQualityDiscovery, measureMarginalUtility, estimateMarginalUtilityRate, estimatedEconomicBound } from '../src/main/services/OptimStreamRecommendationSet.mjs'
+import { recommendationQuality, selectAnchoredRecommendationSet, measuredRecommendationSet, prepareAnchoredReplacementGain, prepareJointQualityDiscovery, measureMarginalUtility, estimateMarginalUtilityRate, estimatedEconomicBound } from '../src/main/services/OptimStreamRecommendationSet.mjs'
 
 const p = (key, mean, p5, savings, effort) => ({ key, mean, p5, savings, effort })
 const sample = [p('quality', .99, .98, .1, 2), p('compact', .9, .89, .8, 1),
@@ -186,4 +186,15 @@ test('anchored panel audits only utility-selected coordinates and reuses measure
   const incomplete = await missing.auditRecommendationSet(rows,tuning,options)
   assert.equal(incomplete.status,'panel-incomplete')
   assert.deepEqual(incomplete.recommendations,[])
+})
+
+test('pooled denoised selection never substitutes primary quality or per-window summaries', () => {
+  const row = { key:'a',vmafMean:99,vmafP5:98,outputBytes:30,sampledDurationSeconds:1,encodingDurationMs:1000 }
+  const b = {...row,key:'b',vmafMean:90,vmafP5:89,pooledStructuralVmaf:{frames:40,vmafMean:97,vmafP5:96}}
+  assert.equal(recommendationQuality(row,'symmetric-filtered'),undefined)
+  assert.deepEqual(recommendationQuality(b,'symmetric-filtered'),{mean:97,p5:96})
+  const options = {sourceBytes:1000,durationSeconds:10,retainedBytesPerSecond:10,maximumVideoRate:90,
+    candidateKey:r=>r.key,comparable:()=>true,qualityBasis:'symmetric-filtered'}
+  assert.deepEqual(measuredRecommendationSet([row,b],options).keys,['b'])
+  assert.deepEqual(measuredRecommendationSet([row],options).keys,[])
 })

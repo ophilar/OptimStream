@@ -339,6 +339,8 @@ export type GrainWindowEvidence =
 
 export interface MeasuredCandidateSample {
   grainDiagnostic?: GrainWindowEvidence
+  /** Exact filtered VMAF scores; retained only in sample receipts. */
+  structuralVmafScores?: number[]
   metricBasis?: OptimizationMetricBasis
   measuredBitDepth?: 8 | 10
   measuredRateControlMode?: MeasuredRateControlMode
@@ -370,6 +372,8 @@ export interface MeasuredQualityWindow {
 
 export interface MeasuredCandidate {
   grainDiagnostics?: GrainWindowEvidence[]
+  /** Frame-pooled denoised quality over a complete measurement plan. */
+  pooledStructuralVmaf?: { frames: number; vmafMean: number; vmafP5: number }
   /** Compact per-scene evidence for independent finalists, not tuning probes. */
   qualityWindows?: MeasuredQualityWindow[]
   metricBasis?: OptimizationMetricBasis

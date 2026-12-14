@@ -157,6 +157,12 @@ function validateCandidate(value: unknown): value is CachedOptimStreamCandidate 
     try { parseMeasuredEncoderControl(candidate.measuredEncoderControl, candidate.encoder) } catch { return false }
   }
   if (candidate.encodingDurationMs !== undefined && !isFiniteNonnegative(candidate.encodingDurationMs)) return false
+  if (candidate.pooledStructuralVmaf !== undefined) {
+    const score = candidate.pooledStructuralVmaf as Record<string, unknown> | null
+    if (!score || !Number.isSafeInteger(score.frames) || Number(score.frames) <= 0 ||
+        !isFiniteNonnegative(score.vmafMean) || score.vmafMean > VMAF_SCORE_MAXIMUM ||
+        !isFiniteNonnegative(score.vmafP5) || score.vmafP5 > VMAF_SCORE_MAXIMUM) return false
+  }
   if (candidate.sourceSelfVmaf !== undefined && (!isFiniteNonnegative(candidate.sourceSelfVmaf) || candidate.sourceSelfVmaf > VMAF_SCORE_MAXIMUM)) return false
   if (candidate.sourceCambiMean !== undefined && !isFiniteNonnegative(candidate.sourceCambiMean)) return false
   if (candidate.playbackBlockers !== undefined && (!Array.isArray(candidate.playbackBlockers) || candidate.playbackBlockers.length !== 0)) return false

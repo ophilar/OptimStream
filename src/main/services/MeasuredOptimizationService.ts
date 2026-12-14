@@ -194,6 +194,25 @@ export function summarizeFrameScores(vmafScores: readonly number[], cambiScores:
     cambiMean: cambiScores.reduce((sum, score) => sum + score, 0) / cambiScores.length }
 }
 
+/** Pool actual structural frame scores, not per-window percentiles.
+ * Older partial sample receipts without these scores remain usable for their
+ * original diagnostics, but cannot establish pooled structural evidence. */
+export function poolMeasuredStructuralVmaf(samples: readonly MeasuredCandidateSample[], expectedFrames: readonly number[]) {
+  if (!expectedFrames.length || samples.length !== expectedFrames.length) return undefined
+  const scores: number[] = []
+  for (const [index, sample] of samples.entries()) {
+    const values = sample.structuralVmafScores
+    if (sample.sampleIndex !== index || sample.screeningOnly || !values ||
+        !Number.isSafeInteger(expectedFrames[index]) || expectedFrames[index] <= 0 ||
+        values.length !== expectedFrames[index] ||
+        values.some(value => !Number.isFinite(value) || value < 0 || value > VMAF_MAXIMUM)) return undefined
+    for (const value of values) scores.push(value)
+  }
+  const vmafMean = scores.reduce((sum, score) => sum + score, 0) / scores.length
+  scores.sort((a, b) => a - b)
+  return { frames: scores.length, vmafMean, vmafP5: scores[Math.floor(scores.length * VMAF_LOW_PERCENTILE)] }
+}
+
 type QualityScores = Pick<MeasuredCandidate, 'vmafMean' | 'vmafP5' | 'cambiMean'>
 
 function qualityScoreDelta(actual: QualityScores, approved: QualityScores): QualityScores {
@@ -1451,6 +1470,7 @@ export class MeasuredOptimizationService {
               wallMs: Math.round(performance.now() - scoringStartedAt),
             })
             let grainDiagnostic: GrainWindowEvidence | undefined
+            let structuralVmafScores: number[] | undefined
             if (grainSource.status === 'unavailable') {
               grainDiagnostic = { sampleIndex: index, source: grainSource, acceptanceEvaluated: false }
             } else if (!screeningOnly) {
@@ -1465,6 +1485,7 @@ export class MeasuredOptimizationService {
                 encoder: candidate.encoder, gpuId: candidate.gpuId, preset: candidate.preset, quality: candidate.quality,
                 sampleIndex: index, combined: pairedStructural !== undefined, wallMs: Math.round(performance.now() - structuralStartedAt),
               })
+              structuralVmafScores = structural.vmafScores
               const synthesis = candidate.measuredEncoderControl && isNativeGrainControl(candidate.measuredEncoderControl)
                 ? await this.inspectNativeAv1Synthesis(binary, outputPath, { startSeconds: 0, durationSeconds: length }, outputSample, request.signal)
                 : undefined
@@ -1489,6 +1510,7 @@ export class MeasuredOptimizationService {
               sample = {
               metricBasis,
               ...(grainDiagnostic ? { grainDiagnostic } : {}),
+              ...(structuralVmafScores ? { structuralVmafScores } : {}),
                 encoder: candidate.encoder,
                 gpuId: candidate.gpuId,
               preset: candidate.preset,
@@ -1559,11 +1581,12 @@ export class MeasuredOptimizationService {
           sample.vmafScores, sample.cambiScores,
         ]))).digest('hex')
         const grainDiagnostics = candidateSamples.flatMap(sample => sample.grainDiagnostic ? [sample.grainDiagnostic] : [])
+        const pooledStructuralVmaf = poolMeasuredStructuralVmaf(candidateSamples, referenceSamples.map(sample => sample.frames))
         const qualityWindows = request.captureQualityWindows ? candidateSamples.filter(sample => !sample.screeningOnly).map(sample => ({
           startSeconds: starts[sample.sampleIndex], durationSeconds: length, frames: sample.vmafScores.length,
           ...summarizeFrameScores(sample.vmafScores, sample.cambiScores),
         })) : undefined
-        measured.push({ metricBasis, grainDiagnostics, ...(qualityWindows ? { qualityWindows } : {}), ...(candidate.measuredEncoderControl ? { measuredEncoderControl: candidate.measuredEncoderControl } : {}), ...(candidate.measuredBitDepth === undefined ? {} : { measuredBitDepth: candidate.measuredBitDepth }), ...(candidate.measuredRateControlMode ? { measuredRateControlMode: candidate.measuredRateControlMode } : {}), sampleResponseFingerprint, incompleteMeasurement: candidateSamples.reduce((sum, sample) => sum + sample.vmafScores.length, 0) < referenceSamples.reduce((sum, sample) => sum + sample.frames, 0), qualityRejectedReason, encoder: candidate.encoder, gpuId: candidate.gpuId, quality: candidate.quality, preset: candidate.preset, outputBytes: candidateSamples.reduce((sum, sample) => sum + sample.outputBytes, 0), sampledDurationSeconds: candidateSamples.reduce((sum, sample) => sum + sample.sampledDurationSeconds, 0), encodingDurationMs: candidateSamples.reduce((sum, sample) => sum + sample.encodingDurationMs, 0), ...pooledScores, ...poolSourceControlMetrics(candidateSamples.map(sample => ({ frames: sourceSamples[sample.sampleIndex].frames, sourceSelfVmaf: sample.sourceSelfVmaf, sourceCambiMean: sample.sourceCambiMean }))), samplePaths: request.retainSamples === false ? undefined : candidateSamples.map(sample => sample.samplePath), playbackBlockers: [...playbackBlockers] })
+        measured.push({ metricBasis, grainDiagnostics, ...(pooledStructuralVmaf ? { pooledStructuralVmaf } : {}), ...(qualityWindows ? { qualityWindows } : {}), ...(candidate.measuredEncoderControl ? { measuredEncoderControl: candidate.measuredEncoderControl } : {}), ...(candidate.measuredBitDepth === undefined ? {} : { measuredBitDepth: candidate.measuredBitDepth }), ...(candidate.measuredRateControlMode ? { measuredRateControlMode: candidate.measuredRateControlMode } : {}), sampleResponseFingerprint, incompleteMeasurement: candidateSamples.reduce((sum, sample) => sum + sample.vmafScores.length, 0) < referenceSamples.reduce((sum, sample) => sum + sample.frames, 0), qualityRejectedReason, encoder: candidate.encoder, gpuId: candidate.gpuId, quality: candidate.quality, preset: candidate.preset, outputBytes: candidateSamples.reduce((sum, sample) => sum + sample.outputBytes, 0), sampledDurationSeconds: candidateSamples.reduce((sum, sample) => sum + sample.sampledDurationSeconds, 0), encodingDurationMs: candidateSamples.reduce((sum, sample) => sum + sample.encodingDurationMs, 0), ...pooledScores, ...poolSourceControlMetrics(candidateSamples.map(sample => ({ frames: sourceSamples[sample.sampleIndex].frames, sourceSelfVmaf: sample.sourceSelfVmaf, sourceCambiMean: sample.sourceCambiMean }))), samplePaths: request.retainSamples === false ? undefined : candidateSamples.map(sample => sample.samplePath), playbackBlockers: [...playbackBlockers] })
         await request.onCandidateMeasured?.(structuredClone(measured), measured.length === request.candidates.length)
         if (request.retainSamples === false) {
           for (const sample of candidateSamples) {

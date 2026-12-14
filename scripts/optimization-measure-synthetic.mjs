@@ -1644,6 +1644,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       feasibilityPolicy: calibrationPath
         ? calibratedPolicy
         : { history: transferHistory, metricModel: metricBasis?.model,
+          recommendationQualityBasis: grainPolicy === 'remove' ? 'primary-reference' : 'symmetric-filtered',
           recommendationSource: { sourceRate: Number(input.size) * 1000 / analysis.durationMs, retainedRate: retainedBytesPerSecond },
           economics: qualification || capture ? undefined : policy.optimStreamEconomicSearch(analysis.durationMs / 1000) },
       onOrderedChoice: point => trace?.('search-choice', { reason: point ? 'capture-order' : 'no-eligible-coordinate', point, attempted: attempted.size }),
@@ -1751,7 +1752,8 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     const anchoredSolver = search.solverKind === 'anchored-replacement-experimental' && !capture
     const recommendationOptions = { sourceBytes: Number(input.size), durationSeconds: analysis.durationMs / 1000,
       retainedBytesPerSecond, maximumVideoRate: maximumOutputBytesPerSecond,
-      candidateKey: policy.candidateEncodingKey, comparable: policy.isComparableOptimStreamObservation }
+      candidateKey: policy.candidateEncodingKey, comparable: policy.isComparableOptimStreamObservation,
+      qualityBasis: grainPolicy === 'remove' ? 'primary-reference' : 'symmetric-filtered' }
     const tuningRecommendationSet = !capture && metricBasis?.model === 'vmaf_v1.0.16_3d0h'
       ? measuredRecommendationSet(measured, recommendationOptions) : undefined
     const recommendationPanel = anchoredSolver && finalistPanel && tuningRecommendationSet

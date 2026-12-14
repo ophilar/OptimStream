@@ -81,11 +81,20 @@ export function selectAnchoredRecommendationSet(points, { effortReference } = {}
     evidence: 'measured-domain-only', optimalityCertified: false }
 }
 
+/** One quality basis per decision. Never substitute a raw reference score
+ * or a worst-window percentile for missing pooled denoised evidence. */
+export function recommendationQuality(row, basis = 'primary-reference') {
+  const score = basis === 'symmetric-filtered' ? row.pooledStructuralVmaf : row
+  if (!score || (basis === 'symmetric-filtered' && !(Number.isSafeInteger(score.frames) && score.frames > 0)) ||
+      ![score.vmafMean,score.vmafP5].every(v => Number.isFinite(v) && v >= 0 && v <= 100)) return undefined
+  return { mean: score.vmafMean, p5: score.vmafP5 }
+}
+
 /** Adapt existing measured observations without changing approval or cache
  * ownership. Use source container bytes, retained rate and video-rate cap
  * separately; the cap itself is not the normalization denominator. */
 export function measuredRecommendationSet(measurements, { sourceBytes, durationSeconds, retainedBytesPerSecond,
-  maximumVideoRate, candidateKey, comparable, effortReference, includeEffort = true }) {
+  maximumVideoRate, candidateKey, comparable, effortReference, includeEffort = true, qualityBasis = 'primary-reference' }) {
   if (!(Number.isFinite(sourceBytes) && sourceBytes > 0 && Number.isFinite(durationSeconds) && durationSeconds > 0 &&
       Number.isFinite(retainedBytesPerSecond) && retainedBytesPerSecond >= 0 && Number.isFinite(maximumVideoRate) && maximumVideoRate > 0))
     return undefined
@@ -95,8 +104,10 @@ export function measuredRecommendationSet(measurements, { sourceBytes, durationS
   const points = eligible.flatMap(row => {
     const outputBytes = (row.outputBytes / row.sampledDurationSeconds + retainedBytesPerSecond) * durationSeconds
     if (!(outputBytes < sourceBytes)) return []
+    const quality = recommendationQuality(row, qualityBasis)
+    if (!quality) return []
     const effort = row.encodingDurationMs / 1000 / row.sampledDurationSeconds
-    return [{ key: candidateKey(row), mean: row.vmafMean / 100, p5: row.vmafP5 / 100,
+    return [{ key: candidateKey(row), mean: quality.mean / 100, p5: quality.p5 / 100,
       savings: 1 - outputBytes / sourceBytes, effort: includeEffort && Number.isFinite(effort) && effort > 0 ? effort : undefined }]
   })
   return selectAnchoredRecommendationSet(points, { effortReference })

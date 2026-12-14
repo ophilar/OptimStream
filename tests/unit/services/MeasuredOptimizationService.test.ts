@@ -933,3 +933,13 @@ it('verifies actual output against the approved finalist on matched scenes witho
   await expect(contractFailure).rejects.not.toBeInstanceOf(FullOutputQualityRegressionError)
   await expect(contractFailure).rejects.toThrow('scoring contract mismatch')
 })
+
+it('pools denoised frame scores rather than taking a percentile of window percentiles', async () => {
+  const { poolMeasuredStructuralVmaf } = await import('@main/services/MeasuredOptimizationService')
+  const sample = (sampleIndex: number, structuralVmafScores: number[]) =>
+    ({ sampleIndex, structuralVmafScores } as import('@main/services/MeasuredOptimizationPolicy').MeasuredCandidateSample)
+  const samples = [sample(0,[0,...Array(9).fill(100)]),sample(1,Array(90).fill(90))]
+  expect(poolMeasuredStructuralVmaf(samples,[10,90])).toEqual({frames:100,vmafMean:90,vmafP5:90})
+  expect(poolMeasuredStructuralVmaf(samples,[10,91])).toBeUndefined()
+  expect(poolMeasuredStructuralVmaf(samples.slice(0,1),[10,90])).toBeUndefined()
+})
