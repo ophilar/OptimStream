@@ -3,7 +3,7 @@ import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { GRAIN_REMOVAL_FILTER } from '@main/services/transcoding/GrainPolicy'
 import { resolve } from 'node:path'
-import { createOptimizationDeviceScheduler } from '@main/services/OptimizationEngine'
+import { createOptimizationDeviceScheduler, runOptimizationProbeBatch } from '@main/services/OptimizationEngine'
 import { FfmpegMeasuredSampleEncoder } from '@main/services/transcoding/MeasuredSampleEncoder'
 import { FfmpegFrameMetricScorer } from '@main/services/transcoding/FrameMetricScorer'
 import { parseContentWindowFeatures, selectContentRepresentatives, EqualGapTuningWindowPlanner, planMeasuredSampleWindows, planTuningWindows, resolveMeasuredSampleWindows } from '@main/services/transcoding/MeasuredSamplePlan'
@@ -1014,4 +1014,22 @@ describe('bounded concurrent scoring', () => {
     expect(events).toEqual(['a','b','c','prep','d'])
     expect(() => createOptimizationDeviceScheduler(3)).toThrow(RangeError)
   })
+})
+
+it('drains concurrent probe actions before propagating a failure', async () => {
+  let release!: () => void
+  const gate = new Promise<void>(resolve => { release = resolve })
+  const events: string[] = []
+  const batch = runOptimizationProbeBatch(['a','b'], async key => {
+    events.push(key)
+    if (key === 'a') throw new Error('probe failure')
+    await gate
+    events.push('b-persisted')
+  })
+  const outcome = batch.catch(error => { events.push(error.message) })
+  await Promise.resolve()
+  expect(events).toEqual(['a','b'])
+  release()
+  await outcome
+  expect(events).toEqual(['a','b','b-persisted','probe failure'])
 })

@@ -37,6 +37,8 @@ This explicit research mode uses source content identity (including the cost of 
 
 For calibration research, add `--joint-panel-capture` to the anchored command. It visits the entire applicable catalogue on two disjoint panels, including oversized outputs, and reports missing coordinates explicitly. This can be expensive; use an operational budget when needed. The result supplies matched panel observations, not a calibrated adaptive trajectory or export approval.
 
+For single-source concurrency research, add `--parallel-search` to `--anchored-search`. On two or more verified physical GPU devices, the existing solver nominates distinct-device pairs after the first live probe and drains the frozen pair before the next decision. This is a bounded research policy, not learned joint acquisition or calibrated stopping. Timing evidence is scoped separately from serial and folder runs.
+
 ## Integration cutover
 
 The executable accepts `encoderPolicy` (automatic, hardware or software) and an optional explicit `gpuId` for hardware. With a request file, `--supervised` uses the open stdin pipe as the caller's lifetime; closing it cancels the search and media processes cooperatively. The caller must wait for exit, including cleanup; capability discovery may finish an outstanding probe before cancellation is observed.

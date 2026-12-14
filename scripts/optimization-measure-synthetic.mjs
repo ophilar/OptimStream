@@ -1147,6 +1147,8 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
   let catalogue = buildLocalSearchCatalogue(policy, modules, { targetCodecs, snapshot, fingerprint,
     encoderPolicy, selectedGpuId, nativeBitDepth, metricDomain: metricBasis?.domain, grainPolicy, legacyCapture })
   if (capture) catalogue = resolveBenchmarkCapturePoints(policy, catalogue, capture.points, nativeBitDepth)
+  const concurrentProbes = Boolean(modules.options.parallelSearch && new Set(catalogue.flatMap(row => row.gpuId === undefined ? [] : [row.gpuId])).size > 1)
+  if (concurrentProbes) modules = { ...modules, deviceScheduler: modules.engine.createOptimizationDeviceScheduler(2) }
   const qualification = process.env.TOTALITY_OPTIMSTREAM_ADAPTIVE_QUALIFICATION === '1'
   const calibrationPath = process.env.TOTALITY_OPTIMSTREAM_ADAPTIVE_CALIBRATION
   const experimentalMeasurement = modules.measurementExperiment
@@ -1449,7 +1451,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     }
     const measured = []
     const sampledSavingsRejections = []
-    const timingMode = reviewDirectory ? 'desktop-review' : modules.deviceScheduler ? modules.deviceScheduler.scoreCapacity === 2 ? 'parallel-stages-score2-v1' : 'parallel-stages-v1' : 'isolated'
+    const timingMode = reviewDirectory ? 'desktop-review' : concurrentProbes ? 'parallel-source-batch-v1' : modules.deviceScheduler ? modules.deviceScheduler.scoreCapacity === 2 ? 'parallel-stages-score2-v1' : 'parallel-stages-v1' : 'isolated'
     const measurementCache = { status: 'disabled', reused: 0, reusedWithoutCompatibleTiming: 0, saved: 0 }
     let measurementKey, warmSource, sizeRejectionSource
     let warmStarts = []
@@ -1801,8 +1803,10 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       return record({ status: pair ? 'paired' : 'insufficient-evidence', windows, reused, pair, matchedFrames,
         matchedFrameStatus: matchedFrames ? 'observed' : 'unavailable-or-ambiguous', baselineScope: measurementScope, refinedScope })
     }
+    const concurrentBatches = []
     await search.run({
-      deviceScheduler: modules.deviceScheduler,
+      deviceScheduler: modules.deviceScheduler, concurrentProbes,
+      onConcurrentBatch: receipt => { concurrentBatches.push(receipt); trace?.('concurrent-batch', receipt) },
       catalogue, measurements: measured, attempted, admission: probeAdmission,
       profile: qualityProfile, maximumOutputBytesPerSecond, nativeBitDepth,
       signal: searchSignal, ordered: Boolean(capture) || qualification || Boolean(modules.options.jointPanelCapture), enforceBudget: searchBudgetMs !== undefined,
@@ -2216,6 +2220,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       inBudgetTradeoffs: capture ? undefined : policy.inBudgetOptimStreamTradeoffs(measured, maximumOutputBytesPerSecond),
       diagnosticChoices,
       ...(tuningRecommendationSet ? { experimentalRecommendationSet: tuningRecommendationSet } : {}),
+      ...(concurrentProbes ? { concurrentAcquisition: { policy:'distinct-device-frozen-pair-v1', batches:concurrentBatches, statisticalCoverage:false } } : {}),
       ...(anchoredSolver ? { recommendationPanel, recommendations: recommendationPanel?.recommendations ?? [],
         recommendationQualification: 'calibrated-qualification-pending',
         fidelityLearning: fidelityLearning ?? { status: 'not-dispatched' }, fidelityHistory } : {}),

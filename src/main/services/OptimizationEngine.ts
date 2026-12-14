@@ -80,7 +80,17 @@ export function createOptimizationDeviceScheduler(scoreCapacity = 1) {
 }
 export type OptimizationDeviceScheduler = ReturnType<typeof createOptimizationDeviceScheduler>
 
+
+/** Drain every dispatched action before returning or propagating a failure.
+ * Callers reserve distinct coordinates and own evidence admission. */
+export async function runOptimizationProbeBatch<T>(points: readonly T[], measure: (point: T) => Promise<unknown>): Promise<void> {
+  const results = await Promise.allSettled(points.map(async point => measure(point)))
+  const failure = results.find((row): row is PromiseRejectedResult => row.status === 'rejected')
+  if (failure) throw failure.reason
+}
+
 export interface OptimizationEngineRun {
+  concurrentProbes?: boolean
   deviceScheduler?: OptimizationDeviceScheduler
   catalogue: CandidateEncodingParameters[]
   measurements: MeasuredCandidate[]
@@ -105,6 +115,7 @@ export interface OptimizationEngineRun {
   measure: (point: CandidateEncodingParameters, dispatchStartedAt: number) => Promise<void>
   /** One alternative measurement action before dispatching the proposed new coordinate. */
   refineBeforeProbe?: (decision: Parameters<NonNullable<OptimStreamProbeOptions['onDecision']>>[0] | undefined) => Promise<boolean>
+  onConcurrentBatch?: (receipt: { keys: string[]; elapsedMs: number }) => void
   afterMeasurement?: () => Promise<void>
   onExhausted?: () => Promise<void>
 }
@@ -222,7 +233,12 @@ export function createOptimizationEngine(deadline: number | (() => number), solv
         attempted.size || maximumCandidates !== undefined && maximumCandidates !== catalogue.length)) {
         throw new Error('Adaptive calibration requires a fresh, unbounded, full-catalogue current-adaptive run')
       }
-      let latestDecision: Parameters<NonNullable<OptimStreamProbeOptions['onDecision']>>[0] | undefined
+      const concurrent = options.concurrentProbes === true
+      if (concurrent && (calibrated || ordered || !options.deviceScheduler || maximumCandidates !== undefined || solver.kind !== 'anchored-replacement-experimental'))
+        throw new Error('Concurrent probes require the unqualified anchored research policy and stage scheduler')
+      type Decision = Parameters<NonNullable<OptimStreamProbeOptions['onDecision']>>[0]
+      let latestDecision: Decision | undefined
+      const batchDecisions = new Map<string, { decision: Decision | undefined; estimateMs: number | undefined; selectionMs: number | undefined }>()
       await runMeasuredSearchRounds({
         signal,
         async nextRound() {
@@ -250,19 +266,50 @@ export function createOptimizationEngine(deadline: number | (() => number), solv
             },
           })
           if (solver.kind !== 'anchored-replacement-experimental' || !options.refineBeforeProbe ||
-              !await options.refineBeforeProbe(latestDecision)) return proposed
+              !await options.refineBeforeProbe(latestDecision)) {
+            batchDecisions.clear()
+            const first = proposed[0]
+            if (!first) return proposed
+            batchDecisions.set(candidateEncodingKey(first), { decision: latestDecision, estimateMs: dispatchEstimateMs, selectionMs: previousSelectionMs })
+            if (!concurrent || admission.firstProbe || first.gpuId === undefined) return proposed
+            const allowed = new Set(catalogue.filter(p => p.gpuId !== undefined && p.gpuId !== first.gpuId &&
+              !attempted.has(candidateEncodingKey(p))).map(candidateEncodingKey))
+            if (!allowed.size) return proposed
+            // Nominate a second lane from the same revealed observations.
+            // Restricted nomination is never evidence for global stopping.
+            const saved = { noProbeFits, noSafeProbe, economicStop, calibratedOptimalityGapUpperBound,
+              optimalityGapTolerance, dispatchEstimateMs, lastPrediction, lastRecommendationPhase, previousSelectionMs }
+            let secondDecision: Decision | undefined
+            const second = await engine.nextRound(signal, { catalogue, measurements,
+              attempted: new Set([...attempted, candidateEncodingKey(first)]), profile, maximumOutputBytesPerSecond,
+              probeOptions: { candidateKeys: allowed, firstProbe: false, probeWallMs, warmStarts,
+                sizeLowerBounds: options.sizeLowerBounds, feasibilityPolicy: options.feasibilityPolicy,
+                onDecision: decision => { secondDecision = decision; options.onDecision?.(decision) } } })
+            const extra = second[0]
+            const extraEstimate = dispatchEstimateMs, extraSelection = previousSelectionMs
+            ;({ noProbeFits, noSafeProbe, economicStop, calibratedOptimalityGapUpperBound,
+              optimalityGapTolerance, dispatchEstimateMs, lastPrediction, lastRecommendationPhase, previousSelectionMs } = saved)
+            if (!extra || !allowed.has(candidateEncodingKey(extra))) return proposed
+            batchDecisions.set(candidateEncodingKey(extra), { decision: secondDecision, estimateMs: extraEstimate, selectionMs: extraSelection })
+            return [first, extra]
+          }
           signal?.throwIfAborted()
           // A completed alternative action invalidates the previous proposal.
           noProbeFits = false; noSafeProbe = false; economicStop = undefined
           }
         },
-        async measureRound([point]) {
-          const dispatch = async () => {
+        async measureRound(points) {
+          const batchStartedAt = performance.now()
+          const dispatch = async (point: CandidateEncodingParameters) => {
+          const receipt = batchDecisions.get(candidateEncodingKey(point))
+          const estimate = receipt ? receipt.estimateMs : dispatchEstimateMs
           const dispatchStartedAt = performance.now()
           const remainingMs = currentDeadline() - dispatchStartedAt
-          const block = enforceBudget && engine.checkDispatch(remainingMs, point)
+          const block = enforceBudget && optimStreamDispatchBudgetBlock(remainingMs, estimate)
           if (block) {
-            options.onDispatchBlocked?.(point, block, remainingMs, engine.dispatchEstimateMs)
+            if (block === 'predicted-no-fit') dispatchDeferred.add(candidateEncodingKey(point))
+            else noProbeFits = true
+            options.onDispatchBlocked?.(point, block, remainingMs, estimate)
             return
           }
           attempted.add(candidateEncodingKey(point))
@@ -287,11 +334,11 @@ export function createOptimizationEngine(deadline: number | (() => number), solv
           // Compare predictions only against newly acquired evidence. Widen
           // subsequent economic envelopes on misses; never label these
           // adaptively selected residuals an independent-title certificate.
-          const prediction = lastPrediction
-          const phase = lastRecommendationPhase?.phase
+          const prediction = receipt ? receipt.decision?.prediction : lastPrediction
+          const phase = receipt ? receipt.decision?.recommendationPhase?.phase : lastRecommendationPhase?.phase
           const scope = options.feasibilityPolicy?.recommendationSource
           const cap = maximumOutputBytesPerSecond
-          if (solver.kind === 'anchored-replacement-experimental' &&
+          if (points.length === 1 && solver.kind === 'anchored-replacement-experimental' &&
               (phase === 'quality-discovery' || phase === 'recommendation-search') &&
               scope && Number.isFinite(scope.sourceRate) && scope.sourceRate > 0 &&
               scope.retainedRate !== undefined && cap !== undefined && cap > 0 &&
@@ -347,8 +394,13 @@ export function createOptimizationEngine(deadline: number | (() => number), solv
           }
           // The measurement service owns stage leases; never nest a
           // whole-probe lease around preparation, encode or scoring.
-          const measured = await dispatch()
-          if (measured) await options.afterMeasurement?.()
+          let completed = false
+          await runOptimizationProbeBatch(points, async point => {
+            if (await dispatch(point)) completed = true
+          })
+          if (points.length > 1) options.onConcurrentBatch?.({ keys: points.map(candidateEncodingKey),
+            elapsedMs: performance.now() - batchStartedAt })
+          if (completed) await options.afterMeasurement?.()
         },
         onExhausted: options.onExhausted,
       })
