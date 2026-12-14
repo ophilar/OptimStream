@@ -35,10 +35,13 @@ export async function resolveOptimStreamSourceIdentity(sourcePath, {
   if (!contentRequired && expectedSha256 !== undefined) throw new Error('Content digests are restricted to research')
   const key = createHash('sha256').update(JSON.stringify(['optimstream-local-source-v1', process.platform, hostname(), filesystem])).digest('hex')
   const local = { kind: 'filesystem-v1', key, bytes: filesystem.size, filesystem }
-  if (sessionIdentity?.kind === 'filesystem-v1' && (contentRequired || sessionIdentity.key !== key))
+  if (sessionIdentity && (contentRequired
+    ? sessionIdentity.kind === 'filesystem-v1'
+    : sessionIdentity.kind !== 'filesystem-v1' || sessionIdentity.key !== key))
     throw new Error('Source identity changed between measurements')
-  const identity = sessionIdentity ?? (contentRequired
-    ? await hashOptimStreamSourceIdentity(sourcePath, actual, signal) : local)
+  const identity = contentRequired
+    ? sessionIdentity ?? await hashOptimStreamSourceIdentity(sourcePath, actual, signal)
+    : local
   if (expectedSourceKey !== undefined && (identity.kind !== 'filesystem-v1' || identity.key !== expectedSourceKey))
     throw new Error('Source filesystem identity mismatch')
   if (expectedSha256 !== undefined && identity.sha256 !== expectedSha256)

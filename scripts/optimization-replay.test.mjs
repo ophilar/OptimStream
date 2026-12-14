@@ -89,6 +89,9 @@ test('ordinary local identity is metadata-bound while explicit content identity 
     const exact = await resolveOptimStreamSourceIdentity(a, { identityMode: 'content' })
     assert.deepEqual(exact, await hashOptimStreamSourceIdentity(b))
     assert.notEqual(optimStreamSourceKey(exact), local.key)
+    await assert.rejects(resolveOptimStreamSourceIdentity(a, { sessionIdentity: exact }), /Source identity changed/)
+    await assert.rejects(resolveOptimStreamSourceIdentity(a, { sessionIdentity: local, identityMode: 'content' }), /Source identity changed/)
+    assert.deepEqual(await resolveOptimStreamSourceIdentity(a, { sessionIdentity: { ...local, bytes: '999' } }), local)
     assert.deepEqual(await resolveOptimStreamSourceIdentity(a, { expectedSha256: exact.sha256, identityMode: 'content' }), exact)
     const report = { sourceIdentity: local, measurementScope: optimStreamMeasurementKey([local.key, 'scope']) }
     assert.equal(optimStreamReportBinding(report, { ...report }), 'exact')
