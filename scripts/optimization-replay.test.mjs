@@ -4,7 +4,7 @@ import { summarizeSoftwareDecodeChecks } from './optimization-measure-synthetic.
 import { auditRankedFinalists, independentComparisonPlan, independentValidationPlan, finalistValidationReserveMs, createOptimizationTimeBudget, estimateFinalistPanelMs, evaluateFinalistMeasurement, createIndependentFinalistPanel, selectIndependentPanelFinalist } from '../src/main/services/OptimizationFinalistValidation.mjs'
 import { optimStreamReportBinding } from './optimization-measure-synthetic.mjs'
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, rmdirSync, writeFileSync, statSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, rmdirSync, writeFileSync, statSync, symlinkSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
@@ -596,6 +596,17 @@ test('standalone CLI separates invalid input, successful replay, and incomplete 
   assert.equal(sparse.status, 2)
   assert.equal(sparse.stderr, '')
   assert.equal(JSON.parse(sparse.stdout).baseline.decision, 'missing-replay-evidence')
+})
+
+test('installed executable entry point works through a symlink', { skip: process.platform === 'win32' }, () => {
+  const directory = mkdtempSync(path.join(os.tmpdir(), 'optimstream-bin-'))
+  try {
+    const executable = path.join(directory, 'optimstream')
+    symlinkSync(path.resolve(import.meta.dirname, 'optimization-replay.mjs'), executable)
+    const result = spawnSync(process.execPath, [executable, '--version'], { encoding: 'utf8', timeout: 45_000 })
+    assert.equal(result.status, 0, result.stderr)
+    assert.deepEqual(JSON.parse(result.stdout), { name: 'OptimStream', protocolVersion: 1 })
+  } finally { rmSync(directory, { recursive: true, force: true }) }
 })
 
 test('versioned OptimStream requests reject incompatible contracts before running media work', () => {
