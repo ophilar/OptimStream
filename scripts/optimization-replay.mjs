@@ -24,6 +24,7 @@ const optimizeRequest = z.strictObject({
   outputPath: absoluteLocalPath.optional(),
   reviewDirectory: absoluteLocalPath.optional(),
   measurementVersion: z.number().int().positive().optional(),
+  searchVersion: z.number().int().positive().optional(),
   expectedCapabilityFingerprint: z.string().regex(/^[a-f0-9]{64}$/).optional(),
   expectedMeasurementFingerprint: z.string().regex(/^[a-f0-9]{64}$/).optional(),
   samplePositions: z.array(z.number().min(0).max(1)).min(1).optional(),
@@ -522,6 +523,9 @@ async function main() {
   }
   if (args[0] === '--request' && (args.length === 2 || args.length === 3 && args[2] === '--supervised' && args[1] !== '-')) {
     const request = productionRequest.parse(await readEvidence(args[1]))
+    if (args[2] === '--supervised' && request.reviewDirectory && (request.measurementVersion === undefined || request.searchVersion === undefined ||
+        !request.expectedCapabilityFingerprint || !request.expectedMeasurementFingerprint || !request.samplePositions || request.sampleDurationSeconds === undefined))
+      throw new Error('Supervised review requires explicit search, measurement, capability and sample-plan contracts')
     if (process.env.TOTALITY_OPTIMSTREAM_ADAPTIVE_QUALIFICATION === '1' || process.env.TOTALITY_OPTIMSTREAM_ADAPTIVE_CALIBRATION)
       throw new Error('Production requests cannot run in experimental calibration mode')
     // A supervised caller keeps stdin open for the lifetime of the job.

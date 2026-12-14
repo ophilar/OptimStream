@@ -972,6 +972,8 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
   const parentSignal = modules.options.signal
   if (modules.options.measurementVersion !== undefined && modules.options.measurementVersion !== policy.MEASUREMENT_VERSION)
     throw new Error('Requested measurement version differs from installed OptimStream')
+  if (modules.options.searchVersion !== undefined && modules.options.searchVersion !== policy.OPTIMIZATION_SEARCH_VERSION)
+    throw new Error('Requested search version differs from installed OptimStream')
   const within = timeout => parentSignal ? AbortSignal.any([parentSignal, timeout]) : timeout
   parentSignal?.throwIfAborted()
   if (typeof sourcePath !== 'string' || !path.isAbsolute(sourcePath) || /^[/\\]{2}/.test(sourcePath)) {
@@ -1386,7 +1388,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     })
     const reviewEvent = (event, details) => modules.options.reviewEvent({
       protocolVersion: 1, event, sourceIdentity, measurementScope, measurementVersion: policy.MEASUREMENT_VERSION,
-      directory: reviewDirectory, ...details,
+      searchVersion: policy.OPTIMIZATION_SEARCH_VERSION, directory: reviewDirectory, ...details,
     })
     if (reviewDirectory) await reviewEvent('review-started', { windows: searchWindows })
     if (session) {
