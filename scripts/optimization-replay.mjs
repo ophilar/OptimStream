@@ -582,6 +582,7 @@ async function main() {
         options.anchoredSearch = true
         options.solverKind = 'anchored-replacement-experimental'
       }
+      else if (args[0] === '--measure-file' && args[index] === '--joint-calibration-shadow' && !options.jointCalibrationShadow && args[index+1]) options.jointCalibrationShadow = await readEvidence(args[++index],64 * 1024 * 1024)
       else if (args[0] === '--measure-file' && args[index] === '--parallel-search' && !options.parallelSearch) options.parallelSearch = true
       else if (args[0] === '--measure-file' && args[index] === '--joint-panel-capture' && !options.jointPanelCapture) options.jointPanelCapture = true
       else if (args[0] === '--measure-file' && args[index] === '--experiment' && !options.experiment && args[index + 1]) {
@@ -649,6 +650,8 @@ async function main() {
       else throw new Error('Unknown or repeated measurement option; use --help for usage')
     }
     if (options.parallelScoring && !options.parallelDevices) throw new Error('--parallel-scoring requires --parallel-devices')
+    if (options.jointCalibrationShadow && (!options.anchoredSearch || options.jointPanelCapture))
+      throw new Error('--joint-calibration-shadow requires standalone anchored search without panel capture')
     if (options.parallelSearch && (!options.anchoredSearch || options.jointPanelCapture))
       throw new Error('--parallel-search requires standalone anchored research without joint-panel capture')
     if (options.jointPanelCapture && (!options.anchoredSearch || options.grainPolicy === 'remove'))

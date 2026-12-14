@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { createIndependentFinalistPanel, auditProgressiveRecommendationSet, captureMatchedCataloguePanels } from '../src/main/services/OptimizationFinalistValidation.mjs'
 import { candidateEncodingKey } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
 import { test } from 'node:test'
-import { calibrateJointDecisionResolution, replayJointDecision, replayJointCatalogueTrajectory } from './optimstream-adaptive-calibration.mjs'
+import { evaluateLiveJointEpoch, calibrateJointDecisionResolution, replayJointDecision, replayJointCatalogueTrajectory } from './optimstream-adaptive-calibration.mjs'
 import { nominateAuditReplacementPool, measureBatchMarginalUtility, matchedRecommendationPanelEvidence, boundJointRecommendationGap, estimateFidelityAction, matchedFidelityFrameEvidence, measuredFidelityPair, recommendationQuality, selectAnchoredRecommendationSet, measuredRecommendationSet, prepareAnchoredReplacementGain, prepareJointQualityDiscovery, measureMarginalUtility, estimateMarginalUtilityRate, estimateTitleMarginalUtilityRate, estimatedEconomicBound } from '../src/main/services/OptimStreamRecommendationSet.mjs'
 
 const p = (key, mean, p5, savings, effort) => ({ key, mean, p5, savings, effort })
@@ -455,4 +455,21 @@ test('freezes utility-selected replacement alternatives before audit',()=>{
  assert.equal(pool.omitted,1)
  assert.equal(pool.statisticalCoverage,false)
  assert.equal(nominateAuditReplacementPool(rows.slice(1),tuning,opts),undefined)
+})
+
+test('live joint shadow requires complete compatible centers and never authorizes qualification',()=>{
+ const scope='c'.repeat(64), id=n=>n.toString(16).padStart(64,'0')
+ const title=n=>({sourceSha256:id(n),scope,complete:true,panelDifferences:[[.001,.001,.001]],residuals:[[.01,.01,.01]],utilityDifferences:[[.02,.02,.02]]})
+ const envelope=calibrateJointDecisionResolution({scope,axes:['mean','p5','savings'],alpha:.05,training:[title(1),title(2)],calibration:Array.from({length:19},(_,i)=>title(i+3))})
+ const a={encoder:'x265',preset:'medium',quality:20,vmafMean:90,vmafP5:90,outputBytes:40,sampledDurationSeconds:1,encodingDurationMs:100}
+ const b={...a,quality:30}
+ const args={envelope,excludedSources:[id(1)],scope,sourceSha256:id(99),catalogue:[a],measured:[a],forecasts:new Map(),
+   sourceBytes:1000,durationSeconds:10,retainedBytesPerSecond:10,maximumVideoRate:90,numericalError:0,comparable:()=>true,qualityBasis:'primary-reference'}
+ const out=evaluateLiveJointEpoch(args)
+ assert.equal(out.statisticallyAdequate,true)
+ assert.equal(out.provisional,true)
+ assert.equal(out.liveQualification,false)
+ assert.equal(evaluateLiveJointEpoch({...args,catalogue:[a,b]}).reason,'missing-or-invalid-coordinate-center')
+ assert.equal(evaluateLiveJointEpoch({...args,numericalError:undefined}).reason,'unavailable-source-projection-or-numerical-bound')
+ assert.throws(()=>evaluateLiveJointEpoch({...args,sourceSha256:id(1)}),/scope or source/)
 })

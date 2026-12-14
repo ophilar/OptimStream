@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { boundJointRecommendationGap, matchedRecommendationPanelEvidence } from '../src/main/services/OptimStreamRecommendationSet.mjs'
+import { boundJointRecommendationGap, matchedRecommendationPanelEvidence, measuredRecommendationSet, recommendationQuality } from '../src/main/services/OptimStreamRecommendationSet.mjs'
 import { candidateEncodingKey } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
 
 const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex')
@@ -258,11 +258,15 @@ export function calibrateJointDecisionResolution({scope, axes, training, calibra
  * Supplied evidence must cover the declared catalogue; selected candidates
  * require independent measurements. Research diagnostic, not live approval. */
 export function replayJointDecision({calibration, decision}) {
-  const envelope=calibrateJointDecisionResolution(calibration)
+  return evaluateJointDecisionEnvelope(calibrateJointDecisionResolution(calibration),decision,
+    [...calibration.training,...calibration.calibration].map(t=>t.sourceSha256))
+}
+
+export function evaluateJointDecisionEnvelope(envelope, decision, excludedSources, {provisional=false}={}) {
   const incomplete=reason=>({evidenceKind:'joint-decision-replay',status:'insufficient-evidence',
     reason,envelope,liveQualification:false,replayComplete:false})
   if(!decision||decision.scope!==envelope.scope||!validHash(decision.sourceSha256)||
-    [...calibration.training,...calibration.calibration].some(t=>t.sourceSha256===decision.sourceSha256))
+    excludedSources.includes(decision.sourceSha256))
     throw new Error('Joint decision scope or independent source mismatch')
   if(!envelope.widths)return incomplete(envelope.status)
   const {catalogueKeys,coordinates,selectedKeys,numericalError}=decision
@@ -278,7 +282,7 @@ export function replayJointDecision({calibration, decision}) {
     // forecast centers use the separate prediction error envelope.
     const widths=row.measured===true?envelope.panelWidths:envelope.widths
     return {key:row.key,measured:row.measured===true,
-      qualified:row.measured===true&&row.independentlyObserved===true,
+      qualified:row.measured===true&&(provisional||row.independentlyObserved===true),
       lower:row.center.map((v,i)=>i===2?v-widths[i]:Math.max(0,v-widths[i])),
       upper:row.center.map((v,i)=>Math.min(1,v+widths[i]))}
   })
@@ -290,7 +294,44 @@ export function replayJointDecision({calibration, decision}) {
     gapWithNumericalError<=envelope.utilityResolution
   return {evidenceKind:'joint-decision-replay',status:statisticallyAdequate?'statistical-criteria-met':'statistical-criteria-unresolved',
     envelope,bounds,gapWithNumericalError,statisticallyAdequate,
-    liveQualification:false,economicStoppingEvaluated:false,replayComplete:true}
+    liveQualification:false,economicStoppingEvaluated:false,replayComplete:true,
+    provisional,shadowOnly:true}
+}
+
+
+/** Construct a frozen live epoch in the same normalized objective domain as
+ * replay. Missing coordinates, mismatched effort projections and unknown
+ * numerical error prevent even provisional adequacy. No live stop or export. */
+export function evaluateLiveJointEpoch({envelope,excludedSources,scope,sourceSha256,catalogue,measured,forecasts,
+  sourceBytes,durationSeconds,retainedBytesPerSecond,maximumVideoRate,numericalError,comparable,qualityBasis='symmetric-filtered'}) {
+  const incomplete=reason=>({status:'insufficient-evidence',reason,shadowOnly:true,liveQualification:false})
+  if(!envelope.widths)return incomplete(envelope.status)
+  if(scope!==envelope.scope||!validHash(sourceSha256)||excludedSources.includes(sourceSha256))
+    throw new Error('Live joint calibration scope or source mismatch')
+  if(!positive(sourceBytes)||!positive(durationSeconds)||!positive(maximumVideoRate)||
+    !Number.isFinite(retainedBytesPerSecond)||retainedBytesPerSecond<0||
+    !Number.isFinite(numericalError)||numericalError<0)return incomplete('unavailable-source-projection-or-numerical-bound')
+  const options={sourceBytes,durationSeconds,retainedBytesPerSecond,maximumVideoRate,candidateKey:candidateEncodingKey,
+    comparable,qualityBasis,includeEffort:envelope.axes.length===4}
+  const selection=measuredRecommendationSet(measured,options)
+  if(!selection?.keys.length||JSON.stringify(selection.axes)!==JSON.stringify(envelope.axes))
+    return incomplete('unavailable-compatible-measured-set')
+  const byKey=new Map(measured.filter(comparable).map(row=>[candidateEncodingKey(row),row]))
+  const centers=[]
+  for(const point of catalogue){
+    const key=candidateEncodingKey(point), row=byKey.get(key), q=row&&recommendationQuality(row,qualityBasis)
+    const g=forecasts.get(key)
+    const effort=row?row.encodingDurationMs/1000/row.sampledDurationSeconds:Math.expm1(g?.logEncodeEffort)
+    const rate=row?row.outputBytes/row.sampledDurationSeconds:Math.exp(g?.logRate)*maximumVideoRate
+    const center=[row?q?.mean/100:g?.mean,row?q?.p5/100:g?.p5,
+      1-(rate+retainedBytesPerSecond)*durationSeconds/sourceBytes,
+      ...(envelope.axes.length===4?[Math.max(0,1-effort/selection.effortReference)]:[])]
+    if(!positive(rate)||!center.every(Number.isFinite)||center.some((v,i)=>v>1||(i!==2&&v<0))||
+      (envelope.axes.length===4&&!positive(effort)))return incomplete('missing-or-invalid-coordinate-center')
+    centers.push({key,center,measured:Boolean(row),independentlyObserved:false})
+  }
+  return evaluateJointDecisionEnvelope(envelope,{scope,sourceSha256,catalogueKeys:catalogue.map(candidateEncodingKey),
+    coordinates:centers,selectedKeys:selection.keys,numericalError},excludedSources,{provisional:true})
 }
 
 /** Replay new-coordinate decisions against hidden audit measurements.
