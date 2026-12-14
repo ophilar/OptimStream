@@ -14,7 +14,7 @@
     "setup": "node scripts/setup-fluxcommon.mjs && npm install",
     "start": "node scripts/optimization-replay.mjs",
     "test": "vitest run && npm run test:benchmark",
-    "test:benchmark": "node --test scripts/optimstream-protocol.test.mjs scripts/metric-contract.test.mjs scripts/file-hash.test.mjs scripts/benchmark-resources.test.mjs scripts/benchmark-gpu-resources.test.mjs scripts/calibration-output-evaluation.test.mjs scripts/calibration-benchmark-cleanup.test.mjs scripts/optimization-replay.test.mjs scripts/optimstream-review-resume.test.mjs"
+    "test:benchmark": "node --test scripts/filesystem-identity.test.mjs scripts/optimstream-protocol.test.mjs scripts/metric-contract.test.mjs scripts/file-hash.test.mjs scripts/benchmark-resources.test.mjs scripts/benchmark-gpu-resources.test.mjs scripts/calibration-output-evaluation.test.mjs scripts/calibration-benchmark-cleanup.test.mjs scripts/optimization-replay.test.mjs scripts/optimstream-review-resume.test.mjs"
   },
   "dependencies": {
     "@fluxcommon/optimization": "file:vendor/fluxcommon/packages/optimization",

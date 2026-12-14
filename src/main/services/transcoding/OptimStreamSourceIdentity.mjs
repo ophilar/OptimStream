@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import { lstat } from 'node:fs/promises'
-import { hostname } from 'node:os'
-import { hashFileIdentity, fileStatIdentity, sameHashFileStat } from '../utils/FileHash.mjs'
+import { hashFileIdentity, sameHashFileStat } from '../utils/FileHash.mjs'
+import { resolveFilesystemIdentity } from '../utils/FilesystemIdentity.mjs'
 
 export { sha256File, sameHashFileStat as sameOptimStreamSourceStat } from '../utils/FileHash.mjs'
 
@@ -23,32 +23,27 @@ export async function resolveOptimStreamSourceIdentity(sourcePath, {
   identityMode = 'filesystem',
   signal,
 } = {}) {
+  if (identityMode === 'filesystem') {
+    if (expectedSha256 !== undefined) throw new Error('Content digests are restricted to research')
+    const local = await resolveFilesystemIdentity(sourcePath, { expectedStat, expectedSourceKey, signal })
+    if (sessionIdentity && (sessionIdentity.kind !== local.kind || sessionIdentity.key !== local.key))
+      throw new Error('Source identity changed between measurements')
+    return local
+  }
+  if (identityMode !== 'content') throw new Error('Unsupported source identity mode')
+  if (expectedSourceKey !== undefined) throw new Error('Source filesystem identity mismatch')
   signal?.throwIfAborted()
   const actual = await lstat(sourcePath, { bigint: true })
   if (!sameHashFileStat(expectedStat ?? actual, actual))
     throw new Error('Source changed before identity resolution')
-  const filesystem = fileStatIdentity(actual)
-  // Production cannot silently fall back to reading the video. Research
-  // may explicitly request a content digest.
-  const contentRequired = identityMode === 'content'
-  if (!contentRequired && actual.ino <= 0n) throw new Error('Filesystem does not provide a usable local file identifier')
-  if (!contentRequired && expectedSha256 !== undefined) throw new Error('Content digests are restricted to research')
-  const key = createHash('sha256').update(JSON.stringify(['optimstream-local-source-v1', process.platform, hostname(), filesystem])).digest('hex')
-  const local = { kind: 'filesystem-v1', key, bytes: filesystem.size, filesystem }
-  if (sessionIdentity && (contentRequired
-    ? sessionIdentity.kind === 'filesystem-v1'
-    : sessionIdentity.kind !== 'filesystem-v1' || sessionIdentity.key !== key))
+  if (sessionIdentity?.kind === 'filesystem-v1')
     throw new Error('Source identity changed between measurements')
-  const identity = contentRequired
-    ? sessionIdentity ?? await hashOptimStreamSourceIdentity(sourcePath, actual, signal)
-    : local
-  if (expectedSourceKey !== undefined && (identity.kind !== 'filesystem-v1' || identity.key !== expectedSourceKey))
-    throw new Error('Source filesystem identity mismatch')
+  const identity = sessionIdentity ?? await hashOptimStreamSourceIdentity(sourcePath, actual, signal)
   if (expectedSha256 !== undefined && identity.sha256 !== expectedSha256)
     throw new Error(`Source SHA-256 mismatch: expected ${expectedSha256}, measured ${identity.sha256}`)
+  const after = await lstat(sourcePath, { bigint: true })
   signal?.throwIfAborted()
-  if (!sameHashFileStat(actual, await lstat(sourcePath, { bigint: true })))
-    throw new Error('Source changed during identity resolution')
+  if (!sameHashFileStat(actual, after)) throw new Error('Source changed during identity resolution')
   return identity
 }
 
