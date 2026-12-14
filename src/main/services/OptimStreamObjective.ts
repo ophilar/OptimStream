@@ -1,6 +1,6 @@
 import { dispatchBudgetBlock as optimStreamDispatchBudgetBlock, paretoEnvelope as sharedParetoEnvelope, paretoCoverGap, normalizedParetoGap, normalCdf, logNormalCdf, boundedExpectedImprovement, logBoundedExpectedImprovement, softWithinGroupSlope, createCovarianceFactor, fitCensoredGaussianSteps, logCostAwareImprovement, prefersAcquisition, type CovarianceFactor, uncoveredParetoBoxes, prepareParetoGain, bayesianProbeValue, twoStepNetUpperBound, positiveGainUpperBound, preparePositiveParetoPayoffBound, twoStepParetoValuesSteps, twoStepParetoRefinementSteps, type ParetoRefinementOptions, type ParetoRefinementResult, type GaussianUtilityAxis } from '@fluxcommon/optimization'
 export { logNormalCdf, lowerBoundGaussianUpdate } from '@fluxcommon/optimization'
-import { prepareAnchoredReplacementGain, prepareJointQualityDiscovery, estimateMarginalUtilityRate, type MarginalUtilityReceipt } from './OptimStreamRecommendationSet.mjs'
+import { prepareAnchoredReplacementGain, prepareJointQualityDiscovery, estimateMarginalUtilityRate, estimatedEconomicBound, type MarginalUtilityReceipt } from './OptimStreamRecommendationSet.mjs'
 import { vmafIncludesCambi } from './OptimizationMetricContract.mjs'
 import type { CandidateEncodingParameters, MeasuredCandidate } from './MeasuredOptimizationPolicy'
 import { candidateDeviceKey, candidateEncodingKey } from './transcoding/OptimStreamSourceIdentity.mjs'
@@ -104,13 +104,14 @@ export type OptimStreamEconomicAssessment = {
 export type OptimStreamEconomicStop = { optimisticAdditionalBytes: number; minimumEstimatedProbeCostBytes: number }
 
 export type OptimStreamRecommendationPhase = {
-  phase: 'quality-discovery' | 'recommendation-search' | 'fallback'
+  phase: 'quality-discovery' | 'recommendation-search' | 'estimated-economic-stop' | 'fallback'
   coverage: 'model-covered' | 'model-uncovered' | 'incomplete' | 'unavailable'
   forecasts: number
   blocking: number
   total: number
   optimalityCertified: false
   marginalValuation?: { samples: number; rate: number; effortReference?: number; phase: 'quality-discovery' | 'recommendation-search' }
+  economicBound?: { remainingUtility: number; minimumCost: number; stop: boolean; pricedForecasts: number; minimumProbeSeconds: number }
 }
 export type OptimStreamFeasibilityPolicy = {
   /** Explicit current scoring model, including on a cold start. */
@@ -434,7 +435,8 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
   const replacement = prepareAnchoredReplacementGain(recommendationPoints)
   const jointQuality = prepareJointQualityDiscovery(recommendationPoints)
   let bestQuality: HierarchicalPrediction | undefined, bestQualityRate = -Infinity
-  let qualityForecasts = 0, qualityBlockers = 0
+  let qualityForecasts = 0, qualityBlockers = 0, pricedRecommendationForecasts = 0
+  let minimumRecommendationProbeSeconds = Infinity
   let bestReplacement: HierarchicalPrediction | undefined, bestReplacementRate = 0
   const economicValue = economic && (economic.bytesPerComputeSecond ?? observedComputeOpportunity(measured.map(row => row.point), history, cap))
   const utilityScale = economic ? economic.sourceDurationSeconds * cap : 0
@@ -603,6 +605,13 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
     const meanUpper = mean && Math.min(1, Math.max(0, mean.mean + z * mean.sd))
     const cambiLower = includeBanding && banding ? Math.max(0, banding.mean - z * banding.sd) : undefined
     const qualityResidual = modelEconomics?.observedResiduals
+    if (replacement && cost && sampleSeconds && Number.isFinite(cost.mean) && Number.isFinite(cost.sd) && cost.sd >= 0) {
+      const predicted = Math.exp(cost.mean + cost.sd ** 2 / 2) * sampleSeconds
+      if (Number.isFinite(predicted) && predicted > 0) {
+        pricedRecommendationForecasts++
+        minimumRecommendationProbeSeconds = Math.min(minimumRecommendationProbeSeconds, predicted)
+      }
+    }
     const validJointForecast = jointQuality && q && mean && [rate,q,mean].every(g => Number.isFinite(g.mean) && Number.isFinite(g.sd) && g.sd >= 0)
     if (validJointForecast && jointQuality && meanUpper !== undefined) {
       qualityForecasts++
@@ -1142,13 +1151,37 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
     const valuationPhase = covered ? 'recommendation-search' : 'quality-discovery'
     const valuationReference = covered ? replacement?.effortReference : undefined
     const valuation = estimateMarginalUtilityRate(policy.marginalUtilityReceipts ?? [], valuationPhase, valuationReference)
+    // Upper bound the utility of ANY future set within this frozen reference.
+    // The first probe alone must cost more than the entire remaining volume.
+    // A lower acquisition gain cannot support economic stopping. Require
+    // resolved trajectory, nominal joint-quality coverage, full priced domain
+    // and no operational budget/restricted nomination. No calibration inherited.
+    const scale = scope && modelEconomics ? scope.sourceRate * modelEconomics.sourceDurationSeconds : undefined
+    const bound = covered && replacement && scope && valuation && scale !== undefined && Number.isFinite(scale) && scale > 0
+      ? estimatedEconomicBound({
+        baseline: replacement.baseline * cap / scope.sourceRate, maximumUtility: cap / scope.sourceRate,
+        minimumProbeSeconds: minimumRecommendationProbeSeconds, valuation: valuation.rate,
+        complete: pricedRecommendationForecasts === forecastPoints.length && !budget &&
+          candidateKeys.size === forecastPoints.length && forecastPoints.every(p => candidateKeys.has(candidateEncodingKey(p))),
+      }) : undefined
+    const stop = bound?.stop === true && scale !== undefined && bound.remainingUtility * scale < bound.minimumCost * scale &&
+      Number.isFinite(bound.minimumCost * scale)
     policy.onRecommendationPhase?.({
+      ...(bound ? { economicBound: { ...bound, stop, pricedForecasts: pricedRecommendationForecasts,
+        minimumProbeSeconds: minimumRecommendationProbeSeconds } } : {}),
       ...(valuation ? { marginalValuation: { ...valuation, effortReference: valuationReference, phase: valuationPhase } } : {}),
-      phase: qualityChoice ? 'quality-discovery' : recommendationChoice ? 'recommendation-search' : 'fallback',
+      phase: stop ? 'estimated-economic-stop' : qualityChoice ? 'quality-discovery' : recommendationChoice ? 'recommendation-search' : 'fallback',
       coverage: !jointQuality ? 'unavailable' : !full ? 'incomplete' : covered ? 'model-covered' : 'model-uncovered',
       forecasts: qualityForecasts, blocking: qualityBlockers, total: forecastPoints.length,
       optimalityCertified: false,
     })
+    if (stop && bound && scale !== undefined) {
+      // Existing stopping adapter's byte-equivalent fields represent scaled
+      // utility and scaled opportunity cost, not physical bytes saved.
+      policy.onEconomicStop?.({ optimisticAdditionalBytes: bound.remainingUtility * scale,
+        minimumEstimatedProbeCostBytes: bound.minimumCost * scale })
+      return undefined
+    }
     return chosen
   }
   return best ?? fallback

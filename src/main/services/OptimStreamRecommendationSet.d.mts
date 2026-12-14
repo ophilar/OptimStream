@@ -50,3 +50,5 @@ export function measureMarginalUtility(before: readonly RecommendationPoint[], a
 }): MarginalUtilityReceipt | undefined
 export function estimateMarginalUtilityRate(receipts: readonly MarginalUtilityReceipt[], phase: MarginalUtilityPhase,
   effortReference?: number): { samples: number; rate: number } | undefined
+export function estimatedEconomicBound(options: { baseline: number; maximumUtility: number; minimumProbeSeconds: number;
+  valuation: number; complete: boolean }): { remainingUtility: number; minimumCost: number; stop: boolean } | undefined

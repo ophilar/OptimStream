@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { selectAnchoredRecommendationSet, measuredRecommendationSet, prepareAnchoredReplacementGain, prepareJointQualityDiscovery, measureMarginalUtility, estimateMarginalUtilityRate } from '../src/main/services/OptimStreamRecommendationSet.mjs'
+import { selectAnchoredRecommendationSet, measuredRecommendationSet, prepareAnchoredReplacementGain, prepareJointQualityDiscovery, measureMarginalUtility, estimateMarginalUtilityRate, estimatedEconomicBound } from '../src/main/services/OptimStreamRecommendationSet.mjs'
 
 const p = (key, mean, p5, savings, effort) => ({ key, mean, p5, savings, effort })
 const sample = [p('quality', .99, .98, .1, 2), p('compact', .9, .89, .8, 1),
@@ -146,4 +146,15 @@ test('marginal valuation includes zeros and freezes phase and reference', () => 
   assert.equal(estimateMarginalUtilityRate([r],'recommendation-search',5),undefined)
   assert.equal(estimateMarginalUtilityRate([zero],'recommendation-search',4).rate,0)
   assert.equal(measureMarginalUtility(before,after,{phase:'recommendation-search',costSeconds:0}),undefined)
+})
+
+test('estimated stop compares remaining total utility with the first probe cost', () => {
+  const scope = {baseline:.75,maximumUtility:.8,minimumProbeSeconds:10,valuation:.01,complete:true}
+  assert.equal(estimatedEconomicBound(scope).stop,true)
+  assert.equal(estimatedEconomicBound({...scope,baseline:.5}).stop,false)
+  assert.equal(estimatedEconomicBound({...scope,complete:false}),undefined)
+  assert.equal(estimatedEconomicBound({...scope,valuation:0}),undefined)
+  assert.equal(estimatedEconomicBound({...scope,minimumProbeSeconds:Infinity}),undefined)
+  assert.equal(estimatedEconomicBound({...scope,baseline:.9}),undefined)
+  assert.equal(estimatedEconomicBound({...scope,baseline:0,maximumUtility:.5,valuation:.05}).stop,false)
 })

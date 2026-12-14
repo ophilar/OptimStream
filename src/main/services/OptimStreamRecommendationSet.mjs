@@ -217,3 +217,18 @@ export function estimateMarginalUtilityRate(receipts, phase, effortReference) {
   return { samples: values.length, rate: Math.max(0, (values[Math.floor(values.length/2)] +
     values[Math.floor((values.length-1)/2)]) / 2) }
 }
+
+/** Frozen-box ceiling on all possible utility gains, including replacements
+ * and continuation. Cost is the cheapest MODEL-predicted probe cost, not a
+ * verified lower bound on actual compute. No stopping from acquisition's
+ * lower gain estimate, partial coverage, zero valuation or missing costs. */
+export function estimatedEconomicBound({ baseline, maximumUtility, minimumProbeSeconds, valuation, complete }) {
+  if (!complete || ![baseline,maximumUtility,minimumProbeSeconds,valuation].every(Number.isFinite) ||
+      baseline < 0 || maximumUtility < baseline || maximumUtility > 1 ||
+      minimumProbeSeconds <= 0 || valuation <= 0) return undefined
+  const remainingUtility = maximumUtility - baseline
+  const minimumCost = minimumProbeSeconds * valuation
+  if (!Number.isFinite(minimumCost) || minimumCost <= 0) return undefined
+  const numericalMargin = Number.EPSILON * (maximumUtility + minimumCost) * 16
+  return { remainingUtility, minimumCost, stop: remainingUtility + numericalMargin < minimumCost }
+}
