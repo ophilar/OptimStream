@@ -19,6 +19,7 @@ export interface RecommendationSet {
 export function selectAnchoredRecommendationSet(points: readonly RecommendationPoint[], options?: { effortReference?: number }): RecommendationSet
 export function prepareJointQualityDiscovery(points: readonly { mean: number; p5: number }[]): {
   frontier: { x: number; y: number }[]
+  baseline: number
   covers(meanUpper: number, p5Upper: number): boolean
   expectedGain(mean: { mean: number; sd: number }, p5: { mean: number; sd: number }, logRate: { mean: number; sd: number }): number | undefined
 } | undefined
@@ -33,3 +34,19 @@ export function measuredRecommendationSet<T>(measurements: readonly T[], options
   sourceBytes: number; durationSeconds: number; retainedBytesPerSecond?: number; maximumVideoRate?: number;
   candidateKey: (row: T) => string; comparable: (row: T) => boolean; effortReference?: number
 }): RecommendationSet | undefined
+
+export type MarginalUtilityPhase = 'quality-discovery' | 'recommendation-search'
+export interface MarginalUtilityReceipt {
+  phase: MarginalUtilityPhase
+  effortReference?: number
+  before: number
+  after: number
+  costSeconds: number
+  gain: number
+  gainPerSecond: number
+}
+export function measureMarginalUtility(before: readonly RecommendationPoint[], after: readonly RecommendationPoint[], options: {
+  phase: MarginalUtilityPhase; effortReference?: number; costSeconds: number
+}): MarginalUtilityReceipt | undefined
+export function estimateMarginalUtilityRate(receipts: readonly MarginalUtilityReceipt[], phase: MarginalUtilityPhase,
+  effortReference?: number): { samples: number; rate: number } | undefined

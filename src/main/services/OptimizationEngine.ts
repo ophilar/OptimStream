@@ -1,4 +1,5 @@
 import { activeOptimStreamSearchCatalogue, candidateEncodingKey, resolvedOptimizationCoordinateKeys, isComparableOptimStreamObservation, type CandidateEncodingParameters, type MeasuredCandidate, type OptimStreamProbeOptions, type createOptimStreamControlVerification } from './MeasuredOptimizationPolicy'
+import { measureMarginalUtility, type MarginalUtilityReceipt, type RecommendationPoint } from './OptimStreamRecommendationSet.mjs'
 import { createOptimStreamPosteriorCache, type OptimStreamSizeLowerBound, type OptimStreamForecastResiduals } from './OptimStreamObjective'
 import { runMeasuredSearchRounds, isSampledSavingsImpossible } from './MeasuredOptimizationService'
 import { createOptimizationSolver, type OptimizationSolverContext, type OptimizationSolverKind } from './OptimizationSolver'
@@ -97,6 +98,8 @@ export function createOptimizationEngine(deadline: number | (() => number), solv
   let calibratedOptimalityGapUpperBound: number | undefined
   let optimalityGapTolerance: number | undefined
   let dispatchEstimateMs: number | undefined
+  const marginalUtilityReceipts: MarginalUtilityReceipt[] = []
+  let lastRecommendationPhase: Parameters<NonNullable<OptimStreamProbeOptions['onDecision']>>[0]['recommendationPhase']
   let lastPrediction: Parameters<NonNullable<OptimStreamProbeOptions['onDecision']>>[0]['prediction']
   let observedForecasts = 0
   let previousSelectionMs: number | undefined
@@ -111,6 +114,7 @@ export function createOptimizationEngine(deadline: number | (() => number), solv
     get noProbeFits() { return noProbeFits },
     get noSafeProbe() { return noSafeProbe },
     get economicStop() { return economicStop },
+    get recommendationMarginalUtility() { return [...marginalUtilityReceipts] },
     get calibratedStoppingBound() { return { calibratedOptimalityGapUpperBound, optimalityGapTolerance } },
     get dispatchEstimateMs() { return dispatchEstimateMs },
     /** Interpret the engine's own stopping state consistently across execution and replay. */
@@ -129,6 +133,7 @@ export function createOptimizationEngine(deadline: number | (() => number), solv
       if (noProbeFits) return []
       dispatchEstimateMs = undefined
       lastPrediction = undefined
+      lastRecommendationPhase = undefined
       const allowed = context.probeOptions?.candidateKeys
       const candidateKeys = dispatchDeferred.size || unsupportedKeys.size ? new Set(context.catalogue.map(candidateEncodingKey)
         .filter(key => !dispatchDeferred.has(key) && !unsupportedKeys.has(key) && (!allowed || allowed.has(key)))) : allowed
@@ -144,6 +149,7 @@ export function createOptimizationEngine(deadline: number | (() => number), solv
           posteriorCache,
           feasibilityPolicy: context.probeOptions?.feasibilityPolicy?.economics ? {
             ...context.probeOptions.feasibilityPolicy,
+            ...(solver.kind === 'anchored-replacement-experimental' ? { marginalUtilityReceipts } : {}),
             economics: { ...context.probeOptions.feasibilityPolicy.economics, observedResiduals: { ...observedResiduals }, observedForecasts,
               ...(solver.kind === 'hybrid-adaptive-lexicographic' ? { previousSelectionMs, previousLookahead } : {}) },
           } : context.probeOptions?.feasibilityPolicy,
@@ -158,6 +164,7 @@ export function createOptimizationEngine(deadline: number | (() => number), solv
             calibratedOptimalityGapUpperBound = decision.calibratedOptimalityGapUpperBound
             optimalityGapTolerance = decision.optimalityGapTolerance
             lastPrediction = decision.prediction
+            lastRecommendationPhase = decision.recommendationPhase
             dispatchEstimateMs = decision.prediction?.probeWallMs ?? decision.expectedProbeMs
             const proofs = (context.probeOptions?.sizeLowerBounds ?? []).filter(row =>
               isSampledSavingsImpossible(row.prefixOutputBytes, row.plannedSampleDurationSeconds, context.maximumOutputBytesPerSecond))
@@ -242,6 +249,36 @@ export function createOptimizationEngine(deadline: number | (() => number), solv
           // subsequent economic envelopes on misses; never label these
           // adaptively selected residuals an independent-title certificate.
           const prediction = lastPrediction
+          const phase = lastRecommendationPhase?.phase
+          const scope = options.feasibilityPolicy?.recommendationSource
+          const cap = maximumOutputBytesPerSecond
+          if (solver.kind === 'anchored-replacement-experimental' &&
+              (phase === 'quality-discovery' || phase === 'recommendation-search') &&
+              scope && Number.isFinite(scope.sourceRate) && scope.sourceRate > 0 &&
+              scope.retainedRate !== undefined && cap !== undefined && cap > 0 &&
+              scope.sourceRate - scope.retainedRate === cap) {
+            const key = candidateEncodingKey(point)
+            const observed = measurements.slice(before).some(row => candidateEncodingKey(row) === key &&
+              isComparableOptimStreamObservation(row))
+            const rejected = options.sizeLowerBounds?.some(row => candidateEncodingKey(row) === key &&
+              isSampledSavingsImpossible(row.prefixOutputBytes, row.plannedSampleDurationSeconds, cap))
+            // A proven sample-size rejection is a zero-gain observation.
+            // Unresolved actions are excluded rather than imputed as zero.
+            if (observed || rejected) {
+              const toPoints = (rows: readonly MeasuredCandidate[]): RecommendationPoint[] => rows.flatMap(row => {
+                const rate = row.outputBytes / row.sampledDurationSeconds
+                if (!isComparableOptimStreamObservation(row) || !(rate > 0 && rate < cap)) return []
+                const effort = (row.encodingDurationMs ?? NaN) / 1000 / row.sampledDurationSeconds
+                return [{ key: candidateEncodingKey(row), mean: row.vmafMean / 100, p5: row.vmafP5 / 100,
+                  savings: (cap - rate) / scope.sourceRate, effort: Number.isFinite(effort) && effort > 0 ? effort : undefined }]
+              })
+              const receipt = measureMarginalUtility(toPoints(measurements.slice(0, before)), toPoints(measurements), {
+                phase, effortReference: prediction?.recommendationAcquisition?.effortReference,
+                costSeconds: (performance.now() - dispatchStartedAt + (previousSelectionMs ?? 0)) / 1000,
+              })
+              if (receipt) marginalUtilityReceipts.push(receipt)
+            }
+          }
           if (options.feasibilityPolicy?.economics && prediction?.qualityBasis === 'primary-reference' &&
               prediction.sizeLowerBytesPerSecond !== undefined && prediction.sizeLowerBytesPerSecond > 0 &&
               prediction.qualityUpper !== undefined) {

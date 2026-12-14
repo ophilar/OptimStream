@@ -1987,6 +1987,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       domains: summarizeSolverDomains(policy, modules.registry.ENCODER_PROBES, families, measured, sampledSavingsRejections, search.unsupportedKeys),
       algorithm: 'OptimStream', algorithmRevision: legacyCapture ? 1 : policy.OPTIMIZATION_SEARCH_VERSION, searchBudgetMs: searchBudgetMs ?? null, probeFailures, measurementCache,
       ...(capture ? {} : { solverKind: search.solverKind }),
+      ...(search.solverKind === 'anchored-replacement-experimental' ? { marginalUtilityReceipts: search.recommendationMarginalUtility } : {}),
       toolSource: modules.toolSource, capabilityDiagnostics: [...modules.capabilityDiagnostics],
       sampledSavingsPruning: !reviewDirectory && !capture && Number.isFinite(maximumOutputBytesPerSecond) && maximumOutputBytesPerSecond > 0,
       catalogueCoverage: {

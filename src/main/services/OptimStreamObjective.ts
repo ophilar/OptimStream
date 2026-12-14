@@ -1,6 +1,6 @@
 import { dispatchBudgetBlock as optimStreamDispatchBudgetBlock, paretoEnvelope as sharedParetoEnvelope, paretoCoverGap, normalizedParetoGap, normalCdf, logNormalCdf, boundedExpectedImprovement, logBoundedExpectedImprovement, softWithinGroupSlope, createCovarianceFactor, fitCensoredGaussianSteps, logCostAwareImprovement, prefersAcquisition, type CovarianceFactor, uncoveredParetoBoxes, prepareParetoGain, bayesianProbeValue, twoStepNetUpperBound, positiveGainUpperBound, preparePositiveParetoPayoffBound, twoStepParetoValuesSteps, twoStepParetoRefinementSteps, type ParetoRefinementOptions, type ParetoRefinementResult, type GaussianUtilityAxis } from '@fluxcommon/optimization'
 export { logNormalCdf, lowerBoundGaussianUpdate } from '@fluxcommon/optimization'
-import { prepareAnchoredReplacementGain, prepareJointQualityDiscovery } from './OptimStreamRecommendationSet.mjs'
+import { prepareAnchoredReplacementGain, prepareJointQualityDiscovery, estimateMarginalUtilityRate, type MarginalUtilityReceipt } from './OptimStreamRecommendationSet.mjs'
 import { vmafIncludesCambi } from './OptimizationMetricContract.mjs'
 import type { CandidateEncodingParameters, MeasuredCandidate } from './MeasuredOptimizationPolicy'
 import { candidateDeviceKey, candidateEncodingKey } from './transcoding/OptimStreamSourceIdentity.mjs'
@@ -110,12 +110,14 @@ export type OptimStreamRecommendationPhase = {
   blocking: number
   total: number
   optimalityCertified: false
+  marginalValuation?: { samples: number; rate: number; effortReference?: number; phase: 'quality-discovery' | 'recommendation-search' }
 }
 export type OptimStreamFeasibilityPolicy = {
   /** Explicit current scoring model, including on a cold start. */
   metricModel?: string
   /** Experimental replacement acquisition; does not inherit baseline convergence. */
   recommendationAcquisition?: boolean
+  marginalUtilityReceipts?: readonly MarginalUtilityReceipt[]
   onRecommendationPhase?: (receipt: OptimStreamRecommendationPhase) => void
   recommendationSource?: { sourceRate: number; retainedRate?: number }
   history: readonly OptimStreamTransferObservation[]
@@ -1137,7 +1139,11 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
     const qualityChoice = !covered && bestQualityRate > 0 ? bestQuality : undefined
     const recommendationChoice = covered ? bestReplacement : undefined
     const chosen = qualityChoice ?? recommendationChoice ?? bestQuality ?? best ?? fallback
+    const valuationPhase = covered ? 'recommendation-search' : 'quality-discovery'
+    const valuationReference = covered ? replacement?.effortReference : undefined
+    const valuation = estimateMarginalUtilityRate(policy.marginalUtilityReceipts ?? [], valuationPhase, valuationReference)
     policy.onRecommendationPhase?.({
+      ...(valuation ? { marginalValuation: { ...valuation, effortReference: valuationReference, phase: valuationPhase } } : {}),
       phase: qualityChoice ? 'quality-discovery' : recommendationChoice ? 'recommendation-search' : 'fallback',
       coverage: !jointQuality ? 'unavailable' : !full ? 'incomplete' : covered ? 'model-covered' : 'model-uncovered',
       forecasts: qualityForecasts, blocking: qualityBlockers, total: forecastPoints.length,

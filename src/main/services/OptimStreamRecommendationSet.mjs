@@ -116,6 +116,7 @@ export function prepareJointQualityDiscovery(points) {
   const gain = prepareParetoGain(boxes, 2)
   return {
     frontier,
+    baseline: frontier.reduce((sum, row, i) => sum + row.x * (row.y - (frontier[i+1]?.y ?? 0)), 0),
     covers(meanUpper, p5Upper) {
       if (![meanUpper,p5Upper].every(v => Number.isFinite(v) && v >= 0 && v <= 1)) return false
       // Envelope has descending P5 and strictly increasing mean.
@@ -182,4 +183,37 @@ export function prepareAnchoredReplacementGain(points, options = {}) {
       return Math.max(0, ...alternatives.map(({ loss, gain }) => gain(normalized) / effortScale - loss))
     },
   }
+}
+
+/** Realized marginal utility under a frozen objective projection. Retain
+ * signed and zero gains, including changes in the measured quality anchor.
+ * This estimates the experimental greedy selector, not optimal H3. */
+export function measureMarginalUtility(before, after, { phase, effortReference, costSeconds }) {
+  if (!(Number.isFinite(costSeconds) && costSeconds > 0) || !before.length)
+    return undefined
+  let oldUtility, newUtility
+  if (phase === 'quality-discovery') {
+    oldUtility = prepareJointQualityDiscovery(before)?.baseline
+    newUtility = prepareJointQualityDiscovery(after)?.baseline
+    effortReference = undefined
+  } else if (phase === 'recommendation-search') {
+    if (effortReference !== undefined && [...before,...after].some(row => row.effort === undefined))
+      return undefined
+    const project = rows => effortReference === undefined ? rows.map(({ effort, ...row }) => row) : rows
+    oldUtility = selectAnchoredRecommendationSet(project(before), { effortReference }).bounds.at(-1)?.lower
+    newUtility = selectAnchoredRecommendationSet(project(after), { effortReference }).bounds.at(-1)?.lower
+  } else return undefined
+  if (!Number.isFinite(oldUtility) || !Number.isFinite(newUtility)) return undefined
+  return { phase, effortReference, before: oldUtility, after: newUtility, costSeconds,
+    gain: newUtility - oldUtility, gainPerSecond: (newUtility - oldUtility) / costSeconds }
+}
+
+/** Experimental current-title opportunity-cost proxy. Compare only matching
+ * phase and frozen effort reference. Missing observations are not zero. */
+export function estimateMarginalUtilityRate(receipts, phase, effortReference) {
+  const values = receipts.filter(row => row.phase === phase && row.effortReference === effortReference &&
+    Number.isFinite(row.gainPerSecond)).map(row => row.gainPerSecond).sort((a,b) => a-b)
+  if (!values.length) return undefined
+  return { samples: values.length, rate: Math.max(0, (values[Math.floor(values.length/2)] +
+    values[Math.floor((values.length-1)/2)]) / 2) }
 }

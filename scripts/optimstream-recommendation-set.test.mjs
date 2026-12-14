@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { selectAnchoredRecommendationSet, measuredRecommendationSet, prepareAnchoredReplacementGain, prepareJointQualityDiscovery } from '../src/main/services/OptimStreamRecommendationSet.mjs'
+import { selectAnchoredRecommendationSet, measuredRecommendationSet, prepareAnchoredReplacementGain, prepareJointQualityDiscovery, measureMarginalUtility, estimateMarginalUtilityRate } from '../src/main/services/OptimStreamRecommendationSet.mjs'
 
 const p = (key, mean, p5, savings, effort) => ({ key, mean, p5, savings, effort })
 const sample = [p('quality', .99, .98, .1, 2), p('compact', .9, .89, .8, 1),
@@ -126,4 +126,24 @@ test('uses whole-container savings and requires known retained rates', () => {
   assert.deepEqual(r.keys, ['a'])
   assert.ok(Math.abs(r.bounds[0].lower - .2) < 1e-12)
   assert.equal(measuredRecommendationSet([row], { ...options, retainedBytesPerSecond: undefined }), undefined)
+})
+
+test('marginal valuation includes zeros and freezes phase and reference', () => {
+  const before = [p('a',.9,.9,.5,1)]
+  const after = [...before,p('b',.9,.9,.5,.5)]
+  const r = measureMarginalUtility(before,after,{phase:'recommendation-search',effortReference:4,costSeconds:2})
+  assert.ok(Math.abs(r.gain-.9*.9*.5*.5/4)<1e-12)
+  const zero = measureMarginalUtility(after,after,{phase:'recommendation-search',effortReference:4,costSeconds:2})
+  assert.equal(zero.gain,0)
+  assert.equal(measureMarginalUtility(before,[...after,p('c',.95,.95,.6)],{phase:'recommendation-search',effortReference:4,costSeconds:2}),undefined)
+  const three = measureMarginalUtility(before,after,{phase:'recommendation-search',costSeconds:2})
+  assert.equal(three.gain,0)
+  const quality = measureMarginalUtility(before,[...after,p('q',.95,.95,.1)],{phase:'quality-discovery',costSeconds:2})
+  assert.ok(Math.abs(quality.gain-(.95**2-.9**2))<1e-12)
+  const estimate = estimateMarginalUtilityRate([r,zero,three,quality],'recommendation-search',4)
+  assert.equal(estimate.samples,2)
+  assert.ok(Math.abs(estimate.rate-r.gainPerSecond/2)<1e-12)
+  assert.equal(estimateMarginalUtilityRate([r],'recommendation-search',5),undefined)
+  assert.equal(estimateMarginalUtilityRate([zero],'recommendation-search',4).rate,0)
+  assert.equal(measureMarginalUtility(before,after,{phase:'recommendation-search',costSeconds:0}),undefined)
 })
