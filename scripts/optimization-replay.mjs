@@ -506,20 +506,19 @@ export function replaySingleFamilyBenchmark({ observations, mode = 'software', t
   })
 }
 
-async function readEvidence(filePath) {
-  const maximumBytes = 1024 * 1024
+async function readEvidence(filePath, maximumBytes = 1024 * 1024) {
   if (filePath !== '-') {
     const file = await stat(filePath)
-    if (!file.isFile() || file.size > maximumBytes) throw new Error('Evidence must be a regular JSON file of at most 1 MiB')
+    if (!file.isFile() || file.size > maximumBytes) throw new Error('Evidence must be a regular JSON file of at most ' + maximumBytes / (1024 * 1024) + ' MiB')
     const bytes = await readFile(filePath)
-    if (bytes.length > maximumBytes) throw new Error('Evidence exceeds 1 MiB')
+    if (bytes.length > maximumBytes) throw new Error('Evidence exceeds ' + maximumBytes / (1024 * 1024) + ' MiB')
     return JSON.parse(bytes.toString('utf8'))
   }
   const chunks = []
   let totalBytes = 0
   for await (const chunk of process.stdin) {
     totalBytes += chunk.length
-    if (totalBytes > maximumBytes) throw new Error('Evidence exceeds 1 MiB')
+    if (totalBytes > maximumBytes) throw new Error('Evidence exceeds ' + maximumBytes / (1024 * 1024) + ' MiB')
     chunks.push(chunk)
   }
   return JSON.parse(Buffer.concat(chunks).toString('utf8'))
@@ -537,7 +536,7 @@ async function main() {
     return
   }
   if (args[0] === '--request' && (args.length === 2 || args.length === 3 && args[2] === '--supervised' && args[1] !== '-')) {
-    const request = productionRequest.parse(await readEvidence(args[1]))
+    const request = productionRequest.parse(await readEvidence(args[1], args[2] === '--supervised' ? 32 * 1024 * 1024 : undefined))
     if (request.reviewResume && args[2] !== '--supervised') throw new Error('Review resume requires supervised application playback validation')
     if (args[2] === '--supervised' && request.reviewDirectory && (request.measurementVersion === undefined || request.searchVersion === undefined ||
         !request.expectedCapabilityFingerprint || !request.expectedMeasurementFingerprint || !request.samplePositions || request.sampleDurationSeconds === undefined))
