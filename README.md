@@ -10,7 +10,7 @@ Imported from Totality at 19a9f391f96bbc92a1b28e7bbadfac4d30a84c16. The original
 
 ## Run
 
-Requires Git, Node.js 24 or newer and FFmpeg/FFprobe with the required scoring and encoder support.
+Requires Git, Node.js 24 or newer and FFmpeg/FFprobe on PATH with the required scoring and encoder support. A consumer may supply an explicit pair of tool paths in its JSON request.
 
 ```sh
 npm run setup

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { existsSync, realpathSync } from 'node:fs'
+import { realpathSync } from 'node:fs'
 import { readFile, stat } from 'node:fs/promises'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -178,16 +178,9 @@ export async function withPolicy(run, measure = false, localFile = null, replayE
     const evidence = localFile ? await vite.ssrLoadModule('/src/main/services/transcoding/OptimStreamObservationStore.ts') : null
     const profileDirectory = store?.standaloneTotalityDataDirectory()
     const snapshots = store && !localFile.software && !localFile.experiment ? store.createEncoderCapabilitySnapshotStore(profileDirectory) : null
-    const suffix = process.platform === 'win32' ? '.exe' : ''
-    const bundledFFmpeg = profileDirectory ? path.join(profileDirectory, 'ffprobe', 'ffmpeg' + suffix) : null
-    const bundledFFprobe = profileDirectory ? path.join(profileDirectory, 'ffprobe', 'ffprobe' + suffix) : null
-    const hasBundledFfmpeg = Boolean(bundledFFmpeg && existsSync(bundledFFmpeg))
-    const hasBundledFfprobe = Boolean(bundledFFprobe && existsSync(bundledFFprobe))
-    if (!localFile?.ffmpegPath && hasBundledFfmpeg !== hasBundledFfprobe) throw new Error('Incomplete bundled media tools: FFmpeg and FFprobe must be installed together')
-    const useBundled = !localFile?.ffmpegPath && hasBundledFfmpeg && hasBundledFfprobe
     const capabilityDiagnostics = []
-    const ffmpeg = localFile?.ffmpegPath ?? (useBundled ? bundledFFmpeg : 'ffmpeg')
-    const ffprobe = localFile?.ffprobePath ?? (useBundled ? bundledFFprobe : 'ffprobe')
+    const ffmpeg = localFile?.ffmpegPath ?? 'ffmpeg'
+    const ffprobe = localFile?.ffprobePath ?? 'ffprobe'
     const probe = capability ? new capability.EncoderCapabilityService({
       getFFmpegPath: () => ffmpeg, isFFmpegAvailable: async () => true, softwareOnly: localFile.software,
       log: (level, category, message) => {
@@ -235,7 +228,7 @@ export async function withPolicy(run, measure = false, localFile = null, replayE
         options: localFile, ffmpeg, ffprobe, capabilities, capabilityQueries: () => capabilityQueries,
         measurementExperiment,
         equalGapPlanner: localFile.compareSolvers ? new (await vite.ssrLoadModule('/src/main/services/transcoding/MeasuredSamplePlan.ts')).EqualGapTuningWindowPlanner() : undefined,
-        toolSource: localFile.ffmpegPath ? 'explicit' : useBundled ? 'bundled' : 'path', capabilityDiagnostics,
+        toolSource: localFile.ffmpegPath ? 'explicit' : 'path', capabilityDiagnostics,
         observationStore: evidence.createCanonicalOptimStreamObservationStore(profileDirectory),
         optimStreamWarmSource: evidence.optimStreamWarmSource,
         recheckCapabilities: async () => {

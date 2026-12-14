@@ -14,9 +14,11 @@ import { withPolicy, replayOptimizationEvidence, replayOptimizationFixture, repl
 const fixtureResult = await replayOptimizationFixture()
 
 test('folder catalogue reuse preserves the exact existing domain expansion', async () => {
-  await withPolicy((policy, _, eligibility) => {
+  await withPolicy((policy, _, eligibility, production) => {
     const snapshot = { gpus: [], deviceEncoders: { software: ['x265'] } }
-    const modules = { eligibility, grain: { supportsGrainPolicyEncoder: () => true }, searchCatalogues: new Map() }
+    const modules = { eligibility, grain: production.grain, searchCatalogues: new Map() }
+    assert.equal(production.ffmpeg, 'ffmpeg')
+    assert.equal(production.ffprobe, 'ffprobe')
     const domain = { targetCodecs: ['hevc'], snapshot, fingerprint: 'a', encoderPolicy: 'automatic',
       nativeBitDepth: 8, metricDomain: 'sdr', grainPolicy: 'preserve', legacyCapture: false }
     const first = buildLocalSearchCatalogue(policy, modules, domain)
@@ -30,7 +32,7 @@ test('folder catalogue reuse preserves the exact existing domain expansion', asy
       assert.notEqual(result, first)
       assert.deepEqual(result, buildLocalSearchCatalogue(policy, { ...modules, searchCatalogues: undefined }, other))
     }
-  })
+  }, true, { software: true })
 })
 
 test('external benchmark requires distinct tools, pinned revisions and content identities', async () => {
