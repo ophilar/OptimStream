@@ -355,7 +355,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
     const q = filtered ? rankingP5 : point.vmafP5
     if (q !== undefined && Number.isFinite(q)) {
       g.quality.push({ ...x, value: q / 100 })
-      if (ratio <= 1 && q >= 0 && q <= 100) frontier.push({ x: q / 100, y: 1 - ratio })
+      if (ratio < 1 && q >= 0 && q <= 100) frontier.push({ x: q / 100, y: 1 - ratio })
     }
     if (policy.economics && !filtered && Number.isFinite(point.vmafMean)) g.mean.push({ ...x, value: point.vmafMean / 100 })
     if (policy.economics && Number.isFinite(point.cambiMean) && point.cambiMean >= 0) g.banding.push({ ...x, value: Math.log1p(point.cambiMean) })
@@ -394,7 +394,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
     Number.isFinite(utilityScale) && utilityScale > 0
     ? economicEvidence(measured.map(row => row.point), cap, objectives) : []
   const missingEncodeEffortObservations = encodingEffort ? measured.filter(({ point }) =>
-    point.outputBytes / point.sampledDurationSeconds <= cap && measuredEncodeEffort(point) === undefined).length : 0
+    point.outputBytes / point.sampledDurationSeconds < cap && measuredEncodeEffort(point) === undefined).length : 0
   // Use only actual encoding durations, never transfer probe wall time into
   // this terminal objective. The log-time prior uses the existing unit-scale
   // regularization with one prior degree of freedom.
@@ -1082,7 +1082,7 @@ function measuredEncodeEffort(row: MeasuredCandidate): number | undefined {
 function economicEvidence(measured: readonly MeasuredCandidate[], cap: number, objectives: OptimStreamTerminalObjectives): number[][] {
   const evidence = measured.flatMap(row => {
     const rate = row.outputBytes / row.sampledDurationSeconds
-    if (!(rate > 0 && rate <= cap && Number.isFinite(row.vmafP5) && row.vmafP5 >= 0 && row.vmafP5 <= 100 &&
+    if (!(rate > 0 && rate < cap && Number.isFinite(row.vmafP5) && row.vmafP5 >= 0 && row.vmafP5 <= 100 &&
         Number.isFinite(row.vmafMean) && row.vmafMean >= 0 && row.vmafMean <= 100 &&
         Number.isFinite(row.cambiMean) && row.cambiMean >= 0)) return []
     const utility = [1 - rate / cap, row.vmafP5 / 100, row.vmafMean / 100, 1 / (1 + row.cambiMean)]
@@ -1193,7 +1193,7 @@ export function* optimStreamObjectiveSteps(
         row.plannedSampleDurationSeconds > 0 && row.prefixOutputBytes / row.plannedSampleDurationSeconds > cap)
       .map(coordinate) : []
   const feasibleEvidence = rejected.length ? measured.filter(({ point }) =>
-    point.outputBytes / point.sampledDurationSeconds <= cap!).map(({ point }) => coordinate(point)) : []
+    point.outputBytes / point.sampledDurationSeconds < cap!).map(({ point }) => coordinate(point)) : []
   // Local kernel-weighted binary evidence discounts acquisition near known
   // infeasible settings. It is an exploration heuristic, not a calibrated
   // posterior probability or a proof about an unmeasured coordinate.
@@ -1258,7 +1258,7 @@ export function* optimStreamObjectiveSteps(
   const incumbent = measured.reduce((best, { point, rankingP5 }) => {
     const score = filtered ? rankingP5 : point.vmafP5
     return score !== undefined && Number.isFinite(score) &&
-      point.outputBytes / point.sampledDurationSeconds <= byteRateCap
+      point.outputBytes / point.sampledDurationSeconds < byteRateCap
       ? Math.max(best, Math.min(1, score / 100)) : best
   }, 0)
   let best: Coordinate | undefined, bestGain = -1, bestSavings = -1, bestCost = Infinity, bestFinish = 1

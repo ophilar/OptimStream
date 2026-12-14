@@ -544,7 +544,7 @@ export function nextCandidateSearch(
     return evaluations.get(candidate)
   }
   const qualityPasses = (candidate: MeasuredCandidate) => !candidate.incompleteMeasurement && evaluation(candidate)?.qualityPassed === true &&
-    (maximumOutputBytesPerSecond === undefined || candidate.outputBytes / candidate.sampledDurationSeconds <= maximumOutputBytesPerSecond)
+    (maximumOutputBytesPerSecond === undefined || candidate.outputBytes / candidate.sampledDurationSeconds < maximumOutputBytesPerSecond)
   const measuredFamilyKeys = new Set(observationsByFamily.keys())
   for (const candidate of domainCatalogue) {
     if (attempted?.has(candidateEncodingKey(candidate))) measuredFamilyKeys.add(candidateFamilyKey(candidate))
@@ -926,7 +926,7 @@ export async function nextOptimStreamProbeAsync(
   // The proposal basis is diagnostic even before the metric is calibrated.
   // Output eligibility remains exclusively in the final selection contract.
   const eligible = comparable.filter(point => options.maximumOutputBytesPerSecond === undefined ||
-    measuredBytesPerSecond(point) <= options.maximumOutputBytesPerSecond)
+    measuredBytesPerSecond(point) < options.maximumOutputBytesPerSecond)
   const structural = comparableStructuralVmaf(eligible)
   const structuralPlan = structural?.get(eligible[0])?.plan
   const evidence = comparable.map(point => {
@@ -1336,7 +1336,7 @@ function inBudgetOptimStreamObservations(
   if (maximumOutputBytesPerSecond === undefined || !Number.isFinite(maximumOutputBytesPerSecond) ||
     maximumOutputBytesPerSecond <= 0 || new Set(candidates.map(row => row.metricBasis?.model ?? LEGACY_VMAF_MODEL)).size !== 1) return []
   return candidates.filter(row => isComparableOptimStreamObservation(row) &&
-    measuredBytesPerSecond(row) <= maximumOutputBytesPerSecond)
+    measuredBytesPerSecond(row) < maximumOutputBytesPerSecond)
 }
 
 /** A sample leader is not authorization to encode or replace the original. */
@@ -1539,7 +1539,7 @@ export function selectMeasuredCandidate(
     )
   }
   const eligible = comparable.filter(candidate =>
-    maximumOutputBytesPerSecond === undefined || measuredBytesPerSecond(candidate) <= maximumOutputBytesPerSecond)
+    maximumOutputBytesPerSecond === undefined || measuredBytesPerSecond(candidate) < maximumOutputBytesPerSecond)
   const selected = measuredProfileWinners(eligible, maximumOutputBytesPerSecond, economics)?.[profile]
   if (!selected) {
     throw new MeasuredQualityError(
@@ -1555,7 +1555,7 @@ export function selectMeasuredCandidate(
 function eligibleMeasuredFinalists(candidates: MeasuredCandidate[], maximumOutputBytesPerSecond?: number): MeasuredCandidate[] {
   if (new Set(candidates.map(candidate => candidate.metricBasis?.model ?? LEGACY_VMAF_MODEL)).size > 1) return []
   return candidates.filter(candidate => isComparableOptimStreamObservation(candidate) &&
-    (maximumOutputBytesPerSecond === undefined || measuredBytesPerSecond(candidate) <= maximumOutputBytesPerSecond))
+    (maximumOutputBytesPerSecond === undefined || measuredBytesPerSecond(candidate) < maximumOutputBytesPerSecond))
 }
 
 function rankedMeasuredFrontier(eligible: MeasuredCandidate[]): MeasuredCandidate[] {

@@ -477,7 +477,7 @@ describe('selectMeasuredCandidate', () => {
     }
   })
 
-  it('allows equal size, rejects larger outputs, and breaks quality ties by size', () => {
+  it('requires strictly positive projected savings regardless of quality', () => {
     const positiveSaving = candidate({ outputBytes: 89, sampledDurationSeconds: 30 })
     const equalSize = candidate({ outputBytes: 90, sampledDurationSeconds: 30 })
     const larger = candidate({ outputBytes: 120, sampledDurationSeconds: 30, vmafMean: 99, vmafP5: 98 })
@@ -485,8 +485,12 @@ describe('selectMeasuredCandidate', () => {
     expect(selectMeasuredCandidate('balanced', [equalSize, larger, positiveSaving], 3)).toBe(positiveSaving)
     expect(getNonDominatedMeasuredCandidates('balanced', [equalSize, larger, positiveSaving], 3)).toEqual([positiveSaving])
     const higherQualityAtCeiling = { ...equalSize, vmafP5: 94 }
-    expect(selectMeasuredCandidate('balanced', [higherQualityAtCeiling, larger, positiveSaving], 3)).toBe(higherQualityAtCeiling)
-    expect(bestInBudgetOptimStreamObservation([higherQualityAtCeiling, larger, positiveSaving], 3)).toBe(higherQualityAtCeiling)
+    expect(selectMeasuredCandidate('balanced', [higherQualityAtCeiling, larger, positiveSaving], 3)).toBe(positiveSaving)
+    expect(bestInBudgetOptimStreamObservation([higherQualityAtCeiling, larger, positiveSaving], 3)).toBe(positiveSaving)
+    expect(getNonDominatedMeasuredCandidates('balanced', [higherQualityAtCeiling, larger], 3)).toEqual([])
+    expect(() => selectMeasuredCandidate('balanced', [higherQualityAtCeiling], 3)).toThrowError(expect.objectContaining({ decisionStatus: 'no_positive_savings' }))
+    expect(bestInBudgetOptimStreamObservation([higherQualityAtCeiling], 3)).toBeUndefined()
+    expect(inBudgetOptimStreamChoices([higherQualityAtCeiling, larger], 3)).toEqual([])
     expect(bestInBudgetOptimStreamObservation([larger], 3)).toBeUndefined()
     expect(bestInBudgetOptimStreamObservation([higherQualityAtCeiling], undefined)).toBeUndefined()
   })

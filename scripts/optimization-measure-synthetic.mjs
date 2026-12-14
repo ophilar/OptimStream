@@ -1838,7 +1838,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
             }))
             await spend('verification', async () => {
               const stagedStat = await stat(staged, { bigint: true })
-              if (stagedStat.size <= 0n || stagedStat.size > input.size) throw new Error('Encoded result is empty or exceeds the original size')
+              if (stagedStat.size <= 0n || stagedStat.size >= input.size) throw new Error('Encoded result is empty or does not reduce the original size')
               if (!finalOutputPlan?.independent) throw new Error('Completed output requires independent verification windows')
               const validationPositions = finalOutputPlan.positions
               const heldOutWindows = finalOutputPlan.windows
