@@ -23,7 +23,7 @@ import { GRAIN_REMOVAL_FILTER, GRAIN_REMOVAL_FILTER_NAME } from './transcoding/G
 import { detectSourceNoise } from './SourceNoiseDetector'
 import { isNativeGrainControl } from './transcoding/OptimizationEncoderPolicy'
 import { independentValidationPlan, COMPLETED_OUTPUT_VALIDATION_POSITIONS } from './OptimizationFinalistValidation.mjs'
-import { planMeasuredSampleWindows, planTuningWindows, resolveMeasuredSampleWindows, type SampleWindow, type SampleWindowPlanRequest, type TuningWindowPlanner } from './transcoding/MeasuredSamplePlan'
+import { planMeasuredSampleWindows, planTuningWindows, resolveMeasuredSampleWindows, parseContentWindowFeatures, selectContentRepresentatives, type SampleWindow, type SampleWindowPlanRequest, type TuningWindowPlanner } from './transcoding/MeasuredSamplePlan'
 export { planMeasuredSampleWindows, type SampleWindow } from './transcoding/MeasuredSamplePlan'
 export { CandidateMeasurementError }
 
@@ -564,6 +564,26 @@ export class MeasuredOptimizationService {
   /** Resolve once per run; pass the same windows to admission, scoring and identity. */
   planTuningWindows(request: SampleWindowPlanRequest) {
     return planTuningWindows(request, this.experiment.tuningWindowPlanner)
+  }
+
+  /** Reuse the ordinary planner's window contract. Only decode the supplied
+   * disjoint, predeclared candidate windows; audit windows are never probed. */
+  async planContentTuningWindows(request: SampleWindowPlanRequest, candidates: readonly SampleWindow[]) {
+    const binary = await this.environment.getFFmpegPath()
+    const features: number[][] = []
+    for (const window of candidates) {
+      request.signal?.throwIfAborted()
+      const output = await this.processRunner.run(binary, ['-v','error','-nostdin','-ss',String(window.startSeconds),
+        '-noautorotate','-i',PathUtils.sanitizeAbsolutePath(request.inputPath),'-map','0:v:0','-an','-sn','-dn',
+        '-vf','scale=160:-2,format=yuv420p,signalstats,metadata=print:file=-:direct=1',
+        '-t',String(window.durationSeconds),'-frames:v','4','-fps_mode','passthrough','-f','null','-'],request.signal)
+      const feature = parseContentWindowFeatures(output)
+      if (!feature) return { status: 'insufficient-source-features' as const, features, windows: undefined }
+      features.push(feature)
+    }
+    const selected = selectContentRepresentatives(features, request.positions.length)
+    const windows = await planTuningWindows(request,{plan:()=>selected.map(index=>candidates[index])})
+    return {status:'content-representatives' as const, features, selected, windows}
   }
 
   /** Admission and actual sample production use the same adapter. */

@@ -578,7 +578,8 @@ async function main() {
     const options = {}
     for (let index = 2; index < args.length; index++) {
       if (args[0] === '--measure-file' && args[index] === '--experiment' && !options.experiment && args[index + 1]) {
-        options.experiment = z.strictObject({ sampling: z.enum(['native', 'equal-gap']), workspace: z.enum(['auto', 'system']).optional() }).parse(await readEvidence(args[++index]))
+        options.experiment = z.strictObject({ sampling: z.enum(['native', 'equal-gap', 'content-aware']), workspace: z.enum(['auto', 'system']).optional() }).parse(await readEvidence(args[++index]))
+        if (options.experiment.sampling === 'content-aware') options.solverKind = 'anchored-replacement-experimental'
       }
       else if (args[0] === '--measure-file' && args[index] === '--diagnose-qsv' && !options.qsvDiagnostic && args[index + 1]) {
         options.qsvDiagnostic = z.strictObject({

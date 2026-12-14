@@ -131,3 +131,49 @@ export async function planTuningWindows(request: SampleWindowPlanRequest, planne
   }
   return Object.freeze(windows.map(window => Object.freeze(window)))
 }
+
+/** Bounded low-resolution source descriptors, not measured encoding quality.
+ * YDIF excludes the first frame (no predecessor); all axes use 8-bit units. */
+export function parseContentWindowFeatures(output: string): number[] | undefined {
+  const rows: Record<string, number>[] = []
+  for (const line of output.split(/\r?\n/)) {
+    if (/^frame:\s*\d+\s+pts:/.test(line)) { rows.push({}); continue }
+    const match = /^lavfi\.signalstats\.(YAVG|YLOW|YHIGH|YDIF)=(\S+)\s*$/.exec(line)
+    if (!match) continue
+    const row = rows.at(-1), value = Number(match[2])
+    if (!row || !Number.isFinite(value) || value < 0 || value > 255 || Object.hasOwn(row, match[1])) return undefined
+    row[match[1]] = value
+  }
+  if (rows.length < 2 || rows.some(row => !['YAVG','YLOW','YHIGH','YDIF'].every(key => Number.isFinite(row[key])) ||
+      row.YHIGH < row.YLOW)) return undefined
+  const mean = (values: number[]) => values.reduce((sum,v)=>sum+v,0)/values.length
+  return [mean(rows.map(row=>row.YAVG))/255, mean(rows.map(row=>row.YHIGH-row.YLOW))/255,
+    mean(rows.slice(1).map(row=>row.YDIF))/255]
+}
+
+/** Greedy discrete facility location: minimize feature-space distortion of
+ * the probed temporal panel under the existing sample count. Equal temporal
+ * grid slots have equal weight; no probabilistic inclusion claim. */
+export function selectContentRepresentatives(features: readonly (readonly number[])[], count: number): number[] {
+  if (!Number.isSafeInteger(count) || count < 1 || count > features.length ||
+      features.some(row => row.length !== 3 || row.some(v=>!Number.isFinite(v)||v<0||v>1)))
+    throw new Error('Invalid content representative panel')
+  const n=features.length
+  const scales=Array.from({length:3},(_,j)=>{
+    const mean=features.reduce((sum,row)=>sum+row[j],0)/n
+    return Math.sqrt(features.reduce((sum,row)=>sum+(row[j]-mean)**2,0)/n)
+  })
+  const distance=(a: number,b: number)=>features[a].reduce((sum,v,j)=>sum+(scales[j]>0?((v-features[b][j])/scales[j])**2:0),0)
+  const nearest=Array(n).fill(Infinity), selected: number[]=[]
+  for(let k=0;k<count;k++){
+    let best=-1, loss=Infinity
+    for(let i=0;i<n;i++){
+      if(selected.includes(i))continue
+      const candidate=nearest.reduce((sum,v,j)=>sum+Math.min(v,distance(i,j)),0)
+      if(candidate<loss){best=i;loss=candidate}
+    }
+    selected.push(best)
+    for(let j=0;j<n;j++)nearest[j]=Math.min(nearest[j],distance(best,j))
+  }
+  return selected.sort((a,b)=>a-b)
+}

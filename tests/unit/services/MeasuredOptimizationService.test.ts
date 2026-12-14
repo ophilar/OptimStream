@@ -5,7 +5,7 @@ import { GRAIN_REMOVAL_FILTER } from '@main/services/transcoding/GrainPolicy'
 import { resolve } from 'node:path'
 import { FfmpegMeasuredSampleEncoder } from '@main/services/transcoding/MeasuredSampleEncoder'
 import { FfmpegFrameMetricScorer } from '@main/services/transcoding/FrameMetricScorer'
-import { EqualGapTuningWindowPlanner, planMeasuredSampleWindows, planTuningWindows, resolveMeasuredSampleWindows } from '@main/services/transcoding/MeasuredSamplePlan'
+import { parseContentWindowFeatures, selectContentRepresentatives, EqualGapTuningWindowPlanner, planMeasuredSampleWindows, planTuningWindows, resolveMeasuredSampleWindows } from '@main/services/transcoding/MeasuredSamplePlan'
 import { ChildProcessMeasurementRunner, createMeasurementReferenceCache, matchesMeasurementSourcePreparation, inspectGrainShowinfo, compareAv1DecodedGrain, FullOutputQualityRegressionError, MeasuredOptimizationService, assertLegacySdrQualityBasis, isSampledSavingsImpossible, buildMeasuredCandidateArgs, findReusableMeasuredSample, measuredSampleStem, poolSourceControlMetrics, runMeasuredSearchRounds, resolveOptimizationMetricBasis, verifyOptimStreamEncoderFrameProduction, verifyQsvQualityMode, verifySampleFrameAlignment, verifyReferenceBoundScoredOutput, type SampleTimingEvidence } from '@main/services/MeasuredOptimizationService'
 
 it.skipIf(process.env.TOTALITY_FFMPEG_SMOKE !== '1')('runs real sample encoding and admission through the injectable encoder boundary', async () => {
@@ -942,4 +942,15 @@ it('pools denoised frame scores rather than taking a percentile of window percen
   expect(poolMeasuredStructuralVmaf(samples,[10,90])).toEqual({frames:100,vmafMean:90,vmafP5:90})
   expect(poolMeasuredStructuralVmaf(samples,[10,91])).toBeUndefined()
   expect(poolMeasuredStructuralVmaf(samples.slice(0,1),[10,90])).toBeUndefined()
+})
+
+it('parses bounded source content and chooses distinct representative clusters',()=>{
+  const rows=[0,1].map(i=>`frame:${i} pts:${i} pts_time:${i}\nlavfi.signalstats.YAVG=100\nlavfi.signalstats.YLOW=20\nlavfi.signalstats.YHIGH=220\nlavfi.signalstats.YDIF=${i?40:0}`).join('\n')
+  expect(parseContentWindowFeatures(rows)).toEqual([100/255,200/255,40/255])
+  expect(parseContentWindowFeatures(rows.replace('YHIGH=220','YHIGH=10'))).toBeUndefined()
+  expect(parseContentWindowFeatures(rows.split('frame:1')[0])).toBeUndefined()
+  const points=[[0,0,0],[0,0,0],[1,1,1],[1,1,1]]
+  expect(selectContentRepresentatives(points,2)).toEqual([0,2])
+  expect(selectContentRepresentatives(points,1)).toEqual([0])
+  expect(()=>selectContentRepresentatives(points,5)).toThrow('Invalid content representative panel')
 })

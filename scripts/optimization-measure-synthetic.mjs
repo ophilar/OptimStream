@@ -884,7 +884,8 @@ export async function compareLocalSolvers(policy, measurement, modules, sourcePa
   const solverKinds = modules.options.comparisonSolverKinds ?? modules.solver.optimizationSolverKinds
   const session = { sourcePath, input, identity, requirePooledSeed: solverKinds.includes('anchored-replacement-experimental') }
   const arms = [...solverKinds.map(solverKind => ({ solverKind, sampling: 'native' })),
-    ...(modules.options.comparisonIncludeEqualGap === false ? [] : [{ solverKind: 'current-adaptive', sampling: 'equal-gap' }])]
+    ...(modules.options.comparisonIncludeEqualGap === false ? [] : [{ solverKind: 'current-adaptive', sampling: 'equal-gap' }]),
+    ...(solverKinds.includes('anchored-replacement-experimental') ? [{solverKind:'anchored-replacement-experimental',sampling:'content-aware'}] : [])]
   const checkpointFile = modules.options.comparisonCheckpoint
   const contract = { sourceIdentity: identity, plannedArms: arms, searchBudgetMs: modules.options.timeoutSeconds * 1000,
     searchVersion: policy.OPTIMIZATION_SEARCH_VERSION, measurementVersion: policy.MEASUREMENT_VERSION }
@@ -1243,9 +1244,10 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       })
     }
     const planningStarted = performance.now()
-    const searchWindows = await service.planTuningWindows({ inputPath: sourcePath, durationMs: analysis.durationMs,
-      positions: samplePositions, windowSeconds: sampleDurationSeconds, signal })
-    const samplingPlanWallMs = performance.now() - planningStarted
+    const planningRequest = { inputPath: sourcePath, durationMs: analysis.durationMs,
+      positions: samplePositions, windowSeconds: sampleDurationSeconds, signal }
+    let searchWindows = await service.planTuningWindows(planningRequest)
+    let contentSampling, contentAuditPlan
     if (session && !session.auditPlan) {
       const nativeWindows = measurement.planMeasuredSampleWindows(analysis.durationMs, samplePositions, sampleDurationSeconds)
       const equalGapWindows = await modules.equalGapPlanner.plan({ inputPath: sourcePath, durationMs: analysis.durationMs,
@@ -1256,6 +1258,26 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         FINALIST_VALIDATION_WINDOW_SECONDS, excluded)
       if (!session.auditPlan.independent) throw new Error('No independent common solver-comparison holdout fits the declared sample budget')
     }
+    if (modules.options.experiment?.sampling === 'content-aware') {
+      // Reserve the independent audit before revealing any content features.
+      contentAuditPlan = session?.auditPlan ?? independentComparisonPlan(measurement, analysis.durationMs,
+        FINALIST_VALIDATION_POSITIONS, FINALIST_VALIDATION_WINDOW_SECONDS, searchWindows.map(w=>({...w,label:'native-tuning'})))
+      const count=samplePositions.length
+      // Three candidate slots per requested representative: bounded research
+      // budget, not a fitted convergence threshold. Report actual feature cost.
+      const positions=Array.from({length:3*count},(_,i)=>(i+.5)/(3*count))
+      const pool=contentAuditPlan.independent && independentComparisonPlan(measurement,analysis.durationMs,
+        positions,searchWindows[0].durationSeconds,contentAuditPlan.windows.map(w=>({...w,label:'reserved-audit'})))
+      if (pool?.independent && pool.windows.every(w=>w.durationSeconds===searchWindows[0].durationSeconds)) {
+        const result=await service.planContentTuningWindows(planningRequest,pool.windows)
+        const {windows,...evidence}=result
+        contentSampling={...evidence, candidateWindows:pool.windows, featureVersion:1,
+          axes:['luma-mean','luma-contrast','luma-temporal-difference'], probabilitySampling:false}
+        if(windows)searchWindows=windows
+      } else contentSampling={status:'insufficient-disjoint-candidate-windows',probabilitySampling:false}
+      trace?.('content-sampling',contentSampling)
+    }
+    const samplingPlanWallMs = performance.now() - planningStarted
     const controlWindow = searchWindows[0]
     const smokeControl = (point, requestSignal) => {
       const options = optionsFor(point)
@@ -1600,7 +1622,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     if (modules.options.replaySeedOnly) return { decision: 'replay-seed-only', catalogueSize: catalogue.length, initialMeasurements: measured.length }
     const requiresIndependentValidation = !capture && !qualification
     const tuningEvidence = searchWindows.map((window, i) => ({ ...window, label: `tuning-${i + 1}` }))
-    const auditPlan = !capture && !qualification ? session?.auditPlan ?? independentValidationPlan(
+    const auditPlan = !capture && !qualification ? contentAuditPlan ?? session?.auditPlan ?? independentValidationPlan(
       measurement, analysis.durationMs, FINALIST_VALIDATION_POSITIONS, FINALIST_VALIDATION_WINDOW_SECONDS, tuningEvidence,
     ) : undefined
     const currentFrontier = () => policy.getNonDominatedMeasuredCandidates(qualityProfile, measured, maximumOutputBytesPerSecond)
@@ -2131,7 +2153,8 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       ...(adaptiveQualification ? { adaptiveQualification: { ...adaptiveQualification, catalogue } } : {}),
       samplePlan: { durationMs: analysis.durationMs, sampleDurationSeconds, samplePositions,
         startsSeconds: searchWindows.map(window => window.startSeconds),
-        ...(experimentalMeasurement ? { windows: searchWindows, planningWallMs: samplingPlanWallMs } : {}) },
+        ...(experimentalMeasurement ? { windows: searchWindows, planningWallMs: samplingPlanWallMs } : {}),
+        ...(contentSampling ? { contentSampling } : {}) },
       ...(modules.options.experiment ? { experiment: { ...modules.options.experiment, solverKind: search.solverKind, workspace: workspaceMode }, workspaceDevice, totalWallMs: performance.now() - traceStarted } : {}),
       retainedRateEvidence,
       savingsBasis: capture ? 'video-only benchmark ceiling; retained streams not included' : maximumOutputBytesPerSecond === undefined ? 'unknown; retained streams and final mux not measured' : 'sample video rate plus retained stream metadata; final mux not measured; actual savings require verified output',
