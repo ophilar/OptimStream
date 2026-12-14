@@ -138,11 +138,13 @@ export function matchedRecommendationPanelEvidence(tuning, audit, options) {
   const pairs=a.map(row=>({key:row.key,tuning:vector(row),audit:vector(lookup.get(row.key))}))
   if(pairs.some(row=>[...row.tuning,...row.audit].some(v=>!Number.isFinite(v))))return undefined
   const panelDifferences=pairs.map(row=>row.tuning.map((v,i)=>Math.abs(v-row.audit[i])))
-  const qualityContrastDifferences=[]
-  for(let i=0;i<pairs.length;i++)for(let j=0;j<i;j++){
-    const x=pairs[i],y=pairs[j]
-    qualityContrastDifferences.push([0,1].map(k=>Math.abs((x.tuning[k]-y.tuning[k])-(x.audit[k]-y.audit[k]))))
+  // Maximum absolute paired contrast equals the range of signed discrepancies.
+  const low=[Infinity,Infinity],high=[-Infinity,-Infinity]
+  for(const row of pairs)for(let k=0;k<2;k++){
+    const delta=row.tuning[k]-row.audit[k]
+    low[k]=Math.min(low[k],delta);high[k]=Math.max(high[k],delta)
   }
+  const qualityContrastDifferences=pairs.length>1?[high.map((v,k)=>v-low[k])]:[]
   const tuningSet=measuredRecommendationSet(tuning,options),auditSet=measuredRecommendationSet(audit,options)
   if(!tuningSet||!auditSet||[tuningSet,auditSet].some(s=>s.keys.length&&s.axes.length!==dims))return undefined
   const bounds=(set,k)=>set.bounds.find(row=>row.k===k)??{lower:0,upper:0}

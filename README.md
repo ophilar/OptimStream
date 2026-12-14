@@ -35,6 +35,8 @@ optimstream --measure-file /absolute/input.mkv --anchored-search --trace-search
 
 This explicit research mode uses source content identity (including the cost of hashing), reuses compatible content-bound measurements and retains title-level marginal utility evidence in the canonical database. Identical file content is counted once; distinct content hashes alone do not establish statistical independence. A compatible historical scope is required, and the production filesystem-identity cache is not treated as content-bound evidence. An optional `--timeout-seconds` is an operational resource limit rather than a convergence criterion. Export remains gated; production JSON requests and isolated comparison/experiment arms are unchanged.
 
+For calibration research, add `--joint-panel-capture` to the anchored command. It visits the entire applicable catalogue on two disjoint panels, including oversized outputs, and reports missing coordinates explicitly. This can be expensive; use an operational budget when needed. The result supplies matched panel observations, not a calibrated adaptive trajectory or export approval.
+
 ## Integration cutover
 
 The executable accepts `encoderPolicy` (automatic, hardware or software) and an optional explicit `gpuId` for hardware. With a request file, `--supervised` uses the open stdin pipe as the caller's lifetime; closing it cancels the search and media processes cooperatively. The caller must wait for exit, including cleanup; capability discovery may finish an outstanding probe before cancellation is observed.

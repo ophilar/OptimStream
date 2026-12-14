@@ -1,5 +1,5 @@
 import { measuredRecommendationSet, recommendationQuality, measuredFidelityPair, matchedFidelityFrameEvidence, estimateFidelityAction } from '../src/main/services/OptimStreamRecommendationSet.mjs'
-import { independentComparisonPlan, independentValidationPlan, isAbortFrom, createOptimizationTimeBudget, estimateFinalistPanelMs, FINALIST_VALIDATION_POSITIONS, FINALIST_VALIDATION_WINDOW_SECONDS, COMPLETED_OUTPUT_VALIDATION_POSITIONS, createIndependentFinalistPanel, selectIndependentPanelFinalist, auditProgressiveRecommendationSet } from '../src/main/services/OptimizationFinalistValidation.mjs'
+import { independentComparisonPlan, independentValidationPlan, isAbortFrom, createOptimizationTimeBudget, estimateFinalistPanelMs, FINALIST_VALIDATION_POSITIONS, FINALIST_VALIDATION_WINDOW_SECONDS, COMPLETED_OUTPUT_VALIDATION_POSITIONS, createIndependentFinalistPanel, selectIndependentPanelFinalist, auditProgressiveRecommendationSet, captureMatchedCataloguePanels } from '../src/main/services/OptimizationFinalistValidation.mjs'
 import { link, lstat, mkdir, mkdtemp, open, readFile, readdir, stat, statfs } from 'node:fs/promises'
 import { createOptimStreamScratch, cleanOptimStreamScratch } from '../src/main/services/transcoding/OptimStreamScratch.mjs'
 import path from 'node:path'
@@ -1459,7 +1459,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       capabilityFingerprint: fingerprint, measurementFingerprint, metricBasis, windows,
       outputExtension, grainPolicy, referenceFilter, purpose,
     })
-    const measurementScope = scopeForWindows(searchWindows)
+    const measurementScope = scopeForWindows(searchWindows,modules.options.jointPanelCapture?'joint-panel-tuning':'tuning')
     const reviewEvent = (event, details) => modules.options.reviewEvent({
       protocolVersion, event, sourceIdentity, measurementScope, measurementVersion: policy.MEASUREMENT_VERSION,
       searchVersion: policy.OPTIMIZATION_SEARCH_VERSION, directory: reviewDirectory, ...details,
@@ -1488,7 +1488,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
           [policy.MEASUREMENT_VERSION, fingerprint, measurementFingerprint, metricBasis, outputExtension,
             ...(grainPolicy === 'remove' ? [grainPolicy, referenceFilter] : [])],
           Number(input.size) * 1000 / analysis.durationMs, sourceContent)
-        warmSource = grainPolicy === 'preserve' ? sizeRejectionSource : undefined
+        warmSource = grainPolicy === 'preserve' && !modules.options.jointPanelCapture ? sizeRejectionSource : undefined
         measurementKey = measurementScope
         measurementCache.status = 'ready'
       } catch (error) {
@@ -1527,7 +1527,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       warmStarts = seed.warmStarts
       transferHistory = seed.transferHistory
       Object.assign(measurementCache, seed.cache)
-    } else if (measurementKey && !qualification && !calibratedPolicy) {
+    } else if (measurementKey && !qualification && !calibratedPolicy && !modules.options.jointPanelCapture) {
       // Pathless exact receipts are valid search observations but cannot
       // substitute for a retained review artifact. Reuse their same-source
       // priors below, and remeasure coordinates that need actual samples.
@@ -1622,7 +1622,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         measurementVersion: policy.MEASUREMENT_VERSION, searchVersion: policy.OPTIMIZATION_SEARCH_VERSION,
         sourceIdentity, measurementScope, maximumOutputBytesPerSecond, sourceDurationSeconds: analysis.durationMs / 1000,
         qualityProfile, nativeBitDepth, timingMode, ...catalogueReceipt, measurements: measured.map(observableCandidate),
-        ordered: Boolean(capture) || qualification, solverKind: modules.options.solverKind ?? 'current-adaptive',
+        ordered: Boolean(capture) || qualification || Boolean(modules.options.jointPanelCapture), solverKind: modules.options.solverKind ?? 'current-adaptive',
         searchBudgetMs: searchBudgetMs ?? null,
         bytesPerComputeSecond: policy.configuredOptimStreamComputeValue() ?? null,
         attempted: [...attempted], probeWallMs: [...probeWallMsByCandidate],
@@ -1805,7 +1805,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       deviceScheduler: modules.deviceScheduler,
       catalogue, measurements: measured, attempted, admission: probeAdmission,
       profile: qualityProfile, maximumOutputBytesPerSecond, nativeBitDepth,
-      signal: searchSignal, ordered: Boolean(capture) || qualification, enforceBudget: searchBudgetMs !== undefined,
+      signal: searchSignal, ordered: Boolean(capture) || qualification || Boolean(modules.options.jointPanelCapture), enforceBudget: searchBudgetMs !== undefined,
       probeWallMs: probeWallMsByCandidate, sizeLowerBounds: sampledSavingsRejections, warmStarts,
       // One cost-aware authority governs every solver comparison. Solver
       // strategies may nominate coordinates, while the shared posterior and
@@ -1820,9 +1820,9 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       onDecision: choice => trace?.('search-choice', { ...choice, attempted: attempted.size, remainingMs: Math.max(0, budget.tuningDeadline - performance.now()) }),
       onDispatchBlocked: (point, reason, remainingMs, dispatchEstimateMs) => trace?.('probe-dispatch-blocked', { reason, point, remainingMs, dispatchEstimateMs }),
       onProbeStart: (point, remainingMs) => trace?.('probe-start', { point, attempt: attempted.size, remainingBudgetMs: Math.floor(remainingMs) }),
-      refineBeforeProbe: learnFidelity,
+      refineBeforeProbe: modules.options.jointPanelCapture ? undefined : learnFidelity,
       async afterMeasurement() {
-        if (!audit || searchBudgetMs === undefined || !completeProbeMs.length) return
+        if (modules.options.jointPanelCapture || !audit || searchBudgetMs === undefined || !completeProbeMs.length) return
         // Reserve all objective roles, even if today's provisional winners
         // coincide: subsequent tuning may separate them. Use the canonical
         // profile enumeration rather than an independent finalist count.
@@ -1850,7 +1850,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
           const collectFidelityFrames = search.solverKind === 'anchored-replacement-experimental' && !fidelityUnavailable && !reviewDirectory && auditPlan?.independent
           const result = await measureRows(rows, {
             positions: samplePositions, durationSeconds: sampleDurationSeconds, preparation: sourcePreparation, requestSignal: searchSignal,
-            maximumSampleRate: !capture ? maximumOutputBytesPerSecond : undefined,
+            maximumSampleRate: !capture && !modules.options.jointPanelCapture ? maximumOutputBytesPerSecond : undefined,
             onFidelityFrames: collectFidelityFrames ? (index, row) => { frames[index] = row } : undefined,
             onSourcePrepared: async () => {
               probeStarted = performance.now()
@@ -1940,7 +1940,16 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     const progressiveBlocks = anchoredSolver && auditPlan?.independent
       ? auditPlan.windows.map((window,index)=>({windows:[window],positions:[auditPlan.positions[index]],
         preparation:{samples:[]},scope:scopeForWindows([window],'finalist-audit')})) : []
-    const recommendationPanel = anchoredSolver && finalistPanel && tuningRecommendationSet
+    const jointCataloguePanels = modules.options.jointPanelCapture
+      ? await captureMatchedCataloguePanels({catalogue,tuning:measured,options:recommendationOptions,
+        plan:auditPlan,tuningWindows:searchWindows,signal:budget.validationSignal,
+        async measureAudit(candidate){
+          const result=await measureFinalist(candidate,budget.validationSignal,{
+            windows:auditPlan.windows,positions:auditPlan.positions,preparation:auditPreparation,
+            scope:scopeForWindows(auditPlan.windows,'joint-panel-audit')})
+          return result?.candidates[0]
+        }}) : undefined
+    const recommendationPanel = !modules.options.jointPanelCapture && anchoredSolver && finalistPanel && tuningRecommendationSet
       ? await auditProgressiveRecommendationSet({tuningCandidates:measured,tuningSet:tuningRecommendationSet,
         options:recommendationOptions,windows:auditPlan.windows,signal:budget.validationSignal,
         async measureBlock(candidate,index) {
@@ -2189,6 +2198,9 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         ffmpegArgs: commandFor(choice.candidate), projectionBasis: 'sample video rate plus retained stream metadata; final mux not measured' } : choice),
       ...(capture ? { benchmarkCapture: catalogue, benchmarkCaptureMetric: capture.metric } : {}),
       ...(adaptiveQualification ? { adaptiveQualification: { ...adaptiveQualification, catalogue } } : {}),
+      ...(jointCataloguePanels ? { jointCataloguePanels: { ...jointCataloguePanels, catalogue, tuningWindows:searchWindows,
+        auditWindows:auditPlan?.windows,sourceBytes:Number(input.size),durationSeconds:analysis.durationMs/1000,
+        retainedBytesPerSecond,maximumVideoRate:maximumOutputBytesPerSecond } } : {}),
       samplePlan: { durationMs: analysis.durationMs, sampleDurationSeconds, samplePositions,
         startsSeconds: searchWindows.map(window => window.startSeconds),
         ...(experimentalMeasurement ? { windows: searchWindows, planningWallMs: samplingPlanWallMs } : {}),

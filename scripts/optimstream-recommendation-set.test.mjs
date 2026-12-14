@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { createIndependentFinalistPanel, auditProgressiveRecommendationSet } from '../src/main/services/OptimizationFinalistValidation.mjs'
+import { createIndependentFinalistPanel, auditProgressiveRecommendationSet, captureMatchedCataloguePanels } from '../src/main/services/OptimizationFinalistValidation.mjs'
 import { candidateEncodingKey } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
 import { test } from 'node:test'
 import { calibrateJointDecisionResolution, replayJointDecision } from './optimstream-adaptive-calibration.mjs'
@@ -389,4 +389,24 @@ test('matched panel evidence keeps signed savings and rejects incomplete coordin
   assert.equal(four.pairs[0].audit.length,4)
   assert.equal(matchedRecommendationPanelEvidence(tuning,[{...audit[0],encodingDurationMs:undefined},audit[1]],
     {...opts,includeEffort:true,effortReference:1}),undefined)
+})
+
+test('full catalogue panel capture measures oversized coordinates and fails closed on incomplete evidence',async()=>{
+  const metricBasis={model:'vmaf_v1.0.16_3d0h',domain:'sdr',vmafMaximum:100,qualityContract:'uncalibrated',colorEvidence:'embedded',rangeEvidence:'embedded'}
+  const row=(quality,bytes)=>({encoder:'x265',preset:'medium',quality,metricBasis,vmafMean:99,vmafP5:98,
+    outputBytes:bytes,sampledDurationSeconds:1,encodingDurationMs:100})
+  const tuning=[row(20,80),row(30,120)]
+  const options={sourceBytes:1000,durationSeconds:10,retainedBytesPerSecond:10,maximumVideoRate:90,candidateKey:candidateEncodingKey,comparable:()=>true}
+  const args={catalogue:tuning,tuning,options,tuningWindows:[{startSeconds:0,durationSeconds:1}],
+    plan:{independent:true,windows:[{startSeconds:3,durationSeconds:1}]},signal:new AbortController().signal,
+    measureAudit:async row=>({...row,outputBytes:row.outputBytes+1})}
+  const result=await captureMatchedCataloguePanels(args)
+  assert.equal(result.status,'catalogue-panels-observed')
+  assert.equal(result.audit.length,2)
+  assert.ok(result.evidence.pairs[1].audit[2]<0)
+  assert.equal(result.completeCalibrationTrajectory,false)
+  assert.equal(result.statisticalCoverage,false)
+  assert.equal((await captureMatchedCataloguePanels({...args,tuning:tuning.slice(0,1)})).reason,'incomplete-tuning-catalogue')
+  assert.equal((await captureMatchedCataloguePanels({...args,plan:{independent:true,windows:args.tuningWindows}})).reason,'missing-disjoint-audit-plan')
+  assert.equal((await captureMatchedCataloguePanels({...args,measureAudit:async()=>undefined})).reason,'incomplete-audit-coordinate')
 })

@@ -355,3 +355,42 @@ export async function auditProgressiveRecommendationSet({tuningCandidates,tuning
   return {status:'panel-observed',observations,prefixes,...last,
     qualification:'independent-panel-measured',statisticalCoverage:false}
 }
+
+
+/** Capture measured truth for offline replay, not a complete adaptive trajectory. */
+export async function captureMatchedCataloguePanels({catalogue,tuning,options,plan,tuningWindows,signal,measureAudit}) {
+  const audit=[]
+  const incomplete=reason=>({status:'incomplete',reason,audit,
+    completeCalibrationTrajectory:false,statisticalCoverage:false})
+  if(!plan?.independent||!plan.windows?.length||!tuningWindows?.length||
+    [...plan.windows,...tuningWindows].some(w=>!Number.isFinite(w.startSeconds)||w.startSeconds<0||
+      !Number.isFinite(w.durationSeconds)||w.durationSeconds<=0)||
+    plan.windows.some((w,i)=>[...tuningWindows,...plan.windows.slice(0,i)].some(p=>
+      w.startSeconds<p.startSeconds+p.durationSeconds&&p.startSeconds<w.startSeconds+w.durationSeconds)))
+    return incomplete('missing-disjoint-audit-plan')
+  const keys=new Set(catalogue.map(candidateEncodingKey))
+  const rows=new Map(tuning.map(row=>[candidateEncodingKey(row),row]))
+  if(!keys.size||keys.size!==catalogue.length||rows.size!==tuning.length||
+    rows.size!==keys.size||[...keys].some(key=>!rows.has(key))||
+    tuning.some(row=>!options.comparable(row)||!recommendationQuality(row,options.qualityBasis)))
+    return incomplete('incomplete-tuning-catalogue')
+  for(const point of catalogue){
+    if(signal.aborted)return incomplete('audit-deadline')
+    const key=candidateEncodingKey(point),baseline=rows.get(key)
+    let row
+    try{row=await measureAudit(baseline)}
+    catch(error){if(!isAbortFrom(error,signal))throw error;return incomplete('audit-deadline')}
+    if(signal.aborted)return incomplete('audit-deadline')
+    if(!row||!options.comparable(row)||!recommendationQuality(row,options.qualityBasis)||
+      candidateEncodingKey(row)!==key||!sameOptimizationMetricContract(baseline.metricBasis,row.metricBasis))
+      return incomplete('incomplete-audit-coordinate')
+    audit.push(row)
+  }
+  const set=measuredRecommendationSet(tuning,options)
+  if(!set)return incomplete('unavailable-frozen-projection')
+  const projection={...options,effortReference:set.effortReference,includeEffort:set.axes.includes('encode-effort')}
+  const evidence=matchedRecommendationPanelEvidence(tuning,audit,projection)
+  if(!evidence)return incomplete('incompatible-matched-domain')
+  return {status:'catalogue-panels-observed',audit,evidence,
+    completeCalibrationTrajectory:false,statisticalCoverage:false}
+}
