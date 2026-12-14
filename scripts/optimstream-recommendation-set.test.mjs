@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { createIndependentFinalistPanel, auditProgressiveRecommendationSet } from '../src/main/services/OptimizationFinalistValidation.mjs'
 import { candidateEncodingKey } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
 import { test } from 'node:test'
-import { calibrateJointDecisionResolution } from './optimstream-adaptive-calibration.mjs'
+import { calibrateJointDecisionResolution, replayJointDecision } from './optimstream-adaptive-calibration.mjs'
 import { boundJointRecommendationGap, estimateFidelityAction, matchedFidelityFrameEvidence, measuredFidelityPair, recommendationQuality, selectAnchoredRecommendationSet, measuredRecommendationSet, prepareAnchoredReplacementGain, prepareJointQualityDiscovery, measureMarginalUtility, estimateMarginalUtilityRate, estimatedEconomicBound } from '../src/main/services/OptimStreamRecommendationSet.mjs'
 
 const p = (key, mean, p5, savings, effort) => ({ key, mean, p5, savings, effort })
@@ -318,4 +318,31 @@ test('progressive finalist audit shares frozen blocks and withholds incomplete p
   const high=title(3)
   high.utilityDifferences.push([.09,.01,.01])
   assert.equal(calibrateJointDecisionResolution({...args,calibration:[high,...args.calibration.slice(1)]}).residual,3)
+})
+
+test('joint decision replay enforces full catalogue, independent evidence and numerical error',()=>{
+  const scope='b'.repeat(64), id=n=>n.toString(16).padStart(64,'0')
+  const title=n=>({sourceSha256:id(n),scope,complete:true,
+    panelDifferences:[[.001,.001,.001]],utilityDifferences:[[.02,.02,.02]],
+    residuals:[[.001,.001,.001]]})
+  const calibration={scope,axes:['mean','p5','savings'],alpha:.05,
+    training:[title(1),title(2)],calibration:Array.from({length:19},(_,i)=>title(i+3))}
+  const decision={scope,sourceSha256:id(99),catalogueKeys:['a'],selectedKeys:['a'],numericalError:0,
+    coordinates:[{key:'a',center:[1,1,.5],measured:true,independentlyObserved:true}]}
+  const run=changes=>replayJointDecision({calibration,decision:{...decision,...changes}})
+  const result=run({})
+  assert.equal(result.status,'statistical-criteria-met')
+  assert.equal(result.liveQualification,false)
+  assert.equal(result.economicStoppingEvaluated,false)
+  assert.equal(run({numericalError:.1}).statisticallyAdequate,false)
+  assert.equal(run({catalogueKeys:['a','b']}).replayComplete,false)
+  assert.equal(run({coordinates:[{...decision.coordinates[0],independentlyObserved:false}]}).replayComplete,false)
+  assert.equal(run({selectedKeys:[]}).statisticallyAdequate,false)
+  assert.equal(run({catalogueKeys:['a','b'],coordinates:[...decision.coordinates,
+    {key:'b',center:[.99,.99,.9]}]}).statisticallyAdequate,false)
+  assert.throws(()=>run({sourceSha256:id(3)}),/source mismatch/)
+  assert.throws(()=>run({scope:'c'.repeat(64)}),/scope/)
+  assert.equal(replayJointDecision({calibration:{...calibration,calibration:calibration.calibration.slice(1)},
+    decision}).replayComplete,false)
+  assert.equal(run({coordinates:[{...decision.coordinates[0],center:[.9,.9,.5]}]}).statisticallyAdequate,false)
 })

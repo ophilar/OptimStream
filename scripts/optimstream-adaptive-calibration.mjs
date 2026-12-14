@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import { boundJointRecommendationGap } from '../src/main/services/OptimStreamRecommendationSet.mjs'
 import { candidateEncodingKey } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
 
 const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex')
@@ -245,4 +246,41 @@ export function calibrateJointDecisionResolution({scope, axes, training, calibra
   return {scope,axes:[...axes],alpha,trainingSources:train.map(t=>t.sourceSha256),scales,utilityScale,
     scores,rank,residual,widths,qualityResolution:widths?.slice(0,2),utilityResolution,
     status:residual===null?'insufficient-independent-titles':'finite-joint-decision-envelope',liveQualification:false}
+}
+
+
+/** Replay a frozen decision epoch using independent-title residuals.
+ * Supplied evidence must cover the declared catalogue; selected candidates
+ * require independent measurements. Research diagnostic, not live approval. */
+export function replayJointDecision({calibration, decision}) {
+  const envelope=calibrateJointDecisionResolution(calibration)
+  const incomplete=reason=>({evidenceKind:'joint-decision-replay',status:'insufficient-evidence',
+    reason,envelope,liveQualification:false,replayComplete:false})
+  if(!decision||decision.scope!==envelope.scope||!validHash(decision.sourceSha256)||
+    [...calibration.training,...calibration.calibration].some(t=>t.sourceSha256===decision.sourceSha256))
+    throw new Error('Joint decision scope or independent source mismatch')
+  if(!envelope.widths)return incomplete(envelope.status)
+  const {catalogueKeys,coordinates,selectedKeys,numericalError}=decision
+  if(!Array.isArray(catalogueKeys)||!Array.isArray(coordinates)||!Array.isArray(selectedKeys)||
+    !Number.isFinite(numericalError)||numericalError<0)
+    throw new Error('Invalid frozen joint decision')
+  const dims=envelope.axes.length
+  const intervals=coordinates.map(row=>{
+    if(!Array.isArray(row.center)||row.center.length!==dims||
+      row.center.some((v,i)=>!Number.isFinite(v)||v>1||(i!==2&&v<0)))
+      throw new Error('Invalid normalized joint decision coordinate')
+    return {key:row.key,measured:row.measured===true,
+      qualified:row.measured===true&&row.independentlyObserved===true,
+      lower:row.center.map((v,i)=>i===2?v-envelope.widths[i]:Math.max(0,v-envelope.widths[i])),
+      upper:row.center.map((v,i)=>Math.min(1,v+envelope.widths[i]))}
+  })
+  const qualityResolution=envelope.qualityResolution.map(v=>Math.min(1,v))
+  const bounds=boundJointRecommendationGap({catalogueKeys,intervals,selectedKeys,qualityResolution})
+  if(!bounds)return incomplete('incomplete-catalogue-or-independent-selected-set')
+  const gapWithNumericalError=bounds.gap+numericalError
+  const statisticallyAdequate=selectedKeys.length>0&&bounds.covered&&bounds.anchored&&
+    gapWithNumericalError<=envelope.utilityResolution
+  return {evidenceKind:'joint-decision-replay',status:statisticallyAdequate?'statistical-criteria-met':'statistical-criteria-unresolved',
+    envelope,bounds,gapWithNumericalError,statisticallyAdequate,
+    liveQualification:false,economicStoppingEvaluated:false,replayComplete:true}
 }
