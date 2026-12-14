@@ -1,4 +1,4 @@
-import { measuredRecommendationSet } from '../src/main/services/OptimStreamRecommendationSet.mjs'
+import { measuredRecommendationSet, recommendationQuality } from '../src/main/services/OptimStreamRecommendationSet.mjs'
 import { independentComparisonPlan, independentValidationPlan, isAbortFrom, createOptimizationTimeBudget, estimateFinalistPanelMs, FINALIST_VALIDATION_POSITIONS, FINALIST_VALIDATION_WINDOW_SECONDS, COMPLETED_OUTPUT_VALIDATION_POSITIONS, createIndependentFinalistPanel, selectIndependentPanelFinalist } from '../src/main/services/OptimizationFinalistValidation.mjs'
 import { link, lstat, mkdir, mkdtemp, open, readFile, readdir, stat, statfs } from 'node:fs/promises'
 import { createOptimStreamScratch, cleanOptimStreamScratch } from '../src/main/services/transcoding/OptimStreamScratch.mjs'
@@ -881,8 +881,8 @@ export async function compareLocalSolvers(policy, measurement, modules, sourcePa
   const hashStarted = performance.now()
   const identity = await resolveOptimStreamSourceIdentity(sourcePath, { expectedStat: input, expectedSha256: modules.options.expectedSourceSha256, identityMode: 'content' })
   const initialHashWallMs = performance.now() - hashStarted
-  const session = { sourcePath, input, identity }
   const solverKinds = modules.options.comparisonSolverKinds ?? modules.solver.optimizationSolverKinds
+  const session = { sourcePath, input, identity, requirePooledSeed: solverKinds.includes('anchored-replacement-experimental') }
   const arms = [...solverKinds.map(solverKind => ({ solverKind, sampling: 'native' })),
     ...(modules.options.comparisonIncludeEqualGap === false ? [] : [{ solverKind: 'current-adaptive', sampling: 'equal-gap' }])]
   const checkpointFile = modules.options.comparisonCheckpoint
@@ -1472,8 +1472,16 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         scope, catalogue, sourceSha256: sourceKey, cap: maximumOutputBytesPerSecond,
       })
     }
+    // Compare native solvers on the same starting evidence. A raw-only
+    // receipt remains durable and usable by legacy callers, but must not
+    // mark a coordinate resolved for a pooled-quality comparison.
+    const requirePooledSeed = grainPolicy !== 'remove' && (session?.requirePooledSeed ||
+      modules.options.solverKind === 'anchored-replacement-experimental')
+    const acceptsSeedEvidence = row => !requirePooledSeed || Boolean(recommendationQuality(row, 'symmetric-filtered'))
     if (nativeComparison && session.seed) {
       const seed = structuredClone(session.seed)
+      if (seed.measured.some(row => !acceptsSeedEvidence(row)))
+        throw new Error('Comparison checkpoint lacks pooled structural evidence; start a fresh comparison')
       measured.push(...seed.measured)
       sampledSavingsRejections.push(...seed.sizeLowerBounds)
       for (const row of [...measured, ...sampledSavingsRejections]) attempted.add(policy.candidateEncodingKey(row))
@@ -1485,11 +1493,12 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       // Pathless exact receipts are valid search observations but cannot
       // substitute for a retained review artifact. Reuse their same-source
       // priors below, and remeasure coordinates that need actual samples.
-      const exact = reviewDirectory ? { measurements: [], sizeLowerBounds: [] }
+      const exact = reviewDirectory ? { measurements: [], sizeLowerBounds: [], insufficientEvidence: 0 }
         : await modules.observationStore.readExact(measurementKey, catalogue, metricBasis, timingMode,
-          maximumOutputBytesPerSecond, commandFor).catch(error => {
+          maximumOutputBytesPerSecond, commandFor, new Set(), acceptsSeedEvidence).catch(error => {
           throw new Error('Could not read OptimStream observations: ' + error.message, { cause: error })
         })
+      if (exact.insufficientEvidence) measurementCache.insufficientEvidence = exact.insufficientEvidence
       for (const { candidate, dispatchWallMs } of exact.measurements) {
         const key = policy.candidateEncodingKey(candidate)
         measured.push(candidate)

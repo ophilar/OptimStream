@@ -109,6 +109,7 @@ export type OptimStreamRecommendationPhase = {
   forecasts: number
   blocking: number
   total: number
+  missingMeasuredQuality?: number
   optimalityCertified: false
   marginalValuation?: { samples: number; rate: number; effortReference?: number; phase: 'quality-discovery' | 'recommendation-search' }
   economicBound?: { remainingUtility: number; minimumCost: number; stop: boolean; pricedForecasts: number; minimumProbeSeconds: number }
@@ -1148,7 +1149,9 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
     // not an independently calibrated or economic convergence certificate.
     // Recompute on every decision: a new frontier or widened miss can reopen
     // quality discovery. Restricted seeding never establishes global coverage.
-    const full = resolvedTrajectory && !policy.coverageOnly && qualityForecasts === forecastPoints.length
+    const missingMeasuredQuality = measured.filter(({ point }) =>
+      point.outputBytes / point.sampledDurationSeconds < cap && !recommendationQuality(point, recommendationBasis)).length
+    const full = resolvedTrajectory && !policy.coverageOnly && missingMeasuredQuality === 0 && qualityForecasts === forecastPoints.length
     const covered = Boolean(jointQuality && full && qualityBlockers === 0)
     const qualityChoice = !covered && bestQualityRate > 0 ? bestQuality : undefined
     const recommendationChoice = covered ? bestReplacement : undefined
@@ -1177,7 +1180,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
       ...(valuation ? { marginalValuation: { ...valuation, effortReference: valuationReference, phase: valuationPhase } } : {}),
       phase: stop ? 'estimated-economic-stop' : qualityChoice ? 'quality-discovery' : recommendationChoice ? 'recommendation-search' : 'fallback',
       coverage: !jointQuality ? 'unavailable' : !full ? 'incomplete' : covered ? 'model-covered' : 'model-uncovered',
-      forecasts: qualityForecasts, blocking: qualityBlockers, total: forecastPoints.length,
+      forecasts: qualityForecasts, blocking: qualityBlockers, total: forecastPoints.length, missingMeasuredQuality,
       optimalityCertified: false,
     })
     if (stop && bound && scale !== undefined) {

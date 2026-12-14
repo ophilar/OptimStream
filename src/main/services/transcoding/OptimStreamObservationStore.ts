@@ -559,9 +559,11 @@ export function createOptimStreamObservationStore(directory: string, options: Op
   const readExact = async (identity: string, catalogue: readonly CandidateEncodingParameters[],
     metricBasis: OptimizationMetricBasis | undefined, timingMode: NonNullable<OptimStreamObservation['timingMode']>,
     maximumOutputBytesPerSecond: number | undefined, commandFor: (point: CandidateEncodingParameters) => readonly string[],
-    excluded: ReadonlySet<string> = new Set()) => {
+    excluded: ReadonlySet<string> = new Set(),
+    acceptsEvidence: (candidate: CachedOptimStreamCandidate) => boolean = () => true) => {
     const byKey = new Map(catalogue.map(point => [candidateEncodingKey(point), point]))
     const seen = new Set(excluded)
+    const insufficientEvidence = new Set<string>()
     const observations = (await read(identity)).toReversed()
     const sameMode = (row: OptimStreamObservation) => (row.timingMode ?? 'isolated') === timingMode
     const measurements: Array<{ candidate: MeasuredCandidate; compatibleTiming: boolean; dispatchWallMs?: number }> = []
@@ -571,7 +573,9 @@ export function createOptimStreamObservationStore(directory: string, options: Op
       const point = byKey.get(key)
       if (!point || seen.has(key) || !optimStreamObservationMatches(commandFingerprint, commandFor(point)) ||
           !sameOptimizationMetricContract(metricBasis, candidate.metricBasis)) continue
+      if (!acceptsEvidence(candidate)) { insufficientEvidence.add(key); continue }
       const compatibleTiming = sameMode(row)
+      insufficientEvidence.delete(key)
       measurements.push({ candidate: { ...candidate, ...(compatibleTiming ? {} : { encodingDurationMs: undefined }), playbackBlockers: [] },
         compatibleTiming, ...(compatibleTiming && isFinitePositive(dispatchWallMs) ? { dispatchWallMs } : {}) })
       seen.add(key)
@@ -584,9 +588,10 @@ export function createOptimStreamObservationStore(directory: string, options: Op
           maximumOutputBytesPerSecond === undefined ||
           !(bound.prefixOutputBytes > maximumOutputBytesPerSecond * bound.plannedSampleDurationSeconds)) continue
       sizeLowerBounds.push(bound)
+      insufficientEvidence.delete(key)
       seen.add(key)
     }
-    return { measurements, sizeLowerBounds }
+    return { measurements, sizeLowerBounds, insufficientEvidence: insufficientEvidence.size }
   }
 
   /** Both feasible and oversized scored evidence, excluding the current title. */

@@ -33,6 +33,28 @@ describe('OptimStreamObservationStore', () => {
     expect(await store.read(identity)).toEqual(result)
   })
 
+  it('requires the requested quality evidence without discarding legacy receipts', async () => {
+    const directory = await mkdtemp(path.join(os.tmpdir(), 'optimstream-pooled-exact-'))
+    try {
+      const store = createOptimStreamObservationStore(directory)
+      const command = () => ['-c:v', 'hevc_nvenc']
+      const accepts = (row: OptimStreamObservation['candidate']) => row.pooledStructuralVmaf !== undefined
+      await store.upsertMeasured(identity, candidate, { probeWallMs: 42, timingMode: 'isolated' }, command)
+      const missing = await store.readExact(identity, [candidate], candidate.metricBasis, 'isolated', 500, command, new Set(), accepts)
+      expect(missing.measurements).toEqual([])
+      expect(missing.insufficientEvidence).toBe(1)
+      expect(await store.read(identity)).toHaveLength(1)
+      const pooled = { ...candidate, pooledStructuralVmaf: { frames: 72, vmafMean: 98, vmafP5: 96 } }
+      await store.upsertMeasured(identity, pooled, { probeWallMs: 45, timingMode: 'parallel-devices' }, command)
+      const exact = await store.readExact(identity, [candidate], candidate.metricBasis, 'isolated', 500, command, new Set(), accepts)
+      expect(exact.insufficientEvidence).toBe(0)
+      expect(exact.measurements).toHaveLength(1)
+      expect(exact.measurements[0].candidate.pooledStructuralVmaf).toEqual(pooled.pooledStructuralVmaf)
+      expect(exact.measurements[0].compatibleTiming).toBe(false)
+      expect((await store.readExact(identity, [candidate], candidate.metricBasis, 'isolated', 500, command)).measurements[0].compatibleTiming).toBe(true)
+    } finally { await rm(directory, { recursive: true, force: true }) }
+  })
+
   it('reuses exact commands across callers but keeps timing context separate', async () => {
     const directory = await mkdtemp(path.join(os.tmpdir(), 'optimstream-exact-'))
     try {
