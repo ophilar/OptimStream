@@ -341,6 +341,8 @@ export interface MeasuredCandidateSample {
   grainDiagnostic?: GrainWindowEvidence
   /** Exact filtered VMAF scores; retained only in sample receipts. */
   structuralVmafScores?: number[]
+  /** Reference frame identifiers for an explicitly requested fidelity comparison. */
+  fidelityReference?: { checksums: string[]; timestamps: number[]; precision: number }
   metricBasis?: OptimizationMetricBasis
   measuredBitDepth?: 8 | 10
   measuredRateControlMode?: MeasuredRateControlMode

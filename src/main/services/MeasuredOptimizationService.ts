@@ -97,6 +97,8 @@ export interface MeasuredSampleRequest {
   includeSdrV1Diagnostic?: boolean
   /** Retain compact primary score summaries for later matched finalist diagnostics. */
   captureQualityWindows?: boolean
+  /** Run-local paired-fidelity diagnostics, not durable frame vectors. */
+  captureFidelityFrames?: boolean
   sourceSha256?: string
   inputPath: string
   outputDirectory: string
@@ -326,6 +328,7 @@ export interface SampleTimingEvidence {
   frames: number
   timestamps: number[]
   timestampPrecisionSeconds: number
+  frameChecksums?: string[]
   width?: number
   height?: number
   pixelFormat?: string
@@ -674,6 +677,7 @@ export class MeasuredOptimizationService {
     }
     const [timeBaseNumerator, timeBaseDenominator] = output.match(/config in time_base:\s*(\d+)\/(\d+)/)!.slice(1).map(Number)
     const first = lines[0]
+    const frameChecksums = lines.map(line => line.match(/\bchecksum:([0-9a-f]{8})\b/i)?.[1]?.toUpperCase())
     const colorLines = output.split(/\r?\n/).filter(line => /showinfo/.test(line) && /color_range:/.test(line))
     const tag = (line: string, name: string) => line.match(new RegExp('\\b' + name + ':\\s*([^\\s]+)'))?.[1]
     const unstable = (observations: string[], names: string[]) =>
@@ -698,6 +702,7 @@ export class MeasuredOptimizationService {
       durationSeconds: timestamps[timestamps.length - 1] - timestamps[0] + frameDuration,
       timestamps: timestamps.map(value => value - timestamps[0]),
       timestampPrecisionSeconds: timeBaseNumerator / timeBaseDenominator,
+      ...(frameChecksums.every((value): value is string => Boolean(value)) ? { frameChecksums } : {}),
       width: size ? Number(size[1]) : undefined,
       height: size ? Number(size[2]) : undefined,
       pixelFormat: metadata('fmt'),
@@ -1511,6 +1516,10 @@ export class MeasuredOptimizationService {
               metricBasis,
               ...(grainDiagnostic ? { grainDiagnostic } : {}),
               ...(structuralVmafScores ? { structuralVmafScores } : {}),
+              ...(request.captureFidelityFrames && referenceSamples[index].frameChecksums ? {
+                fidelityReference: { checksums: referenceSamples[index].frameChecksums!,
+                  timestamps: referenceSamples[index].timestamps, precision: referenceSamples[index].timestampPrecisionSeconds },
+              } : {}),
                 encoder: candidate.encoder,
                 gpuId: candidate.gpuId,
               preset: candidate.preset,

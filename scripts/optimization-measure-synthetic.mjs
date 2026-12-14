@@ -1,4 +1,4 @@
-import { measuredRecommendationSet, recommendationQuality, measuredFidelityPair } from '../src/main/services/OptimStreamRecommendationSet.mjs'
+import { measuredRecommendationSet, recommendationQuality, measuredFidelityPair, matchedFidelityFrameEvidence } from '../src/main/services/OptimStreamRecommendationSet.mjs'
 import { independentComparisonPlan, independentValidationPlan, isAbortFrom, createOptimizationTimeBudget, estimateFinalistPanelMs, FINALIST_VALIDATION_POSITIONS, FINALIST_VALIDATION_WINDOW_SECONDS, COMPLETED_OUTPUT_VALIDATION_POSITIONS, createIndependentFinalistPanel, selectIndependentPanelFinalist } from '../src/main/services/OptimizationFinalistValidation.mjs'
 import { link, lstat, mkdir, mkdtemp, open, readFile, readdir, stat, statfs } from 'node:fs/promises'
 import { createOptimStreamScratch, cleanOptimStreamScratch } from '../src/main/services/transcoding/OptimStreamScratch.mjs'
@@ -1337,7 +1337,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       return []
     }
     const softwareDecodeByProbe = []
-    const measureRows = async (rows, { positions, durationSeconds, preparation, requestSignal, maximumSampleRate, onSourcePrepared, phase = 'tuning', sampleWindows }) => {
+    const measureRows = async (rows, { positions, durationSeconds, preparation, requestSignal, maximumSampleRate, onSourcePrepared, phase = 'tuning', sampleWindows, onFidelityFrames }) => {
       // Local search and audit both submit a single coordinate and visit its windows in planner order.
       const windows = sampleWindows ?? (phase === 'tuning' ? searchWindows :
         measurement.planMeasuredSampleWindows(analysis.durationMs, positions, durationSeconds))
@@ -1369,7 +1369,13 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
           } : undefined,
           allowSdrBitDepthChange: metricBasis?.domain === 'sdr',
           captureQualityWindows: phase === 'audit',
-          onSampleScored: trace && (sample => {
+          captureFidelityFrames: Boolean(onFidelityFrames),
+          onSampleScored: (trace || onFidelityFrames) && (sample => {
+            if (onFidelityFrames && sample.fidelityReference && !sample.screeningOnly) {
+              const scores = grainPolicy === 'remove' ? sample.vmafScores : sample.structuralVmafScores
+              if (scores) onFidelityFrames(sample.sampleIndex, { ...windows[sample.sampleIndex], ...sample.fidelityReference, scores })
+            }
+            if (!trace) return
             const { sampleIndex, metricBasis, outputBytes, encodingDurationMs, screeningOnly, vmafScores, cambiScores,
               sourceSelfVmaf, sourceCambiMean, grainDiagnostic } = sample
             const scoreSummary = measurement.summarizeFrameScores(vmafScores, cambiScores)
@@ -1644,7 +1650,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     // The first learning action uses the existing sample length as the
     // refinement unit. No inferred fidelity benefit or convergence claim.
     // Keep the baseline catalogue and the paired refinement receipt separate.
-    let fidelityLearning
+    let fidelityLearning, latestBaselineFrames
     const learnFidelity = async () => {
       if (search.solverKind !== 'anchored-replacement-experimental' || capture || reviewDirectory ||
           !auditPlan?.independent || fidelityLearning || !(maximumOutputBytesPerSecond > 0)) return
@@ -1672,6 +1678,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       const refinedScope = scopeForWindows(windows, 'refinement')
       const started = performance.now()
       let refined, refinedWallMs, reused = false
+      const refinedFrames = []
       if (measurementKey && !session) {
         const cached = await modules.observationStore.readExact(refinedScope, [anchor], metricBasis, timingMode,
           maximumOutputBytesPerSecond, commandFor, new Set(), row => Boolean(recommendationQuality(row, qualityBasis)))
@@ -1690,6 +1697,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         const preparation = { samples: [] }
         const measure = () => measureRows([anchor], { positions: samplePositions, durationSeconds: windowSeconds,
           preparation, requestSignal: searchSignal, phase: 'refinement', sampleWindows: windows,
+          onFidelityFrames: (index, row) => { refinedFrames[index] = row },
           maximumSampleRate: maximumOutputBytesPerSecond })
         let result
         try {
@@ -1720,8 +1728,12 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       const pair = measuredFidelityPair(anchor, refined, { candidateKey: policy.candidateEncodingKey,
         comparable: policy.isComparableOptimStreamObservation, sameMetricContract: policy.sameOptimizationMetricContract,
         qualityBasis, baselineScope: measurementScope, refinedScope, baselineWallMs, refinedWallMs })
-      fidelityLearning = { status: pair ? 'paired' : 'insufficient-evidence', windows, reused, pair,
+      const matchedFrames = pair && latestBaselineFrames?.key === policy.candidateEncodingKey(anchor)
+        ? matchedFidelityFrameEvidence(latestBaselineFrames.frames, refinedFrames) : undefined
+      fidelityLearning = { status: pair ? 'paired' : 'insufficient-evidence', windows, reused, pair, matchedFrames,
+        matchedFrameStatus: matchedFrames ? 'observed' : 'unavailable-or-ambiguous',
         baselineScope: measurementScope, refinedScope }
+      latestBaselineFrames = undefined
       trace?.('fidelity-learning', fidelityLearning)
     }
     await search.run({
@@ -1772,9 +1784,12 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         try {
           const preparationStarted = performance.now()
           let probeStarted = preparationStarted
+          const frames = []
+          const collectFidelityFrames = search.solverKind === 'anchored-replacement-experimental' && !fidelityLearning && !reviewDirectory && auditPlan?.independent
           const result = await measureRows(rows, {
             positions: samplePositions, durationSeconds: sampleDurationSeconds, preparation: sourcePreparation, requestSignal: searchSignal,
             maximumSampleRate: !capture ? maximumOutputBytesPerSecond : undefined,
+            onFidelityFrames: collectFidelityFrames ? (index, row) => { frames[index] = row } : undefined,
             onSourcePrepared: async () => {
               probeStarted = performance.now()
               // Source preparation is part of the shared finalist reserve even
@@ -1789,6 +1804,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
           }
           probeWallMsByCandidate.set(policy.candidateEncodingKey(point), dispatchWallMs)
           measured.push(...result.candidates.map(row => capture ? { ...row, probeWallMs } : row))
+          if (collectFidelityFrames) latestBaselineFrames = { key: policy.candidateEncodingKey(point), frames }
           sampledSavingsRejections.push(...result.sampledSavingsRejections ?? [])
           if (measurementKey && sizeRejectionSource && result.sampledSavingsRejections?.length) {
             if (!await sourceUnchanged()) throw new Error('Source changed before persisting size rejections')

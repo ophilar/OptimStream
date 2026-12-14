@@ -268,3 +268,45 @@ export function measuredFidelityPair(before, after, options) {
     ...(timed(effort(before)) && timed(effort(after)) ? { logEffortRatio: Math.log(effort(after) / effort(before)) } : {}),
     evidence: 'paired-panel-aggregate', matchedInterior: false, optimalityCertified: false }
 }
+
+/** Compare exactly the same reference frame sequence across nested windows.
+ * FFmpeg decoded checksums plus relative timing are diagnostic identity
+ * evidence (not cryptographic proof). Ambiguous repeated sequences or
+ * incomplete frame scores are explicitly unresolved. Do not infer rate
+ * differences on the matching subsegment from whole-window output bytes. */
+export function matchedFidelityFrameEvidence(baseline, refined) {
+  if (!baseline?.length || baseline.length !== refined?.length) return undefined
+  const before = [], after = [], matches = []
+  const valid = row => row && row.checksums?.length > 0 &&
+    row.checksums.length === row.timestamps?.length && row.checksums.length === row.scores?.length &&
+    Number.isFinite(row.precision) && row.precision > 0 &&
+    row.checksums.every(v => typeof v === 'string' && /^[0-9A-F]{8}$/i.test(v)) &&
+    row.timestamps.every((v,i) => Number.isFinite(v) && (!i || v > row.timestamps[i-1])) &&
+    row.scores.every(v => Number.isFinite(v) && v >= 0 && v <= 100)
+  for (let i=0;i<baseline.length;i++) {
+    const a = baseline[i], b = refined[i]
+    if (!valid(a) || !valid(b) || b.checksums.length <= a.checksums.length ||
+        !Number.isFinite(a.startSeconds) || !Number.isFinite(b.startSeconds) ||
+        !Number.isFinite(a.durationSeconds) || !Number.isFinite(b.durationSeconds) ||
+        !(a.durationSeconds > 0 && b.durationSeconds > a.durationSeconds) ||
+        b.startSeconds > a.startSeconds || b.startSeconds + b.durationSeconds < a.startSeconds + a.durationSeconds) return undefined
+    let offset = -1
+    const tolerance = a.precision + b.precision
+    for (let j=0;j<=b.checksums.length-a.checksums.length;j++) {
+      if (a.checksums[0] !== b.checksums[j]) continue
+      if (!a.checksums.every((checksum,k) => checksum === b.checksums[j+k] &&
+          Math.abs((a.timestamps[k]-a.timestamps[0])-(b.timestamps[j+k]-b.timestamps[j])) <= tolerance)) continue
+      if (offset !== -1) return undefined
+      offset = j
+    }
+    if (offset < 0) return undefined
+    for (let k=0;k<a.scores.length;k++) { before.push(a.scores[k]); after.push(b.scores[offset+k]) }
+    matches.push({ sampleIndex:i, frames:a.scores.length, leadingFrames:offset, trailingFrames:b.scores.length-offset-a.scores.length })
+  }
+  const summarize = values => ({ mean:values.reduce((sum,v)=>sum+v,0)/values.length,
+    p5:[...values].sort((a,b)=>a-b)[Math.floor(values.length*.05)] })
+  const a=summarize(before), b=summarize(after)
+  return { frames:before.length, matches, baseline:a, refined:b, deltaMean:b.mean-a.mean, deltaP5:b.p5-a.p5,
+    matchedInterior:matches.every(row=>row.leadingFrames>0&&row.trailingFrames>0),
+    evidence:'decoded-checksum-and-relative-timing', optimalityCertified:false }
+}

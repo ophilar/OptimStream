@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { createIndependentFinalistPanel } from '../src/main/services/OptimizationFinalistValidation.mjs'
 import { candidateEncodingKey } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
 import { test } from 'node:test'
-import { measuredFidelityPair, recommendationQuality, selectAnchoredRecommendationSet, measuredRecommendationSet, prepareAnchoredReplacementGain, prepareJointQualityDiscovery, measureMarginalUtility, estimateMarginalUtilityRate, estimatedEconomicBound } from '../src/main/services/OptimStreamRecommendationSet.mjs'
+import { matchedFidelityFrameEvidence, measuredFidelityPair, recommendationQuality, selectAnchoredRecommendationSet, measuredRecommendationSet, prepareAnchoredReplacementGain, prepareJointQualityDiscovery, measureMarginalUtility, estimateMarginalUtilityRate, estimatedEconomicBound } from '../src/main/services/OptimStreamRecommendationSet.mjs'
 
 const p = (key, mean, p5, savings, effort) => ({ key, mean, p5, savings, effort })
 const sample = [p('quality', .99, .98, .1, 2), p('compact', .9, .89, .8, 1),
@@ -216,4 +216,20 @@ test('paired fidelity evidence preserves scope and compares rates and denoised q
   assert.equal(measuredFidelityPair(a,b,{...options,refinedScope:'short'}),undefined)
   assert.equal(measuredFidelityPair(a,{...b,key:'b'},options),undefined)
   assert.equal(measuredFidelityPair(a,{...b,pooledStructuralVmaf:undefined},options),undefined)
+})
+
+test('fidelity diagnostics isolate uniquely matched reference frames and reject ambiguous sequences', () => {
+  const frame = (startSeconds,durationSeconds,checksums,scores) => ({startSeconds,durationSeconds,
+    checksums:checksums.map(v=>v.toString(16).padStart(8,'0')),scores,
+    timestamps:checksums.map((_,i)=>i*.25),precision:.001})
+  const short = frame(1,1,[2,3,4],[80,90,100])
+  const long = frame(.5,2,[1,2,3,4,5],[0,90,95,100,0])
+  const result = matchedFidelityFrameEvidence([short],[long])
+  assert.equal(result.frames,3)
+  assert.equal(result.deltaMean,5)
+  assert.equal(result.deltaP5,10)
+  assert.equal(result.matchedInterior,true)
+  assert.equal(matchedFidelityFrameEvidence([short],[frame(.5,3,[2,3,4,2,3,4],[1,2,3,4,5,6])]),undefined)
+  assert.equal(matchedFidelityFrameEvidence([short],[{...long,timestamps:[0,.25,.51,.75,1]}]),undefined)
+  assert.equal(matchedFidelityFrameEvidence([short],[{...long,scores:[]}]),undefined)
 })
