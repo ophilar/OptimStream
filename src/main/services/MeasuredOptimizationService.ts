@@ -91,6 +91,7 @@ export function createMeasurementReferenceCache(root: string) {
 }
 
 export interface MeasuredSampleRequest {
+  stageScheduler?: Pick<import('./OptimizationEngine').OptimizationDeviceScheduler, 'runStage'>
   referenceClips?: ReturnType<typeof createMeasurementReferenceCache>
   metricMode?: 'automatic' | 'legacy-audit'
   /** Extra model evidence only. Never changes quality selection or cached approval. */
@@ -1192,6 +1193,9 @@ export class MeasuredOptimizationService {
   async measure(request: MeasuredSampleRequest): Promise<MeasuredSampleResult> {
     request.signal?.throwIfAborted()
     const binary = await this.environment.getFFmpegPath()
+    const stage = <T>(kind: 'encode' | 'preparation' | 'decode' | 'score' | 'playback',
+      gpuId: string | undefined, work: () => Promise<T>): Promise<T> =>
+      request.stageScheduler ? request.stageScheduler.runStage(kind, gpuId, request.signal, work) : work()
     const legacyAudit = request.metricMode === 'legacy-audit'
     let metricBasis: OptimizationMetricBasis | undefined
     const establishReferenceBasis = (source: SampleTimingEvidence, reference: SampleTimingEvidence) => {
@@ -1249,6 +1253,7 @@ export class MeasuredOptimizationService {
     let result: MeasuredSampleResult | undefined
     let cleanupFailure: Error | undefined
     try {
+      const { providedSourcePreparation, scoringReferences } = await stage('preparation', undefined, async () => {
       const preparationStartedAt = performance.now()
       const providedSourcePreparation = matchesMeasurementSourcePreparation(request.sourcePreparation, sourcePreparationKey, windows.length, legacyAudit)
       const cachedSourcePreparation = providedSourcePreparation
@@ -1350,6 +1355,8 @@ export class MeasuredOptimizationService {
         if (!providedSourcePreparation) await request.onSourcePrepared?.(request.sourcePreparation)
       }
       this.environment.log?.info('[MeasuredOptimization]', `stage=source-preparation directory=${request.outputDirectory} reused=${reusedSources} samples=${sourceSamples.length} durationMs=${Math.round(performance.now() - preparationStartedAt)}`)
+      return { providedSourcePreparation, scoringReferences }
+      })
       const measured: MeasuredCandidate[] = []
       const sampledSavingsRejections: SampledSavingsRejection[] = []
       const plannedSampleDurationSeconds = sourceSamples.length === windows.length &&
@@ -1373,10 +1380,10 @@ export class MeasuredOptimizationService {
           if (!sample) {
             await request.onProgress?.(`Encoding sample ${index + 1} of ${starts.length} with ${candidate.encoder} (${candidate.quality})`)
             ownedPaths.add(outputPath)
-            const { args, encodingDurationMs } = await this.sampleEncoder.encode({
+            const { args, encodingDurationMs } = await stage('encode', candidate.gpuId, () => this.sampleEncoder.encode({
               binary, candidate, template: candidate.ffmpegArgs, inputPath: request.inputPath, outputPath,
               window: { startSeconds: starts[index], durationSeconds: length }, signal: request.signal,
-            })
+            }))
             this.environment.log?.info('[MeasuredOptimization]', `stage=encoding encoder=${candidate.encoder} preset=${candidate.preset} quality=${candidate.quality} sample=${index} durationMs=${Math.round(encodingDurationMs)}`)
             const inspectionStartedAt = performance.now()
             const sampleWindow = { startSeconds: 0, durationSeconds: length }
@@ -1385,7 +1392,7 @@ export class MeasuredOptimizationService {
               const identity = await fs.lstat(outputPath, { bigint: true })
               const started = performance.now()
               try {
-                outputSample = await this.inspectWindow(binary, outputPath, sampleWindow, request.signal, undefined, [], false, true)
+                outputSample = await stage('decode', undefined, () => this.inspectWindow(binary, outputPath, sampleWindow, request.signal, undefined, [], false, true))
                 decodeReceipt = { sampleIndex: index, status: 'passed', wallMs: performance.now() - started, identity }
               } catch (error) {
                 if (!isMediaDecodeFailure(error)) throw error
@@ -1393,9 +1400,9 @@ export class MeasuredOptimizationService {
                   blocker: 'Sample failed software decode: ' + error.stderr.trim() }
                 // Preserve the old bounded scoring/rejection evidence when a
                 // decode failure occurs outside the scored window.
-                outputSample = await this.inspectWindow(binary, outputPath, sampleWindow, request.signal)
+                outputSample = await stage('decode', undefined, () => this.inspectWindow(binary, outputPath, sampleWindow, request.signal))
               }
-            } else outputSample = await this.inspectWindow(binary, outputPath, sampleWindow, request.signal)
+            } else outputSample = await stage('decode', undefined, () => this.inspectWindow(binary, outputPath, sampleWindow, request.signal))
             this.environment.log?.debug('[MeasuredOptimization]', 'Sample inspection timing', {
               encoder: candidate.encoder, gpuId: candidate.gpuId, preset: candidate.preset, quality: candidate.quality,
               sampleIndex: index, wallMs: Math.round(performance.now() - inspectionStartedAt),
@@ -1446,7 +1453,7 @@ export class MeasuredOptimizationService {
               const screeningLogPath = path.join(request.outputDirectory, `${stem}.screening.json`)
               ownedPaths.add(screeningLogPath)
               const screeningStartedAt = performance.now()
-              const screening = await this.measureFrameMetrics(binary, outputPath, request.inputPath, screeningLogPath, screeningFrames, { startSeconds: starts[index], durationSeconds: length }, request.signal, screeningFrames, undefined, request.referenceFilter, request.referenceInputArgs, scorerForBasis(metricBasis!))
+              const screening = await stage('score', undefined, () => this.measureFrameMetrics(binary, outputPath, request.inputPath, screeningLogPath, screeningFrames, { startSeconds: starts[index], durationSeconds: length }, request.signal, screeningFrames, undefined, request.referenceFilter, request.referenceInputArgs, scorerForBasis(metricBasis!)))
               const reason = getImpossibleQualityReason(request.qualityProfile, [...candidateSamples.flatMap(sample => sample.vmafScores), ...screening.vmafScores], [...candidateSamples.flatMap(sample => sample.cambiScores), ...screening.cambiScores], totalFrames)
               this.environment.log?.info('[MeasuredOptimization]', `stage=preliminary-scoring encoder=${candidate.encoder} quality=${candidate.quality} sample=${index} frames=${screeningFrames} durationMs=${Math.round(performance.now() - screeningStartedAt)} rejected=${Boolean(reason)}`)
               await fs.unlink(screeningLogPath)
@@ -1485,7 +1492,7 @@ export class MeasuredOptimizationService {
             const scoreWindow = async (kind: 'primary' | 'structural', metricLogPath: string,
               measure: () => ReturnType<FrameMetricScorer['score']>) => {
               const fresh = async () => {
-                const scores = await measure()
+                const scores = await stage('score', undefined, measure)
                 await verifyArtifact()
                 await fs.unlink(metricLogPath)
                 return scores
@@ -1551,7 +1558,7 @@ export class MeasuredOptimizationService {
               })
               structuralVmafScores = structural.vmafScores
               const synthesis = candidate.measuredEncoderControl && isNativeGrainControl(candidate.measuredEncoderControl)
-                ? await this.inspectNativeAv1Synthesis(binary, outputPath, { startSeconds: 0, durationSeconds: length }, outputSample, request.signal)
+                ? await stage('decode', undefined, () => this.inspectNativeAv1Synthesis(binary, outputPath, { startSeconds: 0, durationSeconds: length }, outputSample, request.signal))
                 : undefined
               grainDiagnostic = { sampleIndex: index, source: grainSource,
                 structural: { frames: structural.vmafScores.length, ...summarizeFrameScores(structural.vmafScores, structural.cambiScores) },
@@ -1615,7 +1622,7 @@ export class MeasuredOptimizationService {
               request.onSampleSoftwareDecode?.({ sampleIndex, status, wallMs })
               if (blocker) playbackBlockers.add(blocker)
             }
-            for (const blocker of await request.validateSample?.(sample.samplePath) ?? []) playbackBlockers.add(blocker)
+            if (request.validateSample) for (const blocker of await stage('playback', undefined, () => request.validateSample!(sample!.samplePath))) playbackBlockers.add(blocker)
             this.environment.log?.info('[MeasuredOptimization]', `stage=playback-validation encoder=${candidate.encoder} preset=${candidate.preset} quality=${candidate.quality} sample=${index} durationMs=${Math.round(performance.now() - validationStartedAt)}`)
           }
           if (playbackBlockers.size || qualityRejectedReason) {
@@ -1630,12 +1637,12 @@ export class MeasuredOptimizationService {
             const index = sample.sampleIndex
             const logPath = path.join(request.outputDirectory, measuredSampleStem(candidate, index) + '.sdr-v1.json')
             ownedPaths.add(logPath)
-            const { vmafScores, cambiScores } = await this.measureFrameMetrics(
+            const { vmafScores, cambiScores } = await stage('score', undefined, () => this.measureFrameMetrics(
               binary, sample.samplePath, request.inputPath, logPath, referenceSamples[index].frames,
               { startSeconds: starts[index], durationSeconds: length }, request.signal, undefined, undefined,
               request.referenceFilter, request.referenceInputArgs,
               { model: SDR_VMAF_V1_MODEL_VERSION, preprocessing: 'format=yuv420p10le', threads: 1 },
-            )
+            ))
             sdrV1Diagnostics.push({ candidateKey: candidateEncodingKey(candidate), sampleIndex: index, frames: vmafScores.length,
               model: SDR_VMAF_V1_MODEL_VERSION, ...summarizeFrameScores(vmafScores, cambiScores), acceptanceEvaluated: false })
             await fs.unlink(logPath)

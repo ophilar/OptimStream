@@ -6,11 +6,13 @@ import { createOptimizationSolver, type OptimizationSolverContext, type Optimiza
 import { decideOptimizationStopping, optimStreamDispatchBudgetBlock } from './OptimizationStoppingDecision'
 import type { OptimizationQualityProfile } from '../../shared/optimizationQualityProfiles'
 
-/** A shared per-process device admission queue. CPU-only jobs run exclusively;
- * physical GPU ids (not encoder names) own lanes. No nested leases. */
+/** Shared stage admission: one host lane, physical GPU encode lanes,
+ * and exclusive CPU encoding. GPU/host overlap is an experimental policy. */
 export function createOptimizationDeviceScheduler() {
-  const active = new Set<string | undefined>()
-  type Pending = { gpuId?: string; signal?: AbortSignal; start: () => void; cancel: () => void }
+  const hostLane = Symbol('host-media-stage')
+  type Lane = string | symbol | undefined
+  const active = new Set<Lane>()
+  type Pending = { gpuId: Lane; signal?: AbortSignal; start: () => void; cancel: () => void }
   const waiting: Pending[] = []
   const pump = () => {
     for (let index = 0; index < waiting.length;) {
@@ -29,8 +31,7 @@ export function createOptimizationDeviceScheduler() {
       job.start()
     }
   }
-  return {
-    async run<T>(gpuId: string | undefined, signal: AbortSignal | undefined, work: () => Promise<T>): Promise<T> {
+  const runLane = async <T>(gpuId: Lane, signal: AbortSignal | undefined, work: () => Promise<T>): Promise<T> => {
       signal?.throwIfAborted()
       await new Promise<void>((resolve, reject) => {
         const cancel = () => {
@@ -55,6 +56,14 @@ export function createOptimizationDeviceScheduler() {
         active.delete(gpuId)
         pump()
       }
+  }
+  return {
+    run<T>(gpuId: string | undefined, signal: AbortSignal | undefined, work: () => Promise<T>): Promise<T> {
+      return runLane(gpuId, signal, work)
+    },
+    runStage<T>(stage: 'encode' | 'preparation' | 'decode' | 'score' | 'playback', gpuId: string | undefined,
+      signal: AbortSignal | undefined, work: () => Promise<T>): Promise<T> {
+      return runLane(stage === 'encode' ? gpuId : hostLane, signal, work)
     },
   }
 }
@@ -325,10 +334,9 @@ export function createOptimizationEngine(deadline: number | (() => number), solv
           }
           return true
           }
-          const measured = options.deviceScheduler
-            ? await options.deviceScheduler.run(point.gpuId, signal, dispatch)
-            : await dispatch()
-          // Finalist audit can use another device; release the probe lease first.
+          // The measurement service owns stage leases; never nest a
+          // whole-probe lease around preparation, encode or scoring.
+          const measured = await dispatch()
           if (measured) await options.afterMeasurement?.()
         },
         onExhausted: options.onExhausted,

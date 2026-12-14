@@ -42,7 +42,7 @@ export interface OptimStreamObservation {
   /** Elapsed dispatch cost including admission and source preparation; absent in older rows. */
   dispatchWallMs?: number
   /** Absent for historical isolated observations. Throughput times are not isolated costs. */
-  timingMode?: 'isolated' | 'parallel-devices' | 'desktop-review'
+  timingMode?: 'isolated' | 'parallel-devices' | 'parallel-stages-v1' | 'desktop-review'
   /** Measurement identity of the actual FFmpeg command, independent of the search catalogue. */
   commandFingerprint?: string
   warmSource?: OptimStreamWarmSource
@@ -125,7 +125,7 @@ function validateCensoredSizeReceipt(value: StoredSizeRejection): number {
   if (!value || !value.source || !value.bound ||
       !isString(value.source.sourceSha256) || !isString(value.source.compatibility) ||
       (value.source.content !== undefined && !isSourceContentDescriptor(value.source.content)) ||
-      !['isolated', 'parallel-devices', 'desktop-review'].includes(value.timingMode) ||
+      !['isolated', 'parallel-devices', 'parallel-stages-v1', 'desktop-review'].includes(value.timingMode) ||
       (value.commandFingerprint !== undefined && !SHA256.test(value.commandFingerprint))) {
     throw new Error('Invalid OptimStream censored size receipt')
   }
@@ -195,7 +195,7 @@ function validateObservation(value: unknown): value is OptimStreamObservation {
       (source.content !== undefined && !isSourceContentDescriptor(source.content)))) return false
   return validateCandidate(observation.candidate) && isFinitePositive(observation.probeWallMs) &&
     (observation.dispatchWallMs === undefined || isFinitePositive(observation.dispatchWallMs) && observation.dispatchWallMs >= observation.probeWallMs) &&
-    (observation.timingMode === undefined || observation.timingMode === 'isolated' || observation.timingMode === 'parallel-devices' || observation.timingMode === 'desktop-review') &&
+    (observation.timingMode === undefined || observation.timingMode === 'isolated' || observation.timingMode === 'parallel-devices' || observation.timingMode === 'parallel-stages-v1' || observation.timingMode === 'desktop-review') &&
     (observation.commandFingerprint === undefined || isString(observation.commandFingerprint) && SHA256.test(observation.commandFingerprint))
 }
 

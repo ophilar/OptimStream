@@ -1289,9 +1289,10 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     const controlWindow = searchWindows[0]
     const smokeControl = (point, requestSignal) => {
       const options = optionsFor(point)
-      return service.verifyEncoderFrameProduction(point,
+      const verify = () => service.verifyEncoderFrameProduction(point,
         modules.command.TranscodeCommandFactory.buildMeasuredAdmissionTemplate(options, analysis),
         sourcePath, controlWindow, requestSignal)
+      return modules.deviceScheduler ? modules.deviceScheduler.run(point.gpuId, requestSignal, verify) : verify()
     }
     const families = Map.groupBy(catalogue, policy.candidateFamilyKey)
     const commandFor = row => {
@@ -1375,7 +1376,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       const retainReview = Boolean(reviewDirectory && phase === 'tuning')
       try {
         const result = await service.measure({
-          metricMode, referenceFilter, sourceSha256: sourceKey,
+          metricMode, referenceFilter, sourceSha256: sourceKey, stageScheduler: modules.deviceScheduler,
           inputPath: sourcePath, outputDirectory: retainReview ? reviewDirectory : reviewDirectory ? path.join(reviewDirectory, 'audit') : directory, durationMs: analysis.durationMs,
           outputExtension, sourcePreparation: preparation, referenceClips, signal: requestSignal,
           previouslyMeasuredSamples: retainReview ? resumedPartialSamples.get(policy.candidateEncodingKey(rows[0])) : undefined,
@@ -1448,7 +1449,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     }
     const measured = []
     const sampledSavingsRejections = []
-    const timingMode = reviewDirectory ? 'desktop-review' : modules.deviceScheduler ? 'parallel-devices' : 'isolated'
+    const timingMode = reviewDirectory ? 'desktop-review' : modules.deviceScheduler ? 'parallel-stages-v1' : 'isolated'
     const measurementCache = { status: 'disabled', reused: 0, reusedWithoutCompatibleTiming: 0, saved: 0 }
     let measurementKey, warmSource, sizeRejectionSource
     let warmStarts = []
@@ -1662,8 +1663,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
             }
             return result
           }
-        const result = await (modules.deviceScheduler
-          ? modules.deviceScheduler.run(candidate.gpuId, auditSignal, measure) : measure()).catch(error => {
+        const result = await measure().catch(error => {
           if (auditSignal.aborted || !(error instanceof measurement.CandidateMeasurementError)) throw error
           trace?.('probe-end', { phase: 'audit', point: candidate, reason: error.message, outcome: 'candidate-unscored' })
           return undefined
@@ -1770,7 +1770,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
           maximumSampleRate: maximumOutputBytesPerSecond })
         let result
         try {
-          result = await (modules.deviceScheduler ? modules.deviceScheduler.run(anchor.gpuId, searchSignal, measure) : measure())
+          result = await measure()
         } catch (error) {
           if (searchSignal.aborted || !(error instanceof measurement.CandidateMeasurementError)) throw error
           return record({ status: 'unresolved', reason: error.message, baselineScope: measurementScope, refinedScope, windows })

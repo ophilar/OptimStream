@@ -3,6 +3,7 @@ import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { GRAIN_REMOVAL_FILTER } from '@main/services/transcoding/GrainPolicy'
 import { resolve } from 'node:path'
+import { createOptimizationDeviceScheduler } from '@main/services/OptimizationEngine'
 import { FfmpegMeasuredSampleEncoder } from '@main/services/transcoding/MeasuredSampleEncoder'
 import { FfmpegFrameMetricScorer } from '@main/services/transcoding/FrameMetricScorer'
 import { parseContentWindowFeatures, selectContentRepresentatives, EqualGapTuningWindowPlanner, planMeasuredSampleWindows, planTuningWindows, resolveMeasuredSampleWindows } from '@main/services/transcoding/MeasuredSamplePlan'
@@ -953,4 +954,41 @@ it('parses bounded source content and chooses distinct representative clusters',
   expect(selectContentRepresentatives(points,2)).toEqual([0,2])
   expect(selectContentRepresentatives(points,1)).toEqual([0])
   expect(()=>selectContentRepresentatives(points,5)).toThrow('Invalid content representative panel')
+})
+
+describe('stage resource scheduler', () => {
+  it('releases encode lanes during scoring, serializes shared host work and excludes CPU encoding', async () => {
+    const scheduler = createOptimizationDeviceScheduler()
+    const events: string[] = []
+    let release!: () => void
+    const gate = new Promise<void>(resolve => { release = resolve })
+    const score = scheduler.runStage('score', undefined, undefined, async () => {
+      events.push('score'); await gate
+    })
+    await scheduler.runStage('encode', 'gpu-a', undefined, async () => { events.push('encode-a') })
+    const decode = scheduler.runStage('decode', undefined, undefined, async () => { events.push('decode') })
+    const cpu = scheduler.runStage('encode', undefined, undefined, async () => { events.push('cpu') })
+    const other = scheduler.runStage('encode', 'gpu-b', undefined, async () => { events.push('encode-b') })
+    expect(events).toEqual(['score', 'encode-a'])
+    release()
+    await Promise.all([score, decode, cpu, other])
+    expect(events).toEqual(['score', 'encode-a', 'decode', 'cpu', 'encode-b'])
+  })
+  it('releases a failed stage and cancels a queued stage without executing it', async () => {
+    const scheduler = createOptimizationDeviceScheduler()
+    let release!: () => void
+    const gate = new Promise<void>(resolve => { release = resolve })
+    const active = scheduler.runStage('encode', 'gpu-a', undefined, () => gate)
+    const abort = new AbortController()
+    const work = vi.fn(async () => {})
+    const queued = scheduler.runStage('encode', 'gpu-a', abort.signal, work)
+    abort.abort(new Error('cancelled'))
+    await expect(queued).rejects.toThrow('cancelled')
+    expect(work).not.toHaveBeenCalled()
+    release()
+    await active
+    await expect(scheduler.runStage('score', undefined, undefined, async () => { throw new Error('failure') })).rejects.toThrow('failure')
+    await scheduler.runStage('decode', undefined, undefined, work)
+    expect(work).toHaveBeenCalledTimes(1)
+  })
 })
