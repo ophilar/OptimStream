@@ -331,6 +331,32 @@ export interface MeasurementSourcePreparation {
   }>
 }
 
+/** Exact identity of prepared source evidence, shared by live measurement and review resumption. */
+export function measurementSourcePreparationIdentity(request: {
+  sourceSha256: string
+  measurement: string
+  metricMode?: MeasuredSampleRequest['metricMode']
+  durationMs: number
+  referenceFilter?: string
+  referenceInputArgs?: string[]
+  samplePositions: readonly number[]
+  sampleDurationSeconds: number
+  windows?: readonly SampleWindow[]
+}): string {
+  return createHash('sha256').update(JSON.stringify({
+    sourceSha256: request.sourceSha256,
+    measurement: request.measurement,
+    metricMode: request.metricMode ?? 'automatic',
+    grainDiagnosticVersion: 3,
+    durationMs: request.durationMs,
+    referenceFilter: request.referenceFilter,
+    referenceInputArgs: request.referenceInputArgs,
+    samplePositions: request.samplePositions,
+    sampleDurationSeconds: request.sampleDurationSeconds,
+    ...(request.windows ? { windows: request.windows } : {}),
+  })).digest('hex')
+}
+
 export function matchesMeasurementSourcePreparation(
   preparation: MeasurementSourcePreparation | undefined, identity: string | undefined, windowCount: number, legacyAudit: boolean,
 ): preparation is MeasurementSourcePreparation & { metricBasis: OptimizationMetricBasis } {
@@ -1116,18 +1142,17 @@ export class MeasuredOptimizationService {
     const length = windows[0].durationSeconds
     const starts = windows.map(window => window.startSeconds)
     await fs.mkdir(request.outputDirectory, { recursive: true })
-    const sourcePreparationKey = request.sourceSha256 && createHash('sha256').update(JSON.stringify({
+    const sourcePreparationKey = request.sourceSha256 && measurementSourcePreparationIdentity({
       sourceSha256: request.sourceSha256,
       measurement: await this.fingerprintBinary(binary, request.signal),
-      metricMode: request.metricMode ?? 'automatic',
-      grainDiagnosticVersion: 3,
+      metricMode: request.metricMode,
       durationMs: request.durationMs,
       referenceFilter: request.referenceFilter,
       referenceInputArgs: request.referenceInputArgs,
       samplePositions,
       sampleDurationSeconds: windowSeconds,
-      ...(alternativeWindows ? { windows } : {}),
-    })).digest('hex')
+      windows: alternativeWindows ? windows : undefined,
+    })
     const sourceSamples: Awaited<ReturnType<MeasuredOptimizationService['inspectWindow']>>[] = []
     const referenceSamples: Awaited<ReturnType<MeasuredOptimizationService['inspectWindow']>>[] = []
     const sdrV1Diagnostics: NonNullable<MeasuredSampleResult['sdrV1Diagnostics']> = []
