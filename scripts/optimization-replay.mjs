@@ -7,7 +7,7 @@ import { createServer } from 'vite'
 import { z } from 'zod'
 import { isDeepStrictEqual } from 'node:util'
 import { createInterface } from 'node:readline'
-import { candidateEncodingKey, sameOptimStreamSourceStat } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
+import { candidateEncodingKey, sameOptimStreamSourceStat, resolveOptimStreamSourceIdentity } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
 import { optimStreamReportBinding, calibrateLocalVmaf, compareOptimStreamReplay, replayEconomicStopping, replaySeededSearch, compareSeededSearchPolicies, compareSameFamilyCatalogue, measureLocalFolder, measureLocalVideo, compareLocalSolvers, measureSyntheticCatalogue } from './optimization-measure-synthetic.mjs'
 import { benchmarkPrefixScoring } from './optimization-screening-benchmark.mjs'
 import { compareExternalOutputs } from './optimstream-external-comparison.mjs'
@@ -446,6 +446,12 @@ async function main() {
   }
   if (args[0] === '--request' && (args.length === 2 || args.length === 3 && args[2] === '--supervised' && args[1] !== '-')) {
     const request = productionRequest.parse(await readEvidence(args[1], args[2] === '--supervised' ? 32 * 1024 * 1024 : undefined))
+    if (request.operation === 'identify-source') {
+      if (args[2] === '--supervised') throw new Error('Source identity requests do not use supervised media execution')
+      const sourceIdentity = await resolveOptimStreamSourceIdentity(request.sourcePath, { expectedSourceKey: request.expectedSourceKey })
+      console.log(JSON.stringify({ protocolVersion, operation: 'identify-source', sourceIdentity }))
+      return
+    }
     if (request.reviewResume && args[2] !== '--supervised') throw new Error('Review resume requires supervised application playback validation')
     if (args[2] === '--supervised' && request.reviewDirectory && (request.measurementVersion === undefined || request.searchVersion === undefined ||
         !request.expectedCapabilityFingerprint || !request.expectedMeasurementFingerprint || !request.samplePositions || request.sampleDurationSeconds === undefined))

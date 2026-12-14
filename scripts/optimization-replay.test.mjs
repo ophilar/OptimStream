@@ -1644,3 +1644,26 @@ test('real comparison shares the full native catalogue and isolates the sampling
     }
   } finally { rmSync(temp, { recursive: true, force: true }) }
 })
+
+test('public identity request uses the canonical resolver without media probing', async () => {
+  const directory = mkdtempSync(path.join(os.tmpdir(), 'optimstream-identify-'))
+  try {
+    const sourcePath = path.join(directory, 'not-a-video.bin')
+    writeFileSync(sourcePath, 'identity only')
+    const request = { protocolVersion: 2, operation: 'identify-source', sourcePath }
+    const first = runStandalone(['--request', '-'], { input: JSON.stringify(request) })
+    assert.equal(first.status, 0, first.stderr)
+    const sourceIdentity = await resolveOptimStreamSourceIdentity(sourcePath)
+    assert.deepEqual(JSON.parse(first.stdout), { protocolVersion: 2, operation: 'identify-source', sourceIdentity })
+    const bound = { ...request, expectedSourceKey: sourceIdentity.key }
+    const second = runStandalone(['--request', '-'], { input: JSON.stringify(bound) })
+    assert.equal(second.status, 0, second.stderr)
+    assert.deepEqual(JSON.parse(second.stdout).sourceIdentity, sourceIdentity)
+    writeFileSync(sourcePath, 'changed file size')
+    const stale = runStandalone(['--request', '-'], { input: JSON.stringify(bound) })
+    assert.equal(stale.status, 1, stale.stderr)
+    assert.equal(stale.stdout, '')
+    assert.match(stale.stderr, /Source filesystem identity mismatch/)
+    assert.deepEqual(readdirSync(directory), ['not-a-video.bin'])
+  } finally { rmSync(directory, { recursive: true, force: true }) }
+})

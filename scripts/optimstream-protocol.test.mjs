@@ -36,3 +36,16 @@ test('output and retained review contracts preserve existing boundaries', () => 
   assert.equal(productionRequest.safeParse({ ...minimal, ...review, outputPath }).success, false)
   assert.equal(productionRequest.safeParse({ ...minimal, reviewDirectory: review.reviewDirectory }).success, false)
 })
+
+test('identity-only operation accepts only source binding inputs', () => {
+  const request = { ...minimal, operation: 'identify-source' }
+  assert.deepEqual(productionRequest.parse(request), request)
+  assert.equal(productionRequest.safeParse({ ...request, expectedSourceKey: 'a'.repeat(64) }).success, true)
+  for (const invalid of [
+    { ...request, expectedSourceKey: 'short' },
+    { ...request, expectedSourceSha256: 'a'.repeat(64) },
+    { ...request, sourceIdentityMode: 'content' },
+    { ...request, outputPath: path.resolve('output.mkv') },
+    { ...request, protocolVersion: 1 },
+  ]) assert.equal(productionRequest.safeParse(invalid).success, false)
+})

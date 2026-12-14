@@ -86,5 +86,11 @@ export const verifyOutputRequest = z.strictObject({
   ffmpegPath: z.union([absoluteLocalPath, z.literal('ffmpeg')]),
   ffprobePath: z.union([absoluteLocalPath, z.literal('ffprobe')]),
 })
-export const productionRequest = z.union([optimizeRequest, verifyOutputRequest])
+export const identifySourceRequest = z.strictObject({
+  protocolVersion: z.literal(protocolVersion),
+  operation: z.literal('identify-source'),
+  sourcePath: absoluteLocalPath,
+  expectedSourceKey: z.string().regex(/^[a-f0-9]{64}$/).optional(),
+})
+export const productionRequest = z.union([optimizeRequest, verifyOutputRequest, identifySourceRequest])
 
