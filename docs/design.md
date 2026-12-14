@@ -4,20 +4,20 @@ Status: product and system design, reconciled against the existing implementatio
 
 ## 1. Purpose and scope
 
-OptimStream finds the best encoding configurations for an input video using measurements and cost-efficient search. Its primary product is the configuration and supporting evidence, not the transcoded file.
+OptimStream finds the best encoding configurations for an input video using measurements and cost-efficient search. Its primary product is the recommended configurations and supporting evidence, not the transcoded file.
 
 - Single video: recommend a configuration for the input, hardware and constraints.
 - Folder: apply the same single-video contract independently to each video, sharing compatible knowledge.
-- Selection profiles: best quality and space saver. These select from the same feasible frontier. Retaining a separate balanced profile is an open product decision.
+- Selection profiles: best quality and space saver. One search yields recommendations for every available profile from the same feasible frontier. Retaining a separate balanced profile is an open product decision.
 - Optional execution: encode using the selected configuration and verify the output. This is secondary to configuration discovery.
 
 OptimStream is a standalone engine and CLI. Totality and other consumers invoke the engine; FFmpeg and FFprobe perform encoding, decoding and media inspection. The source is read-only.
 
 ### Minimal interface
 
-The only required user input for the first release is a video file path. The existing invocation `optimstream --measure-file <absolute-path>` satisfies this requirement. No setup of encoder names, device IDs, sampling settings, cache paths, solver parameters or search budgets is required. The engine determines these automatically. The primary result is the recommended configuration and its evidence.
+The only required user input for the first release is a video file path. The existing invocation `optimstream --measure-file <absolute-path>` satisfies this requirement. No setup of encoder names, device IDs, sampling settings, cache paths, solver parameters or search budgets is required. The engine determines these automatically. The primary result is the set of profile recommendations and their evidence.
 
-The versioned JSON request with `protocolVersion: 1` and `sourcePath` is the equivalent machine interface. Keep the machine interface for consumers; expose additional public options only for meaningful user requirements, such as a selection profile or explicit playback constraint. Research, calibration, trace and benchmark controls are not part of the minimal production interface. Normal search has no default wall-time cutoff; the existing solver determines stopping.
+The versioned JSON request with `protocolVersion: 1` and `sourcePath` is the equivalent machine interface. Keep the machine interface for consumers; expose additional public options only for meaningful user requirements, such as explicit playback constraints. Research, calibration, trace and benchmark controls are not part of the minimal production interface. Normal search has no default wall-time cutoff; the existing solver determines stopping.
 
 ## 2. Optimization contract
 
@@ -40,7 +40,7 @@ A configuration dominates another when it is at least as good on all four axes a
 
 The optimization domain and feasibility constraints are explicit: supported codecs and devices, compatible metric basis, output smaller than the source for space-saving optimization, and any requested playback or conversion limits. Preserve source properties unless the request permits a change. Account for retained streams when estimating full-file size. Additional safety or quality checks (such as banding, decode integrity and playback compatibility) are qualification evidence, not replacements for the four objectives.
 
-Profiles are selection policies over the frontier, not different solvers. Best quality prioritizes quality within feasible configurations; space saver prioritizes size within acceptable quality. Exact tolerances and tie-breaking must be reconciled with the existing mathematical specification before finalizing the public profile contract. A keep-original result is valid when there is no qualified worthwhile conversion.
+Profiles are selection policies over the frontier, not different solvers. Discovery returns all available profile recommendations from a single search, without requiring a requested profile. Selecting a profile after discovery does not rerun the search. Qualification may measure distinct finalists on independent windows; identical finalists share that work. An explicitly requested profile may select which already-discovered configuration to encode. Best quality prioritizes quality within feasible configurations; space saver prioritizes size within acceptable quality. Exact tolerances and tie-breaking must be reconciled with the existing mathematical specification before finalizing the public profile contract. A keep-original result is valid when there is no qualified worthwhile conversion.
 
 ## 3. Search contract
 
@@ -103,7 +103,53 @@ Current behavior: `withPolicy` in `optimization-replay.mjs` memoizes capability 
 
 ## 5. Data and interfaces
 
-A request identifies the input, optional constraints and profile, and execution environment or resource limits. A recommendation identifies the source, selected parameters and executable command, metric basis, measurements and estimates, evidence scope, frontier and stopping status. Folder results retain the same contract per source, including per-file failures.
+### Standalone executable contract
+
+OptimStream and Totality are independently installed, versioned and released applications. OptimStream owns the public protocol; Totality invokes its executable, rather than importing internal modules or sharing its database. Reuse the existing `--version`, `--request <json-file|->` and supervised process protocol. Evolve the existing schema with explicit protocol-version compatibility checks; any incompatible change requires a new protocol version. The following describes the target public semantics, not an assertion that every field is already implemented.
+
+Minimal request (existing protocol 1 syntax):
+
+```json
+{"protocolVersion":1,"sourcePath":"/absolute/input.mkv"}
+```
+
+| Input | Contract |
+| --- | --- |
+| Source path | Required absolute local video path. Optional expected content digest for source binding. |
+| FFmpeg and FFprobe paths | Optional pair, `ffmpegPath` and `ffprobePath`; default to PATH. Resolve and report the actual tools used. |
+| Output requirements | Optional codec/container, playback constraints, resolution, depth, HDR conversion, bitrate ceilings, audio/subtitle/retained-stream requirements and grain policy, only where supported. Express the required result, not a prescribed search space. |
+| Execution constraints | Optional device policy, device choice or explicit resource/time limits. Default to automatic discovery and solver-controlled stopping. |
+| Preview artifacts | Optional request for retained samples in a caller-owned workspace. Exact preview request semantics remain to be finalized using the existing review protocol. |
+| Optional encoding | A distinct output path and selected profile/configuration when requesting actual encoding. Default discovery never writes a complete encoded video. |
+
+The engine owns measurement windows, metric selection, parameter enumeration, solver configuration, cache access and evidence compatibility. Consumer-specified sampling and version fingerprints in the current migration protocol are not intended prerequisites for ordinary discovery.
+
+### Discovery result
+
+The response includes source identity, source bytes and duration, actual tool/environment identity, the applicable metric contract, measured feasible frontier, recommendations for every supported profile, search cost and stopping/qualification evidence. Folder results use the same per-source contract, including explicit failures.
+
+For each available profile:
+
+| Output | Meaning |
+| --- | --- |
+| Profile and status | Stable profile identifier, availability and qualification status; explicit reason when unavailable. |
+| Configuration | Codec, encoder, device, preset, rate control, bit depth and other relevant parameters. |
+| Executable encoding arguments | FFmpeg argument vector or documented template, bound to the reported tool and source/stream constraints. |
+| Quality | Denoised VMAF mean and P5, metric model/domain, sample or independent-validation basis. |
+| Projected output bytes | Expected whole-file bytes, including planned retained/converted streams and estimated mux overhead where supported. |
+| Projected savings | Bytes and percentage relative to the original whole file. |
+| Projected encode time | Seconds for the declared execution context, distinct from search wall time. |
+| Qualification evidence | Measured candidate reference, validation result and limitations; optional preview artifacts with identities. |
+
+Let original file size be S0 > 0, source duration D and projected output size S_hat = D * (measured video byte rate + projected retained/converted stream byte rates) + estimated container overhead. Projected savings are S0 - S_hat bytes and 100 * (S0 - S_hat) / S0 percent. OptimStream owns these calculations; consumers display them. Keep the projection basis explicit, distinguish actual verified output size from estimates, and represent unknown size/time/savings as unknown with a reason. Never fabricate a savings figure from an unknown stream budget. A profile with no qualified recommendation has an explicit status; coincident profile winners reference the same candidate. Independent qualification is shared across distinct winners rather than running independent searches.
+
+Existing implementation already contains `diagnosticChoices`, `profileValidation`, `heldOutChoices`, `observedFrontier`, `inBudgetTradeoffs` and `summarizeMeasuredOptimizationQualityChoices`. Reuse these paths and reconcile the single-selected-profile and supervised review result with the all-profile contract. Existing profile IDs are `transparent`, `balanced`, and `maximum_savings`; the final supported set and exact selection semantics remain a separate product decision.
+
+### Process lifecycle and ownership
+
+The public protocol defines operations for configuration discovery, capabilities, optional preview generation/retention, and output verification or optional encoding. Prefer the existing operations and progress messages; add an operation only for a missing contract. Return structured terminal results or errors on stdout, structured progress on stderr, and explicit complete/incomplete/error status (existing exit codes 0/2/1). In supervised mode closing stdin cancels work cooperatively; wait for cleanup and exit. Internal observation keys, calibration manifests and checkpoint schemas are engine implementation details; resumable public receipts may be opaque to callers.
+
+Totality owns library selection, playback requirements, stream preferences, review UI, task scheduling, approval, and final file publication/quarantine. It may execute the returned FFmpeg command with a distinct staging path and request verification. OptimStream owns video configuration search, measurement/qualification, encoder capability discovery, reusable evidence and encoding argument generation under the declared constraints. Totality can perform unrelated library operations, remuxing and audio-only conversions independently. Optimization requires a compatible OptimStream executable and reports an explicit availability/version error when it is absent. Neither project reads the other's internal database or needs the other's source tree.
 
 Persist completed measurements independently of recommendation, optional export or consumer lifetime. Bind reuse to content identity, metric and sampling contract, encoder command and tool/capability fingerprints. Reuse timing only within a compatible execution context. Partial windows may be resumed when their receipts and artifacts are verified. Similar-source evidence informs the solver but cannot certify an unseen output.
 
@@ -138,8 +184,18 @@ The smallest release is reliable configuration discovery for one video; folder p
 ## 7. Reconciliation before release
 
 - The current mathematical model has a primarily P5/size frontier certificate, and its final ranking uses additional quality and time criteria. It does not establish a four-dimensional frontier certificate. Reconcile the reported frontier, selection and stopping evidence with section 2; preserve the scope of existing certificates until then.
-- The current CLI supports single-file and folder measurement, optional encoding and three profile names; it defaults to `balanced`. Establish the final profile semantics and default, and verify that configuration discovery is the primary result. The folder route processes every eligible top-level file by default, with an explicit limit available.
+- The current CLI supports single-file and folder measurement, optional encoding and three profile names; it defaults to `balanced`. Establish the final profile semantics and expose all recommendations in one discovery result; only optional execution needs a selected profile. The folder route processes every eligible top-level file by default, with an explicit limit available.
 - Move cache ownership from Totality to OptimStream, qualify cache retention, and verify equivalent catalogue reuse across folder jobs. Current source-size estimation subtracts retained-stream bytes only when encoding to an output; reconcile the configuration-only size ceiling with the requested full-file size objective.
 - Confirm the supported denoised SDR/HDR quality contracts and calibration scope; do not equate unavailable structural measurements or uncalibrated HDR domains with qualified evidence.
 - Complete Totality's migration for all supported constraints and verify equivalence on hardware. The existing integration cutover in the [README](../README.md) remains the execution plan.
-- Numerical release tolerances, representative benchmark coverage, resource budgets and the disposition of the balanced profile remain to be decided from requirements and evidence.
+- Numerical release tolerances, representative benchmark coverage, resource budgets, preview semantics and the disposition of the balanced profile remain to be decided from requirements and evidence.
+
+## 8. Ordered integration work
+
+1. **Public contract first.** Extract and document the existing request/result schema as the sole public boundary in OptimStream. Specify units, evidence status, optional constraints, version negotiation, progress/cancellation and typed failures. Add producer/consumer contract tests before changing callers. Retain the minimal CLI and existing tool-path pair.
+2. **Complete the standalone discovery result.** Reuse the existing profile selection, shared finalist panel, four-axis measured tradeoff computation and savings helpers. Correct retained-stream accounting for configuration-only runs. Return each profile's configuration, command, metrics, projected bytes/savings/time and qualification, sharing one search and measured finalists. Test unknown rates, coincident winners, partial results and keep-original behavior. Do not broaden stopping-certificate claims.
+3. **Establish independent ownership.** Move observations and capability snapshots to the OptimStream-owned OS directory, with a coordinated migration preserving compatible existing measurements. Remove Totality-specific paths and dependencies after all active writers are accounted for. Keep a single authoritative cache; defer numeric eviction limits until measured growth justifies them.
+4. **Migrate Totality to one executable adapter.** Use the public contract for capability discovery, fresh/resumed review and verification; route the remaining measured-search/calibration and conversion-constraint cases through supported contracts. Use the returned profile recommendations for display and the selected command for execution. Totality retains application-level stream/playback policy and file lifecycle. Verify supported cases and explicit errors on unavailable features.
+5. **Qualify and consolidate.** Compare standalone and desktop results on identical real inputs/tool/metric contracts, including cancellation, cache reuse, all-profile output and full-file verification. Once equivalent required behavior and installation are demonstrated, remove the embedded optimizer, its cache writers and redundant research entrypoints in Totality. Publish the independently installable OptimStream and keep research tools outside its minimal public interface.
+
+Implementation status is tracked by the actual source and test evidence; this sequence defines dependencies, not claims of completed integration.
