@@ -6,7 +6,7 @@ import { pathToFileURL } from 'node:url'
 import { createServer } from 'vite'
 import { z } from 'zod'
 import { isDeepStrictEqual } from 'node:util'
-import { candidateEncodingKey } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
+import { candidateEncodingKey, sameOptimStreamSourceStat } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
 import { optimStreamReportBinding, calibrateLocalVmaf, compareOptimStreamReplay, replayEconomicStopping, replaySeededSearch, compareSeededSearchPolicies, compareSameFamilyCatalogue, measureLocalFolder, measureLocalVideo, compareLocalSolvers, measureSyntheticCatalogue } from './optimization-measure-synthetic.mjs'
 import { benchmarkPrefixScoring } from './optimization-screening-benchmark.mjs'
 import { compareExternalOutputs } from './optimstream-external-comparison.mjs'
@@ -41,6 +41,70 @@ const optimizeRequest = z.strictObject({
   if (request.outputPath && request.outputContainer && path.extname(request.outputPath).toLowerCase() !== '.' + request.outputContainer)
     ctx.addIssue({ code: 'custom', message: 'Output container differs from output path extension' })
 })
+const verifyOutputRequest = z.strictObject({
+  protocolVersion: z.literal(protocolVersion),
+  operation: z.literal('verify-output'),
+  measurementVersion: z.number().int().positive(),
+  sourcePath: absoluteLocalPath,
+  outputPath: absoluteLocalPath,
+  outputDirectory: absoluteLocalPath,
+  durationMs: z.number().finite().positive(),
+  qualityProfile: z.enum(['transparent', 'balanced', 'maximum_savings']),
+  samplePositions: z.array(z.number().min(0).max(1)).min(1).optional(),
+  referenceFilter: z.string().optional(),
+  referenceInputArgs: z.array(z.string()).optional(),
+  approvedFinalist: z.strictObject({
+    plan: z.strictObject({
+      independent: z.literal(true),
+      positions: z.array(z.number().min(0).max(1)).min(1),
+      windows: z.array(z.strictObject({ startSeconds: z.number().nonnegative(), durationSeconds: z.number().positive() })).min(1),
+      overlaps: z.array(z.strictObject({ windowIndex: z.number().int().nonnegative(), with: z.string() })).length(0),
+    }),
+    // Preserve the complete receipt, including structural and per-window evidence.
+    // Its metric semantics and the exact approved window plan are checked by the
+    // existing MeasuredOptimizationService, not by a second quality policy.
+    measurement: z.looseObject({
+      vmafMean: z.number().min(0).max(100),
+      vmafP5: z.number().min(0).max(100),
+      cambiMean: z.number().nonnegative(),
+      metricBasis: z.looseObject({ model: z.string() }),
+    }),
+  }),
+  ffmpegPath: absoluteLocalPath,
+  ffprobePath: absoluteLocalPath,
+})
+const productionRequest = z.union([optimizeRequest, verifyOutputRequest])
+
+async function verifyRequestedOutput(policy, measurement, modules, request, signal) {
+  const receipt = { protocolVersion, operation: 'verify-output' }
+  try {
+    signal?.throwIfAborted()
+    if (request.measurementVersion !== policy.MEASUREMENT_VERSION)
+      throw new Error('Approved finalist measurement version differs from installed OptimStream')
+    const paths = [request.sourcePath, request.outputPath]
+    const before = await Promise.all(paths.map(file => stat(file, { bigint: true })))
+    if (before.some(file => !file.isFile()) || before[0].dev === before[1].dev && before[0].ino === before[1].ino)
+      throw new Error('Verification requires distinct regular source and staged output files')
+    const service = new measurement.MeasuredOptimizationService({ getFFmpegPath: () => modules.ffmpeg })
+    const { protocolVersion: _version, operation: _operation, measurementVersion: _measurementVersion,
+      ffmpegPath: _ffmpeg, ffprobePath: _ffprobe, ...verification } = request
+    const result = await service.verifyOutputQuality({ ...verification, signal,
+      onProgress: phase => process.stderr.write(JSON.stringify({ event: 'verification-progress', phase }) + '\n'),
+    })
+    signal?.throwIfAborted()
+    const after = await Promise.all(paths.map(file => stat(file, { bigint: true })))
+    if (before.some((file, index) => !sameOptimStreamSourceStat(file, after[index])))
+      throw new Error('Source or staged output changed during quality verification')
+    return { ...receipt, report: result }
+  } catch (error) {
+    const kind = error instanceof measurement.OptimStreamTerminationError ? 'termination-unconfirmed'
+      : signal?.aborted ? 'cancelled'
+      : error instanceof measurement.FullOutputQualityRegressionError ? 'quality-regression'
+      : 'verification-failed'
+    return { ...receipt, error: { kind, message: error instanceof Error ? error.message : String(error) } }
+  }
+}
+
 const capabilitySnapshot = z.strictObject({
   gpus: z.array(z.strictObject({ id: z.string().min(1), vendor: z.enum(['NVIDIA', 'Intel', 'AMD', 'Apple', 'Unknown']) })).max(8),
   deviceEncoders: z.record(z.string(), z.array(z.string().min(1)).max(16)),
@@ -448,11 +512,9 @@ async function main() {
     return
   }
   if (args[0] === '--request' && (args.length === 2 || args.length === 3 && args[2] === '--supervised' && args[1] !== '-')) {
-    const request = optimizeRequest.parse(await readEvidence(args[1]))
+    const request = productionRequest.parse(await readEvidence(args[1]))
     if (process.env.TOTALITY_OPTIMSTREAM_ADAPTIVE_QUALIFICATION === '1' || process.env.TOTALITY_OPTIMSTREAM_ADAPTIVE_CALIBRATION)
       throw new Error('Production requests cannot run in experimental calibration mode')
-    const { sourcePath, outputPath, protocolVersion: version, ...options } = request
-    options.expectedSourceSha256 = options.expectedSourceSha256?.toLowerCase()
     // A supervised caller keeps stdin open for the lifetime of the job.
     // Closing it requests cancellation without killing FFmpeg's supervisor.
     const supervisor = args[2] === '--supervised' ? new AbortController() : undefined
@@ -463,6 +525,16 @@ async function main() {
       process.stdin.resume()
     }
     try {
+      if (request.operation === 'verify-output') {
+        const result = await withPolicy((policy, measurement, _, modules) =>
+          verifyRequestedOutput(policy, measurement, modules, request, supervisor?.signal),
+          true, { ffmpegPath: request.ffmpegPath, ffprobePath: request.ffprobePath })
+        console.log(JSON.stringify(result))
+        process.exitCode = result.error ? 1 : 0
+        return
+      }
+      const { sourcePath, outputPath, protocolVersion: version, ...options } = request
+      options.expectedSourceSha256 = options.expectedSourceSha256?.toLowerCase()
       const report = await withPolicy((policy, measurement, _, modules) => measureLocalVideo(policy, measurement, modules, sourcePath),
         true, { ...options, encodeTo: outputPath, signal: supervisor?.signal })
       console.log(JSON.stringify({ protocolVersion: version, report }))

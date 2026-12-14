@@ -649,6 +649,30 @@ test('supervised request cancels when its caller closes stdin', () => {
   } finally { rmSync(directory, { recursive: true, force: true }) }
 })
 
+test('verification requests fail closed on missing, overlapping or stale finalist evidence', () => {
+  const file = name => path.resolve(name)
+  const request = {
+    protocolVersion: 1, operation: 'verify-output', measurementVersion: 1,
+    sourcePath: file('source.mkv'), outputPath: file('staged.mkv'), outputDirectory: file('scratch'),
+    durationMs: 100000, qualityProfile: 'balanced', ffmpegPath: file('ffmpeg'), ffprobePath: file('ffprobe'),
+    approvedFinalist: { plan: { independent: true, positions: [.25], windows: [{ startSeconds: 24.5, durationSeconds: 1 }], overlaps: [] },
+      measurement: { vmafMean: 99, vmafP5: 98, cambiMean: 1, metricBasis: { model: 'vmaf_v1.0.16_3d0h' } } },
+  }
+  for (const bad of [
+    { ...request, approvedFinalist: undefined },
+    { ...request, approvedFinalist: { ...request.approvedFinalist, plan: { ...request.approvedFinalist.plan, independent: false } } },
+    { ...request, approvedFinalist: { ...request.approvedFinalist, plan: { ...request.approvedFinalist.plan, overlaps: [{ windowIndex: 0, with: 'tuning' }] } } },
+  ]) {
+    const result = runStandalone(['--request', '-'], { input: JSON.stringify(bad) })
+    assert.equal(result.status, 1, result.stderr)
+    assert.equal(result.stdout, '')
+  }
+  const stale = runStandalone(['--request', '-'], { input: JSON.stringify(request) })
+  assert.equal(stale.status, 1, stale.stderr)
+  assert.equal(JSON.parse(stale.stdout).error.kind, 'verification-failed')
+  assert.match(JSON.parse(stale.stdout).error.message, /measurement version/)
+})
+
 test('standalone help does not require a switch to explore encoder controls', () => {
   const result = runStandalone(['--help'])
   assert.equal(result.status, 0, result.stderr)
