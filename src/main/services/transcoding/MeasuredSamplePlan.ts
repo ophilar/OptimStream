@@ -8,6 +8,8 @@ export interface SampleWindowPlanRequest {
   readonly durationMs: number
   readonly positions: readonly number[]
   readonly windowSeconds: number
+  /** Explicit next fidelity; preserve previous intervals and reserved evidence. */
+  readonly refinement?: { readonly previous: readonly SampleWindow[]; readonly reserved: readonly SampleWindow[] }
   readonly signal?: AbortSignal
 }
 
@@ -65,14 +67,58 @@ export function resolveMeasuredSampleWindows(durationMs: number, positions: read
   return proposed.map(window => ({ startSeconds: window.startSeconds, durationSeconds: window.durationSeconds }))
 }
 
+/** Find a common longer window length around the prior windows, keeping
+ * their entire time intervals and excluding reserved validation intervals.
+ * Geometry only: containing a prior interval does not make its encoded
+ * frames or previous score interchangeable with the longer encode.
+ * Earliest feasible placement is complete for ordered equal-length windows. */
+export function planRefinedTuningWindows(request: SampleWindowPlanRequest): SampleWindow[] {
+  request.signal?.throwIfAborted()
+  const { durationMs, positions, windowSeconds, refinement } = request
+  const standard = planMeasuredSampleWindows(durationMs, positions, windowSeconds)
+  if (!refinement || refinement.previous.length !== positions.length ||
+      standard[0].durationSeconds !== windowSeconds)
+    throw new Error('Refinement requires an explicit longer in-bounds sample budget')
+  const sourceSeconds = durationMs / 1000
+  const { previous, reserved } = refinement
+  const valid = (w: SampleWindow) => Number.isFinite(w.startSeconds) && w.startSeconds >= 0 &&
+    Number.isFinite(w.durationSeconds) && w.durationSeconds > 0 &&
+    w.startSeconds + w.durationSeconds <= sourceSeconds
+  if (![...previous, ...reserved].every(valid) ||
+      previous.some(w => w.durationSeconds !== previous[0].durationSeconds || w.durationSeconds >= windowSeconds))
+    throw new Error('Refinement requires valid equal-length shorter tuning windows')
+  const ordered = previous.map((window, index) => ({ window, index }))
+    .sort((a,b) => a.window.startSeconds - b.window.startSeconds)
+  const result: SampleWindow[] = []
+  let end = 0
+  for (const { window, index } of ordered) {
+    const priorEnd = window.startSeconds + window.durationSeconds
+    let lower = end, upper = sourceSeconds
+    for (const holdout of reserved) {
+      const holdoutEnd = holdout.startSeconds + holdout.durationSeconds
+      if (holdoutEnd <= window.startSeconds) lower = Math.max(lower, holdoutEnd)
+      else if (holdout.startSeconds >= priorEnd) upper = Math.min(upper, holdout.startSeconds)
+      else throw new Error('Previous tuning window overlaps reserved evidence')
+    }
+    const startSeconds = Math.max(lower, priorEnd - windowSeconds)
+    const lastStart = Math.min(window.startSeconds, upper - windowSeconds)
+    if (startSeconds > lastStart || startSeconds + windowSeconds < priorEnd)
+      throw new Error('Requested refinement cannot preserve disjoint tuning and reserved windows')
+    result[index] = { startSeconds, durationSeconds: windowSeconds }
+    end = startSeconds + windowSeconds
+    if (end > upper) throw new Error('Requested refinement crosses a reserved boundary')
+  }
+  return resolveMeasuredSampleWindows(durationMs, positions, windowSeconds, result)
+}
+
 export async function planTuningWindows(request: SampleWindowPlanRequest, planner?: TuningWindowPlanner) {
   request.signal?.throwIfAborted()
   // Validate budget before a strategy performs source analysis.
   planMeasuredSampleWindows(request.durationMs, request.positions, request.windowSeconds)
-  const proposed = planner ? await planner.plan(request) : undefined
+  const proposed = request.refinement ? planRefinedTuningWindows(request) : planner ? await planner.plan(request) : undefined
   request.signal?.throwIfAborted()
   const windows = resolveMeasuredSampleWindows(request.durationMs, request.positions, request.windowSeconds, proposed)
-  if (planner) {
+  if (planner && !request.refinement) {
     const disjoint = (rows: readonly SampleWindow[]) => {
       const ordered = [...rows].sort((a, b) => a.startSeconds - b.startSeconds)
       // Allow endpoint roundoff, not a repeated interval.

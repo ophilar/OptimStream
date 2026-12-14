@@ -229,6 +229,27 @@ describe('replaceable tuning-window plans', () => {
     expect(await service.planTuningWindows(request)).toEqual(alternate)
   })
 
+  it('extends the existing plan through the same service while protecting holdouts', async () => {
+    const previous = [{ startSeconds: 2, durationSeconds: 1 }, { startSeconds: 7, durationSeconds: 1 }]
+    const reserved = [{ startSeconds: 3, durationSeconds: 2 }]
+    const refined = { ...request, refinement: { previous, reserved } }
+    const planner = new EqualGapTuningWindowPlanner()
+    const service = new MeasuredOptimizationService({ getFFmpegPath: () => 'ffmpeg' }, undefined, {
+      tuningWindowPlanner: planner,
+    })
+    const windows = await service.planTuningWindows(refined)
+    expect(windows).toEqual([{ startSeconds: 1, durationSeconds: 2 }, { startSeconds: 6, durationSeconds: 2 }])
+    expect(Object.isFrozen(windows)).toBe(true)
+    await expect(service.planTuningWindows({ ...refined, windowSeconds: 4 })).rejects.toThrow('cannot preserve')
+    await expect(service.planTuningWindows({ ...refined, windowSeconds: 1 })).rejects.toThrow('shorter tuning')
+    await expect(service.planTuningWindows({ ...refined, refinement: { previous, reserved: [{ startSeconds: 2.5, durationSeconds: 1 }] } }))
+      .rejects.toThrow('overlaps reserved')
+    const adjacent = await planTuningWindows({ ...request, refinement: {
+      previous: [{ startSeconds: 3, durationSeconds: 1 }, { startSeconds: 4, durationSeconds: 1 }], reserved: [],
+    } })
+    expect(adjacent).toEqual([{ startSeconds: 2, durationSeconds: 2 }, { startSeconds: 4, durationSeconds: 2 }])
+  })
+
   it('rejects overlapping comparative tuning windows without changing native planning', async () => {
     await expect(planTuningWindows(request, { plan: () => [
       { startSeconds: 1, durationSeconds: 2 }, { startSeconds: 2, durationSeconds: 2 },
