@@ -55,7 +55,7 @@ test('verified checkpoint preserves tuning evidence and discards old finalist ap
   })
 })
 
-test('changed source, scope, preparation or partial sample evidence is rejected', async () => {
+test('changed source, scope, preparation or inconsistent partial sample evidence is rejected', async () => {
   await fixture(async ({ resume, context }) => {
     for (const change of [{ measurementScope: 'x' }, { sourceSha256: 'x' }, { preparationIdentity: 'x' }]) {
       await assert.rejects(admitCompletedReviewCheckpoint(resume, { ...context, ...change }), /scope or source preparation/)
@@ -91,5 +91,21 @@ test('escaped and linked paths cannot be admitted', async () => {
       resume.checkpoint.candidates[0].samplePaths = [link]
       await assert.rejects(admitCompletedReviewCheckpoint(resume, context), /escaped, linked or duplicate/)
     }
+  })
+})
+
+test('partial windows are admitted without declaring their candidate resolved', async () => {
+  await fixture(async ({ file, resume, context }) => {
+    const [candidate] = resume.checkpoint.candidates
+    resume.checkpoint.partialSamples = [{ ...candidate, sampleIndex: 0, samplePath: file, grainDiagnostic: { source: { status: 'unavailable' } } }]
+    resume.checkpoint.partialSampleHashes = resume.checkpoint.sampleHashes[0]
+    resume.checkpoint.candidates = []
+    resume.checkpoint.sampleHashes = []
+    const result = await admitCompletedReviewCheckpoint(resume, context)
+    assert.equal(result.candidates.length, 0)
+    assert.equal(result.partialSamples.length, 1)
+    assert.equal(result.sampleCount, 1)
+    await writeFile(file, 'changed partial window')
+    await assert.rejects(admitCompletedReviewCheckpoint(resume, context), /digest mismatch/)
   })
 })

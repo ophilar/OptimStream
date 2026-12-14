@@ -1178,6 +1178,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
   const referenceClips = capture ? undefined : measurement.createMeasurementReferenceCache(directory)
   let terminationUnconfirmed = false
   let reviewDirectory, reviewSampleCount = 0
+  const resumedPartialSamples = new Map()
   try {
     if (reviewRoot) {
       if (capture || session || experimentalMeasurement || qualification || calibrationPath || modules.deviceScheduler)
@@ -1319,6 +1320,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
           metricMode, referenceFilter, sourceSha256: sourceIdentity.sha256,
           inputPath: sourcePath, outputDirectory: retainReview ? reviewDirectory : reviewDirectory ? path.join(reviewDirectory, 'audit') : directory, durationMs: analysis.durationMs,
           outputExtension, sourcePreparation: preparation, referenceClips, signal: requestSignal,
+          previouslyMeasuredSamples: retainReview ? resumedPartialSamples.get(policy.candidateEncodingKey(rows[0])) : undefined,
           onSourcePrepared: async evidence => {
             trace?.('source-preparation', { phase, identity: evidence.identity, samples: evidence.samples.length })
             await onSourcePrepared?.(evidence)
@@ -1363,7 +1365,8 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
               const window = windows[checks.length]
               if (window) checks.push({ status, wallMs: performance.now() - started, plannedSampleSeconds: window.durationSeconds })
             }
-            return validateReviewPlayback(filePath, phase, requestSignal, record)
+            const reused = retainReview && resumedPartialSamples.get(policy.candidateEncodingKey(rows[0]))?.some(sample => sample.samplePath === filePath)
+            return validateReviewPlayback(filePath, reused ? 'resume' : phase, requestSignal, record)
           } } : {}),
         })
         if (metricBasis && !policy.sameOptimizationMetricContract(metricBasis, result.metricBasis)) {
@@ -1506,7 +1509,14 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       })
       Object.assign(sourcePreparation, resumed.sourcePreparation)
       await reviewEvent('review-source-prepared', { preparation: sourcePreparation })
-      await reviewEvent('review-resume-admitted', { candidateCount: resumed.candidates.length, sampleCount: resumed.sampleCount })
+      for (const sample of resumed.partialSamples) {
+        const key = policy.candidateEncodingKey(sample)
+        const saved = resumedPartialSamples.get(key) ?? []
+        saved.push(sample)
+        resumedPartialSamples.set(key, saved)
+      }
+      await reviewEvent('review-resume-admitted', { candidateCount: resumed.candidates.length, sampleCount: resumed.sampleCount,
+        partialSampleCount: resumed.partialSamples.length })
       reviewSampleCount += resumed.sampleCount
       for (const candidate of resumed.candidates) {
         searchSignal.throwIfAborted()
