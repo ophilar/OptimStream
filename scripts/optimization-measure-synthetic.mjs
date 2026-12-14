@@ -1337,10 +1337,10 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       return []
     }
     const softwareDecodeByProbe = []
-    const measureRows = async (rows, { positions, durationSeconds, preparation, requestSignal, maximumSampleRate, onSourcePrepared, phase = 'tuning' }) => {
+    const measureRows = async (rows, { positions, durationSeconds, preparation, requestSignal, maximumSampleRate, onSourcePrepared, phase = 'tuning', sampleWindows }) => {
       // Local search and audit both submit a single coordinate and visit its windows in planner order.
-      const windows = phase === 'tuning' ? searchWindows :
-        measurement.planMeasuredSampleWindows(analysis.durationMs, positions, durationSeconds)
+      const windows = sampleWindows ?? (phase === 'tuning' ? searchWindows :
+        measurement.planMeasuredSampleWindows(analysis.durationMs, positions, durationSeconds))
       const checks = []
       const retainReview = Boolean(reviewDirectory && phase === 'tuning')
       try {
@@ -1416,11 +1416,12 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     let measurementKey, warmSource, sizeRejectionSource
     let warmStarts = []
     let transferHistory = []
-    const measurementScope = optimStreamMeasurementScope({
+    const scopeForWindows = (windows, purpose = 'tuning') => optimStreamMeasurementScope({
       sourceSha256: sourceKey, measurementVersion: policy.MEASUREMENT_VERSION,
-      capabilityFingerprint: fingerprint, measurementFingerprint, metricBasis, windows: searchWindows,
-      outputExtension, grainPolicy, referenceFilter,
+      capabilityFingerprint: fingerprint, measurementFingerprint, metricBasis, windows,
+      outputExtension, grainPolicy, referenceFilter, purpose,
     })
+    const measurementScope = scopeForWindows(searchWindows)
     const reviewEvent = (event, details) => modules.options.reviewEvent({
       protocolVersion, event, sourceIdentity, measurementScope, measurementVersion: policy.MEASUREMENT_VERSION,
       searchVersion: policy.OPTIMIZATION_SEARCH_VERSION, directory: reviewDirectory, ...details,
@@ -1589,11 +1590,28 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     ) : undefined
     const currentFrontier = () => policy.getNonDominatedMeasuredCandidates(qualityProfile, measured, maximumOutputBytesPerSecond)
     const auditPreparation = { samples: [] }
+    const auditMeasurementScope = auditPlan?.independent ? scopeForWindows(auditPlan.windows, 'finalist-audit') : undefined
+    const auditCache = { saved: 0 }
     const measureFinalist = async (candidate, auditSignal) => {
-          const measure = () => measureRows([candidate], {
+          const measure = async () => {
+            const started = performance.now()
+            const result = await measureRows([candidate], {
           positions: auditPlan.positions, durationSeconds: FINALIST_VALIDATION_WINDOW_SECONDS, preparation: auditPreparation, requestSignal: auditSignal, phase: 'audit',
-          maximumSampleRate: maximumOutputBytesPerSecond,
+          sampleWindows: auditPlan.windows, maximumSampleRate: maximumOutputBytesPerSecond,
         })
+            const probeWallMs = performance.now() - started
+            // Persist completed audit measurements under their actual panel.
+            // Do not expose them as tuning or historical-transfer evidence,
+            // or reuse revealed holdouts as fresh independent validation.
+            if (measurementKey && auditMeasurementScope && !session && result.candidates.length) {
+              if (!await sourceUnchanged()) throw new Error('Source changed before persisting finalist evidence')
+              for (const row of result.candidates) {
+                if (await modules.observationStore.upsertMeasured(auditMeasurementScope, row,
+                  { probeWallMs, timingMode }, () => commandFor(row))) auditCache.saved++
+              }
+            }
+            return result
+          }
         const result = await (modules.deviceScheduler
           ? modules.deviceScheduler.run(candidate.gpuId, auditSignal, measure) : measure()).catch(error => {
           if (auditSignal.aborted || !(error instanceof measurement.CandidateMeasurementError)) throw error
@@ -1982,6 +2000,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
           candidateKey: policy.candidateEncodingKey, comparable: policy.isComparableOptimStreamObservation,
         }),
       } : {}),
+      ...(auditMeasurementScope ? { auditMeasurementScope, auditCache } : {}),
       ...(profileValidation ? { profileValidation: { plan: auditPlan, ...profileValidation, heldOutChoices } } : {}),
       ...(requiresIndependentValidation && auditPlan ? { finalistValidation: { plan: auditPlan, ...validation }, observedBest, validatedWinner: validation?.winner } : {}),
       domains: summarizeSolverDomains(policy, modules.registry.ENCODER_PROBES, families, measured, sampledSavingsRejections, search.unsupportedKeys),

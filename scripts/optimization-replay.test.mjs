@@ -22,6 +22,23 @@ test('projected video-rate ceiling includes retained streams in discovery and en
   assert.equal(projectedVideoRateCeiling(1000, 0, 20), undefined)
 })
 
+test('measurement scopes isolate longer windows and revealed holdouts without invalidating tuning cache', () => {
+  const base = { sourceSha256: 'a'.repeat(64), measurementVersion: 32, capabilityFingerprint: 'cap',
+    measurementFingerprint: 'metric', metricBasis: { model: 'vmaf_v1.0.16_3d0h' }, outputExtension: '.mkv',
+    grainPolicy: 'preserve', windows: [{ startSeconds: 2, durationSeconds: 1 }] }
+  const tuning = optimStreamMeasurementScope(base)
+  assert.equal(optimStreamMeasurementScope({ ...base, purpose: 'tuning' }), tuning)
+  const longer = { ...base, windows: [{ startSeconds: 1, durationSeconds: 2 }] }
+  assert.notEqual(optimStreamMeasurementScope(longer), tuning)
+  const refined = optimStreamMeasurementScope({ ...longer, purpose: 'refinement' })
+  const audit = optimStreamMeasurementScope({ ...longer, purpose: 'finalist-audit' })
+  assert.notEqual(refined, tuning)
+  assert.notEqual(audit, refined)
+  assert.notEqual(audit, optimStreamMeasurementScope(longer))
+  assert.equal(optimStreamMeasurementScope({ ...longer, purpose: 'finalist-audit' }), audit)
+  assert.notEqual(optimStreamMeasurementScope({ ...longer, purpose: 'finalist-audit', windows: [{ startSeconds: 3, durationSeconds: 2 }] }), audit)
+})
+
 const fixtureResult = await replayOptimizationFixture()
 
 test('folder catalogue reuse preserves the exact existing domain expansion', async () => {

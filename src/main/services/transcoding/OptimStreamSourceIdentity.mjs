@@ -60,9 +60,10 @@ export const optimStreamMeasurementKey = scope =>
 /** Canonical exact observation scope for desktop and standalone measurement.
  * The actual candidate command is checked separately on every reuse. */
 export const optimStreamMeasurementScope = ({ sourceSha256, measurementVersion, capabilityFingerprint, measurementFingerprint,
-  metricBasis, windows, outputExtension, grainPolicy, referenceFilter }) =>
+  metricBasis, windows, outputExtension, grainPolicy, referenceFilter, purpose }) =>
   optimStreamMeasurementKey([sourceSha256, measurementVersion, capabilityFingerprint, measurementFingerprint,
-    metricBasis, windows, outputExtension, ...(grainPolicy === 'remove' ? [grainPolicy, referenceFilter] : [])])
+    metricBasis, windows, outputExtension, ...(grainPolicy === 'remove' ? [grainPolicy, referenceFilter] : []),
+    ...(purpose === undefined || purpose === 'tuning' ? [] : [{ purpose }])])
 
 export const optimStreamCommandFingerprint = command =>
   createHash('sha256').update(JSON.stringify(command)).digest('hex')

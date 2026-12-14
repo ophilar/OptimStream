@@ -17,6 +17,7 @@ export function optimStreamMeasurementScope(scope: {
   metricBasis?: import('../OptimizationMetricBasis').OptimizationMetricBasis
   windows: readonly import('../MeasuredOptimizationService').SampleWindow[]; outputExtension: string
   grainPolicy: import('./GrainPolicy').GrainPolicy; referenceFilter?: string
+  purpose?: 'tuning' | 'refinement' | 'finalist-audit'
 }): string
 export function optimStreamCommandFingerprint(command: readonly string[]): string
 export function optimStreamObservationMatches(fingerprint: unknown, command: readonly string[]): boolean
