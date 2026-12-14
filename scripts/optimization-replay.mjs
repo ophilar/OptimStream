@@ -22,6 +22,8 @@ const optimizeRequest = z.strictObject({
   expectedSourceSha256: z.string().regex(/^[a-f0-9]{64}$/i).optional(),
   outputPath: absoluteLocalPath.optional(),
   targetCodec: codec.optional(),
+  encoderPolicy: z.enum(['automatic', 'hardware', 'software']).optional(),
+  gpuId: z.string().min(1).optional(),
   qualityProfile: z.enum(['transparent', 'balanced', 'maximum_savings']).optional(),
   grainPolicy: z.enum(['preserve', 'remove']).optional(),
   outputContainer: z.enum(['mkv', 'mp4']).optional(),
@@ -30,6 +32,8 @@ const optimizeRequest = z.strictObject({
   ffprobePath: absoluteLocalPath.optional(),
   timeoutSeconds: z.number().int().min(1).max(86400).optional(),
 }).superRefine((request, ctx) => {
+  if (request.gpuId && request.encoderPolicy !== 'hardware')
+    ctx.addIssue({ code: 'custom', message: 'A GPU ID requires hardware encoder policy' })
   if (Boolean(request.ffmpegPath) !== Boolean(request.ffprobePath))
     ctx.addIssue({ code: 'custom', message: 'FFmpeg and FFprobe paths must be supplied together' })
   if (request.outputPath && request.videoRateCeiling !== undefined)
@@ -443,20 +447,37 @@ async function main() {
     console.log(JSON.stringify({ name: 'OptimStream', protocolVersion }))
     return
   }
-  if (args.length === 2 && args[0] === '--request') {
+  if (args[0] === '--request' && (args.length === 2 || args.length === 3 && args[2] === '--supervised' && args[1] !== '-')) {
     const request = optimizeRequest.parse(await readEvidence(args[1]))
     if (process.env.TOTALITY_OPTIMSTREAM_ADAPTIVE_QUALIFICATION === '1' || process.env.TOTALITY_OPTIMSTREAM_ADAPTIVE_CALIBRATION)
       throw new Error('Production requests cannot run in experimental calibration mode')
     const { sourcePath, outputPath, protocolVersion: version, ...options } = request
     options.expectedSourceSha256 = options.expectedSourceSha256?.toLowerCase()
-    const report = await withPolicy((policy, measurement, _, modules) => measureLocalVideo(policy, measurement, modules, sourcePath),
-      true, { ...options, encodeTo: outputPath })
-    console.log(JSON.stringify({ protocolVersion: version, report }))
-    process.exitCode = optimizationResultExitCode(report)
+    // A supervised caller keeps stdin open for the lifetime of the job.
+    // Closing it requests cancellation without killing FFmpeg's supervisor.
+    const supervisor = args[2] === '--supervised' ? new AbortController() : undefined
+    const cancel = () => supervisor?.abort(new DOMException('OptimStream caller disconnected', 'AbortError'))
+    if (supervisor) {
+      process.stdin.once('end', cancel)
+      process.stdin.once('error', cancel)
+      process.stdin.resume()
+    }
+    try {
+      const report = await withPolicy((policy, measurement, _, modules) => measureLocalVideo(policy, measurement, modules, sourcePath),
+        true, { ...options, encodeTo: outputPath, signal: supervisor?.signal })
+      console.log(JSON.stringify({ protocolVersion: version, report }))
+      process.exitCode = optimizationResultExitCode(report)
+    } finally {
+      if (supervisor) {
+        process.stdin.off('end', cancel)
+        process.stdin.off('error', cancel)
+        process.stdin.destroy()
+      }
+    }
     return
   }
   if (args.length === 1 && args[0] === '--help') {
-    console.log('Usage: node scripts/optimization-replay.mjs --version | --verify-affinity | --request <json-file|-> | --fixture | --fixture-input | --measure-synthetic | --measure-mixed | --benchmark-prefix | --calibrate-vmaf|--calibrate-vmaf-hdr <reference> <encoded> [start-seconds] | --assess-grain <reference> <encoded> [start-seconds|auto] | --assess-hdr-grain-removal <reference> <encoded> [start-seconds] | --assess-output <reference> <encoded> [preserve|remove] | --measure-file <absolute-path> [--expected-source-sha256 HEX] [--timeout-seconds N] [--trace-search] [--replay-seed-only] [--experiment <manifest.json>] [--compare-solvers [--comparison-checkpoint <new-absolute-jsonl>]] [--noise-diagnostics] [--libaom-noise-model <absolute-executable>] [--grain-policy preserve|remove] [--diagnose-qsv <manifest.json> | --benchmark-capture <plan.json> | --encode-to <new-absolute-output> [--encode-timeout-seconds N] [--verification-timeout-seconds N]] | --measure-folder <absolute-path> [--timeout-seconds N] [--trace-search] [--noise-diagnostics] [--libaom-noise-model <absolute-executable>] [--grain-policy preserve|remove] [--parallel-devices] [--file-limit N] [--throughput-capture <plan.json>] | --capabilities [--refresh-capabilities] | --benchmark-os-replay <json-file|-> | --replay-capture <report.json> <trace.jsonl> <budget.json> | --compare-external-outputs <manifest.json> | --replay-search <trace.jsonl> [--lookahead-refinement <options.json>] | --compare-search <trace.jsonl> <options.json> | --replay-stopping <report.json> <trace.jsonl> | --evidence <json-file|->')
+    console.log('Usage: node scripts/optimization-replay.mjs --version | --verify-affinity | --request <json-file|-> [--supervised] | --fixture | --fixture-input | --measure-synthetic | --measure-mixed | --benchmark-prefix | --calibrate-vmaf|--calibrate-vmaf-hdr <reference> <encoded> [start-seconds] | --assess-grain <reference> <encoded> [start-seconds|auto] | --assess-hdr-grain-removal <reference> <encoded> [start-seconds] | --assess-output <reference> <encoded> [preserve|remove] | --measure-file <absolute-path> [--expected-source-sha256 HEX] [--timeout-seconds N] [--trace-search] [--replay-seed-only] [--experiment <manifest.json>] [--compare-solvers [--comparison-checkpoint <new-absolute-jsonl>]] [--noise-diagnostics] [--libaom-noise-model <absolute-executable>] [--grain-policy preserve|remove] [--diagnose-qsv <manifest.json> | --benchmark-capture <plan.json> | --encode-to <new-absolute-output> [--encode-timeout-seconds N] [--verification-timeout-seconds N]] | --measure-folder <absolute-path> [--timeout-seconds N] [--trace-search] [--noise-diagnostics] [--libaom-noise-model <absolute-executable>] [--grain-policy preserve|remove] [--parallel-devices] [--file-limit N] [--throughput-capture <plan.json>] | --capabilities [--refresh-capabilities] | --benchmark-os-replay <json-file|-> | --replay-capture <report.json> <trace.jsonl> <budget.json> | --compare-external-outputs <manifest.json> | --replay-search <trace.jsonl> [--lookahead-refinement <options.json>] | --compare-search <trace.jsonl> <options.json> | --replay-stopping <report.json> <trace.jsonl> | --evidence <json-file|->')
     return
   }
   if (args.length === 1 && args[0] === '--fixture-input') {

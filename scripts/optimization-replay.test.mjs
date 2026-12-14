@@ -621,6 +621,9 @@ test('versioned OptimStream requests reject incompatible contracts before runnin
     { ...request, outputPath: path.resolve('output.mkv'), videoRateCeiling: 100 },
     { ...request, targetCodec: 'h264' },
     { ...request, qualityProfile: 'unknown' },
+    { ...request, encoderPolicy: 'unknown' },
+    { ...request, encoderPolicy: 'software', gpuId: 'gpu-0' },
+    { ...request, gpuId: 'gpu-0' },
   ]) {
     const result = runStandalone(['--request', '-'], { input: JSON.stringify(bad) })
     assert.equal(result.status, 1, result.stderr)

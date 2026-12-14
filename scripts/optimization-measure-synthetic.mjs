@@ -969,6 +969,9 @@ export function summarizeSolverDomains(policy, encoders, families, measured, rej
 }
 
 export async function measureLocalVideo(policy, measurement, modules, sourcePath) {
+  const parentSignal = modules.options.signal
+  const within = timeout => parentSignal ? AbortSignal.any([parentSignal, timeout]) : timeout
+  parentSignal?.throwIfAborted()
   if (typeof sourcePath !== 'string' || !path.isAbsolute(sourcePath) || /^[/\\]{2}/.test(sourcePath)) {
     throw new Error('--measure-file requires an absolute local file path')
   }
@@ -1007,10 +1010,11 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     expectedStat: input,
     expectedSha256: modules.options.expectedSourceSha256,
     sessionIdentity: session?.identity,
+    signal: parentSignal,
   })
   trace?.('preflight', { stage: 'source-identity-complete', reused: Boolean(session),
     wallMs: Math.round(performance.now() - identityStartedAt), bytes: sourceIdentity.bytes })
-  let signal = AbortSignal.timeout(10_000)
+  let signal = within(AbortSignal.timeout(10_000))
   const formats = 'matroska,webm,mov,mp4,m4a,3gp,3g2,mj2'
   const localInput = ['-protocol_whitelist', 'file', '-format_whitelist', formats]
   const ffmpegRunner = new measurement.ChildProcessMeasurementRunner()
@@ -1084,11 +1088,16 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     .filter(codec => (!modules.options.targetCodec || codec === modules.options.targetCodec) && !modules.codec.isSameVideoCodec(analysis.video.codec, codec))
   trace?.('preflight', { stage: 'encoder-capabilities', targetCodecs })
   const { snapshot, fingerprint } = await modules.capabilities()
+  parentSignal?.throwIfAborted()
+  const encoderPolicy = modules.options.encoderPolicy ?? 'automatic'
+  const selectedGpuId = modules.options.gpuId ?? snapshot.selectedGpuId
   // The catalogue is a pure expansion of the verified device snapshot and the
   // current policy. Only those durable inputs and actual probes need persistence.
   let catalogue = targetCodecs.flatMap(codec => {
     const devices = modules.eligibility.verifiedOptimizationDevices(codec, snapshot)
       .filter(device => modules.grain.supportsGrainPolicyEncoder(device.encoder, grainPolicy))
+      .filter(device => encoderPolicy === 'automatic' || (encoderPolicy === 'software'
+        ? device.gpuId === undefined : device.gpuId !== undefined && device.gpuId === selectedGpuId))
     const eligible = policy.buildJointComparisonLadder(codec, devices, true)
     return policy.buildMeasuredSearchCatalogue(eligible.map(point => ({ ...point, measuredBitDepth: nativeBitDepth })))
   })
@@ -1134,8 +1143,8 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
   const searchBudgetMs = modules.options.timeoutSeconds === undefined
     ? capture ? policy.OPTIMSTREAM_DEFAULT_SEARCH_BUDGET_MS : undefined
     : modules.options.timeoutSeconds * 1_000
-  const captureBudget = capture ? createOptimizationTimeBudget(searchBudgetMs, { reserveFinalist: false }) : undefined
-  signal = captureBudget?.validationSignal ?? AbortSignal.timeout(10_000)
+  const captureBudget = capture ? createOptimizationTimeBudget(searchBudgetMs, { reserveFinalist: false, parentSignal }) : undefined
+  signal = captureBudget?.validationSignal ?? within(AbortSignal.timeout(10_000))
   const contentSha256 = capture && !legacyCapture
     ? sourceIdentity.sha256
     : undefined
@@ -1417,7 +1426,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     if (measurementKey && !qualification && !calibratedPolicy)
       trace?.('measurement-cache', { ...measurementCache, compatibleWarmStarts: warmStarts.length, transferObservations: transferHistory.length, reusedSizeRejections: sampledSavingsRejections.length })
     else if (experimentalMeasurement) trace?.('measurement-cache', { ...measurementCache, readsSkipped: 'isolated-measurement-experiment' })
-    const budget = captureBudget ?? createOptimizationTimeBudget(searchBudgetMs)
+    const budget = captureBudget ?? createOptimizationTimeBudget(searchBudgetMs, { parentSignal })
     const { searchSignal } = budget
     signal = budget.validationSignal
     const startedAt = performance.now()
@@ -1565,8 +1574,10 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       },
     }).catch(error => {
       if (!isAbortFrom(error, searchSignal)) throw error
+      parentSignal?.throwIfAborted()
       searchTimedOut = true
     })
+    parentSignal?.throwIfAborted()
     const resolvedCount = policy.countResolvedOptimizationCoordinates(catalogue, measured, sampledSavingsRejections, search.unsupportedKeys)
     searchTimedOut ||= resolvedCount < catalogue.length && performance.now() >= budget.tuningDeadline
     const tuningElapsedMs = Math.round(performance.now() - startedAt)
@@ -1591,6 +1602,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     const ranked = audit ? policy.rankAlternativeMeasuredFinalists(measured, maximumOutputBytesPerSecond, qualityProfile, economics) : []
     const auditOutcome = await finalistPanel?.qualify(policy, qualityProfile, maximumOutputBytesPerSecond, economics,
       profileValidation, () => ranked.length ? ranked : undefined)
+    parentSignal?.throwIfAborted()
     const elapsedMs = Math.round(performance.now() - startedAt)
     const after = await lstat(sourcePath, { bigint: true })
     if (!sameOptimStreamSourceStat(input, after)) {
@@ -1656,7 +1668,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
           if (remaining[kind] < 1) throw new DOMException(`OptimStream ${kind} budget exhausted`, 'TimeoutError')
           const started = performance.now()
           activeBudget = kind
-          signal = AbortSignal.timeout(Math.floor(remaining[kind]))
+          signal = within(AbortSignal.timeout(Math.floor(remaining[kind])))
           trace?.('export-budget', { stage: kind, timeoutMs: Math.floor(remaining[kind]) })
           try { return await work() }
           finally { remaining[kind] -= performance.now() - started }
@@ -1796,7 +1808,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       measurementVersion: policy.MEASUREMENT_VERSION, searchVersion: policy.OPTIMIZATION_SEARCH_VERSION,
       measurementFingerprint, ffmpegVersion,
       targetCodecs: [...new Set(catalogue.map(row => modules.registry.ENCODER_PROBES[row.encoder].codec))],
-      encoderPolicy: 'automatic', hardwareSnapshotFingerprint: fingerprint, hardwareCapabilityQueries: modules.capabilityQueries(), hardwareCapabilityRechecks: modules.capabilityRechecks(),
+      encoderPolicy, ...(encoderPolicy === 'hardware' ? { gpuId: selectedGpuId } : {}), hardwareSnapshotFingerprint: fingerprint, hardwareCapabilityQueries: modules.capabilityQueries(), hardwareCapabilityRechecks: modules.capabilityRechecks(),
       qualityProfile, elapsedMs, measurements: measured, selected, decision, encoding, partial: partialSearch,
       searchCompleteness: partialSearch ? 'incomplete' : stopping.optimalityCertified ? 'calibrated' : 'catalogue-exhausted',
       ...(outputRejections.length ? { outputRejections } : {}),
