@@ -194,3 +194,55 @@ export function jointTitleResidualEnvelope({scope, axes, scales, trainingSources
     status:residual===null?'insufficient-independent-titles':'finite-title-residual-envelope',
     liveQualification:false}
 }
+
+
+/** Learn axis and utility scales on training titles; calibrate the maximum
+ * over independent title trajectories, including matched panel differences,
+ * forecast errors and all three cardinalities. Trace completeness and
+ * independence remain capture-level obligations, not live qualification. */
+export function calibrateJointDecisionResolution({scope, axes, training, calibration, alpha}) {
+  const expected=['mean','p5','savings',...(axes?.length===4?['encode-effort']:[])]
+  if(!validHash(scope)||JSON.stringify(axes)!==JSON.stringify(expected)||
+    !Array.isArray(training)||training.length<2||!Array.isArray(calibration)||
+    !positive(alpha)||alpha>=1)throw new Error('Invalid joint decision calibration contract')
+  const seen=new Set()
+  const maxRows=(rows,length)=>{
+    if(!Array.isArray(rows)||!rows.length)throw new Error('Missing joint decision residuals')
+    const result=Array(length).fill(0)
+    for(const row of rows){
+      if(!Array.isArray(row)||row.length!==length||row.some(v=>!Number.isFinite(v)||v<0))
+        throw new Error('Incomplete joint decision residual')
+      row.forEach((v,i)=>{result[i]=Math.max(result[i],v)})
+    }
+    return result
+  }
+  const maxima=(title,forecast)=>{
+    if(!validHash(title?.sourceSha256)||seen.has(title.sourceSha256)||title.scope!==scope||title.complete!==true)
+      throw new Error('Invalid or overlapping joint decision title')
+    seen.add(title.sourceSha256)
+    return {sourceSha256:title.sourceSha256,panel:maxRows(title.panelDifferences,axes.length),
+      utility:Math.max(...maxRows(title.utilityDifferences,3)),
+      forecast:forecast?maxRows(title.residuals,axes.length):undefined}
+  }
+  const train=training.map(t=>maxima(t,false)), held=calibration.map(t=>maxima(t,true))
+  // One vote per title, irrespective of trajectory length.
+  const median=values=>{
+    const v=[...values].sort((a,b)=>a-b)
+    return v[Math.floor((v.length-1)/2)]/2+v[Math.floor(v.length/2)]/2
+  }
+  const scales=axes.map((_,i)=>median(train.map(t=>t.panel[i])))
+  const utilityScale=median(train.map(t=>t.utility))
+  // Zero empirical variation is not proof of an exactly deterministic axis.
+  if(!scales.every(positive)||!positive(utilityScale))
+    return {scope,axes:[...axes],alpha,scales,utilityScale,status:'unresolved-training-resolution',liveQualification:false}
+  const scores=held.map(t=>({sourceSha256:t.sourceSha256,residual:Math.max(
+    ...t.panel.map((v,i)=>v/scales[i]),...t.forecast.map((v,i)=>v/scales[i]),t.utility/utilityScale)}))
+  const {rank,residual}=independentTitleUpperQuantile(scores.map(t=>t.residual),alpha)
+  const widths=residual===null?undefined:scales.map(s=>s*residual)
+  const utilityResolution=residual===null?undefined:utilityScale*residual
+  if(widths&&(!widths.every(Number.isFinite)||!Number.isFinite(utilityResolution)))
+    throw new Error('Unrepresentable joint decision resolution')
+  return {scope,axes:[...axes],alpha,trainingSources:train.map(t=>t.sourceSha256),scales,utilityScale,
+    scores,rank,residual,widths,qualityResolution:widths?.slice(0,2),utilityResolution,
+    status:residual===null?'insufficient-independent-titles':'finite-joint-decision-envelope',liveQualification:false}
+}

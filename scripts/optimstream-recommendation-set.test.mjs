@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { createIndependentFinalistPanel, auditProgressiveRecommendationSet } from '../src/main/services/OptimizationFinalistValidation.mjs'
 import { candidateEncodingKey } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
 import { test } from 'node:test'
+import { calibrateJointDecisionResolution } from './optimstream-adaptive-calibration.mjs'
 import { boundJointRecommendationGap, estimateFidelityAction, matchedFidelityFrameEvidence, measuredFidelityPair, recommendationQuality, selectAnchoredRecommendationSet, measuredRecommendationSet, prepareAnchoredReplacementGain, prepareJointQualityDiscovery, measureMarginalUtility, estimateMarginalUtilityRate, estimatedEconomicBound } from '../src/main/services/OptimStreamRecommendationSet.mjs'
 
 const p = (key, mean, p5, savings, effort) => ({ key, mean, p5, savings, effort })
@@ -293,4 +294,28 @@ test('progressive finalist audit shares frozen blocks and withholds incomplete p
   assert.equal(incomplete.prefixes.length,1)
   assert.deepEqual(incomplete.recommendations,[])
   assert.equal(incomplete.qualification,'insufficient-validation')
+})
+
+ test('joint decision resolution uses independent title maxima and one risk envelope',()=>{
+  const scope='a'.repeat(64), id=n=>n.toString(16).padStart(64,'0')
+  const title=(n,v=1)=>({sourceSha256:id(n),scope,complete:true,
+    panelDifferences:[[.01*v,.02*v,.03*v]],utilityDifferences:[[.01*v,.02*v,.03*v]],
+    residuals:[[.02*v,.04*v,.06*v]]})
+  const args={scope,axes:['mean','p5','savings'],training:[title(1),title(2)],
+    calibration:Array.from({length:19},(_,i)=>title(i+3)),alpha:.05}
+  const result=calibrateJointDecisionResolution(args)
+  assert.equal(result.rank,19)
+  assert.equal(result.residual,2)
+  assert.deepEqual(result.qualityResolution,[.02,.04])
+  assert.equal(result.widths[2],.06)
+  assert.equal(result.utilityResolution,.06)
+  assert.equal(result.liveQualification,false)
+  assert.equal(calibrateJointDecisionResolution({...args,calibration:args.calibration.slice(1)}).residual,null)
+  assert.equal(calibrateJointDecisionResolution({...args,training:[title(1,0),title(2,0)]}).status,'unresolved-training-resolution')
+  assert.throws(()=>calibrateJointDecisionResolution({...args,calibration:[title(1)]}),/overlapping/)
+  assert.throws(()=>calibrateJointDecisionResolution({...args,calibration:[{...title(3),utilityDifferences:[[1,2]]}]}),/residual/)
+  assert.throws(()=>calibrateJointDecisionResolution({...args,calibration:[{...title(3),complete:false}]}),/title/)
+  const high=title(3)
+  high.utilityDifferences.push([.09,.01,.01])
+  assert.equal(calibrateJointDecisionResolution({...args,calibration:[high,...args.calibration.slice(1)]}).residual,3)
 })
