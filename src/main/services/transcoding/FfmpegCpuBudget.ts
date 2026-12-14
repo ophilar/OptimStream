@@ -60,6 +60,20 @@ export function ensureOptimStreamWindowsAffinity(): Promise<number | undefined> 
   return windowsAffinity
 }
 
+/** Verify that the OS actually transfers the optimizer host's CPU mask to a child. */
+export async function verifyOptimStreamWindowsAffinity(): Promise<number> {
+  const count = await ensureOptimStreamWindowsAffinity()
+  if (count === undefined) throw new Error('Affinity verification requires Windows')
+  const shell = windowsPowerShellPath()
+  const readMask = async (expression: string) => (await promisify(execFile)(shell,
+    ['-NoProfile', '-NonInteractive', '-Command', expression],
+    { encoding: 'utf8', windowsHide: true, timeout: 10_000 })).stdout.trim()
+  const parent = await readMask(`[Diagnostics.Process]::GetProcessById(${process.pid}).ProcessorAffinity.ToInt64()`)
+  const child = await readMask('[Diagnostics.Process]::GetCurrentProcess().ProcessorAffinity.ToInt64()')
+  if (child !== parent) throw new Error('Child did not inherit the Windows CPU limit')
+  return count
+}
+
 /** Bound codec/filter threading in addition to the Windows host limit. */
 export function withOptimStreamCpuBudget(args: readonly string[], available = availableParallelism()): string[] {
   const budget = Math.max(1, Math.min(OPTIMSTREAM_MAX_CPU_THREADS, available))
