@@ -2,6 +2,7 @@ import { independentComparisonPlan, independentValidationPlan, isAbortFrom, crea
 import { link, lstat, mkdir, mkdtemp, open, readFile, readdir, stat, statfs } from 'node:fs/promises'
 import { createOptimStreamScratch, cleanOptimStreamScratch } from '../src/main/services/transcoding/OptimStreamScratch.mjs'
 import path from 'node:path'
+import { admitCompletedReviewCheckpoint } from './optimstream-review-resume.mjs'
 import { hashOptimStreamSourceIdentity, resolveOptimStreamSourceIdentity, sameOptimStreamSourceStat, optimStreamMeasurementKey, optimStreamMeasurementScope } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
 
 export function optimStreamReportBinding(report, trace) {
@@ -1281,6 +1282,31 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     }
     const traceScores = (phase, point, result, wallMs, dispatchWallMs) => trace?.('probe-result', { phase, point, probeWallMs: wallMs, dispatchWallMs,
       scores: result.candidates.map(candidate => compactTraceCandidate(observableCandidate(candidate))), savingsRejections: result.sampledSavingsRejections ?? [] })
+    const validateReviewPlayback = async (filePath, phase, requestSignal, record = () => {}) => {
+      try {
+        await runner.run(modules.ffmpeg, ['-v', 'error', '-xerror', '-threads', '1', '-i', filePath, '-map', '0:v:0', '-f', 'null', '-'], requestSignal)
+        record('passed')
+      } catch (error) {
+        if (!measurement.isMediaDecodeFailure(error)) throw error
+        record('failed')
+        return ['Sample failed software decode: ' + error.stderr.trim()]
+      }
+      if (reviewDirectory) {
+        const sampleMetadata = await readProbeMetadata(measurement, modules.ffprobe,
+          ['-v', 'error', ...localInput, '-show_format', '-show_streams', '-of', 'json', filePath], requestSignal)
+        const sampleAnalysis = modules.parser.parseFFprobeOutput(filePath, sampleMetadata)
+        try { modules.verify.verifyPlannedVideo(sampleAnalysis, { optimizationMode: 'transcode', targetCodec: modules.options.targetCodec }) }
+        catch (error) { return [error.message] }
+        const before = await lstat(filePath, { bigint: true })
+        const identity = await hashOptimStreamSourceIdentity(filePath, before, requestSignal)
+        const blockers = await reviewEvent('review-validate-sample', { phase, samplePath: filePath, sha256: identity.sha256 })
+        requestSignal?.throwIfAborted()
+        if (!sameOptimStreamSourceStat(before, await lstat(filePath, { bigint: true })))
+          throw new Error('Review sample changed during application playback validation')
+        return blockers ?? []
+      }
+      return []
+    }
     const softwareDecodeByProbe = []
     const measureRows = async (rows, { positions, durationSeconds, preparation, requestSignal, maximumSampleRate, onSourcePrepared, phase = 'tuning' }) => {
       // Local search and audit both submit a single coordinate and visit its windows in planner order.
@@ -1337,29 +1363,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
               const window = windows[checks.length]
               if (window) checks.push({ status, wallMs: performance.now() - started, plannedSampleSeconds: window.durationSeconds })
             }
-            try {
-              await runner.run(modules.ffmpeg, ['-v', 'error', '-xerror', '-threads', '1', '-i', filePath, '-map', '0:v:0', '-f', 'null', '-'], requestSignal)
-              record('passed')
-            } catch (error) {
-              if (!measurement.isMediaDecodeFailure(error)) throw error
-              record('failed')
-              return ['Sample failed software decode: ' + error.stderr.trim()]
-            }
-            if (reviewDirectory) {
-              const sampleMetadata = await readProbeMetadata(measurement, modules.ffprobe,
-                ['-v', 'error', ...localInput, '-show_format', '-show_streams', '-of', 'json', filePath], requestSignal)
-              const sampleAnalysis = modules.parser.parseFFprobeOutput(filePath, sampleMetadata)
-              try { modules.verify.verifyPlannedVideo(sampleAnalysis, { optimizationMode: 'transcode', targetCodec: modules.options.targetCodec }) }
-              catch (error) { return [error.message] }
-              const before = await lstat(filePath, { bigint: true })
-              const identity = await hashOptimStreamSourceIdentity(filePath, before, requestSignal)
-              const blockers = await reviewEvent('review-validate-sample', { phase, samplePath: filePath, sha256: identity.sha256 })
-              requestSignal?.throwIfAborted()
-              if (!sameOptimStreamSourceStat(before, await lstat(filePath, { bigint: true })))
-                throw new Error('Review sample changed during application playback validation')
-              return blockers ?? []
-            }
-            return []
+            return validateReviewPlayback(filePath, phase, requestSignal, record)
           } } : {}),
         })
         if (metricBasis && !policy.sameOptimizationMetricContract(metricBasis, result.metricBasis)) {
@@ -1489,6 +1493,36 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     const { searchSignal } = budget
     signal = budget.validationSignal
     const startedAt = performance.now()
+    if (modules.options.reviewResume) {
+      if (!reviewDirectory || !modules.cacheEvidence) throw new Error('Review resume has no qualified workspace')
+      const preparationIdentity = measurement.measurementSourcePreparationIdentity({
+        sourceSha256: sourceIdentity.sha256, measurement: measurementFingerprint,
+        metricMode, durationMs: analysis.durationMs, referenceFilter, samplePositions, sampleDurationSeconds,
+      })
+      const resumed = await admitCompletedReviewCheckpoint(modules.options.reviewResume, {
+        root: reviewRoot, measurementScope, sourceSha256: sourceIdentity.sha256,
+        preparationIdentity, windows: searchWindows, catalogue, commandFor,
+        assertCacheEvidence: modules.cacheEvidence.assertCurrentMeasurementCacheEvidence, signal: searchSignal,
+      })
+      Object.assign(sourcePreparation, resumed.sourcePreparation)
+      await reviewEvent('review-source-prepared', { preparation: sourcePreparation })
+      await reviewEvent('review-resume-admitted', { candidateCount: resumed.candidates.length, sampleCount: resumed.sampleCount })
+      reviewSampleCount += resumed.sampleCount
+      for (const candidate of resumed.candidates) {
+        searchSignal.throwIfAborted()
+        const blockers = new Set(candidate.playbackBlockers ?? [])
+        if (!candidate.qualityRejectedReason && !candidate.incompleteMeasurement) {
+          for (const file of candidate.samplePaths) {
+            for (const blocker of await validateReviewPlayback(file, 'resume', searchSignal)) blockers.add(blocker)
+          }
+        }
+        const row = { ...candidate, playbackBlockers: [...blockers] }
+        measured.push(row)
+        attempted.add(policy.candidateEncodingKey(row))
+        await reviewEvent('review-candidates-measured', { candidates: [row], resumed: true })
+      }
+      if (!await sourceUnchanged()) throw new Error('Source changed during review resumption')
+    }
     trace?.('search-start', { searchBudgetMs: searchBudgetMs ?? null, finalistValidationReserveMs: budget.reserveMs, model: metricBasis?.model ?? measurement.VMAF_MODEL_VERSION,
       sourceIdentity, ...(contentSha256 ? { contentSha256 } : {}), measurementScope, qualityAcceptanceEvaluated: !absoluteQualityUnestablished, catalogueSize: catalogue.length, targetCodecs, windows: searchWindows,
       ...(adaptiveQualification ? { adaptiveQualification } : {}),
@@ -1613,10 +1647,6 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
             }
           }
           traceScores('tuning', point, result, probeWallMs, dispatchWallMs)
-          if (reviewDirectory) {
-            if (!await sourceUnchanged()) throw new Error('Source changed before review candidate checkpoint')
-            await reviewEvent('review-candidates-measured', { candidates: result.candidates })
-          }
           if (measurementKey && result.candidates.length && !await sourceUnchanged()) {
             throw new Error('The input changed before OptimStream could store measurements')
           }
@@ -1627,6 +1657,10 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
             } catch (error) {
               throw new Error('Could not persist OptimStream observations: ' + error.message, { cause: error })
             }
+          }
+          if (reviewDirectory) {
+            if (!await sourceUnchanged()) throw new Error('Source changed before review candidate checkpoint')
+            await reviewEvent('review-candidates-measured', { candidates: result.candidates })
           }
         } catch (error) {
           if (signal.aborted || !(error instanceof measurement.CandidateMeasurementError)) throw error

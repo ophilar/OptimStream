@@ -23,6 +23,18 @@ const optimizeRequest = z.strictObject({
   expectedSourceSha256: z.string().regex(/^[a-f0-9]{64}$/i).optional(),
   outputPath: absoluteLocalPath.optional(),
   reviewDirectory: absoluteLocalPath.optional(),
+  reviewResume: z.strictObject({
+    scope: z.string().regex(/^[a-f0-9]{64}$/),
+    commands: z.array(z.tuple([z.string(), z.string().regex(/^[a-f0-9]{64}$/)])),
+    checkpoint: z.looseObject({
+      version: z.number().int().positive(), searchVersion: z.number().int().positive(),
+      cacheKey: z.string().regex(/^[a-f0-9]{64}$/), sourceSha256: z.string().regex(/^[a-f0-9]{64}$/),
+      complete: z.boolean(), candidates: z.array(z.looseObject({ samplePaths: z.array(absoluteLocalPath) })),
+      sampleHashes: z.array(z.array(z.string().regex(/^[a-f0-9]{64}$/))),
+      sourcePreparation: z.looseObject({ identity: z.string().regex(/^[a-f0-9]{64}$/), samples: z.array(z.unknown()) }),
+      partialSamples: z.array(z.unknown()).length(0), partialSampleHashes: z.array(z.unknown()).length(0),
+    }),
+  }).optional(),
   measurementVersion: z.number().int().positive().optional(),
   searchVersion: z.number().int().positive().optional(),
   expectedCapabilityFingerprint: z.string().regex(/^[a-f0-9]{64}$/).optional(),
@@ -42,6 +54,8 @@ const optimizeRequest = z.strictObject({
 }).superRefine((request, ctx) => {
   if (request.reviewDirectory && (request.outputPath || !request.targetCodec || !request.expectedSourceSha256 || request.videoRateCeiling === undefined))
     ctx.addIssue({ code: 'custom', message: 'Review samples require a source digest, target codec and video-rate ceiling, without output publication' })
+  if (request.reviewResume && !request.reviewDirectory)
+    ctx.addIssue({ code: 'custom', message: 'Resume evidence requires a review workspace' })
   if (request.gpuId && request.encoderPolicy !== 'hardware')
     ctx.addIssue({ code: 'custom', message: 'A GPU ID requires hardware encoder policy' })
   if (Boolean(request.ffmpegPath) !== Boolean(request.ffprobePath))
@@ -213,6 +227,7 @@ export async function withPolicy(run, measure = false, localFile = null, replayE
         command: await vite.ssrLoadModule('/src/main/services/transcoding/TranscodeCommandFactory.ts'),
         fullFileEncoder: new (await vite.ssrLoadModule('/src/main/services/transcoding/FullFileEncoder.ts')).FfmpegFullFileEncoder(),
         verify: await vite.ssrLoadModule('/src/main/services/transcoding/VerifyPlannedStreams.ts'),
+        cacheEvidence: localFile?.reviewResume ? await vite.ssrLoadModule('/src/main/services/transcoding/MeasuredCacheEvidence.ts') : undefined,
         eligibility: await vite.ssrLoadModule('/src/main/services/transcoding/OptimizationEncoderPolicy.ts'),
         registry: await vite.ssrLoadModule('/src/main/services/TranscodingCapabilities.ts'),
         config: (await vite.ssrLoadModule('/src/main/config/index.ts')).APP_CONFIG,
@@ -523,6 +538,7 @@ async function main() {
   }
   if (args[0] === '--request' && (args.length === 2 || args.length === 3 && args[2] === '--supervised' && args[1] !== '-')) {
     const request = productionRequest.parse(await readEvidence(args[1]))
+    if (request.reviewResume && args[2] !== '--supervised') throw new Error('Review resume requires supervised application playback validation')
     if (args[2] === '--supervised' && request.reviewDirectory && (request.measurementVersion === undefined || request.searchVersion === undefined ||
         !request.expectedCapabilityFingerprint || !request.expectedMeasurementFingerprint || !request.samplePositions || request.sampleDurationSeconds === undefined))
       throw new Error('Supervised review requires explicit search, measurement, capability and sample-plan contracts')
