@@ -491,8 +491,11 @@ export function boundJointRecommendationGap({catalogueKeys, intervals, selectedK
   const measured=intervals.filter(row=>row.measured===true&&row.lower[2]>0)
   const selected=selectedKeys.map(key=>rows.get(key))
   if(selected.some(row=>!row||row.qualified!==true||row.measured!==true||row.lower[2]<=0))return undefined
-  const covered=possible.every(row=>measured.some(p=>row.upper[0]<=p.lower[0]+qualityResolution[0]&&
-    row.upper[1]<=p.lower[1]+qualityResolution[1]))
+  // A proven-feasible measured coordinate covers itself exactly: its
+  // unknown true quality is identical on both sides of that comparison.
+  // Distinct coordinates still require simultaneous interval dominance.
+  const covered=possible.every(row=>measured.some(p=>row.key===p.key||
+    (row.upper[0]<=p.lower[0]+qualityResolution[0]&&row.upper[1]<=p.lower[1]+qualityResolution[1])))
   // An admitted lower-bound set must contain an anchor that cannot be
   // dominated beyond the declared joint resolution by any possible point.
   // This is deliberately sufficient, not necessary.

@@ -308,10 +308,12 @@ test('progressive finalist audit shares frozen blocks and withholds incomplete p
     calibration:Array.from({length:19},(_,i)=>title(i+3)),alpha:.05}
   const result=calibrateJointDecisionResolution(args)
   assert.equal(result.rank,19)
-  assert.equal(result.residual,2)
-  assert.deepEqual(result.qualityResolution,[.02,.04])
+  assert.equal(result.residual,1)
+  assert.deepEqual(result.qualityResolution,[.01,.02])
+  assert.deepEqual(result.panelWidths,[.01,.02,.03])
   assert.equal(result.widths[2],.06)
-  assert.equal(result.utilityResolution,.06)
+  assert.equal(result.utilityResolution,.03)
+  assert.equal(result.contract,'joint-decision-separate-scales-v2')
   assert.equal(result.liveQualification,false)
   assert.equal(calibrateJointDecisionResolution({...args,calibration:args.calibration.slice(1)}).residual,null)
   assert.equal(calibrateJointDecisionResolution({...args,training:[title(1,0),title(2,0)]}).status,'unresolved-training-resolution')
@@ -321,6 +323,14 @@ test('progressive finalist audit shares frozen blocks and withholds incomplete p
   const high=title(3)
   high.utilityDifferences.push([.09,.01,.01])
   assert.equal(calibrateJointDecisionResolution({...args,calibration:[high,...args.calibration.slice(1)]}).residual,3)
+  const largeForecast=title(3)
+  largeForecast.residuals=[[.08,.16,.24]]
+  const widened=calibrateJointDecisionResolution({...args,calibration:[largeForecast,...args.calibration.slice(1)]})
+  assert.equal(widened.residual,4)
+  assert.equal(widened.widths[0],.08)
+  assert.equal(widened.qualityResolution[0],.04)
+  assert.equal(calibrateJointDecisionResolution({...args,training:[{...title(1),residuals:[[0,0,0]]},{...title(2),residuals:[[0,0,0]]}]}).status,'unresolved-training-resolution')
+  assert.throws(()=>calibrateJointDecisionResolution({...args,training:[{...title(1),residuals:undefined},title(2)]}),/residual/)
 })
 
 test('joint decision replay enforces full catalogue, independent evidence and numerical error',()=>{
@@ -347,7 +357,8 @@ test('joint decision replay enforces full catalogue, independent evidence and nu
   assert.throws(()=>run({scope:'c'.repeat(64)}),/scope/)
   assert.equal(replayJointDecision({calibration:{...calibration,calibration:calibration.calibration.slice(1)},
     decision}).replayComplete,false)
-  assert.equal(run({coordinates:[{...decision.coordinates[0],center:[.9,.9,.5]}]}).statisticallyAdequate,false)
+  assert.equal(run({coordinates:[{...decision.coordinates[0],center:[.9,.9,.5]}]}).statisticallyAdequate,true)
+  assert.equal(run({coordinates:[{...decision.coordinates[0],center:[.9,.9,.0005]}]}).replayComplete,false)
 })
 
 test('historical opportunity cost weights titles rather than probe counts and exposes censoring',()=>{

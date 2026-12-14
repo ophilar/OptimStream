@@ -217,34 +217,39 @@ export function calibrateJointDecisionResolution({scope, axes, training, calibra
     }
     return result
   }
-  const maxima=(title,forecast)=>{
+  const maxima=title=>{
     if(!validHash(title?.sourceSha256)||seen.has(title.sourceSha256)||title.scope!==scope||title.complete!==true)
       throw new Error('Invalid or overlapping joint decision title')
     seen.add(title.sourceSha256)
     return {sourceSha256:title.sourceSha256,panel:maxRows(title.panelDifferences,axes.length),
       utility:Math.max(...maxRows(title.utilityDifferences,3)),
-      forecast:forecast?maxRows(title.residuals,axes.length):undefined}
+      forecast:maxRows(title.residuals,axes.length)}
   }
-  const train=training.map(t=>maxima(t,false)), held=calibration.map(t=>maxima(t,true))
+  const train=training.map(maxima), held=calibration.map(maxima)
   // One vote per title, irrespective of trajectory length.
   const median=values=>{
     const v=[...values].sort((a,b)=>a-b)
     return v[Math.floor((v.length-1)/2)]/2+v[Math.floor(v.length/2)]/2
   }
-  const scales=axes.map((_,i)=>median(train.map(t=>t.panel[i])))
+  // Fit distinct scales before examining held-out titles. Large predictive
+  // errors must not automatically enlarge the empirical quality tolerance.
+  const panelScales=axes.map((_,i)=>median(train.map(t=>t.panel[i])))
+  const forecastScales=axes.map((_,i)=>median(train.map(t=>t.forecast[i])))
   const utilityScale=median(train.map(t=>t.utility))
+  const contract='joint-decision-separate-scales-v2'
   // Zero empirical variation is not proof of an exactly deterministic axis.
-  if(!scales.every(positive)||!positive(utilityScale))
-    return {scope,axes:[...axes],alpha,scales,utilityScale,status:'unresolved-training-resolution',liveQualification:false}
+  if(!panelScales.every(positive)||!forecastScales.every(positive)||!positive(utilityScale))
+    return {contract,scope,axes:[...axes],alpha,panelScales,forecastScales,utilityScale,status:'unresolved-training-resolution',liveQualification:false}
   const scores=held.map(t=>({sourceSha256:t.sourceSha256,residual:Math.max(
-    ...t.panel.map((v,i)=>v/scales[i]),...t.forecast.map((v,i)=>v/scales[i]),t.utility/utilityScale)}))
+    ...t.panel.map((v,i)=>v/panelScales[i]),...t.forecast.map((v,i)=>v/forecastScales[i]),t.utility/utilityScale)}))
   const {rank,residual}=independentTitleUpperQuantile(scores.map(t=>t.residual),alpha)
-  const widths=residual===null?undefined:scales.map(s=>s*residual)
+  const widths=residual===null?undefined:forecastScales.map(s=>s*residual)
+  const panelWidths=residual===null?undefined:panelScales.map(s=>s*residual)
   const utilityResolution=residual===null?undefined:utilityScale*residual
-  if(widths&&(!widths.every(Number.isFinite)||!Number.isFinite(utilityResolution)))
+  if(widths&&(![...widths,...panelWidths].every(Number.isFinite)||!Number.isFinite(utilityResolution)))
     throw new Error('Unrepresentable joint decision resolution')
-  return {scope,axes:[...axes],alpha,trainingSources:train.map(t=>t.sourceSha256),scales,utilityScale,
-    scores,rank,residual,widths,qualityResolution:widths?.slice(0,2),utilityResolution,
+  return {contract,scope,axes:[...axes],alpha,trainingSources:train.map(t=>t.sourceSha256),panelScales,forecastScales,utilityScale,
+    scores,rank,residual,widths,panelWidths,qualityResolution:panelWidths?.slice(0,2),utilityResolution,
     status:residual===null?'insufficient-independent-titles':'finite-joint-decision-envelope',liveQualification:false}
 }
 
@@ -269,10 +274,13 @@ export function replayJointDecision({calibration, decision}) {
     if(!Array.isArray(row.center)||row.center.length!==dims||
       row.center.some((v,i)=>!Number.isFinite(v)||v>1||(i!==2&&v<0)))
       throw new Error('Invalid normalized joint decision coordinate')
+    // Measured tuning centers use the matched-panel discrepancy envelope;
+    // forecast centers use the separate prediction error envelope.
+    const widths=row.measured===true?envelope.panelWidths:envelope.widths
     return {key:row.key,measured:row.measured===true,
       qualified:row.measured===true&&row.independentlyObserved===true,
-      lower:row.center.map((v,i)=>i===2?v-envelope.widths[i]:Math.max(0,v-envelope.widths[i])),
-      upper:row.center.map((v,i)=>Math.min(1,v+envelope.widths[i]))}
+      lower:row.center.map((v,i)=>i===2?v-widths[i]:Math.max(0,v-widths[i])),
+      upper:row.center.map((v,i)=>Math.min(1,v+widths[i]))}
   })
   const qualityResolution=envelope.qualityResolution.map(v=>Math.min(1,v))
   const bounds=boundJointRecommendationGap({catalogueKeys,intervals,selectedKeys,qualityResolution})
