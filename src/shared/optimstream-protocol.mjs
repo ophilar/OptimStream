@@ -3,13 +3,12 @@ import { z } from 'zod'
 
 /** Authoritative public executable request contract. Keep runtime validation here. */
 export const codec = z.enum(['hevc', 'av1'])
-export const protocolVersion = 1
+export const protocolVersion = 2
 const absoluteLocalPath = z.string().refine(value => path.isAbsolute(value), 'Expected an absolute path')
 export const optimizeRequest = z.strictObject({
   protocolVersion: z.literal(protocolVersion),
   sourcePath: absoluteLocalPath,
-  expectedSourceSha256: z.string().regex(/^[a-f0-9]{64}$/i).optional(),
-  sourceIdentityMode: z.enum(['filesystem', 'content']).optional(),
+  expectedSourceKey: z.string().regex(/^[a-f0-9]{64}$/).optional(),
   outputPath: absoluteLocalPath.optional(),
   reviewDirectory: absoluteLocalPath.optional(),
   reviewResume: z.strictObject({
@@ -42,8 +41,8 @@ export const optimizeRequest = z.strictObject({
   ffprobePath: z.union([absoluteLocalPath, z.literal('ffprobe')]).optional(),
   timeoutSeconds: z.number().int().min(1).max(86400).optional(),
 }).superRefine((request, ctx) => {
-  if (request.reviewDirectory && (request.outputPath || !request.targetCodec || !request.expectedSourceSha256 || request.videoRateCeiling === undefined))
-    ctx.addIssue({ code: 'custom', message: 'Review samples require a source digest, target codec and video-rate ceiling, without output publication' })
+  if (request.reviewDirectory && (request.outputPath || !request.targetCodec || !request.expectedSourceKey || request.videoRateCeiling === undefined))
+    ctx.addIssue({ code: 'custom', message: 'Review samples require a source filesystem identity key, target codec and video-rate ceiling, without output publication' })
   if (request.reviewResume && !request.reviewDirectory)
     ctx.addIssue({ code: 'custom', message: 'Resume evidence requires a review workspace' })
   if (request.gpuId && request.encoderPolicy !== 'hardware')

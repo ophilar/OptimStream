@@ -21,7 +21,7 @@ optimstream --request request.json
 npm test
 ```
 
-The JSON request interface uses protocol version 1 and validates against the [public request schema](src/shared/optimstream-protocol.mjs). A minimal request is `{"protocolVersion":1,"sourcePath":"/absolute/input.mkv"}`. Add `outputPath` to request a distinct verified output. Input is read-only. The engine returns JSON and exit codes 0 (complete), 1 (error), or 2 (incomplete evidence).
+The JSON request interface uses protocol version 2 and validates against the [public request schema](src/shared/optimstream-protocol.mjs). A minimal request is `{"protocolVersion":2,"sourcePath":"/absolute/input.mkv"}`. Add `outputPath` to request a distinct verified output. Input is read-only. Production uses local filesystem identity, with no full-source content hashing. Protocol 2 requires a coordinated Totality adapter migration; keep the existing installed protocol 1 executable for the current desktop review route until cutover. The engine returns JSON and exit codes 0 (complete), 1 (error), or 2 (incomplete evidence).
 
 Set `TOTALITY_OPTIMSTREAM_DATA_DIR` to the existing absolute canonical observation directory to reuse existing measurements. Keep the same directory during migration. The mathematical specification is in [docs/optimstream-mathematical-model.html](docs/optimstream-mathematical-model.html).
 

@@ -107,15 +107,15 @@ Current behavior: `withPolicy` in `optimization-replay.mjs` memoizes capability 
 
 OptimStream and Totality are independently installed, versioned and released applications. OptimStream owns the public protocol; Totality invokes its executable, rather than importing internal modules or sharing its database. Reuse the existing `--version`, `--request <json-file|->` and supervised process protocol. The authoritative runtime request schema is [optimstream-protocol.mjs](../src/shared/optimstream-protocol.mjs), exercised by [protocol tests](../scripts/optimstream-protocol.test.mjs). Evolve the existing schema with explicit protocol-version compatibility checks; any incompatible change requires a new protocol version. The following describes the target public semantics, not an assertion that every field is already implemented.
 
-Minimal request (existing protocol 1 syntax):
+Minimal request (existing protocol 2 syntax):
 
 ```json
-{"protocolVersion":1,"sourcePath":"/absolute/input.mkv"}
+{"protocolVersion":2,"sourcePath":"/absolute/input.mkv"}
 ```
 
 | Input | Contract |
 | --- | --- |
-| Source path | Required absolute local video path. Optional expected content digest for source binding. |
+| Source path | Required absolute local video path. Optional expected filesystem identity key for source binding. |
 | FFmpeg and FFprobe paths | Optional pair, `ffmpegPath` and `ffprobePath`; default to PATH. Resolve and report the actual tools used. |
 | Output requirements | Optional codec/container, playback constraints, resolution, depth, HDR conversion, bitrate ceilings, audio/subtitle/retained-stream requirements and grain policy, only where supported. Express the required result, not a prescribed search space. |
 | Execution constraints | Optional device policy, device choice or explicit resource/time limits. Default to automatic discovery and solver-controlled stopping. |
@@ -124,9 +124,9 @@ Minimal request (existing protocol 1 syntax):
 
 The engine owns measurement windows, metric selection, parameter enumeration, solver configuration, cache access and evidence compatibility. Consumer-specified sampling and version fingerprints in the current migration protocol are not intended prerequisites for ordinary discovery.
 
-### Protocol 1: supported requests
+### Protocol 2: supported requests
 
-The following wire contract is reconciled against OptimStream `e9828e9` and Totality `0.9.0` at `da850cf`. The runtime schema remains the authority for accepted values. Preserve existing names rather than inventing another API.
+The following protocol 2 wire contract evolves the existing OptimStream and Totality `0.9.0` protocol 1 interface. Protocol 2 is incompatible with the old desktop adapter until cutover. The runtime schema remains the authority for accepted values. Preserve existing names rather than inventing another API.
 
 | Operation | Existing invocation / request | Result |
 | --- | --- | --- |
@@ -144,10 +144,9 @@ Discovery request fields:
 
 | Field | Type / units | Existing meaning |
 | --- | --- | --- |
-| `protocolVersion` | literal integer 1 | Required |
+| `protocolVersion` | literal integer 2 | Required |
 | `sourcePath` | absolute local path | Required; read-only input |
-| `expectedSourceSha256` | 64 hex characters | Optional explicit content verification; requires hashing the actual source | 
-| `sourceIdentityMode` | `filesystem` (default) or `content` | Optional portable content identity; default uses local file metadata |
+| `expectedSourceKey` | 64 lowercase hex characters | Optional local filesystem identity key; no full-source hash |
 | `ffmpegPath`, `ffprobePath` | paired absolute paths or respective executable names | Optional; automatic PATH resolution otherwise |
 | `targetCodec` | `hevc` or `av1` | Optional; otherwise search eligible supported target codecs |
 | `outputContainer` | `mkv` or `mp4` | Optional; default MKV for discovery |
@@ -158,7 +157,7 @@ Discovery request fields:
 | `timeoutSeconds` | integer seconds, 1–86400 | Optional operational search budget, not a convergence criterion |
 | `qualityProfile` | `transparent`, `balanced`, `maximum_savings` | Existing selected-profile field; retain for execution/review while discovery returns all choices |
 | `outputPath` | absolute path, distinct new output | Optional; requests encoding, incompatible with `videoRateCeiling` or `reviewDirectory` |
-| `reviewDirectory` | absolute existing workspace path | Optional; requires source digest, target codec and video-rate ceiling; incompatible with publication |
+| `reviewDirectory` | absolute existing workspace path | Optional; requires source filesystem identity key, target codec and video-rate ceiling; incompatible with publication |
 | `reviewResume` | existing checkpoint object | Optional; requires supervised review and workspace |
 | `samplePositions`, `sampleDurationSeconds` | array of fractions in [0,1], positive seconds | Existing review/integration overrides; ordinary discovery chooses automatically |
 | `measurementVersion`, `searchVersion`, `expectedCapabilityFingerprint`, `expectedMeasurementFingerprint` | positive integers, SHA-256 digests | Existing explicit compatibility constraints, currently required for supervised review |
@@ -199,13 +198,13 @@ Let original file size be S0 > 0, source duration D and projected output size S_
 
 Existing implementation already contains `diagnosticChoices`, `profileValidation`, `heldOutChoices`, `observedFrontier`, `inBudgetTradeoffs` and `summarizeMeasuredOptimizationQualityChoices`. The ordinary file report's `qualityChoices` now carries sample-projected output bytes, savings bytes/percent, encoding seconds when measured, metric basis, structural mean and worst-window P5 where available, and the existing encoding argument template for each available choice. These are sample recommendations, not independent qualification receipts. Projection includes known retained-stream rates but not measured final mux overhead. Reuse these paths and reconcile the single-selected-profile and supervised review result with the all-profile contract. Existing profile IDs are `transparent`, `balanced`, and `maximum_savings`; the final supported set and exact selection semantics remain a separate product decision.
 
-### Protocol 1: report fields and result semantics
+### Protocol 2: report fields and result semantics
 
 Expose the existing report and choice vocabulary, with a stable public subset. Additional diagnostic fields remain optional and are not integration dependencies.
 
 | Existing report field | Meaning |
 | --- | --- |
-| `sourceIdentity` | Default: `kind: filesystem-v1`, `key` (metadata-derived identifier), `bytes` and `filesystem` stat fields; explicit content mode: `sha256`, `bytes` |
+| `sourceIdentity` | `kind: filesystem-v1`, `key` (metadata-derived identifier), `bytes` and `filesystem` stat fields |
 | `samplePlan.durationMs`, `elapsedMs` | Source duration and report elapsed time, milliseconds |
 | `ffmpegVersion`, `hardwareSnapshotFingerprint`, `measurementFingerprint`, `measurementVersion`, `searchVersion` | Tool and evidence identity |
 | `targetCodecs`, `encoderPolicy`, optional `gpuId` | Effective eligible target domain |
@@ -269,7 +268,7 @@ Do not introduce new status enums without a defined consumer requirement. Reconc
 
 The public protocol defines operations for configuration discovery, capabilities, optional preview generation/retention, and output verification or optional encoding. Prefer the existing operations and progress messages; add an operation only for a missing contract. Return structured terminal results or errors on stdout, structured progress on stderr, and explicit complete/incomplete/error status (existing exit codes 0/2/1). In supervised mode closing stdin cancels work cooperatively; wait for cleanup and exit. Internal observation keys, calibration manifests and checkpoint schemas are engine implementation details; resumable public receipts may be opaque to callers.
 
-Totality owns library selection, playback requirements, stream preferences, review UI, task scheduling, approval, and final file publication/quarantine. It requests encoding of an approved configuration into a distinct staging path; OptimStream invokes FFmpeg and independently verifies the completed output. OptimStream owns video configuration search, measurement/qualification, encoder capability discovery, reusable evidence, encoding argument generation and execution under the declared constraints. The command template remains public evidence and supports independent consumers, but Totality must not maintain its own OptimStream encoding execution path. Discover and encode are separate logical operations: discovery returns all profiles without publishing video; execution consumes a self-contained recommendation receipt containing the selected configuration and its source identity, tool, constraint and qualification binding, reusing compatible evidence rather than repeating discovery. Stale or incompatible bindings require explicit rejection or renewed qualification. OptimStream already implements combined discovery and encoding through `outputPath`, and verification through `verify-output`; reuse the existing full-file encoder and verification service for the selected-configuration execution contract. Default receipts use the local filesystem identity rather than requiring a full source hash. Explicit content identity remains available for portable or strict integrity use. The exact request/receipt shape for executing a previously discovered configuration remains to be finalized. Neither successful discovery nor successful encoding authorizes replacement of the source; Totality retains publication and quarantine control. Totality can perform unrelated library operations, remuxing and audio-only conversions independently. Optimization requires a compatible OptimStream executable and reports an explicit availability/version error when it is absent. Neither project reads the other's internal database or needs the other's source tree.
+Totality owns library selection, playback requirements, stream preferences, review UI, task scheduling, approval, and final file publication/quarantine. It requests encoding of an approved configuration into a distinct staging path; OptimStream invokes FFmpeg and independently verifies the completed output. OptimStream owns video configuration search, measurement/qualification, encoder capability discovery, reusable evidence, encoding argument generation and execution under the declared constraints. The command template remains public evidence and supports independent consumers, but Totality must not maintain its own OptimStream encoding execution path. Discover and encode are separate logical operations: discovery returns all profiles without publishing video; execution consumes a self-contained recommendation receipt containing the selected configuration and its source identity, tool, constraint and qualification binding, reusing compatible evidence rather than repeating discovery. Stale or incompatible bindings require explicit rejection or renewed qualification. OptimStream already implements combined discovery and encoding through `outputPath`, and verification through `verify-output`; reuse the existing full-file encoder and verification service for the selected-configuration execution contract. Production receipts use local filesystem identity exclusively. Content identity is reserved for research. The exact request/receipt shape for executing a previously discovered configuration remains to be finalized. Neither successful discovery nor successful encoding authorizes replacement of the source; Totality retains publication and quarantine control. Totality can perform unrelated library operations, remuxing and audio-only conversions independently. Optimization requires a compatible OptimStream executable and reports an explicit availability/version error when it is absent. Neither project reads the other's internal database or needs the other's source tree.
 
 ### Supervised review and output verification
 
@@ -291,7 +290,7 @@ Acknowledgement is `{"sequence":N}`, with `"blockers":[]` (or actual findings) f
 
 Final verification uses the existing `verifyOutputRequest` schema: required source/output/staging paths, measurement version, duration in milliseconds, profile, approved independent plan and measurement receipt, and paired FFmpeg/FFprobe locations. Optional sample positions and reference filter/input arguments preserve the approved measurement contract. Verification returns the existing measured quality comparison and explicit failure kinds (`verification-failed`, `quality-regression`, `cancelled`, `termination-unconfirmed`). Review failures use `review-failed`, `cancelled`, `termination-unconfirmed`. Exit 0 denotes the operation's completed outcome (including a completed no-qualification result), 2 incomplete evidence, 1 failure. Currently request validation and ordinary discovery failures may return only stderr text, and some discovery operations lack a versioned error envelope; standardizing these is required before complete consumer cutover. A terminal receipt does not by itself authorize source replacement. An unconfirmed termination prohibits publication and unsafe cleanup.
 
-Persist completed measurements independently of recommendation, optional export or consumer lifetime. Bind reuse to source identity, metric and sampling contract, encoder command and tool/capability fingerprints. Local source identity defaults to a domain-separated key over the existing device, inode, size, nanosecond modification/change timestamps and local host/platform. Serialize stat values as decimal strings. This metadata key is not a content SHA-256 and never claims cross-host or identical-copy equivalence. Check source stat at identity resolution, checkpoint boundaries, before and after encoding, and before publication. The source remains read-only. Explicit `sourceIdentityMode: content` or `expectedSourceSha256` retains full content hashing, as do existing content-bound review requests and research/calibration captures; unavailable inode identity requires content verification. Historical content-keyed observations remain intact and can still be reused in content mode; never relabel them as stat-keyed evidence. Ordinary local exact reuse starts in the new namespace. The cache retains legacy internal 64-hex identifier slots without treating a local metadata key as a content digest. Filesystem identity assumes ordinary local OS/filesystem change reporting, not adversarial modification or cryptographic integrity. Reuse timing only within a compatible execution context. Partial windows may be resumed when their receipts and artifacts are verified. Similar-source evidence informs the solver but cannot certify an unseen output.
+Persist completed measurements independently of recommendation, optional export or consumer lifetime. Bind reuse to source identity, metric and sampling contract, encoder command and tool/capability fingerprints. Local source identity defaults to a domain-separated key over the existing device, inode, size, nanosecond modification/change timestamps and local host/platform. Serialize stat values as decimal strings. This metadata key is not a content SHA-256 and never claims cross-host or identical-copy equivalence. Check source stat at identity resolution, checkpoint boundaries, before and after encoding, and before publication. The source remains read-only. **Decision: remove full-source content hashing from production OptimStream.** Protocol 2 replaces `expectedSourceSha256` and `sourceIdentityMode` with `expectedSourceKey`; review events and receipts bind to this filesystem identity. Missing usable inode identity is an explicit unsupported-filesystem error, never a silent full-read fallback. Content hashing remains only for research captures, solver comparisons, and calibration requiring byte identity; sample artifact hashes and retained-stream verification remain separate integrity checks. Historical content-keyed observations remain intact for research; never relabel them as stat-keyed evidence. Totality's current protocol 1 supervised adapter still binds review checkpoints to source SHA-256. It must migrate its source binding and checkpoint keys together, rejecting stale approvals, before using protocol 2. Until that coordinated cutover retain the existing protocol 1 installed executable for the current desktop route. Totality's independent publication/quarantine recovery hashes are outside this change and require their own safety migration. Ordinary local exact reuse starts in the new namespace. The cache retains legacy internal 64-hex identifier slots without treating a local metadata key as a content digest. Filesystem identity assumes ordinary local OS/filesystem change reporting, not adversarial modification or cryptographic integrity. Reuse timing only within a compatible execution context. Partial windows may be resumed when their receipts and artifacts are verified. Similar-source evidence informs the solver but cannot certify an unseen output.
 
 ### OptimStream-owned cache
 

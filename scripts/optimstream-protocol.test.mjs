@@ -7,8 +7,9 @@ const minimal = { protocolVersion, sourcePath: path.resolve('input.mkv') }
 
 test('minimal public request needs only the protocol and a source file', () => {
   assert.deepEqual(productionRequest.parse(minimal), minimal)
-  assert.deepEqual(productionRequest.parse({ ...minimal, sourceIdentityMode: 'content' }), { ...minimal, sourceIdentityMode: 'content' })
-  assert.equal(productionRequest.safeParse({ ...minimal, sourceIdentityMode: 'sparse' }).success, false)
+  assert.equal(productionRequest.safeParse({ ...minimal, sourceIdentityMode: 'content' }).success, false)
+  assert.equal(productionRequest.safeParse({ ...minimal, expectedSourceSha256: 'a'.repeat(64) }).success, false)
+  assert.deepEqual(productionRequest.parse({ ...minimal, expectedSourceKey: 'a'.repeat(64) }), { ...minimal, expectedSourceKey: 'a'.repeat(64) })
   for (const request of [{ ...minimal, protocolVersion: protocolVersion + 1 },
     { protocolVersion }, { ...minimal, sourcePath: 'relative.mkv' },
     { ...minimal, unknownOption: true }]) {
@@ -30,7 +31,7 @@ test('output and retained review contracts preserve existing boundaries', () => 
   assert.equal(productionRequest.safeParse({ ...minimal, outputPath, outputContainer: 'mp4' }).success, false)
   assert.equal(productionRequest.safeParse({ ...minimal, outputPath, videoRateCeiling: 1000 }).success, false)
   const review = { reviewDirectory: path.resolve('review'), targetCodec: 'hevc',
-    expectedSourceSha256: 'a'.repeat(64), videoRateCeiling: 1000 }
+    expectedSourceKey: 'a'.repeat(64), videoRateCeiling: 1000 }
   assert.equal(productionRequest.safeParse({ ...minimal, ...review }).success, true)
   assert.equal(productionRequest.safeParse({ ...minimal, ...review, outputPath }).success, false)
   assert.equal(productionRequest.safeParse({ ...minimal, reviewDirectory: review.reviewDirectory }).success, false)

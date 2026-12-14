@@ -89,7 +89,7 @@ test('ordinary local identity is metadata-bound while explicit content identity 
     const exact = await resolveOptimStreamSourceIdentity(a, { identityMode: 'content' })
     assert.deepEqual(exact, await hashOptimStreamSourceIdentity(b))
     assert.notEqual(optimStreamSourceKey(exact), local.key)
-    assert.deepEqual(await resolveOptimStreamSourceIdentity(a, { expectedSha256: exact.sha256 }), exact)
+    assert.deepEqual(await resolveOptimStreamSourceIdentity(a, { expectedSha256: exact.sha256, identityMode: 'content' }), exact)
     const report = { sourceIdentity: local, measurementScope: optimStreamMeasurementKey([local.key, 'scope']) }
     assert.equal(optimStreamReportBinding(report, { ...report }), 'exact')
     assert.equal(optimStreamReportBinding(report, { ...report, sourceIdentity: exact }), 'mismatch')
@@ -97,7 +97,7 @@ test('ordinary local identity is metadata-bound while explicit content identity 
     await assert.rejects(resolveOptimStreamSourceIdentity(a, { expectedStat: before }), /Source changed/)
     await assert.rejects(resolveOptimStreamSourceIdentity(a, { sessionIdentity: local }), /Source identity changed/)
     assert.notEqual(optimStreamSourceKey(await resolveOptimStreamSourceIdentity(a)), local.key)
-    await assert.rejects(resolveOptimStreamSourceIdentity(a, { expectedSha256: exact.sha256 }), /Source SHA-256 mismatch/)
+    await assert.rejects(resolveOptimStreamSourceIdentity(a, { expectedSha256: exact.sha256, identityMode: 'content' }), /Source SHA-256 mismatch/)
   } finally { rmSync(directory, { recursive: true, force: true }) }
 })
 
@@ -655,17 +655,17 @@ test('installed executable entry point works through a symlink', { skip: process
     symlinkSync(path.resolve(import.meta.dirname, 'optimization-replay.mjs'), executable)
     const result = spawnSync(process.execPath, [executable, '--version'], { encoding: 'utf8', timeout: 45_000 })
     assert.equal(result.status, 0, result.stderr)
-    assert.deepEqual(JSON.parse(result.stdout), { name: 'OptimStream', protocolVersion: 1 })
+    assert.deepEqual(JSON.parse(result.stdout), { name: 'OptimStream', protocolVersion: 2 })
   } finally { rmSync(directory, { recursive: true, force: true }) }
 })
 
 test('versioned OptimStream requests reject incompatible contracts before running media work', () => {
   const version = runStandalone(['--version'])
   assert.equal(version.status, 0)
-  assert.deepEqual(JSON.parse(version.stdout), { name: 'OptimStream', protocolVersion: 1 })
-  const request = { protocolVersion: 1, sourcePath: path.resolve('missing.mkv') }
+  assert.deepEqual(JSON.parse(version.stdout), { name: 'OptimStream', protocolVersion: 2 })
+  const request = { protocolVersion: 2, sourcePath: path.resolve('missing.mkv') }
   for (const bad of [
-    { ...request, protocolVersion: 2 },
+    { ...request, protocolVersion: 1 },
     { ...request, unexpected: true },
     { ...request, ffmpegPath: path.resolve('ffmpeg') },
     { ...request, outputPath: path.resolve('output.mkv'), videoRateCeiling: 100 },
@@ -690,7 +690,7 @@ test('supervised request cancels when its caller closes stdin', () => {
     // Cancellation must precede source probing, even when the input is a regular file.
     const bytes = Buffer.from('supervision test')
     writeFileSync(sourcePath, bytes)
-    writeFileSync(requestPath, JSON.stringify({ protocolVersion: 1, sourcePath }))
+    writeFileSync(requestPath, JSON.stringify({ protocolVersion: 2, sourcePath }))
     const result = runStandalone(['--request', requestPath, '--supervised'], { input: '' })
     assert.equal(result.status, 1, result.stderr)
     assert.equal(result.stdout, '')
@@ -703,10 +703,10 @@ test('retained review requests require source-bound explicit review constraints 
   const directory = mkdtempSync(path.join(os.tmpdir(), 'optimstream-review-contract-'))
   try {
     const sourcePath = path.join(directory, 'source.mkv')
-    const request = { protocolVersion: 1, sourcePath, reviewDirectory: directory, targetCodec: 'av1',
-      expectedSourceSha256: '0'.repeat(64), videoRateCeiling: 1000 }
+    const request = { protocolVersion: 2, sourcePath, reviewDirectory: directory, targetCodec: 'av1',
+      expectedSourceKey: '0'.repeat(64), videoRateCeiling: 1000 }
     for (const bad of [
-      { ...request, expectedSourceSha256: undefined },
+      { ...request, expectedSourceKey: undefined },
       { ...request, targetCodec: undefined },
       { ...request, videoRateCeiling: undefined },
       { ...request, outputPath: path.join(directory, 'output.mkv') },
@@ -716,12 +716,12 @@ test('retained review requests require source-bound explicit review constraints 
       assert.equal(result.stdout, '')
       assert.match(result.stderr, /Review samples require/)
     }
-    // A valid-shaped request still has to prove its source digest before it
+    // A valid-shaped request still has to match its local source identity before it
     // creates any retained artifacts or starts media probing.
     writeFileSync(sourcePath, 'source bytes')
     const stale = runStandalone(['--request', '-'], { input: JSON.stringify(request) })
     assert.equal(stale.status, 1, stale.stderr)
-    assert.match(stale.stderr, /Source SHA-256 mismatch/)
+    assert.match(stale.stderr, /Source filesystem identity mismatch/)
     assert.deepEqual(readdirSync(directory), ['source.mkv'])
   } finally { rmSync(directory, { recursive: true, force: true }) }
 })
@@ -729,7 +729,7 @@ test('retained review requests require source-bound explicit review constraints 
 test('verification requests fail closed on missing, overlapping or stale finalist evidence', () => {
   const file = name => path.resolve(name)
   const request = {
-    protocolVersion: 1, operation: 'verify-output', measurementVersion: 1,
+    protocolVersion: 2, operation: 'verify-output', measurementVersion: 1,
     sourcePath: file('source.mkv'), outputPath: file('staged.mkv'), outputDirectory: file('scratch'),
     durationMs: 100000, qualityProfile: 'balanced', ffmpegPath: file('ffmpeg'), ffprobePath: file('ffprobe'),
     approvedFinalist: { plan: { independent: true, positions: [.25], windows: [{ startSeconds: 24.5, durationSeconds: 1 }], overlaps: [] },
@@ -785,21 +785,24 @@ test('experiment manifests reject unknown components, unbounded search and outpu
   }
 })
 
-test('standalone rejects an unexpected source digest before media probing', () => {
+test('standalone rejects an unexpected filesystem identity before media probing', () => {
   const temp = mkdtempSync(path.join(os.tmpdir(), 'totality-source-guard-'))
   const input = path.join(temp, 'input.mkv')
   try {
     writeFileSync(input, 'abc124')
-    const expected = '6ca13d52ca70c883e0f0bb101e425a89e8624de51db2d2392593af6a84118090'
-    const result = runStandalone(['--measure-file', input, '--expected-source-sha256', expected.toUpperCase(), '--trace-search'])
+    const expected = '0'.repeat(64)
+    const result = runStandalone(['--measure-file', input, '--expected-source-key', expected, '--trace-search'])
     assert.equal(result.status, 1)
     assert.equal(result.stdout, '')
-    assert.match(result.stderr, /Source SHA-256 mismatch: expected/)
+    assert.match(result.stderr, /Source filesystem identity mismatch/)
     assert.doesNotMatch(result.stderr, /"event":"search-start"/)
     assert.equal(readFileSync(input, 'utf8'), 'abc124')
-    const malformed = runStandalone(['--measure-file', input, '--expected-source-sha256', 'invalid'])
+    const malformed = runStandalone(['--measure-file', input, '--expected-source-key', 'invalid'])
     assert.equal(malformed.status, 1)
-    assert.match(malformed.stderr, /requires a SHA-256 hex digest/)
+    assert.match(malformed.stderr, /requires a filesystem identity key/)
+    const prohibited = runStandalone(['--measure-file', input, '--expected-source-sha256', expected])
+    assert.equal(prohibited.status, 1)
+    assert.match(prohibited.stderr, /restricted to research/)
   } finally {
     rmSync(temp, { recursive: true, force: true })
   }
@@ -915,8 +918,8 @@ test('public file CLI scans and samples its explicit input without writing media
     const isolatedHome = directory => ({ APPDATA: directory, HOME: directory, XDG_CONFIG_HOME: directory })
     const env = { ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(temp|tmp|tmpdir|appdata|home|xdg_config_home)$/i.test(key))),
       ...isolatedHome(nested), TEMP: temp, TMP: temp, TMPDIR: temp, TOTALITY_USER_DATA_DIR: nested }
-    const expected = await hashOptimStreamSourceIdentity(fixture)
-    const file = runStandalone(['--measure-file', fixture, '--expected-source-sha256', expected.sha256, '--timeout-seconds', '10', '--trace-search'], { env, timeout })
+    const expected = await resolveOptimStreamSourceIdentity(fixture)
+    const file = runStandalone(['--measure-file', fixture, '--expected-source-key', expected.key, '--timeout-seconds', '10', '--trace-search'], { env, timeout })
     assert.ok([0, 2].includes(file.status), file.stderr)
     const measured = JSON.parse(file.stdout)
     assert.equal(measured.evidenceKind, 'local-file-sample')
@@ -978,7 +981,7 @@ test('public file CLI scans and samples its explicit input without writing media
     // source cannot qualify an independent publication panel.
     const review = runStandalone(['--request', '-'], {
       env, timeout: 120_000, input: JSON.stringify({
-        protocolVersion: 1, sourcePath: fixture, expectedSourceSha256: expected.sha256,
+        protocolVersion: 2, sourcePath: fixture, expectedSourceKey: expected.key,
         reviewDirectory: nested, targetCodec: 'hevc', encoderPolicy: 'software',
         videoRateCeiling: original.length / 2, timeoutSeconds: 30,
       }),
@@ -987,7 +990,7 @@ test('public file CLI scans and samples its explicit input without writing media
     const retained = JSON.parse(review.stdout).report
     assert.equal(retained.measurementCache.reused, 0)
     assert.equal(retained.sampledSavingsPruning, false)
-    const events = review.stderr.split(/\r?\n/).filter(line => line.startsWith('{"protocolVersion":1,"event":"review-')).map(line => JSON.parse(line))
+    const events = review.stderr.split(/\r?\n/).filter(line => line.startsWith('{"protocolVersion":2,"event":"review-')).map(line => JSON.parse(line))
     const started = events.find(event => event.event === 'review-started')
     assert.ok(started)
     assert.equal(started.directory, retained.reviewArtifacts.directory)
@@ -998,7 +1001,7 @@ test('public file CLI scans and samples its explicit input without writing media
     assert.deepEqual(events.map(event => event.sequence), events.map((_, i) => i + 1))
     assert.ok(events.some(event => event.event === 'review-validate-sample'))
     for (const event of events) {
-      assert.equal(event.sourceIdentity.sha256, expected.sha256)
+      assert.equal(event.sourceIdentity.key, expected.key)
       assert.equal(event.measurementScope, retained.measurementScope)
       assert.equal(event.directory, started.directory)
     }

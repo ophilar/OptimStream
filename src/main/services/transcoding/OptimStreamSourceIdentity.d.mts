@@ -7,7 +7,7 @@ export type OptimStreamSourceIdentity =
   | { sha256: string; bytes: string }
   | { kind: 'filesystem-v1'; key: string; bytes: string; filesystem: Record<'dev' | 'ino' | 'size' | 'mtimeNs' | 'ctimeNs', string> }
 export function resolveOptimStreamSourceIdentity(sourcePath: string, options?: {
-  expectedStat?: BigIntStats; expectedSha256?: string; sessionIdentity?: OptimStreamSourceIdentity;
+  expectedStat?: BigIntStats; expectedSha256?: string; expectedSourceKey?: string; sessionIdentity?: OptimStreamSourceIdentity;
   identityMode?: 'filesystem' | 'content'; signal?: AbortSignal
 }): Promise<OptimStreamSourceIdentity>
 export function optimStreamSourceKey(identity: OptimStreamSourceIdentity): string

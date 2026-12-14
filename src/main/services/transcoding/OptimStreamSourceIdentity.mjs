@@ -18,6 +18,7 @@ export async function hashOptimStreamSourceIdentity(sourcePath, expectedStat, si
 export async function resolveOptimStreamSourceIdentity(sourcePath, {
   expectedStat,
   expectedSha256,
+  expectedSourceKey,
   sessionIdentity,
   identityMode = 'filesystem',
   signal,
@@ -27,14 +28,19 @@ export async function resolveOptimStreamSourceIdentity(sourcePath, {
   if (!sameHashFileStat(expectedStat ?? actual, actual))
     throw new Error('Source changed before identity resolution')
   const filesystem = fileStatIdentity(actual)
-  // A filesystem that cannot identify the file must not share a stat key.
-  const contentRequired = identityMode === 'content' || expectedSha256 !== undefined || actual.ino <= 0n
+  // Production cannot silently fall back to reading the video. Research
+  // may explicitly request a content digest.
+  const contentRequired = identityMode === 'content'
+  if (!contentRequired && actual.ino <= 0n) throw new Error('Filesystem does not provide a usable local file identifier')
+  if (!contentRequired && expectedSha256 !== undefined) throw new Error('Content digests are restricted to research')
   const key = createHash('sha256').update(JSON.stringify(['optimstream-local-source-v1', process.platform, hostname(), filesystem])).digest('hex')
   const local = { kind: 'filesystem-v1', key, bytes: filesystem.size, filesystem }
   if (sessionIdentity?.kind === 'filesystem-v1' && (contentRequired || sessionIdentity.key !== key))
     throw new Error('Source identity changed between measurements')
   const identity = sessionIdentity ?? (contentRequired
     ? await hashOptimStreamSourceIdentity(sourcePath, actual, signal) : local)
+  if (expectedSourceKey !== undefined && (identity.kind !== 'filesystem-v1' || identity.key !== expectedSourceKey))
+    throw new Error('Source filesystem identity mismatch')
   if (expectedSha256 !== undefined && identity.sha256 !== expectedSha256)
     throw new Error(`Source SHA-256 mismatch: expected ${expectedSha256}, measured ${identity.sha256}`)
   signal?.throwIfAborted()

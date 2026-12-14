@@ -3,6 +3,7 @@ import { link, lstat, mkdir, mkdtemp, open, readFile, readdir, stat, statfs } fr
 import { createOptimStreamScratch, cleanOptimStreamScratch } from '../src/main/services/transcoding/OptimStreamScratch.mjs'
 import path from 'node:path'
 import { admitCompletedReviewCheckpoint } from './optimstream-review-resume.mjs'
+import { protocolVersion } from '../src/shared/optimstream-protocol.mjs'
 import { hashOptimStreamSourceIdentity, resolveOptimStreamSourceIdentity, optimStreamSourceKey, sameOptimStreamSourceStat, optimStreamMeasurementKey, optimStreamMeasurementScope } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
 
 export function optimStreamReportBinding(report, trace) {
@@ -1021,9 +1022,9 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
   const output = modules.options.encodeTo
   const reviewRoot = modules.options.reviewDirectory
   if (reviewRoot && (output || !path.isAbsolute(reviewRoot) || !(await lstat(reviewRoot)).isDirectory() ||
-      !modules.options.targetCodec || !modules.options.expectedSourceSha256 || !Number.isFinite(modules.options.videoRateCeiling) ||
+      !modules.options.targetCodec || !modules.options.expectedSourceKey || !Number.isFinite(modules.options.videoRateCeiling) ||
       modules.options.videoRateCeiling <= 0 || !modules.options.reviewEvent)) {
-    throw new Error('Review requires an existing local directory, source digest, codec, positive video-rate ceiling and event receiver')
+    throw new Error('Review requires an existing local directory, source filesystem identity, codec, positive video-rate ceiling and event receiver')
   }
   const outputExtension = output ? path.extname(output).toLowerCase() : '.' + (modules.options.outputContainer ?? 'mkv')
   if (output) {
@@ -1039,14 +1040,15 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
   const session = modules.comparisonSession
   if (session && (session.sourcePath !== sourcePath || !sameOptimStreamSourceStat(session.input, input)))
     throw new Error('Source changed between solver arms')
-  // Ordinary local searches use stat identity. Preserve exact content binding
-  // for explicit digests, portable research captures and calibration.
+  // Production always uses local stat identity. Preserve exact content
+  // binding only for isolated research captures, calibration and comparisons.
   const sourceIdentity = await resolveOptimStreamSourceIdentity(sourcePath, {
     expectedStat: input,
     expectedSha256: modules.options.expectedSourceSha256,
+    expectedSourceKey: modules.options.expectedSourceKey,
     sessionIdentity: session?.identity,
-    identityMode: modules.options.capture || process.env.TOTALITY_OPTIMSTREAM_ADAPTIVE_QUALIFICATION === '1' ||
-      process.env.TOTALITY_OPTIMSTREAM_ADAPTIVE_CALIBRATION ? 'content' : modules.options.sourceIdentityMode,
+    identityMode: session || modules.options.capture || process.env.TOTALITY_OPTIMSTREAM_ADAPTIVE_QUALIFICATION === '1' ||
+      process.env.TOTALITY_OPTIMSTREAM_ADAPTIVE_CALIBRATION ? 'content' : 'filesystem',
     signal: parentSignal,
   })
   const sourceKey = optimStreamSourceKey(sourceIdentity)
@@ -1409,7 +1411,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       outputExtension, grainPolicy, referenceFilter,
     })
     const reviewEvent = (event, details) => modules.options.reviewEvent({
-      protocolVersion: 1, event, sourceIdentity, measurementScope, measurementVersion: policy.MEASUREMENT_VERSION,
+      protocolVersion, event, sourceIdentity, measurementScope, measurementVersion: policy.MEASUREMENT_VERSION,
       searchVersion: policy.OPTIMIZATION_SEARCH_VERSION, directory: reviewDirectory, ...details,
     })
     if (reviewDirectory) await reviewEvent('review-started', { windows: searchWindows })
