@@ -124,6 +124,59 @@ Minimal request (existing protocol 1 syntax):
 
 The engine owns measurement windows, metric selection, parameter enumeration, solver configuration, cache access and evidence compatibility. Consumer-specified sampling and version fingerprints in the current migration protocol are not intended prerequisites for ordinary discovery.
 
+### Protocol 1: supported requests
+
+The following wire contract is reconciled against OptimStream `e9828e9` and Totality `0.9.0` at `da850cf`. The runtime schema remains the authority for accepted values. Preserve existing names rather than inventing another API.
+
+| Operation | Existing invocation / request | Result |
+| --- | --- | --- |
+| Version | `--version` | `{name, protocolVersion}` |
+| Capabilities | `--capabilities`, optionally `--refresh-capabilities` | `{fingerprint, detectedAt, deviceEncoders}` |
+| Discover | `--request <json-file\|->` with `sourcePath` | `{protocolVersion, report}` |
+| Review | Discovery request with `reviewDirectory`; optionally supervised | Retained sample events and discovery result; supervised terminal envelope additionally has `operation: "review"` |
+| Encode | Discovery request with `outputPath`; optional `qualityProfile` selects the requested output | Discovery report plus `encoding` status/evidence |
+| Verify | `--request <json-file\|->` with `operation: "verify-output"` | `{protocolVersion, operation, report}` or `{protocolVersion, operation, error}` |
+| Folder | `--measure-folder <absolute-path>`, optional `--file-limit` | Per-file reports, skips/errors and batch statistics |
+
+The existing file-path CLI and JSON discovery use the same engine. Folder remains a wrapper over that single-file operation. Capability discovery currently uses PATH; providing a consumer tool pair to the capability operation is an identified contract gap, not a supported capability flag.
+
+Discovery request fields:
+
+| Field | Type / units | Existing meaning |
+| --- | --- | --- |
+| `protocolVersion` | literal integer 1 | Required |
+| `sourcePath` | absolute local path | Required; read-only input |
+| `expectedSourceSha256` | 64 hex characters | Optional source identity constraint |
+| `ffmpegPath`, `ffprobePath` | paired absolute paths or respective executable names | Optional; automatic PATH resolution otherwise |
+| `targetCodec` | `hevc` or `av1` | Optional; otherwise search eligible supported target codecs |
+| `outputContainer` | `mkv` or `mp4` | Optional; default MKV for discovery |
+| `grainPolicy` | `preserve` or `remove` | Optional, source processing requirement |
+| `videoRateCeiling` | positive finite bytes/second | Optional explicit output video-only rate constraint; not whole-file bitrate |
+| `encoderPolicy` | `automatic`, `hardware`, `software` | Optional; automatic by default |
+| `gpuId` | nonempty string | Optional; requires hardware policy |
+| `timeoutSeconds` | integer seconds, 1–86400 | Optional operational search budget, not a convergence criterion |
+| `qualityProfile` | `transparent`, `balanced`, `maximum_savings` | Existing selected-profile field; retain for execution/review while discovery returns all choices |
+| `outputPath` | absolute path, distinct new output | Optional; requests encoding, incompatible with `videoRateCeiling` or `reviewDirectory` |
+| `reviewDirectory` | absolute existing workspace path | Optional; requires source digest, target codec and video-rate ceiling; incompatible with publication |
+| `reviewResume` | existing checkpoint object | Optional; requires supervised review and workspace |
+| `samplePositions`, `sampleDurationSeconds` | array of fractions in [0,1], positive seconds | Existing review/integration overrides; ordinary discovery chooses automatically |
+| `measurementVersion`, `searchVersion`, `expectedCapabilityFingerprint`, `expectedMeasurementFingerprint` | positive integers, SHA-256 digests | Existing explicit compatibility constraints, currently required for supervised review |
+
+Example of an existing valid discovery request with tools and an output constraint:
+
+```json
+{
+  "protocolVersion": 1,
+  "sourcePath": "/media/input.mkv",
+  "ffmpegPath": "/usr/bin/ffmpeg",
+  "ffprobePath": "/usr/bin/ffprobe",
+  "targetCodec": "av1",
+  "outputContainer": "mkv"
+}
+```
+
+The request schema rejects unknown fields. Structured conversion/stream requirements beyond these fields must be designed against Totality's existing target-conversion and stream-selection plans before they are admitted; do not accept arbitrary FFmpeg arguments as a substitute. A versioned public contract must distinguish supported constraints from future ones. Internal sampling/fingerprint/checkpoint requirements on the supervised route are migration dependencies to eliminate or encapsulate, not new required inputs.
+
 ### Discovery result
 
 The response includes source identity, source bytes and duration, actual tool/environment identity, the applicable metric contract, measured feasible frontier, recommendations for every supported profile, search cost and stopping/qualification evidence. Folder results use the same per-source contract, including explicit failures.
@@ -145,11 +198,97 @@ Let original file size be S0 > 0, source duration D and projected output size S_
 
 Existing implementation already contains `diagnosticChoices`, `profileValidation`, `heldOutChoices`, `observedFrontier`, `inBudgetTradeoffs` and `summarizeMeasuredOptimizationQualityChoices`. The ordinary file report's `qualityChoices` now carries sample-projected output bytes, savings bytes/percent, encoding seconds when measured, metric basis, structural mean and worst-window P5 where available, and the existing encoding argument template for each available choice. These are sample recommendations, not independent qualification receipts. Projection includes known retained-stream rates but not measured final mux overhead. Reuse these paths and reconcile the single-selected-profile and supervised review result with the all-profile contract. Existing profile IDs are `transparent`, `balanced`, and `maximum_savings`; the final supported set and exact selection semantics remain a separate product decision.
 
+### Protocol 1: report fields and result semantics
+
+Expose the existing report and choice vocabulary, with a stable public subset. Additional diagnostic fields remain optional and are not integration dependencies.
+
+| Existing report field | Meaning |
+| --- | --- |
+| `sourceIdentity.sha256`, `sourceIdentity.bytes` | Content digest and decimal byte-count string |
+| `samplePlan.durationMs`, `elapsedMs` | Source duration and report elapsed time, milliseconds |
+| `ffmpegVersion`, `hardwareSnapshotFingerprint`, `measurementFingerprint`, `measurementVersion`, `searchVersion` | Tool and evidence identity |
+| `targetCodecs`, `encoderPolicy`, optional `gpuId` | Effective eligible target domain |
+| `scoringEvidence`, `grainRankingBasis` | Metric contract and structural/primary ranking basis |
+| `observedFrontier`, `inBudgetTradeoffs` | Measured feasible tradeoffs under their existing definitions; not proof of a global four-axis optimum |
+| `qualityChoices` | Existing per-profile recommendation array; the public display and selection result |
+| `diagnosticChoices`, `profileValidation`, `finalistValidation`, `validatedWinner` | Existing tuning/independent evidence; reuse for profile qualification |
+| `decision`, `partial`, `searchCompleteness`, `catalogueCoverage` | Outcome and search completeness; preserve the stopping evidence |
+| `retainedRateEvidence`, `savingsBasis` | Full-file projection limitations |
+| `reviewArtifacts`, `encoding` | Present when applicable; evidence and outcome of requested side effects |
+
+The profile result is based on the existing `OptimizationQualityChoice` type, not a second recommendation representation.
+
+| Choice field | Type / units | Semantics |
+| --- | --- | --- |
+| `profile`, `label` | stable profile ID, display string | Existing three IDs; UI may display a subset |
+| `status`, optional `reason` | enum and string | `available`, `quality_threshold_unmet`, `no_positive_savings`, `incompatible`, `measurement_incomplete` |
+| `qualification` | string | Current `relative-sample-recommendation`; add independent status only from an actual qualification receipt |
+| `candidate` | existing compact measured coordinate | `encoder`, optional `gpuId`, `preset`, `quality`, optional measured depth, control and rate-control mode; codec follows the registered encoder |
+| `candidate.outputBytes`, `candidate.sampledDurationSeconds`, optional `candidate.encodingDurationMs` | bytes, seconds, milliseconds | Sample observations, not whole-file values |
+| `candidate.vmafMean`, `candidate.vmafP5`, `candidate.cambiMean`, `metricBasis` | scores and metric identity | Primary measured scores; never silently relabel them denoised |
+| `structuralVmaf.mean`, `structuralVmaf.worstSceneP5` | optional scores | Existing symmetric-filtered evidence; worst window P5 is not the pooled-frame P5 |
+| `estimatedOutputBytes`, `estimatedSavingsBytes`, `estimatedSavingsPercent` | integer bytes, integer bytes, percentage 0–100 | Sample projection with known retained streams; missing evidence stays absent |
+| `estimatedEncodingSeconds` | optional seconds | Projected encoding only; absent when timing is unavailable |
+| `ffmpegArgs`, `outputContainer`, `projectionBasis` | argument array, container, explanation | Existing command template with literal `<input>` and `<output>` placeholders; not a shell string |
+| `alternatives` | optional compact candidate array | Existing alternatives; UI does not recompute selection |
+
+Illustrative shape of a sample-qualified choice, using the existing field names (synthetic numbers, not a benchmark):
+
+```json
+{
+  "profile": "maximum_savings",
+  "label": "Smaller file",
+  "status": "available",
+  "qualification": "relative-sample-recommendation",
+  "candidate": {
+    "encoder": "x265",
+    "preset": "medium",
+    "quality": 24,
+    "measuredBitDepth": 8,
+    "outputBytes": 750000,
+    "sampledDurationSeconds": 3,
+    "encodingDurationMs": 6000,
+    "vmafMean": 97.5,
+    "vmafP5": 95.1,
+    "cambiMean": 1.2
+  },
+  "estimatedOutputBytes": 900000000,
+  "estimatedSavingsBytes": 1100000000,
+  "estimatedSavingsPercent": 55,
+  "estimatedEncodingSeconds": 6000,
+  "outputContainer": "mkv"
+}
+```
+
+The example omits the actual command, metric basis and projection basis, which must come from the producer. It assumes a 2 GB source, 3000 seconds and a known retained-stream byte rate of 50,000 bytes/second. Existing savings helpers clamp projected savings to nonnegative values; a zero-savings or larger result must not be promoted as a space-saving conversion.
+
+Do not introduce new status enums without a defined consumer requirement. Reconcile `qualityChoices` with the independent panel by using the existing selector and finalist checks per profile, sharing measured coordinates. The result must distinguish search incompleteness, sample evidence and independent qualification; output approval remains separate. A missing estimate is never interpreted as zero. Explicit reasons for missing individual projections and a complete output schema are pending. The current supervised terminal report omits `qualityChoices`; add the same bounded choice result to it using the existing acknowledged sample evidence. Retain raw diagnostics outside the stable consumer result where necessary to meet IPC bounds.
+
 ### Process lifecycle and ownership
 
 The public protocol defines operations for configuration discovery, capabilities, optional preview generation/retention, and output verification or optional encoding. Prefer the existing operations and progress messages; add an operation only for a missing contract. Return structured terminal results or errors on stdout, structured progress on stderr, and explicit complete/incomplete/error status (existing exit codes 0/2/1). In supervised mode closing stdin cancels work cooperatively; wait for cleanup and exit. Internal observation keys, calibration manifests and checkpoint schemas are engine implementation details; resumable public receipts may be opaque to callers.
 
 Totality owns library selection, playback requirements, stream preferences, review UI, task scheduling, approval, and final file publication/quarantine. It may execute the returned FFmpeg command with a distinct staging path and request verification. OptimStream owns video configuration search, measurement/qualification, encoder capability discovery, reusable evidence and encoding argument generation under the declared constraints. Totality can perform unrelated library operations, remuxing and audio-only conversions independently. Optimization requires a compatible OptimStream executable and reports an explicit availability/version error when it is absent. Neither project reads the other's internal database or needs the other's source tree.
+
+### Supervised review and output verification
+
+Use the existing supervised transport: invoke `--request <request-file> --supervised` with stdin/stdout/stderr pipes, no shell. The caller keeps stdin open, cancels by closing it and waits for process exit. Current Totality bounds terminal receipts at 1 MiB, progress lines at 8 MiB and requests at 1 MiB (32 MiB for resume). Preserve these integration bounds until measurements justify changing them.
+
+Review events are newline-delimited JSON on stderr. Each carries protocol version, monotonically increasing sequence, source identity, measurement/search version, measurement scope and workspace binding. The existing event vocabulary is:
+
+| Event | Payload / caller action |
+| --- | --- |
+| `review-started` | Workspace and sample windows; acknowledge |
+| `review-source-prepared` | Preparation receipt; persist and acknowledge |
+| `review-resume-admitted` | Completed/partial sample counts and verified checkpoint admission; acknowledge |
+| `review-progress` | Phase/stage; acknowledge |
+| `review-sample-scored` | Sample path, measurement, SHA-256; verify and persist before acknowledgement |
+| `review-validate-sample` | Phase, path, SHA-256; return target playback blockers |
+| `review-candidates-measured` | Candidate receipts bound to acknowledged sample paths; acknowledge |
+
+Acknowledgement is `{"sequence":N}`, with `"blockers":[]` (or actual findings) for playback validation, or a nonempty `"error"` on rejection. Preserve source binding, path containment, artifact hashes and acknowledgement order. The review workspace is caller-owned; OptimStream owns transient work and reusable observation storage. Totality owns its user approval and playback findings. Resume currently exchanges detailed checkpoints; encapsulating those as opaque engine-owned receipts is a proposed simplification, not an implemented protocol.
+
+Final verification uses the existing `verifyOutputRequest` schema: required source/output/staging paths, measurement version, duration in milliseconds, profile, approved independent plan and measurement receipt, and paired FFmpeg/FFprobe locations. Optional sample positions and reference filter/input arguments preserve the approved measurement contract. Verification returns the existing measured quality comparison and explicit failure kinds (`verification-failed`, `quality-regression`, `cancelled`, `termination-unconfirmed`). Review failures use `review-failed`, `cancelled`, `termination-unconfirmed`. Exit 0 denotes the operation's completed outcome (including a completed no-qualification result), 2 incomplete evidence, 1 failure. Currently request validation and ordinary discovery failures may return only stderr text, and some discovery operations lack a versioned error envelope; standardizing these is required before complete consumer cutover. A terminal receipt does not by itself authorize source replacement. An unconfirmed termination prohibits publication and unsafe cleanup.
 
 Persist completed measurements independently of recommendation, optional export or consumer lifetime. Bind reuse to content identity, metric and sampling contract, encoder command and tool/capability fingerprints. Reuse timing only within a compatible execution context. Partial windows may be resumed when their receipts and artifacts are verified. Similar-source evidence informs the solver but cannot certify an unseen output.
 
