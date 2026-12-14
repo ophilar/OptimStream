@@ -61,7 +61,7 @@ test('changed source, scope, preparation or inconsistent partial sample evidence
       await assert.rejects(admitCompletedReviewCheckpoint(resume, { ...context, ...change }), /scope or source preparation/)
     }
     resume.checkpoint.partialSamples.push({})
-    await assert.rejects(admitCompletedReviewCheckpoint(resume, context), /partial samples/)
+    await assert.rejects(admitCompletedReviewCheckpoint(resume, context), /partial sample receipts are inconsistent/)
   })
 })
 
