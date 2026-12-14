@@ -1,6 +1,6 @@
 # OptimStream — design and architecture
 
-Status: initial product and system design. This is the target contract; implementation and release qualification are separate.
+Status: product and system design, reconciled against the existing implementation at `e50567b` and the mathematical model. Target requirements are distinguished from current behavior; this document is not a release qualification.
 
 ## 1. Purpose and scope
 
@@ -12,6 +12,12 @@ OptimStream finds the best encoding configurations for an input video using meas
 - Optional execution: encode using the selected configuration and verify the output. This is secondary to configuration discovery.
 
 OptimStream is a standalone engine and CLI. Totality and other consumers invoke the engine; FFmpeg and FFprobe perform encoding, decoding and media inspection. The source is read-only.
+
+### Minimal interface
+
+The only required user input for the first release is a video file path. The intended invocation is `optimstream <video-path>`; relative paths are resolved by the entrypoint. No setup of encoder names, device IDs, sampling settings, cache paths, solver parameters or search budgets is required. The engine determines these automatically. The primary result is the recommended configuration and its evidence.
+
+The current equivalents are `optimstream --measure-file <absolute-path>` and the versioned JSON request with `protocolVersion: 1` and `sourcePath`. The positional invocation is a target simplification, not an implemented command. Keep the machine interface for consumers; expose additional public options only for meaningful user requirements, such as a selection profile or explicit playback constraint. Research, calibration, trace and benchmark controls are not part of the minimal production interface. Normal search has no default wall-time cutoff; the existing solver determines stopping.
 
 ## 2. Optimization contract
 
@@ -51,8 +57,11 @@ Return the observed frontier and clearly distinguish measured, estimated and unm
 ```mermaid
 flowchart TD
     Caller[CLI / Totality / other consumer] --> Engine[OptimStream engine]
-    Engine --> Domain[Source, capabilities, constraints and metric basis]
-    Domain --> Solver[Search solver]
+    Engine --> Domain[Source analysis and constraints]
+    Engine --> Capabilities[Verified encoder capabilities]
+    Capabilities --> Catalogue[Reusable search catalogue]
+    Domain --> Catalogue
+    Catalogue --> Solver[Search solver]
     Solver --> Measure[Measurement service]
     Measure --> Tools[FFmpeg / FFprobe]
     Measure --> Store[(Canonical observation store)]
@@ -73,6 +82,9 @@ Logical responsibilities and current implementation owners:
 | Acquisition, prediction and stopping policy | [OptimStreamObjective.ts](../src/main/services/OptimStreamObjective.ts) |
 | Measurement, scoring and output quality verification | [MeasuredOptimizationService.ts](../src/main/services/MeasuredOptimizationService.ts) |
 | Metric compatibility | [OptimizationMetricBasis.ts](../src/main/services/OptimizationMetricBasis.ts) |
+| Hardware/software encoder discovery and verification | [EncoderCapabilityService.ts](../src/main/services/transcoding/EncoderCapabilityService.ts), [EncoderCapabilityProbe.ts](../src/main/services/transcoding/EncoderCapabilityProbe.ts) |
+| Capability snapshot persistence | [EncoderCapabilitySnapshotStore.ts](../src/main/services/transcoding/EncoderCapabilitySnapshotStore.ts) |
+| Eligible encoder devices and parameter catalogue | [OptimizationEncoderPolicy.ts](../src/main/services/transcoding/OptimizationEncoderPolicy.ts), [MeasuredOptimizationPolicy.ts](../src/main/services/MeasuredOptimizationPolicy.ts) |
 | Candidate commands | [TranscodeCommandFactory.ts](../src/main/services/transcoding/TranscodeCommandFactory.ts) |
 | Observation persistence and reuse | [OptimStreamObservationStore.ts](../src/main/services/transcoding/OptimStreamObservationStore.ts) |
 | Source and measurement identity | [OptimStreamSourceIdentity.mjs](../src/main/services/transcoding/OptimStreamSourceIdentity.mjs) |
@@ -80,11 +92,36 @@ Logical responsibilities and current implementation owners:
 
 These are responsibilities of the existing system, not a proposal for additional layers or parallel implementations.
 
+### Initialization and search space
+
+1. Resolve FFmpeg and FFprobe automatically. Inspect the input video, identify its content, duration, streams, bit depth, color domain and supported measurement basis.
+2. Discover the available GPUs and software encoders and verify actual encoder availability. The existing capability service fingerprints FFmpeg and the hardware environment (including drivers and device selectors), reuses a matching persisted verification snapshot, and probes on changes. Automatic mode includes all verified eligible devices and software encoders.
+3. Construct the search catalogue using the existing `verifiedOptimizationDevices`, `buildJointComparisonLadder`, `buildMeasuredSearchCatalogue` and `buildOptimStreamControlCatalogue` policies. The catalogue is a deterministic function of capabilities, encoder policy and source-dependent eligibility (including source/target codec rules, bit depth, metric domain and grain policy). Construct it once for each distinct eligible domain, reuse it during search and across compatible folder jobs; invalidate it when those inputs change. Do not persist a large enumeration: persist the verified capability snapshot and actual measurements and reconstruct the catalogue when necessary.
+4. Resolve tuning windows and the exact measurement scope; read compatible cache observations, then run the solver against the fixed catalogue. Each probe measures a selected coordinate, persists its receipt and updates the solver. Candidate generation does not depend on a specific solver.
+
+Current behavior: `withPolicy` in `optimization-replay.mjs` memoizes capability discovery for an invocation, including folder jobs; `measureLocalVideo` expands the catalogue per video before search. The catalogue is fixed within that search. Reusing equivalent catalogues across videos is the remaining implementation refinement. Do not reuse a catalogue across incompatible source domains merely because the same GPU is installed.
+
 ## 5. Data and interfaces
 
 A request identifies the input, optional constraints and profile, and execution environment or resource limits. A recommendation identifies the source, selected parameters and executable command, metric basis, measurements and estimates, evidence scope, frontier and stopping status. Folder results retain the same contract per source, including per-file failures.
 
 Persist completed measurements independently of recommendation, optional export or consumer lifetime. Bind reuse to content identity, metric and sampling contract, encoder command and tool/capability fingerprints. Reuse timing only within a compatible execution context. Partial windows may be resumed when their receipts and artifacts are verified. Similar-source evidence informs the solver but cannot certify an unseen output.
+
+### OptimStream-owned cache
+
+The engine automatically resolves one private per-user OS-native cache directory, independent of Totality, the working directory and the input video. Proposed default locations (implementation pending):
+
+| Platform | Cache directory |
+| --- | --- |
+| Windows | `%LOCALAPPDATA%/OptimStream/Cache` |
+| macOS | `~/Library/Caches/OptimStream` |
+| Linux | `$XDG_CACHE_HOME/optimstream`, defaulting to `~/.cache/optimstream` |
+
+Keep only reusable compact knowledge: the verified capability snapshot, the existing SQLite observations and valid censored size receipts, including the identities and timing contexts needed for reuse. Keep disposable sample media and scoring files in the existing OS temporary workspace; remove them after confirmed completion. Explicitly retained review artifacts and publication staging remain separate from the knowledge cache. No duplicate databases, persistent catalogue dumps, complete video copies or routine diagnostic traces in the cache.
+
+The existing `OptimStreamObservationStore` already compacts measured candidate payloads, removes sample paths and recursive finalist reports, and stores observations and size rejections in SQLite. Historical retrieval is bounded; however the canonical store defaults to unlimited total entries/bytes and its optional per-identity limits do not establish a global disk cap. Slimness requires a measurable retention policy and a bounded cache footprint; the numerical budget and eviction policy remain open rather than inventing limits. Preserve valid expensive observations when compacting and never treat evicted or archived records as current measurements.
+
+Current storage resolution is in `OptimStreamDataDirectory.mjs` and `EncoderCapabilitySnapshotStore.ts`. It still uses the Totality profile by default and accepts `TOTALITY_OPTIMSTREAM_DATA_DIR`; the standalone cutover must relocate or transactionally import existing evidence into the single OptimStream-owned location, verify reuse, and retire consumer-owned paths. FFmpeg resolution currently checks the Totality-bundled pair before PATH; the standalone distribution must own its own tool discovery. Normal invocation must require neither a path override nor a configuration file.
 
 Use one authoritative observation store and one search/measurement path. Totality owns application-specific playback requirements and user-facing review; it supplies constraints and consumes engine results. No second optimization engine in the consumer. Preserve cooperative cancellation, bounded resource use and explicit failure status across the executable boundary.
 
@@ -93,7 +130,7 @@ Use one authoritative observation store and one search/measurement path. Totalit
 The smallest release is reliable configuration discovery for one video; folder processing and optional encoding must use that same core. Before claiming release readiness:
 
 1. Demonstrate reproducible measurements on fixed source, command, metric and window contracts, including SDR and supported HDR cases. Compare denoised mean and P5, projected and actual bytes, and encoding time.
-2. Demonstrate exact-cache reuse, durable checkpoints after interruption, and compatible-prior use without treating priors as measurements.
+2. Demonstrate a path-only invocation on a clean installation, automatic capability discovery, verified snapshot reuse and invalidation, catalogue reuse for matching domains, exact-cache reuse, durable checkpoints after interruption, and compatible-prior use without treating priors as measurements. Measure cache bytes, growth and peak scratch use. Verify a migrated cache retains compatible evidence.
 3. Compare search quality and computational cost on representative held-out videos against exhaustive or sufficiently strong reference searches over a declared catalogue. Measure frontier error, time to a qualified recommendation, probe count, CPU/GPU use and peak memory/scratch space.
 4. Verify independent finalist measurements, source preservation, cancellation, invalid inputs, unsupported metrics and no-feasible-result behavior. For optional encoding, verify actual full-file size, streams, decode and matched quality before publication.
 5. Verify standalone installation and Totality integration on real hardware, then remove the superseded Totality optimizer. Keep research/benchmark entrypoints separate from the public product contract.
@@ -101,7 +138,8 @@ The smallest release is reliable configuration discovery for one video; folder p
 ## 7. Reconciliation before release
 
 - The current mathematical model has a primarily P5/size frontier certificate, and its final ranking uses additional quality and time criteria. It does not establish a four-dimensional frontier certificate. Reconcile the reported frontier, selection and stopping evidence with section 2; preserve the scope of existing certificates until then.
-- The current CLI supports single-file and folder measurement, optional encoding and three legacy profile names. Establish the final profile semantics and verify that configuration discovery is the primary result.
+- The current CLI supports single-file and folder measurement, optional encoding and three profile names; it defaults to `balanced`. Establish the final profile semantics and default, provide the path-only invocation, and verify that configuration discovery is the primary result. The existing folder route defaults to eight files; the folder extension must explicitly define complete processing versus a bounded subset.
+- Move cache and bundled-tool discovery from Totality to OptimStream, qualify cache retention, and reuse equivalent catalogues across folder jobs without changing the domain. Current source-size estimation subtracts retained-stream bytes only when encoding to an output; reconcile the configuration-only size ceiling with the requested full-file size objective.
 - Confirm the supported denoised SDR/HDR quality contracts and calibration scope; do not equate unavailable structural measurements or uncalibrated HDR domains with qualified evidence.
 - Complete Totality's migration for all supported constraints and verify equivalence on hardware. The existing integration cutover in the [README](../README.md) remains the execution plan.
 - Numerical release tolerances, representative benchmark coverage, resource budgets and the disposition of the balanced profile remain to be decided from requirements and evidence.
