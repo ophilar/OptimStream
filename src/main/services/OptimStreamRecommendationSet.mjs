@@ -94,16 +94,17 @@ export function recommendationQuality(row, basis = 'primary-reference') {
  * ownership. Use source container bytes, retained rate and video-rate cap
  * separately; the cap itself is not the normalization denominator. */
 function measuredRecommendationPoints(measurements, { sourceBytes, durationSeconds, retainedBytesPerSecond,
-  maximumVideoRate, candidateKey, comparable, effortReference, includeEffort = true, qualityBasis = 'primary-reference' }) {
+  maximumVideoRate, candidateKey, comparable, effortReference, includeEffort = true, qualityBasis = 'primary-reference',
+  includeInfeasible = false }) {
   if (!(Number.isFinite(sourceBytes) && sourceBytes > 0 && Number.isFinite(durationSeconds) && durationSeconds > 0 &&
       Number.isFinite(retainedBytesPerSecond) && retainedBytesPerSecond >= 0 && Number.isFinite(maximumVideoRate) && maximumVideoRate > 0))
     return undefined
   const eligible = measurements.filter(row => comparable(row) &&
-    row.outputBytes / row.sampledDurationSeconds < maximumVideoRate)
+    (includeInfeasible || row.outputBytes / row.sampledDurationSeconds < maximumVideoRate))
   if (new Set(eligible.map(row => row.metricBasis?.model)).size > 1) throw new Error('Mixed recommendation metric models')
   const points = eligible.flatMap(row => {
     const outputBytes = (row.outputBytes / row.sampledDurationSeconds + retainedBytesPerSecond) * durationSeconds
-    if (!(outputBytes < sourceBytes)) return []
+    if (includeInfeasible ? !Number.isFinite(outputBytes) || outputBytes <= 0 : !(outputBytes < sourceBytes)) return []
     const quality = recommendationQuality(row, qualityBasis)
     if (!quality) return []
     const effort = row.encodingDurationMs / 1000 / row.sampledDurationSeconds
@@ -116,6 +117,42 @@ function measuredRecommendationPoints(measurements, { sourceBytes, durationSecon
 export function measuredRecommendationSet(measurements, options) {
   const points = measuredRecommendationPoints(measurements, options)
   return points && selectAnchoredRecommendationSet(points, { effortReference: options.effortReference })
+}
+
+
+/** Capture comparable observations on the same frozen coordinate domain.
+ * Signed savings retain oversized outputs; missing/rejected measurements
+ * are not imputed. Bounds on H_k include the measured selector's subset gap
+ * and are real-arithmetic estimates, not outward-rounded certificates. */
+export function matchedRecommendationPanelEvidence(tuning, audit, options) {
+  const dims=options.includeEffort ? 4 : 3
+  const reference=options.effortReference
+  if(dims===4&&!(Number.isFinite(reference)&&reference>0))return undefined
+  const project=rows=>measuredRecommendationPoints(rows,{...options,includeInfeasible:true})
+  const a=project(tuning),b=project(audit)
+  if(!a?.length||!b||a.length!==tuning.length||b.length!==audit.length||a.length!==b.length)return undefined
+  const keys=a.map(row=>row.key), lookup=new Map(b.map(row=>[row.key,row]))
+  if(new Set(keys).size!==keys.length||lookup.size!==b.length||keys.some(key=>!lookup.has(key)))return undefined
+  const vector=row=>[row.mean,row.p5,row.savings,
+    ...(dims===4?[row.effort===undefined?NaN:Math.max(0,1-row.effort/reference)]:[])]
+  const pairs=a.map(row=>({key:row.key,tuning:vector(row),audit:vector(lookup.get(row.key))}))
+  if(pairs.some(row=>[...row.tuning,...row.audit].some(v=>!Number.isFinite(v))))return undefined
+  const panelDifferences=pairs.map(row=>row.tuning.map((v,i)=>Math.abs(v-row.audit[i])))
+  const qualityContrastDifferences=[]
+  for(let i=0;i<pairs.length;i++)for(let j=0;j<i;j++){
+    const x=pairs[i],y=pairs[j]
+    qualityContrastDifferences.push([0,1].map(k=>Math.abs((x.tuning[k]-y.tuning[k])-(x.audit[k]-y.audit[k]))))
+  }
+  const tuningSet=measuredRecommendationSet(tuning,options),auditSet=measuredRecommendationSet(audit,options)
+  if(!tuningSet||!auditSet||[tuningSet,auditSet].some(s=>s.keys.length&&s.axes.length!==dims))return undefined
+  const bounds=(set,k)=>set.bounds.find(row=>row.k===k)??{lower:0,upper:0}
+  const utilityDifferenceUpperEstimates=[1,2,3].map(k=>{
+    const x=bounds(tuningSet,k),y=bounds(auditSet,k)
+    return Math.max(Math.abs(x.lower-y.upper),Math.abs(x.upper-y.lower))
+  })
+  return {axes:['mean','p5','savings',...(dims===4?['encode-effort']:[])],effortReference:reference,
+    pairs,panelDifferences,qualityContrastDifferences,utilityDifferenceUpperEstimates,
+    evidence:'matched-candidate-panel-prefix',completeCalibrationTrajectory:false,statisticalCoverage:false}
 }
 
 /** Joint quality discovery on the feasible measured frontier. Mean and P5

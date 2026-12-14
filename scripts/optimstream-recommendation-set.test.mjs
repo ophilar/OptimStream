@@ -3,7 +3,7 @@ import { createIndependentFinalistPanel, auditProgressiveRecommendationSet } fro
 import { candidateEncodingKey } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
 import { test } from 'node:test'
 import { calibrateJointDecisionResolution, replayJointDecision } from './optimstream-adaptive-calibration.mjs'
-import { boundJointRecommendationGap, estimateFidelityAction, matchedFidelityFrameEvidence, measuredFidelityPair, recommendationQuality, selectAnchoredRecommendationSet, measuredRecommendationSet, prepareAnchoredReplacementGain, prepareJointQualityDiscovery, measureMarginalUtility, estimateMarginalUtilityRate, estimateTitleMarginalUtilityRate, estimatedEconomicBound } from '../src/main/services/OptimStreamRecommendationSet.mjs'
+import { matchedRecommendationPanelEvidence, boundJointRecommendationGap, estimateFidelityAction, matchedFidelityFrameEvidence, measuredFidelityPair, recommendationQuality, selectAnchoredRecommendationSet, measuredRecommendationSet, prepareAnchoredReplacementGain, prepareJointQualityDiscovery, measureMarginalUtility, estimateMarginalUtilityRate, estimateTitleMarginalUtilityRate, estimatedEconomicBound } from '../src/main/services/OptimStreamRecommendationSet.mjs'
 
 const p = (key, mean, p5, savings, effort) => ({ key, mean, p5, savings, effort })
 const sample = [p('quality', .99, .98, .1, 2), p('compact', .9, .89, .8, 1),
@@ -287,6 +287,9 @@ test('progressive finalist audit shares frozen blocks and withholds incomplete p
   assert.deepEqual(calls,[...tuningSet.keys.map(key=>[key,0]),...tuningSet.keys.map(key=>[key,1])])
   assert.equal(result.status,'panel-observed')
   assert.equal(result.prefixes.length,2)
+  assert.equal(result.prefixes[0].matchedPanelStatus,'observed')
+  assert.equal(result.prefixes[0].matchedPanel.completeCalibrationTrajectory,false)
+  assert.equal(result.prefixes[0].matchedPanel.pairs.length,tuningSet.keys.length)
   assert.equal(result.statisticalCoverage,false)
   assert.equal(result.qualification,'independent-panel-measured')
   const incomplete=await auditProgressiveRecommendationSet({...args,measureBlock:async(candidate,index)=>index===0?{candidate,sample:{}}:undefined})
@@ -362,4 +365,28 @@ test('historical opportunity cost weights titles rather than probe counts and ex
   assert.equal(estimateTitleMarginalUtilityRate([],history,'quality-discovery'),undefined)
   assert.equal(estimateTitleMarginalUtilityRate([r(0)],[],'recommendation-search',2).rate,0)
   assert.throws(()=>estimateTitleMarginalUtilityRate([],[history[0],history[0]],'recommendation-search',2),/Duplicate/)
+})
+
+test('matched panel evidence keeps signed savings and rejects incomplete coordinate domains',()=>{
+  const row=(key,mean,p5,bytes)=>({key,vmafMean:mean,vmafP5:p5,outputBytes:bytes,
+    sampledDurationSeconds:1,encodingDurationMs:100})
+  const tuning=[row('a',99,98,80),row('b',90,89,20)]
+  const audit=[row('a',97,95,110),row('b',89,88,25)]
+  const opts={sourceBytes:1000,durationSeconds:10,retainedBytesPerSecond:10,maximumVideoRate:90,
+    candidateKey:r=>r.key,comparable:()=>true,includeEffort:false}
+  const evidence=matchedRecommendationPanelEvidence(tuning,audit,opts)
+  assert.equal(evidence.pairs.length,2)
+  assert.ok(evidence.pairs[0].audit[2]<0)
+  assert.ok(Math.abs(evidence.panelDifferences[0][0]-.02)<1e-12)
+  assert.ok(Math.abs(evidence.qualityContrastDifferences[0][0]-.01)<1e-12)
+  assert.equal(evidence.utilityDifferenceUpperEstimates.length,3)
+  assert.equal(evidence.completeCalibrationTrajectory,false)
+  assert.equal(evidence.statisticalCoverage,false)
+  assert.equal(matchedRecommendationPanelEvidence(tuning,audit.slice(1),opts),undefined)
+  assert.equal(matchedRecommendationPanelEvidence(tuning,[audit[0],audit[0]],opts),undefined)
+  assert.equal(matchedRecommendationPanelEvidence(tuning,audit,{...opts,includeEffort:true}),undefined)
+  const four=matchedRecommendationPanelEvidence(tuning,audit,{...opts,includeEffort:true,effortReference:1})
+  assert.equal(four.pairs[0].audit.length,4)
+  assert.equal(matchedRecommendationPanelEvidence(tuning,[{...audit[0],encodingDurationMs:undefined},audit[1]],
+    {...opts,includeEffort:true,effortReference:1}),undefined)
 })

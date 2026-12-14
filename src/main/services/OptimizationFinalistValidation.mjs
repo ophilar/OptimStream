@@ -1,4 +1,4 @@
-import { measuredRecommendationSet, recommendationQuality } from './OptimStreamRecommendationSet.mjs'
+import { measuredRecommendationSet, recommendationQuality, matchedRecommendationPanelEvidence } from './OptimStreamRecommendationSet.mjs'
 import { candidateEncodingKey } from './transcoding/OptimStreamSourceIdentity.mjs'
 import { OPTIMIZATION_DECISION_MARGINS, sameOptimizationMetricContract, vmafIncludesCambi } from './OptimizationMetricContract.mjs'
 
@@ -343,7 +343,12 @@ export async function auditProgressiveRecommendationSet({tuningCandidates,tuning
       return incomplete('incompatible-objective-projection')
     const audited=new Map(rows.map(row=>[candidateEncodingKey(row),row]))
     last={set,recommendations:set.keys.map(key=>audited.get(key))}
+    // Only a complete matched domain can contribute panel residuals. A
+    // rejected finalist is evidence of rejection, not a numeric residual.
+    const matchedPanel=rows.length===frozen.length
+      ? matchedRecommendationPanelEvidence(frozen.map(entry=>entry.candidate),rows,projection) : undefined
     prefixes.push({blocks:index+1,keys:set.keys,axes:set.axes,bounds:set.bounds,
+      matchedPanel,matchedPanelStatus:matchedPanel?'observed':'incomplete-matched-domain',
       status:'provisional',statisticalCoverage:false})
     if(frozen.every(e=>e.rejected))break
   }
