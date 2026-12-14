@@ -23,6 +23,11 @@ const optimizeRequest = z.strictObject({
   expectedSourceSha256: z.string().regex(/^[a-f0-9]{64}$/i).optional(),
   outputPath: absoluteLocalPath.optional(),
   reviewDirectory: absoluteLocalPath.optional(),
+  measurementVersion: z.number().int().positive().optional(),
+  expectedCapabilityFingerprint: z.string().regex(/^[a-f0-9]{64}$/).optional(),
+  expectedMeasurementFingerprint: z.string().regex(/^[a-f0-9]{64}$/).optional(),
+  samplePositions: z.array(z.number().min(0).max(1)).min(1).optional(),
+  sampleDurationSeconds: z.number().positive().optional(),
   targetCodec: codec.optional(),
   encoderPolicy: z.enum(['automatic', 'hardware', 'software']).optional(),
   gpuId: z.string().min(1).optional(),
@@ -30,8 +35,8 @@ const optimizeRequest = z.strictObject({
   grainPolicy: z.enum(['preserve', 'remove']).optional(),
   outputContainer: z.enum(['mkv', 'mp4']).optional(),
   videoRateCeiling: z.number().finite().positive().optional(),
-  ffmpegPath: absoluteLocalPath.optional(),
-  ffprobePath: absoluteLocalPath.optional(),
+  ffmpegPath: z.union([absoluteLocalPath, z.literal('ffmpeg')]).optional(),
+  ffprobePath: z.union([absoluteLocalPath, z.literal('ffprobe')]).optional(),
   timeoutSeconds: z.number().int().min(1).max(86400).optional(),
 }).superRefine((request, ctx) => {
   if (request.reviewDirectory && (request.outputPath || !request.targetCodec || !request.expectedSourceSha256 || request.videoRateCeiling === undefined))
@@ -562,9 +567,34 @@ async function main() {
           throw new Error('Unexpected playback findings for review checkpoint')
         return ack.blockers
       } : undefined
-      const report = await withPolicy((policy, measurement, _, modules) => measureLocalVideo(policy, measurement, modules, sourcePath),
-        true, { ...options, encodeTo: outputPath, signal: supervisor?.signal, reviewEvent })
-      console.log(JSON.stringify({ protocolVersion: version, report }))
+      let report
+      try {
+        report = await withPolicy((policy, measurement, _, modules) => measureLocalVideo(policy, measurement, modules, sourcePath),
+          true, { ...options, encodeTo: outputPath, signal: supervisor?.signal, reviewEvent })
+      } catch (error) {
+        if (!acknowledgements) throw error
+        const kind = error?.name === 'OptimStreamTerminationError' ? 'termination-unconfirmed'
+          : supervisor.signal.aborted ? 'cancelled' : 'review-failed'
+        console.log(JSON.stringify({ protocolVersion: version, operation: 'review', error: {
+          kind, message: error instanceof Error ? error.message : String(error),
+        } }))
+        process.exitCode = 1
+        return
+      }
+      if (acknowledgements) {
+        // Detailed tuning receipts have already been acknowledged. Keep
+        // the terminal IPC payload bounded to the final decision and binding.
+        const { sourceIdentity, measurementScope, measurementVersion, searchVersion, measurementFingerprint,
+          hardwareSnapshotFingerprint, maximumOutputBytesPerSecond, reviewArtifacts, partial, catalogueCoverage,
+          grainRankingBasis, decision, finalistValidation, validatedWinner, probeFailures } = report
+        console.log(JSON.stringify({ protocolVersion: version, operation: 'review', report: {
+          sourceIdentity, measurementScope, measurementVersion, searchVersion, measurementFingerprint,
+          hardwareSnapshotFingerprint, maximumOutputBytesPerSecond, reviewArtifacts, partial, catalogueCoverage,
+          grainRankingBasis, decision, finalistValidation: finalistValidation && {
+            plan: finalistValidation.plan, status: finalistValidation.status,
+          }, validatedWinner, probeFailureCount: probeFailures?.length ?? 0,
+        } }))
+      } else console.log(JSON.stringify({ protocolVersion: version, report }))
       process.exitCode = optimizationResultExitCode(report)
     } finally {
       reviewAcknowledgements?.close()

@@ -970,6 +970,8 @@ export function summarizeSolverDomains(policy, encoders, families, measured, rej
 
 export async function measureLocalVideo(policy, measurement, modules, sourcePath) {
   const parentSignal = modules.options.signal
+  if (modules.options.measurementVersion !== undefined && modules.options.measurementVersion !== policy.MEASUREMENT_VERSION)
+    throw new Error('Requested measurement version differs from installed OptimStream')
   const within = timeout => parentSignal ? AbortSignal.any([parentSignal, timeout]) : timeout
   parentSignal?.throwIfAborted()
   if (typeof sourcePath !== 'string' || !path.isAbsolute(sourcePath) || /^[/\\]{2}/.test(sourcePath)) {
@@ -1095,6 +1097,8 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
   trace?.('preflight', { stage: 'encoder-capabilities', targetCodecs })
   const { snapshot, fingerprint } = await modules.capabilities()
   parentSignal?.throwIfAborted()
+  if (modules.options.expectedCapabilityFingerprint && modules.options.expectedCapabilityFingerprint !== fingerprint)
+    throw new Error('Requested encoder capability fingerprint differs from installed OptimStream')
   const encoderPolicy = modules.options.encoderPolicy ?? 'automatic'
   const selectedGpuId = modules.options.gpuId ?? snapshot.selectedGpuId
   // The catalogue is a pure expansion of the verified device snapshot and the
@@ -1157,10 +1161,10 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
   // Solver comparisons use a wider, fixed panel so a title-level result does
   // not depend on the production three-window sample. This is automatic for
   // comparisons and remains part of the measurement scope and cache key.
-  const samplePositions = capture?.positions ?? (modules.options.compareSolvers
+  const samplePositions = capture?.positions ?? modules.options.samplePositions ?? (modules.options.compareSolvers
     ? Object.freeze([0.10, 0.30, 0.50, 0.70, 0.90])
     : modules.config.transcoding.samplePositions)
-  const sampleDurationSeconds = capture?.durationSeconds ?? modules.config.transcoding.searchSampleDurationSeconds
+  const sampleDurationSeconds = capture?.durationSeconds ?? modules.options.sampleDurationSeconds ?? modules.config.transcoding.searchSampleDurationSeconds
   const sourcePreparation = { samples: [] }
   const workspaceMode = capture || qualification || calibrationPath ? 'system' : modules.options.experiment?.workspace ?? 'auto'
   const minimumFreeBytes = Math.ceil(Math.max(0, maximumOutputBytesPerSecond) *
@@ -1197,6 +1201,8 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     }, runner, experimentalMeasurement)
     trace?.('preflight', { stage: 'measurement-fingerprint' })
     const { fingerprint: measurementFingerprint, ffmpegVersion } = await service.getMeasurementToolEvidence(signal)
+    if (modules.options.expectedMeasurementFingerprint && modules.options.expectedMeasurementFingerprint !== measurementFingerprint)
+      throw new Error('Requested measurement fingerprint differs from installed OptimStream')
     const optionsFor = row => {
       if (legacyCapture && row.measuredBitDepth !== nativeBitDepth) throw new Error('The candidate depth is outside the verified native-depth lane')
       return modules.command.TranscodeCommandFactory.resolveMeasuredCandidateOptions(row, snapshot.gpus, {
