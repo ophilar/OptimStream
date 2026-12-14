@@ -21,6 +21,7 @@ const optimizeRequest = z.strictObject({
   sourcePath: absoluteLocalPath,
   expectedSourceSha256: z.string().regex(/^[a-f0-9]{64}$/i).optional(),
   outputPath: absoluteLocalPath.optional(),
+  reviewDirectory: absoluteLocalPath.optional(),
   targetCodec: codec.optional(),
   encoderPolicy: z.enum(['automatic', 'hardware', 'software']).optional(),
   gpuId: z.string().min(1).optional(),
@@ -32,6 +33,8 @@ const optimizeRequest = z.strictObject({
   ffprobePath: absoluteLocalPath.optional(),
   timeoutSeconds: z.number().int().min(1).max(86400).optional(),
 }).superRefine((request, ctx) => {
+  if (request.reviewDirectory && (request.outputPath || !request.targetCodec || !request.expectedSourceSha256 || request.videoRateCeiling === undefined))
+    ctx.addIssue({ code: 'custom', message: 'Review samples require a source digest, target codec and video-rate ceiling, without output publication' })
   if (request.gpuId && request.encoderPolicy !== 'hardware')
     ctx.addIssue({ code: 'custom', message: 'A GPU ID requires hardware encoder policy' })
   if (Boolean(request.ffmpegPath) !== Boolean(request.ffprobePath))
@@ -535,8 +538,11 @@ async function main() {
       }
       const { sourcePath, outputPath, protocolVersion: version, ...options } = request
       options.expectedSourceSha256 = options.expectedSourceSha256?.toLowerCase()
+      const reviewEvent = options.reviewDirectory
+        ? event => new Promise((resolve, reject) => process.stderr.write(JSON.stringify(event) + '\n', error => error ? reject(error) : resolve()))
+        : undefined
       const report = await withPolicy((policy, measurement, _, modules) => measureLocalVideo(policy, measurement, modules, sourcePath),
-        true, { ...options, encodeTo: outputPath, signal: supervisor?.signal })
+        true, { ...options, encodeTo: outputPath, signal: supervisor?.signal, reviewEvent })
       console.log(JSON.stringify({ protocolVersion: version, report }))
       process.exitCode = optimizationResultExitCode(report)
     } finally {

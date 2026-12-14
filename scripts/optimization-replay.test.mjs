@@ -649,6 +649,33 @@ test('supervised request cancels when its caller closes stdin', () => {
   } finally { rmSync(directory, { recursive: true, force: true }) }
 })
 
+test('retained review requests require source-bound explicit review constraints and prohibit publication', () => {
+  const directory = mkdtempSync(path.join(os.tmpdir(), 'optimstream-review-contract-'))
+  try {
+    const sourcePath = path.join(directory, 'source.mkv')
+    const request = { protocolVersion: 1, sourcePath, reviewDirectory: directory, targetCodec: 'av1',
+      expectedSourceSha256: '0'.repeat(64), videoRateCeiling: 1000 }
+    for (const bad of [
+      { ...request, expectedSourceSha256: undefined },
+      { ...request, targetCodec: undefined },
+      { ...request, videoRateCeiling: undefined },
+      { ...request, outputPath: path.join(directory, 'output.mkv') },
+    ]) {
+      const result = runStandalone(['--request', '-'], { input: JSON.stringify(bad) })
+      assert.equal(result.status, 1, result.stderr)
+      assert.equal(result.stdout, '')
+      assert.match(result.stderr, /Review samples require/)
+    }
+    // A valid-shaped request still has to prove its source digest before it
+    // creates any retained artifacts or starts media probing.
+    writeFileSync(sourcePath, 'source bytes')
+    const stale = runStandalone(['--request', '-'], { input: JSON.stringify(request) })
+    assert.equal(stale.status, 1, stale.stderr)
+    assert.match(stale.stderr, /Source SHA-256 mismatch/)
+    assert.deepEqual(readdirSync(directory), ['source.mkv'])
+  } finally { rmSync(directory, { recursive: true, force: true }) }
+})
+
 test('verification requests fail closed on missing, overlapping or stale finalist evidence', () => {
   const file = name => path.resolve(name)
   const request = {

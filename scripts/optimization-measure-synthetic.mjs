@@ -990,6 +990,12 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
   if (!input.isFile()) throw new Error('The input must be an existing regular file, not a link or directory')
   const sourceUnchanged = async () => sameOptimStreamSourceStat(input, await lstat(sourcePath, { bigint: true }))
   const output = modules.options.encodeTo
+  const reviewRoot = modules.options.reviewDirectory
+  if (reviewRoot && (output || !path.isAbsolute(reviewRoot) || !(await lstat(reviewRoot)).isDirectory() ||
+      !modules.options.targetCodec || !modules.options.expectedSourceSha256 || !Number.isFinite(modules.options.videoRateCeiling) ||
+      modules.options.videoRateCeiling <= 0 || !modules.options.reviewEvent)) {
+    throw new Error('Review requires an existing local directory, source digest, codec, positive video-rate ceiling and event receiver')
+  }
   const outputExtension = output ? path.extname(output).toLowerCase() : '.' + (modules.options.outputContainer ?? 'mkv')
   if (output) {
     if (!path.isAbsolute(output) || /^[/\\]{2}/.test(output) || !['.mkv', '.mp4'].includes(outputExtension)) {
@@ -1164,7 +1170,13 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
   trace?.('preflight', { stage: 'scratch-workspace', mode: workspaceMode, device: workspaceDevice })
   const referenceClips = capture ? undefined : measurement.createMeasurementReferenceCache(directory)
   let terminationUnconfirmed = false
+  let reviewDirectory, reviewSampleCount = 0
   try {
+    if (reviewRoot) {
+      if (capture || session || experimentalMeasurement || qualification || calibrationPath || modules.deviceScheduler)
+        throw new Error('Review artifacts require the ordinary isolated production search')
+      reviewDirectory = await mkdtemp(path.join(reviewRoot, 'optimstream-review-'))
+    }
     const runner = {
       run(binary, args, requestSignal, cwd) {
         const scopedArgs = args.flatMap(arg => arg === '-i' ? [...localInput, arg] : [arg])
@@ -1266,15 +1278,26 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       const windows = phase === 'tuning' ? searchWindows :
         measurement.planMeasuredSampleWindows(analysis.durationMs, positions, durationSeconds)
       const checks = []
+      const retainReview = Boolean(reviewDirectory && phase === 'tuning')
       try {
         const result = await service.measure({
           metricMode, referenceFilter, sourceSha256: sourceIdentity.sha256,
-          inputPath: sourcePath, outputDirectory: directory, durationMs: analysis.durationMs,
+          inputPath: sourcePath, outputDirectory: retainReview ? reviewDirectory : directory, durationMs: analysis.durationMs,
           outputExtension, sourcePreparation: preparation, referenceClips, signal: requestSignal,
           onSourcePrepared: async evidence => {
             trace?.('source-preparation', { phase, identity: evidence.identity, samples: evidence.samples.length })
             await onSourcePrepared?.(evidence)
+            if (retainReview) await reviewEvent('review-source-prepared', { preparation: evidence })
           },
+          onSampleMeasured: retainReview ? async sample => {
+            const artifact = await lstat(sample.samplePath, { bigint: true })
+            if (!artifact.isFile() || artifact.size !== BigInt(sample.outputBytes) || path.dirname(sample.samplePath) !== reviewDirectory)
+              throw new Error('Review sample artifact differs from its measured receipt')
+            const identity = await hashOptimStreamSourceIdentity(sample.samplePath, artifact, requestSignal)
+            if (!await sourceUnchanged()) throw new Error('Source changed before review sample checkpoint')
+            await reviewEvent('review-sample-scored', { sample, sha256: identity.sha256 })
+            reviewSampleCount++
+          } : undefined,
           onProgress: trace && (stage => trace('probe-stage', { phase, point: policy.candidateEncodingKey(rows[0]), stage })),
           allowSdrBitDepthChange: metricBasis?.domain === 'sdr',
           captureQualityWindows: phase === 'audit',
@@ -1287,15 +1310,16 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
               ...scoreSummary, sourceSelfVmaf, sourceCambiMean,
               ...(grainDiagnostic?.structural ? { structural: grainDiagnostic.structural } : {}) })
           }),
-          samplePositions: positions, sampleDurationSeconds: durationSeconds, sampleWindows: windows, qualityProfile, retainSamples: false,
-          maximumSampleOutputBytesPerSecond: maximumSampleRate,
+          samplePositions: positions, sampleDurationSeconds: durationSeconds, sampleWindows: windows, qualityProfile, retainSamples: retainReview,
+          maximumSampleOutputBytesPerSecond: retainReview ? undefined : maximumSampleRate,
           candidates: rows.map(row => ({ ...row, ffmpegArgs: commandFor(row) })),
           onSampleSoftwareDecode: ({ sampleIndex, status, wallMs }) => {
             const window = windows[sampleIndex]
             if (window) checks.push({ status, wallMs, plannedSampleSeconds: window.durationSeconds, mode: 'combined-inspection' })
           },
-          /* Historical standalone captures keep their original separate decode timing. */
-          ...(capture ? { onSampleSoftwareDecode: undefined, async validateSample(filePath) {
+          /* Retained artifacts use separate validation; the combined path
+           * is deliberately restricted to fresh ephemeral samples. */
+          ...(capture || retainReview ? { onSampleSoftwareDecode: undefined, async validateSample(filePath) {
             const started = performance.now()
             const record = status => {
               const window = windows[checks.length]
@@ -1304,12 +1328,19 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
             try {
               await runner.run(modules.ffmpeg, ['-v', 'error', '-xerror', '-threads', '1', '-i', filePath, '-map', '0:v:0', '-f', 'null', '-'], requestSignal)
               record('passed')
-              return []
             } catch (error) {
               if (!measurement.isMediaDecodeFailure(error)) throw error
               record('failed')
               return ['Sample failed software decode: ' + error.stderr.trim()]
             }
+            if (retainReview) {
+              const sampleMetadata = await readProbeMetadata(measurement, modules.ffprobe,
+                ['-v', 'error', ...localInput, '-show_format', '-show_streams', '-of', 'json', filePath], requestSignal)
+              const sampleAnalysis = modules.parser.parseFFprobeOutput(filePath, sampleMetadata)
+              try { modules.verify.verifyPlannedVideo(sampleAnalysis, { optimizationMode: 'transcode', targetCodec: modules.options.targetCodec }) }
+              catch (error) { return [error.message] }
+            }
+            return []
           } } : {}),
         })
         if (metricBasis && !policy.sameOptimizationMetricContract(metricBasis, result.metricBasis)) {
@@ -1336,6 +1367,11 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       capabilityFingerprint: fingerprint, measurementFingerprint, metricBasis, windows: searchWindows,
       outputExtension, grainPolicy, referenceFilter,
     })
+    const reviewEvent = (event, details) => modules.options.reviewEvent({
+      protocolVersion: 1, event, sourceIdentity, measurementScope, measurementVersion: policy.MEASUREMENT_VERSION,
+      directory: reviewDirectory, ...details,
+    })
+    if (reviewDirectory) await reviewEvent('review-started', { windows: searchWindows })
     if (session) {
       const catalogueKey = optimStreamMeasurementKey(catalogue)
       session.catalogueKey ??= catalogueKey
@@ -1391,10 +1427,14 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       transferHistory = seed.transferHistory
       Object.assign(measurementCache, seed.cache)
     } else if (measurementKey && !qualification && !calibratedPolicy) {
-      const exact = await modules.observationStore.readExact(measurementKey, catalogue, metricBasis, timingMode,
-        maximumOutputBytesPerSecond, commandFor).catch(error => {
-        throw new Error('Could not read OptimStream observations: ' + error.message, { cause: error })
-      })
+      // Pathless exact receipts are valid search observations but cannot
+      // substitute for a retained review artifact. Reuse their same-source
+      // priors below, and remeasure coordinates that need actual samples.
+      const exact = reviewDirectory ? { measurements: [], sizeLowerBounds: [] }
+        : await modules.observationStore.readExact(measurementKey, catalogue, metricBasis, timingMode,
+          maximumOutputBytesPerSecond, commandFor).catch(error => {
+          throw new Error('Could not read OptimStream observations: ' + error.message, { cause: error })
+        })
       for (const { candidate, dispatchWallMs } of exact.measurements) {
         const key = policy.candidateEncodingKey(candidate)
         measured.push(candidate)
@@ -1554,6 +1594,10 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
             }
           }
           traceScores('tuning', point, result, probeWallMs, dispatchWallMs)
+          if (reviewDirectory) {
+            if (!await sourceUnchanged()) throw new Error('Source changed before review candidate checkpoint')
+            await reviewEvent('review-candidates-measured', { candidates: result.candidates })
+          }
           if (measurementKey && result.candidates.length && !await sourceUnchanged()) {
             throw new Error('The input changed before OptimStream could store measurements')
           }
@@ -1810,6 +1854,8 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       targetCodecs: [...new Set(catalogue.map(row => modules.registry.ENCODER_PROBES[row.encoder].codec))],
       encoderPolicy, ...(encoderPolicy === 'hardware' ? { gpuId: selectedGpuId } : {}), hardwareSnapshotFingerprint: fingerprint, hardwareCapabilityQueries: modules.capabilityQueries(), hardwareCapabilityRechecks: modules.capabilityRechecks(),
       qualityProfile, elapsedMs, measurements: measured, selected, decision, encoding, partial: partialSearch,
+      ...(reviewDirectory ? { reviewArtifacts: { directory: reviewDirectory, sampleCount: reviewSampleCount,
+        playbackScope: 'software decode and target codec only; application playback qualification required' } } : {}),
       searchCompleteness: partialSearch ? 'incomplete' : stopping.optimalityCertified ? 'calibrated' : 'catalogue-exhausted',
       ...(outputRejections.length ? { outputRejections } : {}),
       qualityChoices: policy.summarizeMeasuredOptimizationQualityChoices({
@@ -1861,7 +1907,9 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       },
       playbackScope: 'software sample decode only; no device or full-output validation',
       plexPlayback: { directPlay: 'unverified', serverTranscode: 'unverified', reason: 'no Plex server or client playback test' },
-      executionScope: output ? 'read-only input; explicitly requested distinct verified output only' : 'read-only input; isolated temporary samples; no final transcode or publication',
+      executionScope: output ? 'read-only input; explicitly requested distinct verified output only'
+        : reviewDirectory ? 'read-only input; retained tuning samples; no final transcode or publication'
+        : 'read-only input; isolated temporary samples; no final transcode or publication',
     }
   } catch (error) {
     terminationUnconfirmed = error instanceof measurement.OptimStreamTerminationError
