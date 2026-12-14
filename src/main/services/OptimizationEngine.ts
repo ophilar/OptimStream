@@ -83,6 +83,8 @@ export interface OptimizationEngineRun {
   onProbeStart?: (point: CandidateEncodingParameters, remainingMs: number) => void
   onAdmissionRejected?: (point: CandidateEncodingParameters, status: 'unsupported' | 'unverified') => void
   measure: (point: CandidateEncodingParameters, dispatchStartedAt: number) => Promise<void>
+  /** One alternative measurement action before dispatching the proposed new coordinate. */
+  refineBeforeProbe?: (decision: Parameters<NonNullable<OptimStreamProbeOptions['onDecision']>>[0] | undefined) => Promise<boolean>
   afterMeasurement?: () => Promise<void>
   onExhausted?: () => Promise<void>
 }
@@ -199,6 +201,7 @@ export function createOptimizationEngine(deadline: number | (() => number), solv
         attempted.size || maximumCandidates !== undefined && maximumCandidates !== catalogue.length)) {
         throw new Error('Adaptive calibration requires a fresh, unbounded, full-catalogue current-adaptive run')
       }
+      let latestDecision: Parameters<NonNullable<OptimStreamProbeOptions['onDecision']>>[0] | undefined
       await runMeasuredSearchRounds({
         signal,
         async nextRound() {
@@ -209,7 +212,9 @@ export function createOptimizationEngine(deadline: number | (() => number), solv
             options.onOrderedChoice?.(point)
             return point ? [point] : []
           }
-          return engine.nextRound(signal, {
+          for (;;) {
+          latestDecision = undefined
+          const proposed = await engine.nextRound(signal, {
             catalogue: calibrated || options.feasibilityPolicy?.economics ? catalogue : activeOptimStreamSearchCatalogue(catalogue, measurements, nativeBitDepth, attempted,
               admission.firstProbe ? warmStarts?.filter(seed => seed.sameSource).map(seed => seed.candidateKey) : undefined),
             measurements, attempted, profile, maximumOutputBytesPerSecond,
@@ -217,9 +222,18 @@ export function createOptimizationEngine(deadline: number | (() => number), solv
               firstProbe: admission.firstProbe,
               reserveSoftwareProbe: !calibrated && maximumCandidates !== undefined &&
                 !admission.hasMeasurementSlot(maximumCandidates - 1),
-              probeWallMs, warmStarts, sizeLowerBounds: options.sizeLowerBounds, feasibilityPolicy: options.feasibilityPolicy, onDecision: options.onDecision,
+              probeWallMs, warmStarts, sizeLowerBounds: options.sizeLowerBounds, feasibilityPolicy: options.feasibilityPolicy, onDecision: decision => {
+                latestDecision = decision
+                options.onDecision?.(decision)
+              },
             },
           })
+          if (solver.kind !== 'anchored-replacement-experimental' || !options.refineBeforeProbe ||
+              !await options.refineBeforeProbe(latestDecision)) return proposed
+          signal?.throwIfAborted()
+          // A completed alternative action invalidates the previous proposal.
+          noProbeFits = false; noSafeProbe = false; economicStop = undefined
+          }
         },
         async measureRound([point]) {
           const dispatch = async () => {

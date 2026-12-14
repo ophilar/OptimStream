@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { createIndependentFinalistPanel } from '../src/main/services/OptimizationFinalistValidation.mjs'
 import { candidateEncodingKey } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
 import { test } from 'node:test'
-import { matchedFidelityFrameEvidence, measuredFidelityPair, recommendationQuality, selectAnchoredRecommendationSet, measuredRecommendationSet, prepareAnchoredReplacementGain, prepareJointQualityDiscovery, measureMarginalUtility, estimateMarginalUtilityRate, estimatedEconomicBound } from '../src/main/services/OptimStreamRecommendationSet.mjs'
+import { estimateFidelityAction, matchedFidelityFrameEvidence, measuredFidelityPair, recommendationQuality, selectAnchoredRecommendationSet, measuredRecommendationSet, prepareAnchoredReplacementGain, prepareJointQualityDiscovery, measureMarginalUtility, estimateMarginalUtilityRate, estimatedEconomicBound } from '../src/main/services/OptimStreamRecommendationSet.mjs'
 
 const p = (key, mean, p5, savings, effort) => ({ key, mean, p5, savings, effort })
 const sample = [p('quality', .99, .98, .1, 2), p('compact', .9, .89, .8, 1),
@@ -232,4 +232,19 @@ test('fidelity diagnostics isolate uniquely matched reference frames and reject 
   assert.equal(matchedFidelityFrameEvidence([short],[frame(.5,3,[2,3,4,2,3,4],[1,2,3,4,5,6])]),undefined)
   assert.equal(matchedFidelityFrameEvidence([short],[{...long,timestamps:[0,.25,.51,.75,1]}]),undefined)
   assert.equal(matchedFidelityFrameEvidence([short],[{...long,scores:[]}]),undefined)
+})
+
+test('empirical refinement value requires distinct outcomes and prices information rather than score change', () => {
+  const rows = Array.from({length:4},(_,i)=>({key:String(i),vmafMean:99-i*5,vmafP5:98-i*5,
+    sampledDurationSeconds:1,outputBytes:80-i*15,encodingDurationMs:100}))
+  const opts={sourceBytes:1000,durationSeconds:10,retainedBytesPerSecond:10,maximumVideoRate:90,
+    candidateKey:r=>r.key,comparable:()=>true,baselineWallMs:100}
+  const a={key:'a',qualityBasis:'primary-reference',deltaMean:0,deltaP5:0,logRateRatio:0,baselineWallMs:100,refinedWallMs:200}
+  const b={...a,key:'b',deltaMean:-60,deltaP5:-60,logRateRatio:Math.log(2)}
+  assert.equal(estimateFidelityAction(rows,rows[0],[a],opts),undefined)
+  const result=estimateFidelityAction(rows,rows[0],[a,b],opts)
+  assert.ok(result.gain>0)
+  assert.equal(result.costSeconds,.2)
+  assert.equal(result.scenarios,2)
+  assert.equal(estimateFidelityAction(rows,rows[0],[a,{...a,key:'b'}],opts).gain,0)
 })

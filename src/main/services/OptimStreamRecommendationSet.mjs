@@ -93,7 +93,7 @@ export function recommendationQuality(row, basis = 'primary-reference') {
 /** Adapt existing measured observations without changing approval or cache
  * ownership. Use source container bytes, retained rate and video-rate cap
  * separately; the cap itself is not the normalization denominator. */
-export function measuredRecommendationSet(measurements, { sourceBytes, durationSeconds, retainedBytesPerSecond,
+function measuredRecommendationPoints(measurements, { sourceBytes, durationSeconds, retainedBytesPerSecond,
   maximumVideoRate, candidateKey, comparable, effortReference, includeEffort = true, qualityBasis = 'primary-reference' }) {
   if (!(Number.isFinite(sourceBytes) && sourceBytes > 0 && Number.isFinite(durationSeconds) && durationSeconds > 0 &&
       Number.isFinite(retainedBytesPerSecond) && retainedBytesPerSecond >= 0 && Number.isFinite(maximumVideoRate) && maximumVideoRate > 0))
@@ -110,7 +110,12 @@ export function measuredRecommendationSet(measurements, { sourceBytes, durationS
     return [{ key: candidateKey(row), mean: quality.mean / 100, p5: quality.p5 / 100,
       savings: 1 - outputBytes / sourceBytes, effort: includeEffort && Number.isFinite(effort) && effort > 0 ? effort : undefined }]
   })
-  return selectAnchoredRecommendationSet(points, { effortReference })
+  return points
+}
+
+export function measuredRecommendationSet(measurements, options) {
+  const points = measuredRecommendationPoints(measurements, options)
+  return points && selectAnchoredRecommendationSet(points, { effortReference: options.effortReference })
 }
 
 /** Joint quality discovery on the feasible measured frontier. Mean and P5
@@ -309,4 +314,59 @@ export function matchedFidelityFrameEvidence(baseline, refined) {
   return { frames:before.length, matches, baseline:a, refined:b, deltaMean:b.mean-a.mean, deltaP5:b.p5-a.p5,
     matchedInterior:matches.every(row=>row.leadingFrames>0&&row.trailingFrames>0),
     evidence:'decoded-checksum-and-relative-timing', optimalityCertified:false }
+}
+
+/** Restricted empirical one-action value of information. Each compatible
+ * paired panel is an equally weighted discrepancy scenario. Compare the
+ * best scenario-dependent set with the best fixed set in the SAME decision
+ * family, using signed expected utility before maximizing. This estimates
+ * the value of revealing one coordinate's longer-panel outcome, not a
+ * confidence bound, or the value of upgrading an entire common panel.
+ * Never treat a singleton scenario as evidence of zero uncertainty. */
+export function estimateFidelityAction(measurements, target, pairs, options) {
+  const key = options.candidateKey(target)
+  const basis = options.qualityBasis ?? 'primary-reference'
+  const usable = pairs.filter(p => p.qualityBasis === basis &&
+    [p.deltaMean,p.deltaP5,p.logRateRatio,p.refinedWallMs,p.baselineWallMs].every(Number.isFinite) &&
+    p.refinedWallMs > 0 && p.baselineWallMs > 0)
+  if (new Set(usable.map(p => p.key)).size < 2) return undefined
+  const base = measuredRecommendationPoints(measurements, options)
+  if (!base?.some(p=>p.key===key)) return undefined
+  const selection = selectAnchoredRecommendationSet(base)
+  const reference = selection.effortReference
+  const projection = { ...options, effortReference:reference, includeEffort: reference!==undefined }
+  if (reference !== undefined && usable.some(p=>!Number.isFinite(p.logEffortRatio))) return undefined
+  const clamp = q=>Math.max(0,Math.min(100,q))
+  const scenarios = usable.map(p=>{
+    const quality = recommendationQuality(target,basis)
+    const updated = {...target, outputBytes:target.outputBytes*Math.exp(p.logRateRatio),
+      ...(reference===undefined ? {} : {encodingDurationMs:target.encodingDurationMs*Math.exp(p.logEffortRatio)})}
+    const q = {vmafMean:clamp(quality.mean+p.deltaMean),vmafP5:clamp(quality.p5+p.deltaP5)}
+    if (basis==='symmetric-filtered') updated.pooledStructuralVmaf={...target.pooledStructuralVmaf,...q}
+    else Object.assign(updated,q)
+    const rows=measuredRecommendationPoints(measurements.map(row=>options.candidateKey(row)===key?updated:row),projection)
+    const set=selectAnchoredRecommendationSet(rows,{effortReference:reference})
+    return {rows,set}
+  })
+  // Include the incumbent and every scenario's measured-domain proposal.
+  // Fixed decisions must retain an admissible quality anchor in the outcome.
+  const decisions=new Map([selection,...scenarios.map(s=>s.set)].map(set=>[JSON.stringify([...set.keys].sort()),set.keys]))
+  decisions.set('[]',[])
+  const utility = (keys,{rows,set})=>{
+    const selected=rows.filter(row=>keys.includes(row.key))
+    if (!selected.some(row=>set.qualityAnchorKeys.includes(row.key))) return 0
+    const values=selected.map(row=>[row.mean,row.p5,row.savings,
+      ...(reference===undefined?[]:[Math.max(0,1-row.effort/reference)])])
+    return values.reduce((sum,row,i)=>sum+marginal(row,uncoveredParetoBoxes(values.slice(0,i),reference===undefined?3:4)),0)
+  }
+  const payoffs=scenarios.map(s=>[...decisions.values()].map(keys=>utility(keys,s)))
+  const informed=payoffs.reduce((sum,row)=>sum+Math.max(...row),0)/payoffs.length
+  const fixed=Math.max(...[...decisions.values()].map((_,i)=>payoffs.reduce((sum,row)=>sum+row[i],0)/payoffs.length))
+  const baselineWallMs=options.baselineWallMs
+  if (!(Number.isFinite(baselineWallMs)&&baselineWallMs>0)) return undefined
+  const costSeconds=baselineWallMs*usable.reduce((sum,p)=>sum+p.refinedWallMs/p.baselineWallMs,0)/usable.length/1000
+  if (!(Number.isFinite(costSeconds)&&costSeconds>0)) return undefined
+  const gain=Math.max(0,informed-fixed)
+  return {key,gain,costSeconds,gainPerSecond:gain/costSeconds,scenarios:usable.length,
+    evidence:'restricted-empirical-information-value',optimalityCertified:false}
 }
