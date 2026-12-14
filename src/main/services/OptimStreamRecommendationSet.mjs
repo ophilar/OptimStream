@@ -243,3 +243,28 @@ export function estimatedEconomicBound({ baseline, maximumUtility, minimumProbeS
   const numericalMargin = Number.EPSILON * (maximumUtility + minimumCost) * 16
   return { remainingUtility, minimumCost, stop: remainingUtility + numericalMargin < minimumCost }
 }
+
+/** A paired aggregate discrepancy is model evidence, not a matched-interior
+ * residual, a full-file estimate, or a calibrated confidence interval.
+ * Both measurements must use the same coordinate and quality contract. */
+export function measuredFidelityPair(before, after, options) {
+  const { candidateKey, comparable, sameMetricContract, qualityBasis, baselineScope, refinedScope,
+    baselineWallMs, refinedWallMs } = options
+  if (!baselineScope || !refinedScope || baselineScope === refinedScope ||
+      !comparable(before) || !comparable(after) || candidateKey(before) !== candidateKey(after) ||
+      !sameMetricContract(before.metricBasis, after.metricBasis) ||
+      !(after.sampledDurationSeconds > before.sampledDurationSeconds && before.sampledDurationSeconds > 0)) return undefined
+  const a = recommendationQuality(before, qualityBasis), b = recommendationQuality(after, qualityBasis)
+  const rate = row => row.outputBytes / row.sampledDurationSeconds
+  const effort = row => row.encodingDurationMs / 1000 / row.sampledDurationSeconds
+  if (!a || !b || ![rate(before), rate(after)].every(v => Number.isFinite(v) && v > 0)) return undefined
+  const timed = v => Number.isFinite(v) && v > 0
+  return { key: candidateKey(before), baselineScope, refinedScope, qualityBasis,
+    baselineSeconds: before.sampledDurationSeconds, refinedSeconds: after.sampledDurationSeconds,
+    baselineWallMs: timed(baselineWallMs) ? baselineWallMs : undefined,
+    refinedWallMs: timed(refinedWallMs) ? refinedWallMs : undefined,
+    deltaMean: b.mean - a.mean, deltaP5: b.p5 - a.p5,
+    logRateRatio: Math.log(rate(after) / rate(before)),
+    ...(timed(effort(before)) && timed(effort(after)) ? { logEffortRatio: Math.log(effort(after) / effort(before)) } : {}),
+    evidence: 'paired-panel-aggregate', matchedInterior: false, optimalityCertified: false }
+}

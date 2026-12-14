@@ -54,3 +54,13 @@ export function estimateMarginalUtilityRate(receipts: readonly MarginalUtilityRe
   effortReference?: number): { samples: number; rate: number } | undefined
 export function estimatedEconomicBound(options: { baseline: number; maximumUtility: number; minimumProbeSeconds: number;
   valuation: number; complete: boolean }): { remainingUtility: number; minimumCost: number; stop: boolean } | undefined
+
+export function measuredFidelityPair<T extends { metricBasis?: unknown; sampledDurationSeconds: number; outputBytes: number; encodingDurationMs?: number; vmafMean: number; vmafP5: number }>(
+  before: T, after: T, options: { candidateKey: (row: T) => string; comparable: (row: T) => boolean;
+    sameMetricContract: (a: T['metricBasis'], b: T['metricBasis']) => boolean; qualityBasis: RecommendationQualityBasis;
+    baselineScope: string; refinedScope: string; baselineWallMs?: number; refinedWallMs?: number }): {
+  key: string; baselineScope: string; refinedScope: string; qualityBasis: RecommendationQualityBasis;
+  baselineSeconds: number; refinedSeconds: number; baselineWallMs?: number; refinedWallMs?: number;
+  deltaMean: number; deltaP5: number; logRateRatio: number; logEffortRatio?: number;
+  evidence: 'paired-panel-aggregate'; matchedInterior: false; optimalityCertified: false
+} | undefined

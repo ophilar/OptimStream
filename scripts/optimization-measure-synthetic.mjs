@@ -1,4 +1,4 @@
-import { measuredRecommendationSet, recommendationQuality } from '../src/main/services/OptimStreamRecommendationSet.mjs'
+import { measuredRecommendationSet, recommendationQuality, measuredFidelityPair } from '../src/main/services/OptimStreamRecommendationSet.mjs'
 import { independentComparisonPlan, independentValidationPlan, isAbortFrom, createOptimizationTimeBudget, estimateFinalistPanelMs, FINALIST_VALIDATION_POSITIONS, FINALIST_VALIDATION_WINDOW_SECONDS, COMPLETED_OUTPUT_VALIDATION_POSITIONS, createIndependentFinalistPanel, selectIndependentPanelFinalist } from '../src/main/services/OptimizationFinalistValidation.mjs'
 import { link, lstat, mkdir, mkdtemp, open, readFile, readdir, stat, statfs } from 'node:fs/promises'
 import { createOptimStreamScratch, cleanOptimStreamScratch } from '../src/main/services/transcoding/OptimStreamScratch.mjs'
@@ -1641,6 +1641,89 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     const search = modules.engine.createOptimizationEngine(() => budget.tuningDeadline, modules.options.solverKind)
     const completeProbeMs = []
     let coldPreparationMs = 0
+    // The first learning action uses the existing sample length as the
+    // refinement unit. No inferred fidelity benefit or convergence claim.
+    // Keep the baseline catalogue and the paired refinement receipt separate.
+    let fidelityLearning
+    const learnFidelity = async () => {
+      if (search.solverKind !== 'anchored-replacement-experimental' || capture || reviewDirectory ||
+          !auditPlan?.independent || fidelityLearning || !(maximumOutputBytesPerSecond > 0)) return
+      const qualityBasis = grainPolicy === 'remove' ? 'primary-reference' : 'symmetric-filtered'
+      const options = { sourceBytes: Number(input.size), durationSeconds: analysis.durationMs / 1000,
+        retainedBytesPerSecond, maximumVideoRate: maximumOutputBytesPerSecond, candidateKey: policy.candidateEncodingKey,
+        comparable: policy.isComparableOptimStreamObservation, qualityBasis }
+      const set = measuredRecommendationSet(measured, options)
+      const anchor = measured.find(row => policy.candidateEncodingKey(row) === set?.keys[0])
+      if (!anchor) return
+      const baselineWallMs = probeWallMsByCandidate.get(policy.candidateEncodingKey(anchor))
+      const windowSeconds = searchWindows[0].durationSeconds * 2
+      const reserved = [...auditPlan.windows]
+      if (output) reserved.push(...measurement.planMeasuredSampleWindows(analysis.durationMs,
+        COMPLETED_OUTPUT_VALIDATION_POSITIONS, modules.config.transcoding.sampleDurationSeconds))
+      let windows
+      try {
+        windows = await service.planTuningWindows({ inputPath: sourcePath, durationMs: analysis.durationMs,
+          positions: samplePositions, windowSeconds, signal: searchSignal, refinement: { previous: searchWindows, reserved } })
+      } catch (error) {
+        if (!/^(Refinement requires|Previous tuning window overlaps|Requested refinement)/.test(error.message)) throw error
+        fidelityLearning = { status: 'no-admissible-next-unit', reason: error.message }
+        return
+      }
+      const refinedScope = scopeForWindows(windows, 'refinement')
+      const started = performance.now()
+      let refined, refinedWallMs, reused = false
+      if (measurementKey && !session) {
+        const cached = await modules.observationStore.readExact(refinedScope, [anchor], metricBasis, timingMode,
+          maximumOutputBytesPerSecond, commandFor, new Set(), row => Boolean(recommendationQuality(row, qualityBasis)))
+        refined = cached.measurements[0]?.candidate
+        refinedWallMs = cached.measurements[0]?.dispatchWallMs
+        reused = Boolean(refined)
+        if (!refined && cached.sizeLowerBounds.length) {
+          fidelityLearning = { status: 'sample-size-rejected', baselineScope: measurementScope, refinedScope,
+            windows, sizeLowerBounds: cached.sizeLowerBounds, reused: true }
+          return
+        }
+      }
+      if (!refined) {
+        const estimate = Number.isFinite(baselineWallMs) && baselineWallMs > 0 ? baselineWallMs * 2 : undefined
+        if (searchBudgetMs !== undefined && (estimate === undefined || estimate > budget.tuningDeadline - performance.now())) return
+        const preparation = { samples: [] }
+        const measure = () => measureRows([anchor], { positions: samplePositions, durationSeconds: windowSeconds,
+          preparation, requestSignal: searchSignal, phase: 'refinement', sampleWindows: windows,
+          maximumSampleRate: maximumOutputBytesPerSecond })
+        let result
+        try {
+          result = await (modules.deviceScheduler ? modules.deviceScheduler.run(anchor.gpuId, searchSignal, measure) : measure())
+        } catch (error) {
+          if (searchSignal.aborted || !(error instanceof measurement.CandidateMeasurementError)) throw error
+          fidelityLearning = { status: 'unresolved', reason: error.message, baselineScope: measurementScope, refinedScope, windows }
+          return
+        }
+        refinedWallMs = performance.now() - started
+        refined = result.candidates[0]
+        if (measurementKey && !session) {
+          if (!await sourceUnchanged()) throw new Error('Source changed before persisting refinement evidence')
+          if (refined) await modules.observationStore.upsertMeasured(refinedScope, refined,
+            { probeWallMs: refinedWallMs, dispatchWallMs: refinedWallMs, timingMode }, () => commandFor(refined))
+          for (const rejection of result.sampledSavingsRejections ?? []) {
+            if (sizeRejectionSource && measurement.isSampledSavingsImpossible(rejection.prefixOutputBytes,
+              rejection.plannedSampleDurationSeconds, sizeRejectionSource.maximumVideoRate))
+              await modules.observationStore.upsertSizeRejection(refinedScope, sizeRejectionSource, rejection, timingMode, commandFor(rejection))
+          }
+        }
+        if (!refined) {
+          fidelityLearning = { status: result.sampledSavingsRejections?.length ? 'sample-size-rejected' : 'unresolved',
+            baselineScope: measurementScope, refinedScope, windows, sampledSavingsRejections: result.sampledSavingsRejections, refinedWallMs }
+          return
+        }
+      }
+      const pair = measuredFidelityPair(anchor, refined, { candidateKey: policy.candidateEncodingKey,
+        comparable: policy.isComparableOptimStreamObservation, sameMetricContract: policy.sameOptimizationMetricContract,
+        qualityBasis, baselineScope: measurementScope, refinedScope, baselineWallMs, refinedWallMs })
+      fidelityLearning = { status: pair ? 'paired' : 'insufficient-evidence', windows, reused, pair,
+        baselineScope: measurementScope, refinedScope }
+      trace?.('fidelity-learning', fidelityLearning)
+    }
     await search.run({
       deviceScheduler: modules.deviceScheduler,
       catalogue, measurements: measured, attempted, admission: probeAdmission,
@@ -1661,7 +1744,10 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       onDispatchBlocked: (point, reason, remainingMs, dispatchEstimateMs) => trace?.('probe-dispatch-blocked', { reason, point, remainingMs, dispatchEstimateMs }),
       onProbeStart: (point, remainingMs) => trace?.('probe-start', { point, attempt: attempted.size, remainingBudgetMs: Math.floor(remainingMs) }),
       async afterMeasurement() {
-        if (!audit || searchBudgetMs === undefined || !completeProbeMs.length) return
+        if (!audit || searchBudgetMs === undefined || !completeProbeMs.length) {
+          await learnFidelity()
+          return
+        }
         // Reserve all objective roles, even if today's provisional winners
         // coincide: subsequent tuning may separate them. Use the canonical
         // profile enumeration rather than an independent finalist count.
@@ -1675,6 +1761,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
           longestCompleteProbeMs: Math.max(...completeProbeMs), completeProbeCount: completeProbeMs.length,
           remainingTuningMs: Math.max(0, budget.tuningDeadline - performance.now()),
         })
+        await learnFidelity()
       },
       onAdmissionRejected: (point, status) => {
         trace?.('admission-rejected', { point, status })
@@ -2022,7 +2109,8 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       diagnosticChoices,
       ...(tuningRecommendationSet ? { experimentalRecommendationSet: tuningRecommendationSet } : {}),
       ...(anchoredSolver ? { recommendationPanel, recommendations: recommendationPanel?.recommendations ?? [],
-        recommendationQualification: 'sequential-qualification-pending' } : {}),
+        recommendationQualification: 'sequential-qualification-pending',
+        fidelityLearning: fidelityLearning ?? { status: 'not-dispatched' } } : {}),
       ...(auditMeasurementScope ? { auditMeasurementScope, auditCache } : {}),
       ...(profileValidation ? { profileValidation: { plan: auditPlan, ...profileValidation, heldOutChoices } } : {}),
       ...(requiresIndependentValidation && auditPlan ? { finalistValidation: { plan: auditPlan, ...validation }, observedBest, validatedWinner: validation?.winner } : {}),

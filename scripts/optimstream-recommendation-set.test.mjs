@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { createIndependentFinalistPanel } from '../src/main/services/OptimizationFinalistValidation.mjs'
 import { candidateEncodingKey } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
 import { test } from 'node:test'
-import { recommendationQuality, selectAnchoredRecommendationSet, measuredRecommendationSet, prepareAnchoredReplacementGain, prepareJointQualityDiscovery, measureMarginalUtility, estimateMarginalUtilityRate, estimatedEconomicBound } from '../src/main/services/OptimStreamRecommendationSet.mjs'
+import { measuredFidelityPair, recommendationQuality, selectAnchoredRecommendationSet, measuredRecommendationSet, prepareAnchoredReplacementGain, prepareJointQualityDiscovery, measureMarginalUtility, estimateMarginalUtilityRate, estimatedEconomicBound } from '../src/main/services/OptimStreamRecommendationSet.mjs'
 
 const p = (key, mean, p5, savings, effort) => ({ key, mean, p5, savings, effort })
 const sample = [p('quality', .99, .98, .1, 2), p('compact', .9, .89, .8, 1),
@@ -197,4 +197,23 @@ test('pooled denoised selection never substitutes primary quality or per-window 
     candidateKey:r=>r.key,comparable:()=>true,qualityBasis:'symmetric-filtered'}
   assert.deepEqual(measuredRecommendationSet([row,b],options).keys,['b'])
   assert.deepEqual(measuredRecommendationSet([row],options).keys,[])
+})
+
+test('paired fidelity evidence preserves scope and compares rates and denoised quality', () => {
+  const a = {key:'a',metricBasis:'native',sampledDurationSeconds:3,outputBytes:300,encodingDurationMs:300,
+    vmafMean:99,vmafP5:98,pooledStructuralVmaf:{frames:72,vmafMean:90,vmafP5:85}}
+  const b = {...a,sampledDurationSeconds:6,outputBytes:480,encodingDurationMs:720,
+    pooledStructuralVmaf:{frames:144,vmafMean:91,vmafP5:84}}
+  const options = {candidateKey:r=>r.key,comparable:()=>true,sameMetricContract:(x,y)=>x===y,
+    qualityBasis:'symmetric-filtered',baselineScope:'short',refinedScope:'long',baselineWallMs:100,refinedWallMs:250}
+  const receipt = measuredFidelityPair(a,b,options)
+  assert.equal(receipt.deltaMean,1)
+  assert.equal(receipt.deltaP5,-1)
+  assert.equal(receipt.logRateRatio,Math.log(.8))
+  assert.ok(Math.abs(receipt.logEffortRatio-Math.log(1.2))<1e-12)
+  assert.equal(receipt.refinedWallMs,250)
+  assert.equal(receipt.matchedInterior,false)
+  assert.equal(measuredFidelityPair(a,b,{...options,refinedScope:'short'}),undefined)
+  assert.equal(measuredFidelityPair(a,{...b,key:'b'},options),undefined)
+  assert.equal(measuredFidelityPair(a,{...b,pooledStructuralVmaf:undefined},options),undefined)
 })
