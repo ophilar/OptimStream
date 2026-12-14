@@ -992,3 +992,26 @@ describe('stage resource scheduler', () => {
     expect(work).toHaveBeenCalledTimes(1)
   })
 })
+
+describe('bounded concurrent scoring', () => {
+
+  it('allows two scores, queues the third and preserves exclusive host admission', async () => {
+    const scheduler = createOptimizationDeviceScheduler(2)
+    const events: string[] = []
+    let first!: () => void, second!: () => void
+    const g1 = new Promise<void>(resolve => { first = resolve })
+    const g2 = new Promise<void>(resolve => { second = resolve })
+    const a = scheduler.runStage('score', undefined, undefined, async () => { events.push('a'); await g1 })
+    const b = scheduler.runStage('score', undefined, undefined, async () => { events.push('b'); await g2 })
+    const c = scheduler.runStage('score', undefined, undefined, async () => { events.push('c') })
+    const preparation = scheduler.runStage('preparation', undefined, undefined, async () => { events.push('prep') })
+    const d = scheduler.runStage('score', undefined, undefined, async () => { events.push('d') })
+    await Promise.resolve()
+    expect(events).toEqual(['a','b'])
+    first(); await a; await c
+    expect(events).toEqual(['a','b','c'])
+    second(); await Promise.all([b,preparation,d])
+    expect(events).toEqual(['a','b','c','prep','d'])
+    expect(() => createOptimizationDeviceScheduler(3)).toThrow(RangeError)
+  })
+})

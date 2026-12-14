@@ -6,10 +6,15 @@ import { createOptimizationSolver, type OptimizationSolverContext, type Optimiza
 import { decideOptimizationStopping, optimStreamDispatchBudgetBlock } from './OptimizationStoppingDecision'
 import type { OptimizationQualityProfile } from '../../shared/optimizationQualityProfiles'
 
-/** Shared stage admission: one host lane, physical GPU encode lanes,
- * and exclusive CPU encoding. GPU/host overlap is an experimental policy. */
-export function createOptimizationDeviceScheduler() {
+/** Shared stage admission: bounded concurrent scoring, exclusive host
+ * preparation/decode/playback, physical GPU encode lanes and exclusive CPU encoding.
+ * Additional score capacity is an explicit research configuration. */
+export function createOptimizationDeviceScheduler(scoreCapacity = 1) {
+  if (!Number.isSafeInteger(scoreCapacity) || scoreCapacity < 1 || scoreCapacity > 2)
+    throw new RangeError('Experimental score capacity must be one or two')
   const hostLane = Symbol('host-media-stage')
+  const scoreLane = Symbol('host-scoring-stage')
+  let activeScores = 0
   type Lane = string | symbol | undefined
   const active = new Set<Lane>()
   type Pending = { gpuId: Lane; signal?: AbortSignal; start: () => void; cancel: () => void }
@@ -18,8 +23,11 @@ export function createOptimizationDeviceScheduler() {
     for (let index = 0; index < waiting.length;) {
       const job = waiting[index]
       if (job.signal?.aborted) { waiting.splice(index, 1); job.cancel(); continue }
-      const available = job.gpuId === undefined ? active.size === 0 :
-        !active.has(undefined) && !active.has(job.gpuId)
+      const hostBlocked = job.gpuId === scoreLane && waiting.slice(0,index).some(row => row.gpuId === hostLane)
+      const available = job.gpuId === undefined ? active.size === 0 && activeScores === 0 :
+        !active.has(undefined) && (job.gpuId === scoreLane
+          ? !hostBlocked && !active.has(hostLane) && activeScores < scoreCapacity
+          : !active.has(job.gpuId) && (job.gpuId !== hostLane || activeScores === 0))
       if (!available) {
         // Do not starve a CPU-only probe by admitting more GPU work ahead of it.
         if (job.gpuId === undefined) break
@@ -27,7 +35,8 @@ export function createOptimizationDeviceScheduler() {
         continue
       }
       waiting.splice(index, 1)
-      active.add(job.gpuId)
+      if (job.gpuId === scoreLane) activeScores++
+      else active.add(job.gpuId)
       job.start()
     }
   }
@@ -53,17 +62,19 @@ export function createOptimizationDeviceScheduler() {
         signal?.throwIfAborted()
         return await work()
       } finally {
-        active.delete(gpuId)
+        if (gpuId === scoreLane) activeScores--
+        else active.delete(gpuId)
         pump()
       }
   }
   return {
+    scoreCapacity,
     run<T>(gpuId: string | undefined, signal: AbortSignal | undefined, work: () => Promise<T>): Promise<T> {
       return runLane(gpuId, signal, work)
     },
     runStage<T>(stage: 'encode' | 'preparation' | 'decode' | 'score' | 'playback', gpuId: string | undefined,
       signal: AbortSignal | undefined, work: () => Promise<T>): Promise<T> {
-      return runLane(stage === 'encode' ? gpuId : hostLane, signal, work)
+      return runLane(stage === 'encode' ? gpuId : stage === 'score' ? scoreLane : hostLane, signal, work)
     },
   }
 }

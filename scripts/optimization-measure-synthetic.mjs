@@ -1449,7 +1449,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     }
     const measured = []
     const sampledSavingsRejections = []
-    const timingMode = reviewDirectory ? 'desktop-review' : modules.deviceScheduler ? 'parallel-stages-v1' : 'isolated'
+    const timingMode = reviewDirectory ? 'desktop-review' : modules.deviceScheduler ? modules.deviceScheduler.scoreCapacity === 2 ? 'parallel-stages-score2-v1' : 'parallel-stages-v1' : 'isolated'
     const measurementCache = { status: 'disabled', reused: 0, reusedWithoutCompatibleTiming: 0, saved: 0 }
     let measurementKey, warmSource, sizeRejectionSource
     let warmStarts = []
@@ -2312,9 +2312,9 @@ export async function measureLocalFolder(policy, measurement, modules, directory
   const verifiedGpuIds = snapshot ? [...new Set(
     modules.codec.OPTIMIZATION_VIDEO_CODECS.flatMap(({ value }) => modules.eligibility.verifiedOptimizationDevices(value, snapshot))
       .flatMap(device => device.gpuId === undefined ? [] : [device.gpuId]))] : []
-  const workerCount = Math.max(1, verifiedGpuIds.length)
+  const workerCount = Math.max(1, verifiedGpuIds.length, modules.options.parallelScoring ? 2 : 1)
   const batchModules = { ...modules, searchCatalogues: new Map(),
-    ...(workerCount > 1 ? { deviceScheduler: modules.engine.createOptimizationDeviceScheduler() } : {}) }
+    ...(workerCount > 1 ? { deviceScheduler: modules.engine.createOptimizationDeviceScheduler(modules.options.parallelScoring ? 2 : 1) } : {}) }
   const jobs = []
   const startedAt = performance.now()
   let attempted = 0
@@ -2355,7 +2355,7 @@ export async function measureLocalFolder(policy, measurement, modules, directory
   const reusedCandidates = results.reduce((sum, row) => sum + (row.result?.measurementCache?.reused ?? 0), 0)
   return { evidenceKind: 'local-folder-samples', fileLimit, attempted, results,
     execution: { mode: workerCount > 1 ? 'parallel-devices' : 'serial', throughputCapture: Boolean(modules.options.throughputCapture),
-      workerCount, verifiedGpuIds, wallMs, measuredCandidates, reusedCandidates, liveCandidatesPerSecond: (measuredCandidates - reusedCandidates) / Math.max(wallMs / 1000, Number.EPSILON) },
+      workerCount, verifiedGpuIds, scoreCapacity: batchModules.deviceScheduler?.scoreCapacity ?? 1, wallMs, measuredCandidates, reusedCandidates, liveCandidatesPerSecond: (measuredCandidates - reusedCandidates) / Math.max(wallMs / 1000, Number.EPSILON) },
     hardwareCapabilityQueries: modules.capabilityQueries(), partial: results.some(entry => entry.status === 'failed' || entry.status === 'insufficient-evidence' ||
     (entry.result?.decision !== 'observed-no-qualification' && entry.result?.partial) || entry.result?.finalistValidation?.status === 'insufficient-validation' || entry.reason === 'folder job limit reached') ||
     (attempted > 0 && !results.some(entry => entry.status === 'measured')) }
