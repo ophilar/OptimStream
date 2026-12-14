@@ -324,9 +324,9 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
   resolvedTrajectory: boolean, decisionDeadline: number): Generator<void, HierarchicalPrediction | undefined> {
   const calibrationEligible = resolvedTrajectory && !budget && (!policy.calibration || !policy.unsupportedKeys?.size)
   const requested: OptimStreamTerminalObjectives = policy.economics?.terminalObjectives ?? ['savings', 'p5', 'mean', 'banding']
-  const encodingEffort = requested.includes('encode-effort')
+  const encodingEffort = requested.some(axis => axis === 'encode-effort')
   const metricModel = policy.metricModel ?? measured[0]?.point.metricBasis?.model
-  const includeBanding = requested.includes('banding') && !vmafIncludesCambi(metricModel)
+  const includeBanding = requested.some(axis => axis === 'banding') && !vmafIncludesCambi(metricModel)
   const objectives: OptimStreamTerminalObjectives = includeBanding
     ? encodingEffort ? ['savings', 'p5', 'mean', 'banding', 'encode-effort'] : ['savings', 'p5', 'mean', 'banding']
     : encodingEffort ? ['savings', 'p5', 'mean', 'encode-effort'] : ['savings', 'p5', 'mean']
@@ -1096,10 +1096,10 @@ function economicEvidence(measured: readonly MeasuredCandidate[], cap: number, o
     const rate = row.outputBytes / row.sampledDurationSeconds
     if (!(rate > 0 && rate < cap && Number.isFinite(row.vmafP5) && row.vmafP5 >= 0 && row.vmafP5 <= 100 &&
         Number.isFinite(row.vmafMean) && row.vmafMean >= 0 && row.vmafMean <= 100 &&
-        (!objectives.includes('banding') || Number.isFinite(row.cambiMean) && row.cambiMean >= 0))) return []
+        (!objectives.some(axis => axis === 'banding') || Number.isFinite(row.cambiMean) && row.cambiMean >= 0))) return []
     const utility = [1 - rate / cap, row.vmafP5 / 100, row.vmafMean / 100]
-    if (objectives.includes('banding')) utility.push(1 / (1 + row.cambiMean))
-    if (objectives.includes('encode-effort')) {
+    if (objectives.some(axis => axis === 'banding')) utility.push(1 / (1 + row.cambiMean))
+    if (objectives.some(axis => axis === 'encode-effort')) {
       const effort = measuredEncodeEffort(row)
       if (effort === undefined) return []
       utility.push(1 / (1 + effort))
