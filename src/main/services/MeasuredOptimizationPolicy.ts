@@ -2,7 +2,7 @@ import { selectWarmStart } from '@fluxcommon/optimization'
 import { CandidateMeasurementError, UnsupportedEncoderControlError } from './transcoding/CandidateMeasurementError'
 import type { OptimizationStoppingDecision } from './OptimizationStoppingDecision'
 import { setImmediate } from 'node:timers/promises'
-import { hasOptimStreamObjective, optimStreamObjectiveSteps, type OptimStreamTimeBudget, type OptimStreamProbePrediction, type OptimStreamPosteriorCache, type OptimStreamSizeLowerBound, type OptimStreamFeasibilityPolicy, type OptimStreamEconomicStop, type OptimStreamEconomicAssessment } from './OptimStreamObjective'
+import { hasOptimStreamObjective, optimStreamObjectiveSteps, type OptimStreamTimeBudget, type OptimStreamProbePrediction, type OptimStreamPosteriorCache, type OptimStreamSizeLowerBound, type OptimStreamFeasibilityPolicy, type OptimStreamEconomicStop, type OptimStreamEconomicAssessment, type OptimStreamRecommendationPhase } from './OptimStreamObjective'
 import { vmafIncludesCambi } from './OptimizationMetricContract.mjs'
 import { hasValidMeasuredCandidateMetrics, isOptimizationMetricBasis, LEGACY_VMAF_MODEL, SDR_VMAF_V1_MODEL, type OptimizationMetricBasis } from './OptimizationMetricBasis'
 import type { OptimizationEncoderPolicy } from '../../shared/optimizationEncoderPolicies'
@@ -826,6 +826,7 @@ type OptimStreamProbeDecision = {
   optimalityGapTolerance?: number
   economicStop?: OptimStreamEconomicStop
   economicAssessment?: OptimStreamEconomicAssessment
+  recommendationPhase?: OptimStreamRecommendationPhase
   resolution?: { unsupportedCount: number; unresolvedAttempted: Array<{ key: string; reason: string }> }
   selectionTiming?: { preparationMs: number; objectiveMs: number; totalMs: number; cooperativeYields: number; predictedNoFit: number }
   lexicographicAllocation?: { eligibleFamilies: number; attemptedFamilies: number; earnedContrastFamilies: number;
@@ -881,6 +882,7 @@ export async function nextOptimStreamProbeAsync(
   let calibratedGap: number | undefined
   let economicStop: OptimStreamEconomicStop | undefined
   let economicAssessment: OptimStreamEconomicAssessment | undefined
+  let recommendationPhase: OptimStreamRecommendationPhase | undefined
   let acquisitionScope: OptimStreamProbeDecision['acquisitionScope']
   const choose = (reason: OptimStreamProbeDecision['reason'], point?: CandidateEncodingParameters,
     model?: { gainPerSecond?: number; completionProbability?: number; expectedProbeMs?: number; prediction?: OptimStreamProbePrediction }) => {
@@ -889,7 +891,7 @@ export async function nextOptimStreamProbeAsync(
     options.onDecision?.({ reason, point, pending: pending.length, observations: observations.length,
       selectionTiming: { preparationMs: Math.max(0, totalMs - objectiveMs), objectiveMs, totalMs, cooperativeYields, predictedNoFit },
       priority: model?.gainPerSecond, completionProbability: model?.completionProbability, expectedProbeMs: model?.expectedProbeMs,
-      prediction: model?.prediction, economicAssessment, acquisitionScope, ...(reason === 'objective-economic-stop' ? { economicStop } : {}),
+      prediction: model?.prediction, economicAssessment, recommendationPhase, acquisitionScope, ...(reason === 'objective-economic-stop' ? { economicStop } : {}),
       ...(reason === 'objective-certified-gap' ? {
         calibratedOptimalityGapUpperBound: calibratedGap,
         optimalityGapTolerance: options.feasibilityPolicy?.calibration?.toleranceParetoPercent,
@@ -1053,6 +1055,10 @@ export async function nextOptimStreamProbeAsync(
     onEconomicStop: (estimate: OptimStreamEconomicStop) => {
       economicStop = estimate
       options.feasibilityPolicy?.onEconomicStop?.(estimate)
+    },
+    onRecommendationPhase: (receipt: OptimStreamRecommendationPhase) => {
+      recommendationPhase = receipt
+      options.feasibilityPolicy?.onRecommendationPhase?.(receipt)
     },
     onEconomicAssessment: (assessment: OptimStreamEconomicAssessment) => {
       economicAssessment = assessment

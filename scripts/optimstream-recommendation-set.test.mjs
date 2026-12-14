@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { selectAnchoredRecommendationSet, measuredRecommendationSet, prepareAnchoredReplacementGain } from '../src/main/services/OptimStreamRecommendationSet.mjs'
+import { selectAnchoredRecommendationSet, measuredRecommendationSet, prepareAnchoredReplacementGain, prepareJointQualityDiscovery } from '../src/main/services/OptimStreamRecommendationSet.mjs'
 
 const p = (key, mean, p5, savings, effort) => ({ key, mean, p5, savings, effort })
 const sample = [p('quality', .99, .98, .1, 2), p('compact', .9, .89, .8, 1),
@@ -98,6 +98,24 @@ test('effort gain uses linear reference, including posterior tails and missing e
   assert.equal(missing.axes.length,3)
   assert.equal(missing.effortReference,undefined)
   assert.throws(() => estimate.expectedGain(fixed), /frozen objective axes/)
+})
+
+test('joint quality discovery covers only jointly dominated corners and prices feasibility', () => {
+  const search = prepareJointQualityDiscovery([{mean:.99,p5:.8},{mean:.8,p5:.99},{mean:.7,p5:.7}])
+  assert.equal(search.frontier.length,2)
+  assert.equal(search.covers(.98,.79),true)
+  assert.equal(search.covers(.79,.98),true)
+  assert.equal(search.covers(.9,.9),false)
+  assert.equal(search.covers(NaN,.8),false)
+  const g = mean => ({mean,sd:0})
+  const gain = search.expectedGain(g(.9),g(.9),g(-1))
+  assert.ok(Math.abs(gain-.01)<1e-12)
+  assert.equal(search.expectedGain(g(.9),g(.9),g(0)),0)
+  assert.equal(search.expectedGain(g(.9),g(.9),g(1)),0)
+  assert.ok(Math.abs(search.expectedGain(g(.9),g(.9),{mean:0,sd:1})-gain/2)<1e-7)
+  assert.ok(search.expectedGain(g(.75),g(.75),g(-1))<1e-12)
+  assert.equal(search.expectedGain(g(NaN),g(.9),g(-1)),undefined)
+  assert.equal(prepareJointQualityDiscovery([]),undefined)
 })
 
 test('uses whole-container savings and requires known retained rates', () => {

@@ -1,4 +1,4 @@
-import { paretoEnvelope, uncoveredParetoBoxes, prepareParetoGain } from '@fluxcommon/optimization'
+import { paretoEnvelope, uncoveredParetoBoxes, prepareParetoGain, normalCdf } from '@fluxcommon/optimization'
 
 const volume = point => point.reduce((product, axis) => product * axis, 1)
 const keyOrder = (a, b) => a.key < b.key ? -1 : a.key > b.key ? 1 : 0
@@ -100,6 +100,40 @@ export function measuredRecommendationSet(measurements, { sourceBytes, durationS
       savings: 1 - outputBytes / sourceBytes, effort: Number.isFinite(effort) && effort > 0 ? effort : undefined }]
   })
   return selectAnchoredRecommendationSet(points, { effortReference })
+}
+
+/** Joint quality discovery on the feasible measured frontier. Mean and P5
+ * both maximize; no scalar quality ordering or savings reward. Predictions
+ * are independent Gaussian marginals under the existing surrogate. */
+export function prepareJointQualityDiscovery(points) {
+  if (!points.length) return undefined
+  const frontier = paretoEnvelope(points.map(point => {
+    if (![point.mean, point.p5].every(v => Number.isFinite(v) && v >= 0 && v <= 1))
+      throw new Error('Invalid joint quality evidence')
+    return { x: point.mean, y: point.p5 }
+  }))
+  const boxes = uncoveredParetoBoxes(frontier.map(row => [row.x, row.y]), 2)
+  const gain = prepareParetoGain(boxes, 2)
+  return {
+    frontier,
+    covers(meanUpper, p5Upper) {
+      if (![meanUpper,p5Upper].every(v => Number.isFinite(v) && v >= 0 && v <= 1)) return false
+      // Envelope has descending P5 and strictly increasing mean.
+      let lo = 0, hi = frontier.length
+      while (lo < hi) {
+        const mid = (lo + hi) >>> 1
+        if (frontier[mid].y >= p5Upper) lo = mid + 1
+        else hi = mid
+      }
+      return lo > 0 && frontier[lo-1].x >= meanUpper
+    },
+    expectedGain(mean, p5, logRate) {
+      if (![mean,p5,logRate].every(g => Number.isFinite(g.mean) && Number.isFinite(g.sd) && g.sd >= 0))
+        return undefined
+      const feasible = logRate.sd === 0 ? Number(logRate.mean < 0) : normalCdf(-logRate.mean / logRate.sd)
+      return feasible * gain([{ ...mean, transform: 'identity' }, { ...p5, transform: 'identity' }])
+    },
+  }
 }
 
 /** Acquisition uses the same frozen linear effort reference and normalized

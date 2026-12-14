@@ -1,6 +1,6 @@
 import { dispatchBudgetBlock as optimStreamDispatchBudgetBlock, paretoEnvelope as sharedParetoEnvelope, paretoCoverGap, normalizedParetoGap, normalCdf, logNormalCdf, boundedExpectedImprovement, logBoundedExpectedImprovement, softWithinGroupSlope, createCovarianceFactor, fitCensoredGaussianSteps, logCostAwareImprovement, prefersAcquisition, type CovarianceFactor, uncoveredParetoBoxes, prepareParetoGain, bayesianProbeValue, twoStepNetUpperBound, positiveGainUpperBound, preparePositiveParetoPayoffBound, twoStepParetoValuesSteps, twoStepParetoRefinementSteps, type ParetoRefinementOptions, type ParetoRefinementResult, type GaussianUtilityAxis } from '@fluxcommon/optimization'
 export { logNormalCdf, lowerBoundGaussianUpdate } from '@fluxcommon/optimization'
-import { prepareAnchoredReplacementGain } from './OptimStreamRecommendationSet.mjs'
+import { prepareAnchoredReplacementGain, prepareJointQualityDiscovery } from './OptimStreamRecommendationSet.mjs'
 import { vmafIncludesCambi } from './OptimizationMetricContract.mjs'
 import type { CandidateEncodingParameters, MeasuredCandidate } from './MeasuredOptimizationPolicy'
 import { candidateDeviceKey, candidateEncodingKey } from './transcoding/OptimStreamSourceIdentity.mjs'
@@ -103,11 +103,20 @@ export type OptimStreamEconomicAssessment = {
 }
 export type OptimStreamEconomicStop = { optimisticAdditionalBytes: number; minimumEstimatedProbeCostBytes: number }
 
+export type OptimStreamRecommendationPhase = {
+  phase: 'quality-discovery' | 'recommendation-search' | 'fallback'
+  coverage: 'model-covered' | 'model-uncovered' | 'incomplete' | 'unavailable'
+  forecasts: number
+  blocking: number
+  total: number
+  optimalityCertified: false
+}
 export type OptimStreamFeasibilityPolicy = {
   /** Explicit current scoring model, including on a cold start. */
   metricModel?: string
   /** Experimental replacement acquisition; does not inherit baseline convergence. */
   recommendationAcquisition?: boolean
+  onRecommendationPhase?: (receipt: OptimStreamRecommendationPhase) => void
   recommendationSource?: { sourceRate: number; retainedRate?: number }
   history: readonly OptimStreamTransferObservation[]
   unsupportedKeys?: ReadonlySet<string>
@@ -414,12 +423,16 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
   const fullCeiling = scope && Number.isFinite(scope.sourceRate) && scope.sourceRate > 0 &&
     scope.retainedRate !== undefined && Number.isFinite(scope.retainedRate) && scope.retainedRate >= 0 &&
     scope.sourceRate - scope.retainedRate === cap
-  const replacement = policy.recommendationAcquisition && modelEconomics && vmafIncludesCambi(metricModel) && fullCeiling
-    ? prepareAnchoredReplacementGain(measured.flatMap(({ point }) => {
+  const recommendationPoints = policy.recommendationAcquisition && modelEconomics && vmafIncludesCambi(metricModel) && fullCeiling
+    ? measured.flatMap(({ point }) => {
       const rate = point.outputBytes / point.sampledDurationSeconds
       return rate > 0 && rate < cap && [point.vmafMean, point.vmafP5].every(q => Number.isFinite(q) && q >= 0 && q <= 100)
         ? [{ key: candidateEncodingKey(point), mean: point.vmafMean / 100, p5: point.vmafP5 / 100, savings: 1 - rate / cap, effort: measuredEncodeEffort(point) }] : []
-    })) : undefined
+    }) : []
+  const replacement = prepareAnchoredReplacementGain(recommendationPoints)
+  const jointQuality = prepareJointQualityDiscovery(recommendationPoints)
+  let bestQuality: HierarchicalPrediction | undefined, bestQualityRate = -Infinity
+  let qualityForecasts = 0, qualityBlockers = 0
   let bestReplacement: HierarchicalPrediction | undefined, bestReplacementRate = 0
   const economicValue = economic && (economic.bytesPerComputeSecond ?? observedComputeOpportunity(measured.map(row => row.point), history, cap))
   const utilityScale = economic ? economic.sourceDurationSeconds * cap : 0
@@ -587,6 +600,14 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
     policy.onForecast?.(forecast)
     const meanUpper = mean && Math.min(1, Math.max(0, mean.mean + z * mean.sd))
     const cambiLower = includeBanding && banding ? Math.max(0, banding.mean - z * banding.sd) : undefined
+    const qualityResidual = modelEconomics?.observedResiduals
+    const validJointForecast = jointQuality && q && mean && [rate,q,mean].every(g => Number.isFinite(g.mean) && Number.isFinite(g.sd) && g.sd >= 0)
+    if (validJointForecast && jointQuality && meanUpper !== undefined) {
+      qualityForecasts++
+      const possiblyFeasible = forecast.logRateLower - (qualityResidual?.logRate ?? 0) < 0
+      if (possiblyFeasible && !jointQuality.covers(Math.min(1, meanUpper + (qualityResidual?.mean ?? 0)),
+        Math.min(1, forecast.qualityUpper + (qualityResidual?.p5 ?? 0)))) qualityBlockers++
+    }
     let net: number | undefined, economicProbeSeconds: number | undefined
     let lookaheadEntry: LookaheadCandidate | undefined
     let boundedAxes: GaussianUtilityAxis[] | undefined, boundedCost: number | undefined
@@ -720,6 +741,20 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
         selectionMode: tier === 1 && hasIncumbent ? 'conservative' : 'feasibility-discovery',
       } : undefined,
       ...(budget && Number.isFinite(seconds) ? { completionProbability: Math.exp(logFinish), expectedProbeMs: seconds * 1000 } : {}) }
+    }
+    if (jointQuality && validJointForecast && q && mean) {
+      const probeSeconds = Number.isFinite(seconds) && seconds > 0 ? seconds : meanMeasuredSeconds
+      if (probeSeconds !== undefined && probeSeconds > 0) {
+        const widen = (g: Gaussian, residual: number | undefined) => ({ mean: g.mean, sd: g.sd + (residual ?? 0) / z })
+        const gain = jointQuality.expectedGain(widen(mean, qualityResidual?.mean), widen(q, qualityResidual?.p5), widen(rate, qualityResidual?.logRate))
+        if (gain !== undefined) {
+          const perSecond = gain * Math.exp(logFinish) / probeSeconds
+          if (perSecond > bestQualityRate) {
+            bestQualityRate = perSecond
+            bestQuality = { ...proposal(), gainPerSecond: perSecond }
+          }
+        }
+      }
     }
     if (replacement && scope && q && mean && (replacement.effortReference === undefined || encode)) {
       const probeSeconds = Number.isFinite(seconds) && seconds > 0 ? seconds : meanMeasuredSeconds
@@ -1092,7 +1127,25 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
     }
     if (economicBest) return economicBest
   }
-  return bestReplacement ?? best ?? fallback
+  if (policy.recommendationAcquisition) {
+    // Nominal residual-widened coverage is an experimental transition rule,
+    // not an independently calibrated or economic convergence certificate.
+    // Recompute on every decision: a new frontier or widened miss can reopen
+    // quality discovery. Restricted seeding never establishes global coverage.
+    const full = resolvedTrajectory && !policy.coverageOnly && qualityForecasts === forecastPoints.length
+    const covered = Boolean(jointQuality && full && qualityBlockers === 0)
+    const qualityChoice = !covered && bestQualityRate > 0 ? bestQuality : undefined
+    const recommendationChoice = covered ? bestReplacement : undefined
+    const chosen = qualityChoice ?? recommendationChoice ?? bestQuality ?? best ?? fallback
+    policy.onRecommendationPhase?.({
+      phase: qualityChoice ? 'quality-discovery' : recommendationChoice ? 'recommendation-search' : 'fallback',
+      coverage: !jointQuality ? 'unavailable' : !full ? 'incomplete' : covered ? 'model-covered' : 'model-uncovered',
+      forecasts: qualityForecasts, blocking: qualityBlockers, total: forecastPoints.length,
+      optimalityCertified: false,
+    })
+    return chosen
+  }
+  return best ?? fallback
 }
 
 
