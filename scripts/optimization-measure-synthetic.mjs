@@ -1357,7 +1357,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     }
     const measured = []
     const sampledSavingsRejections = []
-    const timingMode = modules.deviceScheduler ? 'parallel-devices' : 'isolated'
+    const timingMode = reviewDirectory ? 'desktop-review' : modules.deviceScheduler ? 'parallel-devices' : 'isolated'
     const measurementCache = { status: 'disabled', reused: 0, reusedWithoutCompatibleTiming: 0, saved: 0 }
     let measurementKey, warmSource, sizeRejectionSource
     let warmStarts = []
@@ -1883,7 +1883,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       algorithm: 'OptimStream', algorithmRevision: legacyCapture ? 1 : policy.OPTIMIZATION_SEARCH_VERSION, searchBudgetMs: searchBudgetMs ?? null, probeFailures, measurementCache,
       ...(capture ? {} : { solverKind: search.solverKind }),
       toolSource: modules.toolSource, capabilityDiagnostics: [...modules.capabilityDiagnostics],
-      sampledSavingsPruning: !capture && Number.isFinite(maximumOutputBytesPerSecond) && maximumOutputBytesPerSecond > 0,
+      sampledSavingsPruning: !reviewDirectory && !capture && Number.isFinite(maximumOutputBytesPerSecond) && maximumOutputBytesPerSecond > 0,
       catalogueCoverage: {
         total: catalogue.length, attempted: attempted.size, resolved: resolvedCount, unsupportedCount: search.unsupportedKeys.size,
         unscoredCount: catalogue.length - resolvedCount,
