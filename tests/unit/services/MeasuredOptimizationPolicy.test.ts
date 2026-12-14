@@ -1149,6 +1149,14 @@ describe('VMAF v1 model-qualified evidence', () => {
 })
 
 
+it('does not double-count CAMBI in native VMAF selection or dominance', () => {
+  const basis = { model: 'vmaf_v1.0.16_3d0h', domain: 'sdr', vmafMaximum: 100, qualityContract: 'uncalibrated', colorEvidence: 'embedded', rangeEvidence: 'embedded' } as const
+  const a = candidate({ metricBasis: basis, quality: 20, vmafMean: 99, vmafP5: 98, cambiMean: 10, outputBytes: 50 })
+  const b = candidate({ metricBasis: basis, quality: 22, vmafMean: 98, vmafP5: 97, cambiMean: 0, outputBytes: 60 })
+  expect(getNonDominatedMeasuredCandidates('balanced', [a,b], 3)).toEqual([a])
+  expect(selectMeasuredCandidate('balanced', [a,b], 3)).toBe(a)
+})
+
 it('reports all three profile roles and merges coincident diagnostic winners without granting acceptance', () => {
   const basis = { model: 'vmaf_v1.0.16_3d0h', domain: 'sdr', vmafMaximum: 100, qualityContract: 'uncalibrated', colorEvidence: 'embedded', rangeEvidence: 'embedded' } as const
   const row = (quality: number, vmafP5: number, outputBytes: number, encodingDurationMs: number): MeasuredCandidate => ({

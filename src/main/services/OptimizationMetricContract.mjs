@@ -3,6 +3,11 @@ export const SDR_VMAF_V1_MODEL = 'vmaf_v1.0.16_3d0h'
 export const HDR_VMAF_V1_MODEL = 'hdr_vmaf_v1.1.8_3d0h'
 export const VMAF_SCORE_MAXIMUM = 100
 
+/** Only these named model versions integrate CAMBI into VMAF. */
+export function vmafIncludesCambi(model) {
+  return model === SDR_VMAF_V1_MODEL || model === HDR_VMAF_V1_MODEL
+}
+
 /** Validate the metric identity at persisted and replay evidence boundaries. */
 export function isOptimizationMetricBasis(value) {
   if (!value || typeof value !== 'object') return false

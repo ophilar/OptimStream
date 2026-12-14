@@ -1,5 +1,5 @@
 import { candidateEncodingKey } from './transcoding/OptimStreamSourceIdentity.mjs'
-import { OPTIMIZATION_DECISION_MARGINS, sameOptimizationMetricContract } from './OptimizationMetricContract.mjs'
+import { OPTIMIZATION_DECISION_MARGINS, sameOptimizationMetricContract, vmafIncludesCambi } from './OptimizationMetricContract.mjs'
 
 /** Held-out panel and budget are identical in both live entry points. */
 export const FINALIST_VALIDATION_POSITIONS = Object.freeze([0.25, 0.65, 0.75])
@@ -249,12 +249,13 @@ export function selectIndependentPanelFinalist(policy, profile, cap, economics, 
     // Independent evidence is authoritative for finalist choice. A smaller
     // candidate may win inside the quality margin, while a materially lower
     // validated quality point cannot win solely because it is compact.
+    const includeBanding = !eligible.every(row => vmafIncludesCambi(row.metricBasis?.model))
     const qualityLeader = [...eligible].sort((left, right) =>
-      right.vmafMean - left.vmafMean || right.vmafP5 - left.vmafP5 || left.cambiMean - right.cambiMean)[0]
+      right.vmafMean - left.vmafMean || right.vmafP5 - left.vmafP5 || (includeBanding ? left.cambiMean - right.cambiMean : 0))[0]
     const withinDecisionMargin = eligible.filter(candidate =>
       candidate.vmafMean >= qualityLeader.vmafMean - OPTIMIZATION_DECISION_MARGINS.vmafMean &&
       candidate.vmafP5 >= qualityLeader.vmafP5 - OPTIMIZATION_DECISION_MARGINS.vmafP5 &&
-      candidate.cambiMean <= qualityLeader.cambiMean + OPTIMIZATION_DECISION_MARGINS.cambiMean)
+      (!includeBanding || candidate.cambiMean <= qualityLeader.cambiMean + OPTIMIZATION_DECISION_MARGINS.cambiMean))
     const winner = policy.selectMeasuredCandidate(profile, withinDecisionMargin, cap, economics)
     return { status: 'validated', winner, observations }
   } catch (error) {

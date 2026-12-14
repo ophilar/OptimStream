@@ -3,6 +3,7 @@ import { CandidateMeasurementError, UnsupportedEncoderControlError } from './tra
 import type { OptimizationStoppingDecision } from './OptimizationStoppingDecision'
 import { setImmediate } from 'node:timers/promises'
 import { optimStreamObjectiveSteps, type OptimStreamTimeBudget, type OptimStreamProbePrediction, type OptimStreamPosteriorCache, type OptimStreamSizeLowerBound, type OptimStreamFeasibilityPolicy, type OptimStreamEconomicStop, type OptimStreamEconomicAssessment } from './OptimStreamObjective'
+import { vmafIncludesCambi } from './OptimizationMetricContract.mjs'
 import { hasValidMeasuredCandidateMetrics, isOptimizationMetricBasis, LEGACY_VMAF_MODEL, SDR_VMAF_V1_MODEL, type OptimizationMetricBasis } from './OptimizationMetricBasis'
 import type { OptimizationEncoderPolicy } from '../../shared/optimizationEncoderPolicies'
 import { isNativeGrainControl, isMeasuredSoftwareEncoder, candidateControlApplies, parseMeasuredEncoderControl, enumerateMeasuredEncoderControlCombinations, measuredEncoderControlNeedsProbe, optimStreamQualityStep, optimStreamUsesNvenc, measuredOptimizationEncoderSpec, NVENC_HEVC_CONSTQP, type MeasuredRateControlMode, type MeasuredEncoderControl } from './transcoding/OptimizationEncoderPolicy'
@@ -91,7 +92,7 @@ export function isValidOptimizationCalibrationEntry(value: unknown): value is Op
 export function calibrationEntrySupportsProfile(entry: OptimizationCalibrationEntry, profile: OptimizationQualityProfile): boolean {
   if (entry.metricBasis?.qualityContract === 'uncalibrated') return false
   const gates = QUALITY_GATES[profile]
-  return entry.vmafMean >= gates.vmafMean && entry.vmafP5 >= gates.vmafP5 && entry.cambiMean <= gates.cambiMean
+  return entry.vmafMean >= gates.vmafMean && entry.vmafP5 >= gates.vmafP5 && (vmafIncludesCambi(entry.metricBasis?.model) || entry.cambiMean <= gates.cambiMean)
 }
 
 export type EncoderRateLimits = Readonly<Partial<Record<string, number>>>
@@ -1307,6 +1308,7 @@ function measuredEncodeMillisecondsPerSecond(row: MeasuredCandidate): number | u
 }
 
 function measuredTradeoffFrontier(rows: readonly MeasuredCandidate[], includeBanding: boolean, filtered: ReturnType<typeof comparableStructuralVmaf>): MeasuredCandidate[] {
+  includeBanding = includeBanding && !rows.every(row => vmafIncludesCambi(row.metricBasis?.model))
   const metrics = rows.map(row => ({
     row, size: measuredBytesPerSecond(row), time: measuredEncodeMillisecondsPerSecond(row), structural: filtered?.get(row),
   }))
@@ -1467,7 +1469,7 @@ function measuredProfileWinners(rows: readonly MeasuredCandidate[], cap?: number
     return rows.filter(row =>
       quality(row) >= quality(highest) - (reference.vmafP5 - gates.vmafP5) &&
       mean(row) >= mean(highest) - (reference.vmafMean - gates.vmafMean) &&
-      row.cambiMean <= highest.cambiMean + (gates.cambiMean - reference.cambiMean))
+      (vmafIncludesCambi(row.metricBasis?.model) || row.cambiMean <= highest.cambiMean + (gates.cambiMean - reference.cambiMean)))
   }
   const worthwhile = (row: MeasuredCandidate) => economics?.bytesPerComputeSecond === undefined ||
     measuredEconomics(row, cap, economics).worthEncoding === true
@@ -1669,7 +1671,7 @@ function evaluateMeasuredCandidates(profile: OptimizationQualityProfile, candida
       ...(candidate.qualityRejectedReason ? [candidate.qualityRejectedReason] : []),
       ...(candidate.vmafMean >= gates.vmafMean ? [] : [`VMAF mean < ${gates.vmafMean}`]),
       ...(candidate.vmafP5 >= gates.vmafP5 ? [] : [`VMAF p5 < ${gates.vmafP5}`]),
-      ...(candidate.cambiMean <= gates.cambiMean ? [] : [`CAMBI > ${gates.cambiMean}`]),
+      ...(vmafIncludesCambi(candidate.metricBasis?.model) || candidate.cambiMean <= gates.cambiMean ? [] : [`CAMBI > ${gates.cambiMean}`]),
     ]
     const qualityPassed = failedGates.length === 0
     if (candidate.incompleteMeasurement) failedGates.push('Measurement did not cover all sample segments')

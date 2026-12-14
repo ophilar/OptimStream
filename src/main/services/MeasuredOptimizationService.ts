@@ -1050,11 +1050,12 @@ export class MeasuredOptimizationService {
       ? await this.assessOutputQuality(matchedRequest, duration, true)
       : await this.assessOutputQuality(matchedRequest, duration)
     const delta = qualityScoreDelta(matched, approved.measurement)
+    // The approved native VMAF v1 model already integrates CAMBI; keep the
+    // standalone score in diagnostics, not as an additional output gate.
     const failures = [
       ...(!sameOptimizationMetricContract(approved.measurement.metricBasis, matched.metricBasis) ? ['scoring contract mismatch'] : []),
       ...(delta.vmafMean < 0 ? ['VMAF mean'] : []),
       ...(delta.vmafP5 < 0 ? ['VMAF P5'] : []),
-      ...(delta.cambiMean > 0 ? ['CAMBI mean'] : []),
     ]
     if (failures.length) {
       const diagnostics = matched.windows.map(output => {

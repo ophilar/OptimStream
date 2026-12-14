@@ -870,16 +870,18 @@ it('verifies actual output against the approved finalist on matched scenes witho
   await expect(service.verifyOutputQuality(request)).resolves.toMatchObject({comparison:'no-observed-regression-on-matched-finalist-windows'})
   expect(assess.mock.calls[0][0].samplePositions).toEqual(plan.positions)
   expect(assess.mock.calls[0][1]).toBe(1)
+  assess.mockResolvedValue({ ...score, cambiMean: 4 })
+  await expect(service.verifyOutputQuality(request)).resolves.toMatchObject({ comparison: 'no-observed-regression-on-matched-finalist-windows' })
   assess.mockClear()
   const outputWindow = { ...approvedWindow, vmafMean: 89.5, vmafP5: 86, cambiMean: 2.25 }
   const unmatchedWindow = { ...outputWindow, startSeconds: plan.windows[1].startSeconds }
   assess.mockResolvedValue({ ...score, ...outputWindow, windows: [outputWindow, unmatchedWindow] })
   const measuredFailure = service.verifyOutputQuality(request)
   await expect(measuredFailure).rejects.toBeInstanceOf(FullOutputQualityRegressionError)
-  await expect(measuredFailure).rejects.toThrow(/regresses against approved finalist.*VMAF mean, CAMBI mean/)
+  await expect(measuredFailure).rejects.toThrow(/regresses against approved finalist.*VMAF mean/)
   expect(assess).toHaveBeenCalledTimes(1)
   expect(error).toHaveBeenLastCalledWith('[MeasuredOptimization]', 'Matched finalist quality rejected', expect.objectContaining({
-    failures: ['VMAF mean', 'CAMBI mean'],
+    failures: ['VMAF mean'],
     delta: { vmafMean: -0.5, vmafP5: 1, cambiMean: 0.25 },
     windows: [
       { output: outputWindow, approved: approvedWindow, delta: { vmafMean: -0.5, vmafP5: 1, cambiMean: 0.25 } },
