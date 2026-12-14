@@ -4,6 +4,15 @@ import { candidateEncodingKey } from '../src/main/services/transcoding/OptimStre
 const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex')
 const validHash = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value)
 const positive = value => Number.isFinite(value) && value > 0
+
+/** Split-conformal upper order statistic. Insufficient independent titles
+ * produce no finite bound, never an extrapolated empirical quantile. */
+export function independentTitleUpperQuantile(values, alpha) {
+  if (!positive(alpha) || alpha >= 1 || !Array.isArray(values) ||
+      values.some(v => !Number.isFinite(v) || v < 0)) throw new Error('Invalid independent title scores')
+  const rank = Math.ceil((values.length + 1) * (1 - alpha))
+  return { rank, residual: [...values].sort((a,b)=>a-b)[rank-1] ?? null }
+}
 export const ADAPTIVE_CALIBRATION_REVISION = 65
 export const adaptiveCatalogueDigest = catalogue => digest(catalogue.map(candidateEncodingKey))
 export const adaptiveCalibrationScope = (source, timingMode, samplePositions, sampleDurationSeconds) =>
@@ -44,8 +53,7 @@ export function prepareAdaptiveCalibration(receipt, { scope, catalogue, sourceSh
       throw new Error('Invalid independent adaptive calibration title score')
     calibrationSources.add(row.sourceSha256)
   }
-  const rank = Math.ceil((receipt.scores.length + 1) * (1 - receipt.alpha))
-  const residual = receipt.scores.map(row => row.residual).sort((a,b) => a-b)[rank - 1]
+  const { rank, residual } = independentTitleUpperQuantile(receipt.scores.map(row=>row.residual),receipt.alpha)
   if (rank !== receipt.rank || !Number.isFinite(residual) || residual !== receipt.residual)
     throw new Error('Insufficient or inconsistent adaptive calibration envelope')
   return { history: trainingHistory(receipt.training, cap),
@@ -149,9 +157,40 @@ export function calibrateAdaptiveForecastBound(captures, { trainingTitles, alpha
     }
     scores.push({ title: row.title, sourceSha256: row.sourceSha256, residual, replayedProbes: attempted.length })
   }
-  const rank = Math.ceil((scores.length + 1) * (1 - alpha))
-  const residual = scores.map(row => row.residual).sort((a,b) => a-b)[rank - 1] ?? null
+  const { rank, residual } = independentTitleUpperQuantile(scores.map(row=>row.residual),alpha)
   return { revision: ADAPTIVE_CALIBRATION_REVISION, scope: first.scope, catalogueDigest: first.catalogueDigest,
     training, scores, alpha, rank, residual, toleranceParetoPercent,
     status: residual === null ? 'insufficient-independent-titles' : 'finite-adaptive-envelope' }
+}
+
+/** Reduce independently supplied complete trajectory residual panels to a
+ * simultaneous title-level envelope. Scales must be frozen from separate
+ * training titles; the caller owns trace completeness and independence.
+ * This is a numerical calibration primitive, not a qualified live receipt. */
+export function jointTitleResidualEnvelope({scope, axes, scales, trainingSources, titles, alpha}) {
+  const expected = ['mean','p5','savings',...(axes?.length===4?['encode-effort']:[])]
+  if (!validHash(scope) || JSON.stringify(axes)!==JSON.stringify(expected) ||
+      !Array.isArray(scales) || scales.length!==axes.length || !scales.every(positive) ||
+      !Array.isArray(trainingSources) || trainingSources.length<2 ||
+      trainingSources.some(id=>!validHash(id)) || new Set(trainingSources).size!==trainingSources.length ||
+      !Array.isArray(titles)) throw new Error('Invalid joint calibration contract')
+  const seen=new Set(trainingSources),scores=[]
+  for(const title of titles){
+    if(!validHash(title.sourceSha256)||seen.has(title.sourceSha256)||title.scope!==scope||
+       title.complete!==true||!Array.isArray(title.residuals)||!title.residuals.length)
+      throw new Error('Invalid or overlapping calibration title')
+    seen.add(title.sourceSha256)
+    let residual=0
+    for(const row of title.residuals){
+      if(!Array.isArray(row)||row.length!==axes.length||row.some(v=>!Number.isFinite(v)||v<0))
+        throw new Error('Incomplete joint axis residual')
+      for(let i=0;i<row.length;i++) residual=Math.max(residual,row[i]/scales[i])
+    }
+    scores.push({sourceSha256:title.sourceSha256,residual})
+  }
+  const {rank,residual}=independentTitleUpperQuantile(scores.map(row=>row.residual),alpha)
+  return {scope,axes:[...axes],alpha,rank,scores,scales:[...scales],residual,
+    widths:residual===null?undefined:scales.map(s=>s*residual),
+    status:residual===null?'insufficient-independent-titles':'finite-title-residual-envelope',
+    liveQualification:false}
 }

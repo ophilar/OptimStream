@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { createIndependentFinalistPanel } from '../src/main/services/OptimizationFinalistValidation.mjs'
 import { candidateEncodingKey } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
 import { test } from 'node:test'
-import { estimateFidelityAction, matchedFidelityFrameEvidence, measuredFidelityPair, recommendationQuality, selectAnchoredRecommendationSet, measuredRecommendationSet, prepareAnchoredReplacementGain, prepareJointQualityDiscovery, measureMarginalUtility, estimateMarginalUtilityRate, estimatedEconomicBound } from '../src/main/services/OptimStreamRecommendationSet.mjs'
+import { boundJointRecommendationGap, estimateFidelityAction, matchedFidelityFrameEvidence, measuredFidelityPair, recommendationQuality, selectAnchoredRecommendationSet, measuredRecommendationSet, prepareAnchoredReplacementGain, prepareJointQualityDiscovery, measureMarginalUtility, estimateMarginalUtilityRate, estimatedEconomicBound } from '../src/main/services/OptimStreamRecommendationSet.mjs'
 
 const p = (key, mean, p5, savings, effort) => ({ key, mean, p5, savings, effort })
 const sample = [p('quality', .99, .98, .1, 2), p('compact', .9, .89, .8, 1),
@@ -247,4 +247,22 @@ test('empirical refinement value requires distinct outcomes and prices informati
   assert.equal(result.costSeconds,.2)
   assert.equal(result.scenarios,2)
   assert.equal(estimateFidelityAction(rows,rows[0],[a,{...a,key:'b'}],opts).gain,0)
+})
+
+test('joint interval coverage requires the same feasible measured point and all catalogue keys',()=>{
+ const row=(key,lower,upper=lower,measured=true,qualified=true)=>({key,lower,upper,measured,qualified})
+ const intervals=[row('a',[.99,.7,.4]),row('b',[.7,.99,.4]),row('c',[.8,.8,-.1],[.9,.9,.5],false,false)]
+ const opts={catalogueKeys:['a','b','c'],intervals,selectedKeys:['a','b'],qualityResolution:[0,0]}
+ const out=boundJointRecommendationGap(opts)
+ assert.equal(out.covered,false)
+ assert.equal(out.anchored,true)
+ assert.ok(out.upper>=out.lower)
+ assert.equal(boundJointRecommendationGap({...opts,intervals:intervals.slice(0,2)}),undefined)
+ assert.equal(boundJointRecommendationGap({...opts,selectedKeys:['c']}),undefined)
+ const single=[row('a',[.9,.9,.5]),row('b',[.8,.8,-.2],[.99,.99,0],false,false)]
+ const complete=boundJointRecommendationGap({catalogueKeys:['a','b'],intervals:single,selectedKeys:['a'],qualityResolution:[0,0]})
+ assert.equal(complete.covered,true)
+ assert.equal(complete.anchored,true)
+ assert.equal(complete.gap,0)
+ assert.equal(complete.possiblyFeasible,1)
 })

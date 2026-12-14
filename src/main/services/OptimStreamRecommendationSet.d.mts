@@ -64,3 +64,10 @@ export function measuredFidelityPair<T extends { metricBasis?: unknown; sampledD
   deltaMean: number; deltaP5: number; logRateRatio: number; logEffortRatio?: number;
   evidence: 'paired-panel-aggregate'; matchedInterior: false; optimalityCertified: false
 } | undefined
+
+export function boundJointRecommendationGap(options: {
+  catalogueKeys: readonly string[];
+  intervals: readonly { key: string; lower: readonly number[]; upper: readonly number[]; measured?: boolean; qualified?: boolean }[];
+  selectedKeys: readonly string[]; qualityResolution: readonly number[]
+}): { dimensions: number; covered: boolean; anchored: boolean; lower: number; upper: number; gap: number;
+  feasibleMeasured: number; possiblyFeasible: number; evidence: 'supplied-simultaneous-intervals'; optimalityCertified: false } | undefined

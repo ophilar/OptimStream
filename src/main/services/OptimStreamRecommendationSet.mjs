@@ -370,3 +370,51 @@ export function estimateFidelityAction(measurements, target, pairs, options) {
   return {key,gain,costSeconds,gainPerSecond:gain/costSeconds,scenarios:usable.length,
     evidence:'restricted-empirical-information-value',optimalityCertified:false}
 }
+
+/** Evaluate a supplied simultaneous full-catalogue interval panel in the
+ * frozen normalized utility coordinates (mean, P5, whole-file savings,
+ * optional encode-effort utility). The caller owns interval validity and
+ * scope; this arithmetic alone never authorizes statistical stopping.
+ * Savings intervals may be negative to represent oversized outputs. */
+export function boundJointRecommendationGap({catalogueKeys, intervals, selectedKeys, qualityResolution}) {
+  const n=qualityResolution?.length
+  if(n!==2||qualityResolution.some(v=>!Number.isFinite(v)||v<0||v>1)||
+     !Array.isArray(catalogueKeys)||!catalogueKeys.length||new Set(catalogueKeys).size!==catalogueKeys.length||
+     !Array.isArray(intervals)||intervals.length!==catalogueKeys.length||
+     !Array.isArray(selectedKeys)||selectedKeys.length>3||new Set(selectedKeys).size!==selectedKeys.length)
+    return undefined
+  const dims=intervals[0]?.lower?.length
+  if(dims!==3&&dims!==4)return undefined
+  const domain=new Set(catalogueKeys), rows=new Map()
+  for(const row of intervals){
+    if(!domain.has(row.key)||rows.has(row.key)||!Array.isArray(row.lower)||!Array.isArray(row.upper)||
+       row.lower.length!==dims||row.upper.length!==dims||
+       row.lower.some((v,i)=>!Number.isFinite(v)||!Number.isFinite(row.upper[i])||
+         v>row.upper[i]||row.upper[i]>1||(i!==2&&v<0)))return undefined
+    rows.set(row.key,row)
+  }
+  const possible=intervals.filter(row=>row.upper[2]>0)
+  const measured=intervals.filter(row=>row.measured===true&&row.lower[2]>0)
+  const selected=selectedKeys.map(key=>rows.get(key))
+  if(selected.some(row=>!row||row.qualified!==true||row.measured!==true||row.lower[2]<=0))return undefined
+  const covered=possible.every(row=>measured.some(p=>row.upper[0]<=p.lower[0]+qualityResolution[0]&&
+    row.upper[1]<=p.lower[1]+qualityResolution[1]))
+  // An admitted lower-bound set must contain an anchor that cannot be
+  // dominated beyond the declared joint resolution by any possible point.
+  // This is deliberately sufficient, not necessary.
+  const anchored=selected.some(p=>possible.every(row=>row.key===p.key||
+    row.upper[0]<p.lower[0]||row.upper[1]<p.lower[1]||
+    (row.upper[0]<=p.lower[0]+qualityResolution[0]&&row.upper[1]<=p.lower[1]+qualityResolution[1])))
+  const vectors=anchored?selected.map(row=>row.lower):[]
+  const lower=vectors.reduce((sum,v,i)=>sum+marginal(v,uncoveredParetoBoxes(vectors.slice(0,i),dims)),0)
+  const boxes=uncoveredParetoBoxes(vectors,dims)
+  const optimistic=possible.map(row=>row.upper)
+  const top3=values=>values.sort((a,b)=>b-a).slice(0,3).reduce((sum,v)=>sum+v,0)
+  // Ignore the anchor constraint in the optimistic problem, which can only
+  // increase its optimum. Submodularity bounds any three-point set by the
+  // lower set plus the three largest residual gains, including omitted keys.
+  const upper=Math.max(lower,Math.min(1,top3(optimistic.map(volume)),lower+top3(optimistic.map(v=>marginal(v,boxes)))))
+  return {dimensions:dims,covered,anchored,lower,upper,gap:Math.max(0,upper-lower),
+    feasibleMeasured:measured.length,possiblyFeasible:possible.length,
+    evidence:'supplied-simultaneous-intervals',optimalityCertified:false}
+}
