@@ -85,7 +85,7 @@ export function selectAnchoredRecommendationSet(points, { effortReference } = {}
  * ownership. Use source container bytes, retained rate and video-rate cap
  * separately; the cap itself is not the normalization denominator. */
 export function measuredRecommendationSet(measurements, { sourceBytes, durationSeconds, retainedBytesPerSecond,
-  maximumVideoRate, candidateKey, comparable, effortReference }) {
+  maximumVideoRate, candidateKey, comparable, effortReference, includeEffort = true }) {
   if (!(Number.isFinite(sourceBytes) && sourceBytes > 0 && Number.isFinite(durationSeconds) && durationSeconds > 0 &&
       Number.isFinite(retainedBytesPerSecond) && retainedBytesPerSecond >= 0 && Number.isFinite(maximumVideoRate) && maximumVideoRate > 0))
     return undefined
@@ -97,7 +97,7 @@ export function measuredRecommendationSet(measurements, { sourceBytes, durationS
     if (!(outputBytes < sourceBytes)) return []
     const effort = row.encodingDurationMs / 1000 / row.sampledDurationSeconds
     return [{ key: candidateKey(row), mean: row.vmafMean / 100, p5: row.vmafP5 / 100,
-      savings: 1 - outputBytes / sourceBytes, effort: Number.isFinite(effort) && effort > 0 ? effort : undefined }]
+      savings: 1 - outputBytes / sourceBytes, effort: includeEffort && Number.isFinite(effort) && effort > 0 ? effort : undefined }]
   })
   return selectAnchoredRecommendationSet(points, { effortReference })
 }

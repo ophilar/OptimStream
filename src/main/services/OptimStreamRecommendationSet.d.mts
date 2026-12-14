@@ -32,7 +32,7 @@ export function prepareAnchoredReplacementGain(points: readonly RecommendationPo
 } | undefined
 export function measuredRecommendationSet<T>(measurements: readonly T[], options: {
   sourceBytes: number; durationSeconds: number; retainedBytesPerSecond?: number; maximumVideoRate?: number;
-  candidateKey: (row: T) => string; comparable: (row: T) => boolean; effortReference?: number
+  candidateKey: (row: T) => string; comparable: (row: T) => boolean; effortReference?: number; includeEffort?: boolean
 }): RecommendationSet | undefined
 
 export type MarginalUtilityPhase = 'quality-discovery' | 'recommendation-search'

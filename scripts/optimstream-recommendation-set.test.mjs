@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict'
+import { createIndependentFinalistPanel } from '../src/main/services/OptimizationFinalistValidation.mjs'
+import { candidateEncodingKey } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
 import { test } from 'node:test'
 import { selectAnchoredRecommendationSet, measuredRecommendationSet, prepareAnchoredReplacementGain, prepareJointQualityDiscovery, measureMarginalUtility, estimateMarginalUtilityRate, estimatedEconomicBound } from '../src/main/services/OptimStreamRecommendationSet.mjs'
 
@@ -157,4 +159,31 @@ test('estimated stop compares remaining total utility with the first probe cost'
   assert.equal(estimatedEconomicBound({...scope,minimumProbeSeconds:Infinity}),undefined)
   assert.equal(estimatedEconomicBound({...scope,baseline:.9}),undefined)
   assert.equal(estimatedEconomicBound({...scope,baseline:0,maximumUtility:.5,valuation:.05}).stop,false)
+})
+
+test('anchored panel audits only utility-selected coordinates and reuses measurements', async () => {
+  const metricBasis = { model:'vmaf_v1.0.16_3d0h',domain:'sdr',vmafMaximum:100,qualityContract:'uncalibrated',colorEvidence:'embedded',rangeEvidence:'embedded' }
+  const row = (quality,mean,p5,bytes) => ({ encoder:'x265',preset:'medium',quality,vmafMean:mean,vmafP5:p5,
+    outputBytes:bytes,sampledDurationSeconds:1,encodingDurationMs:1000,metricBasis,incompleteMeasurement:false })
+  const rows = [row(20,99,98,80),row(30,90,89,40),row(40,80,79,20),row(50,70,69,30)]
+  const options = { sourceBytes:1000,durationSeconds:10,retainedBytesPerSecond:10,maximumVideoRate:90,
+    candidateKey:candidateEncodingKey,comparable:r=>!r.incompleteMeasurement }
+  const tuning = measuredRecommendationSet(rows,options)
+  const calls = []
+  const panel = createIndependentFinalistPanel(new AbortController().signal,async candidate=>{
+    calls.push(candidateEncodingKey(candidate))
+    return {candidates:[{...candidate,outputBytes:candidate.quality===40?100:candidate.outputBytes}]}
+  })
+  const result = await panel.auditRecommendationSet(rows,tuning,options)
+  assert.deepEqual(calls,tuning.keys)
+  assert.equal(result.status,'panel-observed')
+  assert.equal(result.qualification,'independent-panel-measured')
+  assert.ok(result.recommendations.length>0 && result.recommendations.every(r=>r.quality!==40 && tuning.keys.includes(candidateEncodingKey(r))))
+  assert.equal(result.set.axes.length,tuning.axes.length)
+  await panel.auditRecommendationSet(rows,tuning,options)
+  assert.equal(calls.length,tuning.keys.length)
+  const missing = createIndependentFinalistPanel(new AbortController().signal,async()=>undefined)
+  const incomplete = await missing.auditRecommendationSet(rows,tuning,options)
+  assert.equal(incomplete.status,'panel-incomplete')
+  assert.deepEqual(incomplete.recommendations,[])
 })

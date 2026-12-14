@@ -1748,14 +1748,22 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       bytesPerComputeSecond: policy.configuredOptimStreamComputeValue() }
     // All distinct profile choices share one held-out panel; publication
     // checks reuse the observations rather than encode the same coordinate again.
-    const diagnosticChoices = capture ? undefined : policy.inBudgetOptimStreamChoices(measured, maximumOutputBytesPerSecond, economics)
+    const anchoredSolver = search.solverKind === 'anchored-replacement-experimental' && !capture
+    const recommendationOptions = { sourceBytes: Number(input.size), durationSeconds: analysis.durationMs / 1000,
+      retainedBytesPerSecond, maximumVideoRate: maximumOutputBytesPerSecond,
+      candidateKey: policy.candidateEncodingKey, comparable: policy.isComparableOptimStreamObservation }
+    const tuningRecommendationSet = !capture && metricBasis?.model === 'vmaf_v1.0.16_3d0h'
+      ? measuredRecommendationSet(measured, recommendationOptions) : undefined
+    const recommendationPanel = anchoredSolver && finalistPanel && tuningRecommendationSet
+      ? await finalistPanel.auditRecommendationSet(measured, tuningRecommendationSet, recommendationOptions) : undefined
+    const diagnosticChoices = capture || anchoredSolver ? undefined : policy.inBudgetOptimStreamChoices(measured, maximumOutputBytesPerSecond, economics)
     const diagnostics = finalistPanel && diagnosticChoices ? await finalistPanel.auditProfiles(
       policy, maximumOutputBytesPerSecond, economics, measured, diagnosticChoices) : undefined
     const profileValidation = diagnostics?.panel
     const heldOutChoices = diagnostics?.heldOutChoices
     if (profileValidation) trace?.('profile-validation', { ...profileValidation, heldOutChoices })
-    const ranked = audit ? policy.rankAlternativeMeasuredFinalists(measured, maximumOutputBytesPerSecond, qualityProfile, economics) : []
-    const auditOutcome = await finalistPanel?.qualify(policy, qualityProfile, maximumOutputBytesPerSecond, economics,
+    const ranked = audit && !anchoredSolver ? policy.rankAlternativeMeasuredFinalists(measured, maximumOutputBytesPerSecond, qualityProfile, economics) : []
+    const auditOutcome = anchoredSolver ? undefined : await finalistPanel?.qualify(policy, qualityProfile, maximumOutputBytesPerSecond, economics,
       profileValidation, () => ranked.length ? ranked : undefined)
     parentSignal?.throwIfAborted()
     const elapsedMs = Math.round(performance.now() - startedAt)
@@ -1764,7 +1772,10 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       throw new Error('The input changed during measurement; the result was discarded')
     }
     let selected, decision
-    try {
+    if (anchoredSolver) {
+      selected = measured.find(row => policy.candidateEncodingKey(row) === tuningRecommendationSet?.keys[0])
+      decision = selected ? 'sample-relative-recommendation' : 'search-incomplete-no-sample-qualifier'
+    } else try {
       selected = policy.selectMeasuredCandidate(qualityProfile, measured, maximumOutputBytesPerSecond, economics)
       decision = maximumOutputBytesPerSecond !== undefined ? (absoluteQualityUnestablished ? 'sample-relative-recommendation' : 'sample-qualified-unverified-playback') : 'sample-quality-only-unknown-savings'
     } catch (error) {
@@ -1776,7 +1787,13 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     const observedBest = selected
     const bestInBudgetSample = policy.bestInBudgetOptimStreamObservation(measured, maximumOutputBytesPerSecond)
     let validation
-    if (requiresIndependentValidation && auditPlan) {
+    if (anchoredSolver) {
+      // Do not authorize export from an unqualified panel or substitute a legacy winner.
+      selected = recommendationPanel?.recommendations[0]
+      decision = selected ? 'independently-measured-relative-recommendation' : 'insufficient-validation'
+      validation = { status: 'insufficient-validation', reason: 'anchored-sequential-qualification-pending',
+        observations: recommendationPanel?.observations ?? [] }
+    } else if (requiresIndependentValidation && auditPlan) {
       validation = !observedBest ? { status: 'not-started-no-observed-qualifier', observations: [] }
         : !auditPlan.independent ? { status: 'insufficient-validation', reason: 'audit-windows-overlap', observations: [] }
         : !audit ? { status: 'insufficient-validation', reason: 'unknown-retained-stream-rate', observations: [] }
@@ -1992,14 +2009,9 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       bestInBudgetSample,
       inBudgetTradeoffs: capture ? undefined : policy.inBudgetOptimStreamTradeoffs(measured, maximumOutputBytesPerSecond),
       diagnosticChoices,
-      // Shadow comparison only: observed primary-reference scores, not qualified output.
-      ...(!capture && metricBasis?.model === 'vmaf_v1.0.16_3d0h' ? {
-        experimentalRecommendationSet: measuredRecommendationSet(measured, {
-          sourceBytes: Number(input.size), durationSeconds: analysis.durationMs / 1000,
-          retainedBytesPerSecond, maximumVideoRate: maximumOutputBytesPerSecond,
-          candidateKey: policy.candidateEncodingKey, comparable: policy.isComparableOptimStreamObservation,
-        }),
-      } : {}),
+      ...(tuningRecommendationSet ? { experimentalRecommendationSet: tuningRecommendationSet } : {}),
+      ...(anchoredSolver ? { recommendationPanel, recommendations: recommendationPanel?.recommendations ?? [],
+        recommendationQualification: 'sequential-qualification-pending' } : {}),
       ...(auditMeasurementScope ? { auditMeasurementScope, auditCache } : {}),
       ...(profileValidation ? { profileValidation: { plan: auditPlan, ...profileValidation, heldOutChoices } } : {}),
       ...(requiresIndependentValidation && auditPlan ? { finalistValidation: { plan: auditPlan, ...validation }, observedBest, validatedWinner: validation?.winner } : {}),

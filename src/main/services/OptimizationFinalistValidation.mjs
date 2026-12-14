@@ -1,3 +1,4 @@
+import { measuredRecommendationSet } from './OptimStreamRecommendationSet.mjs'
 import { candidateEncodingKey } from './transcoding/OptimStreamSourceIdentity.mjs'
 import { OPTIMIZATION_DECISION_MARGINS, sameOptimizationMetricContract, vmafIncludesCambi } from './OptimizationMetricContract.mjs'
 
@@ -226,7 +227,27 @@ export function createIndependentFinalistPanel(signal, measureOne) {
       row.status === 'observed' ? [row.measurement] : []), cap, economics)
     return { panel, heldOutChoices }
   }
-  return { measure, auditChoices, auditProfiles, qualify }
+  /** Reuse the existing panel; only utility-selected coordinates are audited.
+   * Complete panel evidence is not yet sequential qualification. */
+  const auditRecommendationSet = async (tuningCandidates, tuningSet, options) => {
+    if (!tuningSet?.keys.length) return { status: 'no-observed-recommendations', observations: [], recommendations: [] }
+    const byKey = new Map(tuningCandidates.map(row => [candidateEncodingKey(row), row]))
+    const choices = tuningSet.keys.map(key => {
+      const candidate = byKey.get(key)
+      if (!candidate) throw new Error('Recommendation finalist lacks tuning evidence')
+      return { candidate }
+    })
+    const panel = await auditChoices(choices, tuningCandidates)
+    if (panel.status !== 'panel-observed') return { ...panel, recommendations: [] }
+    const rows = panel.observations.flatMap(row => row.status === 'observed' ? [row.measurement] : [])
+    const set = measuredRecommendationSet(rows, { ...options,
+      effortReference: tuningSet.effortReference, includeEffort: tuningSet.axes.includes('encode-effort') })
+    if (!set) return { ...panel, status: 'panel-incomplete', recommendations: [] }
+    const audited = new Map(rows.map(row => [candidateEncodingKey(row), row]))
+    return { ...panel, set, recommendations: set.keys.map(key => audited.get(key)),
+      qualification: 'independent-panel-measured' }
+  }
+  return { measure, auditChoices, auditProfiles, auditRecommendationSet, qualify }
 }
 
 
