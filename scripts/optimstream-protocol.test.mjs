@@ -1,0 +1,35 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import path from 'node:path'
+import { protocolVersion, productionRequest } from '../src/shared/optimstream-protocol.mjs'
+
+const minimal = { protocolVersion, sourcePath: path.resolve('input.mkv') }
+
+test('minimal public request needs only the protocol and a source file', () => {
+  assert.deepEqual(productionRequest.parse(minimal), minimal)
+  for (const request of [{ ...minimal, protocolVersion: protocolVersion + 1 },
+    { protocolVersion }, { ...minimal, sourcePath: 'relative.mkv' },
+    { ...minimal, unknownOption: true }]) {
+    assert.equal(productionRequest.safeParse(request).success, false)
+  }
+})
+
+test('explicit media tools are paired and hardware selection is deliberate', () => {
+  const tools = { ffmpegPath: 'ffmpeg', ffprobePath: 'ffprobe' }
+  assert.deepEqual(productionRequest.parse({ ...minimal, ...tools }), { ...minimal, ...tools })
+  assert.equal(productionRequest.safeParse({ ...minimal, ffmpegPath: 'ffmpeg' }).success, false)
+  assert.equal(productionRequest.safeParse({ ...minimal, gpuId: 'gpu-1' }).success, false)
+  assert.equal(productionRequest.safeParse({ ...minimal, encoderPolicy: 'hardware', gpuId: 'gpu-1' }).success, true)
+})
+
+test('output and retained review contracts preserve existing boundaries', () => {
+  const outputPath = path.resolve('output.mkv')
+  assert.equal(productionRequest.safeParse({ ...minimal, outputPath }).success, true)
+  assert.equal(productionRequest.safeParse({ ...minimal, outputPath, outputContainer: 'mp4' }).success, false)
+  assert.equal(productionRequest.safeParse({ ...minimal, outputPath, videoRateCeiling: 1000 }).success, false)
+  const review = { reviewDirectory: path.resolve('review'), targetCodec: 'hevc',
+    expectedSourceSha256: 'a'.repeat(64), videoRateCeiling: 1000 }
+  assert.equal(productionRequest.safeParse({ ...minimal, ...review }).success, true)
+  assert.equal(productionRequest.safeParse({ ...minimal, ...review, outputPath }).success, false)
+  assert.equal(productionRequest.safeParse({ ...minimal, reviewDirectory: review.reviewDirectory }).success, false)
+})

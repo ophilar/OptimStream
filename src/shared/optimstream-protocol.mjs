@@ -1,0 +1,90 @@
+import path from 'node:path'
+import { z } from 'zod'
+
+/** Authoritative public executable request contract. Keep runtime validation here. */
+export const codec = z.enum(['hevc', 'av1'])
+export const protocolVersion = 1
+const absoluteLocalPath = z.string().refine(value => path.isAbsolute(value), 'Expected an absolute path')
+export const optimizeRequest = z.strictObject({
+  protocolVersion: z.literal(protocolVersion),
+  sourcePath: absoluteLocalPath,
+  expectedSourceSha256: z.string().regex(/^[a-f0-9]{64}$/i).optional(),
+  outputPath: absoluteLocalPath.optional(),
+  reviewDirectory: absoluteLocalPath.optional(),
+  reviewResume: z.strictObject({
+    scope: z.string().regex(/^[a-f0-9]{64}$/),
+    commands: z.array(z.tuple([z.string(), z.string().regex(/^[a-f0-9]{64}$/)])),
+    checkpoint: z.looseObject({
+      version: z.number().int().positive(), searchVersion: z.number().int().positive(),
+      cacheKey: z.string().regex(/^[a-f0-9]{64}$/), sourceSha256: z.string().regex(/^[a-f0-9]{64}$/),
+      complete: z.boolean(), candidates: z.array(z.looseObject({ samplePaths: z.array(absoluteLocalPath) })),
+      sampleHashes: z.array(z.array(z.string().regex(/^[a-f0-9]{64}$/))),
+      sourcePreparation: z.looseObject({ identity: z.string().regex(/^[a-f0-9]{64}$/), samples: z.array(z.unknown()) }),
+      partialSamples: z.array(z.looseObject({ samplePath: absoluteLocalPath, sampleIndex: z.number().int().nonnegative() })),
+      partialSampleHashes: z.array(z.string().regex(/^[a-f0-9]{64}$/)),
+    }),
+  }).optional(),
+  measurementVersion: z.number().int().positive().optional(),
+  searchVersion: z.number().int().positive().optional(),
+  expectedCapabilityFingerprint: z.string().regex(/^[a-f0-9]{64}$/).optional(),
+  expectedMeasurementFingerprint: z.string().regex(/^[a-f0-9]{64}$/).optional(),
+  samplePositions: z.array(z.number().min(0).max(1)).min(1).optional(),
+  sampleDurationSeconds: z.number().positive().optional(),
+  targetCodec: codec.optional(),
+  encoderPolicy: z.enum(['automatic', 'hardware', 'software']).optional(),
+  gpuId: z.string().min(1).optional(),
+  qualityProfile: z.enum(['transparent', 'balanced', 'maximum_savings']).optional(),
+  grainPolicy: z.enum(['preserve', 'remove']).optional(),
+  outputContainer: z.enum(['mkv', 'mp4']).optional(),
+  videoRateCeiling: z.number().finite().positive().optional(),
+  ffmpegPath: z.union([absoluteLocalPath, z.literal('ffmpeg')]).optional(),
+  ffprobePath: z.union([absoluteLocalPath, z.literal('ffprobe')]).optional(),
+  timeoutSeconds: z.number().int().min(1).max(86400).optional(),
+}).superRefine((request, ctx) => {
+  if (request.reviewDirectory && (request.outputPath || !request.targetCodec || !request.expectedSourceSha256 || request.videoRateCeiling === undefined))
+    ctx.addIssue({ code: 'custom', message: 'Review samples require a source digest, target codec and video-rate ceiling, without output publication' })
+  if (request.reviewResume && !request.reviewDirectory)
+    ctx.addIssue({ code: 'custom', message: 'Resume evidence requires a review workspace' })
+  if (request.gpuId && request.encoderPolicy !== 'hardware')
+    ctx.addIssue({ code: 'custom', message: 'A GPU ID requires hardware encoder policy' })
+  if (Boolean(request.ffmpegPath) !== Boolean(request.ffprobePath))
+    ctx.addIssue({ code: 'custom', message: 'FFmpeg and FFprobe paths must be supplied together' })
+  if (request.outputPath && request.videoRateCeiling !== undefined)
+    ctx.addIssue({ code: 'custom', message: 'A video-rate ceiling is a measurement-only constraint' })
+  if (request.outputPath && request.outputContainer && path.extname(request.outputPath).toLowerCase() !== '.' + request.outputContainer)
+    ctx.addIssue({ code: 'custom', message: 'Output container differs from output path extension' })
+})
+export const verifyOutputRequest = z.strictObject({
+  protocolVersion: z.literal(protocolVersion),
+  operation: z.literal('verify-output'),
+  measurementVersion: z.number().int().positive(),
+  sourcePath: absoluteLocalPath,
+  outputPath: absoluteLocalPath,
+  outputDirectory: absoluteLocalPath,
+  durationMs: z.number().finite().positive(),
+  qualityProfile: z.enum(['transparent', 'balanced', 'maximum_savings']),
+  samplePositions: z.array(z.number().min(0).max(1)).min(1).optional(),
+  referenceFilter: z.string().optional(),
+  referenceInputArgs: z.array(z.string()).optional(),
+  approvedFinalist: z.strictObject({
+    plan: z.strictObject({
+      independent: z.literal(true),
+      positions: z.array(z.number().min(0).max(1)).min(1),
+      windows: z.array(z.strictObject({ startSeconds: z.number().nonnegative(), durationSeconds: z.number().positive() })).min(1),
+      overlaps: z.array(z.strictObject({ windowIndex: z.number().int().nonnegative(), with: z.string() })).length(0),
+    }),
+    // Preserve the complete receipt, including structural and per-window evidence.
+    // Its metric semantics and the exact approved window plan are checked by the
+    // existing MeasuredOptimizationService, not by a second quality policy.
+    measurement: z.looseObject({
+      vmafMean: z.number().min(0).max(100),
+      vmafP5: z.number().min(0).max(100),
+      cambiMean: z.number().nonnegative(),
+      metricBasis: z.looseObject({ model: z.string() }),
+    }),
+  }),
+  ffmpegPath: z.union([absoluteLocalPath, z.literal('ffmpeg')]),
+  ffprobePath: z.union([absoluteLocalPath, z.literal('ffprobe')]),
+})
+export const productionRequest = z.union([optimizeRequest, verifyOutputRequest])
+
