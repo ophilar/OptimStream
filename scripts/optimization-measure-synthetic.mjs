@@ -969,6 +969,29 @@ export function summarizeSolverDomains(policy, encoders, families, measured, rej
   })
 }
 
+/** Reuse the pure catalogue expansion within a batch for the same eligible domain.
+ * The array is copied only when a caller changes order; candidate coordinates are read-only. */
+export function buildLocalSearchCatalogue(policy, modules, { targetCodecs, snapshot, fingerprint,
+  encoderPolicy, selectedGpuId, nativeBitDepth, metricDomain, grainPolicy, legacyCapture }) {
+  const cache = modules.searchCatalogues
+  const key = JSON.stringify([fingerprint, policy.OPTIMIZATION_SEARCH_VERSION, targetCodecs, encoderPolicy,
+    encoderPolicy === 'hardware' ? selectedGpuId : null, nativeBitDepth, metricDomain, grainPolicy, Boolean(legacyCapture)])
+  const previous = cache?.get(key)
+  if (previous) return previous
+  let catalogue = targetCodecs.flatMap(codec => {
+    const devices = modules.eligibility.verifiedOptimizationDevices(codec, snapshot)
+      .filter(device => modules.grain.supportsGrainPolicyEncoder(device.encoder, grainPolicy))
+      .filter(device => encoderPolicy === 'automatic' || (encoderPolicy === 'software'
+        ? device.gpuId === undefined : device.gpuId !== undefined && device.gpuId === selectedGpuId))
+    const eligible = policy.buildJointComparisonLadder(codec, devices, true)
+    return policy.buildMeasuredSearchCatalogue(eligible.map(point => ({ ...point, measuredBitDepth: nativeBitDepth })))
+  })
+  if (!catalogue.length) throw new Error('No verified encoder supports a legal target codec for this source')
+  if (!legacyCapture) catalogue = policy.buildOptimStreamControlCatalogue(catalogue, nativeBitDepth, metricDomain === 'sdr', grainPolicy)
+  cache?.set(key, catalogue)
+  return catalogue
+}
+
 export async function measureLocalVideo(policy, measurement, modules, sourcePath) {
   const parentSignal = modules.options.signal
   if (modules.options.measurementVersion !== undefined && modules.options.measurementVersion !== policy.MEASUREMENT_VERSION)
@@ -1104,20 +1127,8 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     throw new Error('Requested encoder capability fingerprint differs from installed OptimStream')
   const encoderPolicy = modules.options.encoderPolicy ?? 'automatic'
   const selectedGpuId = modules.options.gpuId ?? snapshot.selectedGpuId
-  // The catalogue is a pure expansion of the verified device snapshot and the
-  // current policy. Only those durable inputs and actual probes need persistence.
-  let catalogue = targetCodecs.flatMap(codec => {
-    const devices = modules.eligibility.verifiedOptimizationDevices(codec, snapshot)
-      .filter(device => modules.grain.supportsGrainPolicyEncoder(device.encoder, grainPolicy))
-      .filter(device => encoderPolicy === 'automatic' || (encoderPolicy === 'software'
-        ? device.gpuId === undefined : device.gpuId !== undefined && device.gpuId === selectedGpuId))
-    const eligible = policy.buildJointComparisonLadder(codec, devices, true)
-    return policy.buildMeasuredSearchCatalogue(eligible.map(point => ({ ...point, measuredBitDepth: nativeBitDepth })))
-  })
-  if (!catalogue.length) throw new Error('No verified encoder supports a legal target codec for this source')
-  if (!legacyCapture) {
-    catalogue = policy.buildOptimStreamControlCatalogue(catalogue, nativeBitDepth, metricBasis?.domain === 'sdr', grainPolicy)
-  }
+  let catalogue = buildLocalSearchCatalogue(policy, modules, { targetCodecs, snapshot, fingerprint,
+    encoderPolicy, selectedGpuId, nativeBitDepth, metricDomain: metricBasis?.domain, grainPolicy, legacyCapture })
   if (capture) catalogue = resolveBenchmarkCapturePoints(policy, catalogue, capture.points, nativeBitDepth)
   const qualification = process.env.TOTALITY_OPTIMSTREAM_ADAPTIVE_QUALIFICATION === '1'
   const calibrationPath = process.env.TOTALITY_OPTIMSTREAM_ADAPTIVE_CALIBRATION
@@ -1131,7 +1142,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       throw new Error('Adaptive qualification/calibration requires isolated fresh default CLI search, preserve grain, no output, no time cap or explicit solver/seed')
     }
     // Freeze the candidate order for both qualification replay and live use.
-    catalogue.sort((a,b) => policy.candidateEncodingKey(a).localeCompare(policy.candidateEncodingKey(b)))
+    catalogue = [...catalogue].sort((a,b) => policy.candidateEncodingKey(a).localeCompare(policy.candidateEncodingKey(b)))
   }
   // A comparison must use one immutable candidate catalogue across arms and
   // process restarts. Cache growth may otherwise add controls between arms.
@@ -2026,15 +2037,14 @@ export async function measureLocalFolder(policy, measurement, modules, directory
   if (!info.isDirectory()) throw new Error('The folder must be an existing directory, not a link')
   const entries = (await readdir(directory, { withFileTypes: true })).sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0)
   const results = []
-  // Use the existing folder limit for normal searches. Explicit fixed-plan
-  // throughput runs measure every supported file in the requested batch.
-  const fileLimit = modules.options.fileLimit ?? (modules.options.throughputCapture ? entries.length : 8)
+  const fileLimit = modules.options.fileLimit ?? entries.length
   const snapshot = modules.options.parallelDevices ? (await modules.capabilities()).snapshot : undefined
   const verifiedGpuIds = snapshot ? [...new Set(
     modules.codec.OPTIMIZATION_VIDEO_CODECS.flatMap(({ value }) => modules.eligibility.verifiedOptimizationDevices(value, snapshot))
       .flatMap(device => device.gpuId === undefined ? [] : [device.gpuId]))] : []
   const workerCount = Math.max(1, verifiedGpuIds.length)
-  const batchModules = workerCount > 1 ? { ...modules, deviceScheduler: modules.engine.createOptimizationDeviceScheduler() } : modules
+  const batchModules = { ...modules, searchCatalogues: new Map(),
+    ...(workerCount > 1 ? { deviceScheduler: modules.engine.createOptimizationDeviceScheduler() } : {}) }
   const jobs = []
   const startedAt = performance.now()
   let attempted = 0

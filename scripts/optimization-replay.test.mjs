@@ -1,4 +1,4 @@
-import { resolveBenchmarkCapturePoints, packReplayCatalogue, unpackReplayCatalogue, summarizeSolverDomains, withComparisonCheckpoint, compactComparisonReport } from './optimization-measure-synthetic.mjs'
+import { buildLocalSearchCatalogue, resolveBenchmarkCapturePoints, packReplayCatalogue, unpackReplayCatalogue, summarizeSolverDomains, withComparisonCheckpoint, compactComparisonReport } from './optimization-measure-synthetic.mjs'
 import { candidateDeviceKey, candidateFamilyKey, candidateEncodingKey, optimStreamMeasurementKey, optimStreamMeasurementScope, optimStreamCommandFingerprint, optimStreamObservationMatches, hashOptimStreamSourceIdentity, sameOptimStreamSourceStat } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
 import { summarizeSoftwareDecodeChecks } from './optimization-measure-synthetic.mjs'
 import { auditRankedFinalists, independentComparisonPlan, independentValidationPlan, finalistValidationReserveMs, createOptimizationTimeBudget, estimateFinalistPanelMs, evaluateFinalistMeasurement, createIndependentFinalistPanel, selectIndependentPanelFinalist } from '../src/main/services/OptimizationFinalistValidation.mjs'
@@ -9,9 +9,29 @@ import os from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { replayOptimizationEvidence, replayOptimizationFixture, replayOptimStreamBenchmark, replayOptimStreamCapture, replaySingleFamilyBenchmark, replayOptimStreamStopping, replayOptimStreamSeed, compareOptimStreamSeedPolicies, optimizationResultExitCode } from './optimization-replay.mjs'
+import { withPolicy, replayOptimizationEvidence, replayOptimizationFixture, replayOptimStreamBenchmark, replayOptimStreamCapture, replaySingleFamilyBenchmark, replayOptimStreamStopping, replayOptimStreamSeed, compareOptimStreamSeedPolicies, optimizationResultExitCode } from './optimization-replay.mjs'
 
 const fixtureResult = await replayOptimizationFixture()
+
+test('folder catalogue reuse preserves the exact existing domain expansion', async () => {
+  await withPolicy((policy, _, eligibility) => {
+    const snapshot = { gpus: [], deviceEncoders: { software: ['x265'] } }
+    const modules = { eligibility, grain: { supportsGrainPolicyEncoder: () => true }, searchCatalogues: new Map() }
+    const domain = { targetCodecs: ['hevc'], snapshot, fingerprint: 'a', encoderPolicy: 'automatic',
+      nativeBitDepth: 8, metricDomain: 'sdr', grainPolicy: 'preserve', legacyCapture: false }
+    const first = buildLocalSearchCatalogue(policy, modules, domain)
+    const uncached = buildLocalSearchCatalogue(policy, { ...modules, searchCatalogues: undefined }, domain)
+    assert.ok(first.length > 0)
+    assert.deepEqual(first, uncached)
+    assert.equal(buildLocalSearchCatalogue(policy, modules, { ...domain }), first)
+    for (const changed of [{ fingerprint: 'b' }, { nativeBitDepth: 10 }, { legacyCapture: true }]) {
+      const other = { ...domain, ...changed }
+      const result = buildLocalSearchCatalogue(policy, modules, other)
+      assert.notEqual(result, first)
+      assert.deepEqual(result, buildLocalSearchCatalogue(policy, { ...modules, searchCatalogues: undefined }, other))
+    }
+  })
+})
 
 test('external benchmark requires distinct tools, pinned revisions and content identities', async () => {
   const { parseExternalComparison, upstreamRevisions } = await import('./optimstream-external-comparison.mjs')
