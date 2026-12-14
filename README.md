@@ -4,6 +4,10 @@ Measured video optimization using FFmpeg, Bayesian search, cached evidence and i
 
 Imported from Totality at 19a9f391f96bbc92a1b28e7bbadfac4d30a84c16. The original MIT license is preserved.
 
+## Design
+
+[Product design and architecture](docs/design.md) defines the optimization contract, solver boundary and release acceptance. The [mathematical model](docs/optimstream-mathematical-model.html) specifies the search mathematics.
+
 ## Run
 
 Requires Git, Node.js 24 or newer and FFmpeg/FFprobe with the required scoring and encoder support.
