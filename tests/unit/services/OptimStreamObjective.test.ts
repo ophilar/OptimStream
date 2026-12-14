@@ -294,6 +294,28 @@ describe('objective-driven OptimStream proposals', () => {
     expect(costly.evidence).toEqual(run(next, createOptimStreamPosteriorCache(), 1e9).evidence)
   })
 
+  it.each([false, true])('native VMAF acquisition ignores standalone CAMBI (effort=%s)', effort => {
+    const a = point('a', 20), b = point('a', 22), c = point('a', 24)
+    const metricBasis = { model: 'vmaf_v1.0.16_3d0h', domain: 'sdr', vmafMaximum: 100,
+      qualityContract: 'uncalibrated', colorEvidence: 'embedded', rangeEvidence: 'embedded' } as const
+    const run = (cambiMean: number) => {
+      const receipt = vi.fn()
+      const seen = [{ point: measured(a, { metricBasis, cambiMean }), probeMs: 1000 }]
+      const decision = solveOptimStreamProbe([a,b,c], [b,c], [a], seen, 100, undefined, false,
+        createOptimStreamPosteriorCache(), [], { history: [], metricModel: metricBasis.model,
+          economics: { sourceDurationSeconds: 10, bytesPerComputeSecond: .01,
+            terminalObjectives: effort ? ['savings', 'p5', 'mean', 'banding', 'encode-effort'] : ['savings', 'p5', 'mean', 'banding'] },
+          onEconomicAssessment: receipt })
+      const assessment = receipt.mock.calls[0][0]
+      expect(assessment.terminalObjectives).toEqual(effort ? ['savings', 'p5', 'mean', 'encode-effort'] : ['savings', 'p5', 'mean'])
+      expect(assessment.qualityBlockingBounds?.cambi).toBeUndefined()
+      expect(decision?.prediction?.cambiLower).toBeUndefined()
+      return { point: decision?.point, qualityBlockingCount: assessment.qualityBlockingCount,
+        netValueBytes: assessment.netValueBytes, expectedAdditionalUtilityBytes: assessment.expectedAdditionalUtilityBytes }
+    }
+    expect(run(0)).toEqual(run(50))
+  })
+
   it('keeps rate and banding residuals from inflating the P5 forecast, and identifies the maximum-quality blocker', () => {
     const a = point('a', 20), b = point('a', 22), c = point('a', 24)
     const seen = [

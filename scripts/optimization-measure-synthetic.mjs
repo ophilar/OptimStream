@@ -1624,7 +1624,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       // economic stop decide whether another measurement is worthwhile.
       feasibilityPolicy: calibrationPath
         ? calibratedPolicy
-        : { history: transferHistory, economics: qualification || capture ? undefined : policy.optimStreamEconomicSearch(analysis.durationMs / 1000) },
+        : { history: transferHistory, metricModel: metricBasis?.model, economics: qualification || capture ? undefined : policy.optimStreamEconomicSearch(analysis.durationMs / 1000) },
       onOrderedChoice: point => trace?.('search-choice', { reason: point ? 'capture-order' : 'no-eligible-coordinate', point, attempted: attempted.size }),
       onDecision: choice => trace?.('search-choice', { ...choice, attempted: attempted.size, remainingMs: Math.max(0, budget.tuningDeadline - performance.now()) }),
       onDispatchBlocked: (point, reason, remainingMs, dispatchEstimateMs) => trace?.('probe-dispatch-blocked', { reason, point, remainingMs, dispatchEstimateMs }),

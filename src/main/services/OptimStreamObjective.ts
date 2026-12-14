@@ -1,5 +1,6 @@
 import { dispatchBudgetBlock as optimStreamDispatchBudgetBlock, paretoEnvelope as sharedParetoEnvelope, paretoCoverGap, normalizedParetoGap, normalCdf, logNormalCdf, boundedExpectedImprovement, logBoundedExpectedImprovement, softWithinGroupSlope, createCovarianceFactor, fitCensoredGaussianSteps, logCostAwareImprovement, prefersAcquisition, type CovarianceFactor, uncoveredParetoBoxes, prepareParetoGain, bayesianProbeValue, twoStepNetUpperBound, positiveGainUpperBound, preparePositiveParetoPayoffBound, twoStepParetoValuesSteps, twoStepParetoRefinementSteps, type ParetoRefinementOptions, type ParetoRefinementResult, type GaussianUtilityAxis } from '@fluxcommon/optimization'
 export { logNormalCdf, lowerBoundGaussianUpdate } from '@fluxcommon/optimization'
+import { vmafIncludesCambi } from './OptimizationMetricContract.mjs'
 import type { CandidateEncodingParameters, MeasuredCandidate } from './MeasuredOptimizationPolicy'
 import { candidateDeviceKey, candidateEncodingKey } from './transcoding/OptimStreamSourceIdentity.mjs'
 
@@ -34,7 +35,9 @@ export type OptimStreamAdaptiveForecast = {
 }
 export type OptimStreamAdaptiveCalibration = { residual: number; toleranceParetoPercent: number }
 export type OptimStreamForecastResiduals = { logRate: number; p5: number; mean: number; logCambi: number; logEncodeEffort?: number }
-export type OptimStreamTerminalObjectives = readonly ['savings', 'p5', 'mean', 'banding'] |
+export type OptimStreamTerminalObjectives = readonly ['savings', 'p5', 'mean'] |
+  readonly ['savings', 'p5', 'mean', 'encode-effort'] |
+  readonly ['savings', 'p5', 'mean', 'banding'] |
   readonly ['savings', 'p5', 'mean', 'banding', 'encode-effort']
 export type OptimStreamEconomicSearch = {
   sourceDurationSeconds: number
@@ -69,7 +72,7 @@ export type OptimStreamEconomicAssessment = {
   maximumQualityCoordinate?: CandidateEncodingParameters
   maximumQualityForecast?: { nominalUpper: number; mean?: number; sd?: number; residual: number }
   qualityBlockingCoordinate?: CandidateEncodingParameters
-  qualityBlockingBounds?: { p5: number; mean: number; cambi: number }
+  qualityBlockingBounds?: { p5: number; mean: number; cambi?: number }
   expectedAdditionalUtilityBytes?: number
   gainIsUpperBound?: boolean
   probeCostBytes?: number
@@ -95,6 +98,8 @@ export type OptimStreamEconomicAssessment = {
 export type OptimStreamEconomicStop = { optimisticAdditionalBytes: number; minimumEstimatedProbeCostBytes: number }
 
 export type OptimStreamFeasibilityPolicy = {
+  /** Explicit current scoring model, including on a cold start. */
+  metricModel?: string
   history: readonly OptimStreamTransferObservation[]
   unsupportedKeys?: ReadonlySet<string>
   /** Initial hardware coverage: rank the restricted seed domain, never stop globally. */
@@ -318,8 +323,13 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
   forecastPoints: readonly CandidateEncodingParameters[], policy: OptimStreamFeasibilityPolicy,
   resolvedTrajectory: boolean, decisionDeadline: number): Generator<void, HierarchicalPrediction | undefined> {
   const calibrationEligible = resolvedTrajectory && !budget && (!policy.calibration || !policy.unsupportedKeys?.size)
-  const objectives: OptimStreamTerminalObjectives = policy.economics?.terminalObjectives ?? ['savings', 'p5', 'mean', 'banding']
-  const encodingEffort = objectives.length === 5
+  const requested: OptimStreamTerminalObjectives = policy.economics?.terminalObjectives ?? ['savings', 'p5', 'mean', 'banding']
+  const encodingEffort = requested.includes('encode-effort')
+  const metricModel = policy.metricModel ?? measured[0]?.point.metricBasis?.model
+  const includeBanding = requested.includes('banding') && !vmafIncludesCambi(metricModel)
+  const objectives: OptimStreamTerminalObjectives = includeBanding
+    ? encodingEffort ? ['savings', 'p5', 'mean', 'banding', 'encode-effort'] : ['savings', 'p5', 'mean', 'banding']
+    : encodingEffort ? ['savings', 'p5', 'mean', 'encode-effort'] : ['savings', 'p5', 'mean']
   const groups = new Map<string, { rate: HierarchicalRow[]; quality: HierarchicalRow[]; mean: HierarchicalRow[]; banding: HierarchicalRow[]; time: HierarchicalRow[]; encode: HierarchicalRow[] }>()
   const group = (key: string) => {
     let result = groups.get(key)
@@ -341,7 +351,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
     if (row.censored) continue
     if (!filtered && Number.isFinite(row.p5)) g.quality.push({ ...x, value: row.p5! / 100 })
     if (policy.economics && !filtered && Number.isFinite(row.mean)) g.mean.push({ ...x, value: row.mean! / 100 })
-    if (policy.economics && Number.isFinite(row.cambi) && row.cambi! >= 0) g.banding.push({ ...x, value: Math.log1p(row.cambi!) })
+    if (includeBanding && policy.economics && Number.isFinite(row.cambi) && row.cambi! >= 0) g.banding.push({ ...x, value: Math.log1p(row.cambi!) })
     if (Number.isFinite(row.probeSecondsPerSampleSecond) && row.probeSecondsPerSampleSecond! > 0)
       g.time.push({ ...x, value: Math.log(row.probeSecondsPerSampleSecond!) })
   }
@@ -358,7 +368,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
       if (ratio < 1 && q >= 0 && q <= 100) frontier.push({ x: q / 100, y: 1 - ratio })
     }
     if (policy.economics && !filtered && Number.isFinite(point.vmafMean)) g.mean.push({ ...x, value: point.vmafMean / 100 })
-    if (policy.economics && Number.isFinite(point.cambiMean) && point.cambiMean >= 0) g.banding.push({ ...x, value: Math.log1p(point.cambiMean) })
+    if (includeBanding && policy.economics && Number.isFinite(point.cambiMean) && point.cambiMean >= 0) g.banding.push({ ...x, value: Math.log1p(point.cambiMean) })
     if (encodingEffort) {
       const effort = measuredEncodeEffort(point)
       if (effort !== undefined) g.encode.push({ ...x, value: Math.log1p(effort) })
@@ -374,7 +384,8 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
     banding?: HierarchicalFit; time?: HierarchicalFit; encode?: HierarchicalFit }
   const fits = new Map<string, Fit>()
   const laneCache = new Map<string, HierarchicalLaneCache>()
-  const channelNames: (keyof HierarchicalChannels)[] = ['rate', 'q', 'cost', 'mean', 'banding']
+  const channelNames: (keyof HierarchicalChannels)[] = ['rate', 'q', 'cost', 'mean']
+  if (includeBanding) channelNames.push('banding')
   if (encodingEffort) channelNames.push('encode')
   const candidateKeys = new Set(candidates.map(candidateEncodingKey))
   const measuredCoordinates = measured.map(row => coordinate(row.point))
@@ -553,7 +564,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
     if (policy.calibration) forecasts.push(forecast)
     policy.onForecast?.(forecast)
     const meanUpper = mean && Math.min(1, Math.max(0, mean.mean + z * mean.sd))
-    const cambiLower = banding && Math.max(0, banding.mean - z * banding.sd)
+    const cambiLower = includeBanding && banding ? Math.max(0, banding.mean - z * banding.sd) : undefined
     let net: number | undefined, economicProbeSeconds: number | undefined
     let lookaheadEntry: LookaheadCandidate | undefined
     let boundedAxes: GaussianUtilityAxis[] | undefined, boundedCost: number | undefined
@@ -570,11 +581,11 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
           maximumQualityUpper = p5Upper; maximumQualityCoordinate = candidate
           maximumQualityForecast = { nominalUpper: forecast.qualityUpper, mean: q?.mean, sd: q?.sd, residual: residual?.p5 ?? 0 }
         }
-        if (!evidence.some(row => row[1] >= p5Upper && row[2] >= meanBound && row[3] >= 1 / (1 + bandingBound))) {
+        if (!evidence.some(row => row[1] >= p5Upper && row[2] >= meanBound && (!includeBanding || row[3] >= 1 / (1 + bandingBound)))) {
           qualityBlockingCount++
           if (!qualityBlockingBounds || p5Upper > qualityBlockingBounds.p5) {
             qualityBlockingCoordinate = candidate
-            qualityBlockingBounds = { p5: p5Upper, mean: meanBound, cambi: bandingBound }
+            qualityBlockingBounds = { p5: p5Upper, mean: meanBound, ...(includeBanding ? { cambi: bandingBound } : {}) }
           }
         }
       }
@@ -595,7 +606,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
           widen(rate, residual?.logRate, 'survival'),
           widen(q ?? { mean: .5, sd: 1 / Math.sqrt(12) }, residual?.p5, 'identity'),
           widen(mean ?? { mean: .5, sd: 1 / Math.sqrt(12) }, residual?.mean, 'identity'),
-          widen(banding ?? { mean: 0, sd: 1 }, residual?.logCambi, 'inverse-exp'),
+          ...(includeBanding ? [widen(banding ?? { mean: 0, sd: 1 }, residual?.logCambi, 'inverse-exp')] : []),
           ...(encodingEffort ? [widen(encode!, residual?.logEncodeEffort, 'inverse-exp')] : []),
         ]
         const gain = axes ? expectedGain(axes) * utilityScale : utilityUpper
@@ -878,11 +889,11 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
         const a = shortlist[i], b = shortlist[j]
         if (a.key !== b.key) return 0 // independent lane GPs conditional on fixed title priors
         const fit = fits.get(a.key)!
-        const channel = [fit.rate, fit.quality, fit.mean, fit.banding, fit.encode][axis]
+        const channel = [fit.rate, fit.quality, fit.mean, ...(includeBanding ? [fit.banding] : []), ...(encodingEffort ? [fit.encode] : [])][axis]
         if (channel) return channel.posteriorCovariance(a.x,b.x)
         // A missing channel has the existing weak prior kernel. Residual
         // widening is independent discrepancy, not extra cross-covariance.
-        const scale = axis === 3 ? 1 : 1 / Math.sqrt(12)
+        const scale = objectives[axis] === 'banding' ? 1 : 1 / Math.sqrt(12)
         return scale ** 2 * hierarchicalCovariance(a.x,b.x,{ shared: .5, bandwidth: 1 })
       }
       const previousSelectionMs = economic.previousSelectionMs
@@ -1005,7 +1016,8 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
         globalBest && globalBest.net > 0 ? 'benefit-exceeds-cost' :
           unknownCost ? 'unknown-probe-cost' :
             completeForecast ? 'continuation-value-unresolved' : 'incomplete-evidence',
-      ...(encodingEffort ? { terminalObjectives: objectives, missingEncodeEffortObservations,
+      terminalObjectives: objectives,
+      ...(encodingEffort ? { missingEncodeEffortObservations,
         stopEvidence: { completeForecast, refinementBlocksStop, coverageBlocksStop,
           fullDomainUpperNetBytes: fullDomainUpper, previousSelectionMs: economic.previousSelectionMs } } : {}),
       bytesPerComputeSecond: economicValue,
@@ -1076,7 +1088,7 @@ function measuredEncodeEffort(row: MeasuredCandidate): number | undefined {
   return Number.isFinite(effort) && effort > 0 ? effort : undefined
 }
 
-/** Normalized measured Pareto utility: savings, P5, mean, inverse CAMBI,
+/** Normalized measured Pareto utility: savings, P5, mean, legacy-only CAMBI,
  * and the strategy's optional terminal encode effort. The size cap is a
  * hard constraint; no forecast qualifies output. */
 function economicEvidence(measured: readonly MeasuredCandidate[], cap: number, objectives: OptimStreamTerminalObjectives): number[][] {
@@ -1084,9 +1096,10 @@ function economicEvidence(measured: readonly MeasuredCandidate[], cap: number, o
     const rate = row.outputBytes / row.sampledDurationSeconds
     if (!(rate > 0 && rate < cap && Number.isFinite(row.vmafP5) && row.vmafP5 >= 0 && row.vmafP5 <= 100 &&
         Number.isFinite(row.vmafMean) && row.vmafMean >= 0 && row.vmafMean <= 100 &&
-        Number.isFinite(row.cambiMean) && row.cambiMean >= 0)) return []
-    const utility = [1 - rate / cap, row.vmafP5 / 100, row.vmafMean / 100, 1 / (1 + row.cambiMean)]
-    if (objectives.length === 5) {
+        (!objectives.includes('banding') || Number.isFinite(row.cambiMean) && row.cambiMean >= 0))) return []
+    const utility = [1 - rate / cap, row.vmafP5 / 100, row.vmafMean / 100]
+    if (objectives.includes('banding')) utility.push(1 / (1 + row.cambiMean))
+    if (objectives.includes('encode-effort')) {
       const effort = measuredEncodeEffort(row)
       if (effort === undefined) return []
       utility.push(1 / (1 + effort))

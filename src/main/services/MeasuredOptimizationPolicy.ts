@@ -981,7 +981,7 @@ export async function nextOptimStreamProbeAsync(
     !reservedSoftware.length
     ? pending.filter(point => point.gpuId !== undefined && !attemptsByDevice.has(candidateDepthLaneKey(point)) &&
         !point.measuredEncoderControl && !point.measuredRateControlMode && timeAllowed(point)) : []
-  const hybrid = options.feasibilityPolicy?.economics?.terminalObjectives?.length === 5 && !options.feasibilityPolicy.calibration
+  const hybrid = options.feasibilityPolicy?.economics?.terminalObjectives?.includes('encode-effort') && !options.feasibilityPolicy.calibration
   const baselineHardware = (point: CandidateEncodingParameters) => point.gpuId !== undefined &&
     !point.measuredEncoderControl && !point.measuredRateControlMode
   const hardwareFamilies = new Set(catalogue.filter(point => baselineHardware(point) && !options.unsupportedKeys?.has(candidateEncodingKey(point))).map(candidateFamilyKey))
