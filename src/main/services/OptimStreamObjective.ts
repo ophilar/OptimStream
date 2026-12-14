@@ -125,6 +125,8 @@ export type OptimStreamFeasibilityPolicy = {
   /** Experimental replacement acquisition; does not inherit baseline convergence. */
   recommendationAcquisition?: boolean
   recommendationQualityBasis?: RecommendationQualityBasis
+  /** Concurrent policy needs its own priced action-set stopping bound. */
+  concurrentAcquisition?: boolean
   marginalUtilityReceipts?: readonly MarginalUtilityReceipt[]
   marginalUtilityHistory?: readonly MarginalUtilityTrajectory[]
   /** Actual completed live dispatch order; cached rows are conditioning evidence, not prequential scores. */
@@ -369,7 +371,7 @@ export function mixTransferPrediction(target: Gaussian, transfer: Gaussian, weig
 
 function transferRowSignature(row: HierarchicalRow) {
   return JSON.stringify([row.source,row.logCapRatio,row.sourceContent,row.coordinate.numeric,
-    row.coordinate.categorical,[...row.coordinate.controls].sort(),row.value,Boolean(row.censored)])
+    row.coordinate.categorical,[...row.coordinate.controls].sort(),row.value,Boolean(row.censored),row.revealedAt])
 }
 
 function* guardedHierarchicalChannel(rows: HierarchicalRow[], channel: Parameters<typeof fitHierarchicalChannel>[1],
@@ -393,7 +395,14 @@ function* guardedHierarchicalChannel(rows: HierarchicalRow[], channel: Parameter
   // (e.g. imported cache rows) remains conditioning-only evidence.
   for(let i=receipt.prefix.length;i<live.length;i++){
     yield
-    const prefix=[...baseline,...live.slice(0,i)], next=live[i]
+    const next=live[i]
+    // Concurrent outcomes share a frozen reveal epoch. Avoid scoring one
+    // conditional on another outcome that was hidden at dispatch time.
+    // A joint predictive likelihood for the group remains to be qualified.
+    if(live[i-1]?.revealedAt===next.revealedAt||live[i+1]?.revealedAt===next.revealedAt){
+      receipt.prefix.push(signature[i]);cache.transferScores.set(key,receipt);continue
+    }
+    const prefix=[...baseline,...live.slice(0,i)]
     const targetFit=yield* fitHierarchicalChannel(prefix,channel,independent,prior)
     const transferFit=yield* fitHierarchicalChannel([...historical,...prefix],channel,parameters,prior)
     const a=transferPredictiveLogScore(targetFit.predict(next),next.value,targetFit.noiseVariance,next.censored)
@@ -1294,7 +1303,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
     // resolved trajectory, nominal joint-quality coverage, full priced domain
     // and no operational budget/restricted nomination. No calibration inherited.
     const scale = scope && modelEconomics ? scope.sourceRate * modelEconomics.sourceDurationSeconds : undefined
-    const bound = covered && replacement && scope && valuation && scale !== undefined && Number.isFinite(scale) && scale > 0
+    const bound = !policy.concurrentAcquisition && covered && replacement && scope && valuation && scale !== undefined && Number.isFinite(scale) && scale > 0
       ? estimatedEconomicBound({
         baseline: replacement.baseline * cap / scope.sourceRate, maximumUtility: cap / scope.sourceRate,
         minimumProbeSeconds: minimumRecommendationProbeSeconds, valuation: valuation.rate,

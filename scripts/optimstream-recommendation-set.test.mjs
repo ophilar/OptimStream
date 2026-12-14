@@ -3,7 +3,7 @@ import { createIndependentFinalistPanel, auditProgressiveRecommendationSet, capt
 import { candidateEncodingKey } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
 import { test } from 'node:test'
 import { calibrateJointDecisionResolution, replayJointDecision, replayJointCatalogueTrajectory } from './optimstream-adaptive-calibration.mjs'
-import { matchedRecommendationPanelEvidence, boundJointRecommendationGap, estimateFidelityAction, matchedFidelityFrameEvidence, measuredFidelityPair, recommendationQuality, selectAnchoredRecommendationSet, measuredRecommendationSet, prepareAnchoredReplacementGain, prepareJointQualityDiscovery, measureMarginalUtility, estimateMarginalUtilityRate, estimateTitleMarginalUtilityRate, estimatedEconomicBound } from '../src/main/services/OptimStreamRecommendationSet.mjs'
+import { measureBatchMarginalUtility, matchedRecommendationPanelEvidence, boundJointRecommendationGap, estimateFidelityAction, matchedFidelityFrameEvidence, measuredFidelityPair, recommendationQuality, selectAnchoredRecommendationSet, measuredRecommendationSet, prepareAnchoredReplacementGain, prepareJointQualityDiscovery, measureMarginalUtility, estimateMarginalUtilityRate, estimateTitleMarginalUtilityRate, estimatedEconomicBound } from '../src/main/services/OptimStreamRecommendationSet.mjs'
 
 const p = (key, mean, p5, savings, effort) => ({ key, mean, p5, savings, effort })
 const sample = [p('quality', .99, .98, .1, 2), p('compact', .9, .89, .8, 1),
@@ -416,4 +416,18 @@ test('joint trajectory does not certify missing or cold-start forecasts',async()
  assert.equal(result.replayComplete,false)
  assert.equal(result.completeCalibrationTrajectory,false)
  assert.equal(result.reason,'missing-catalogue-panels')
+})
+
+test('concurrent utility receipts use one joint gain over elapsed wall time',()=>{
+  const before=[{key:'a',mean:.8,p5:.8,savings:.4}]
+  const after=[...before,{key:'b',mean:.9,p5:.9,savings:.3}]
+  const action={resolved:true,phase:'quality-discovery',selectionMs:100}
+  const receipt=measureBatchMarginalUtility(before,after,[action,action],800)
+  assert.equal(receipt.costSeconds,1)
+  assert.ok(Math.abs(receipt.gain-.17)<1e-12)
+  assert.ok(Math.abs(receipt.gainPerSecond-.17)<1e-12)
+  assert.equal(measureBatchMarginalUtility(before,after,[action,{...action,resolved:false}],800),undefined)
+  assert.equal(measureBatchMarginalUtility(before,after,[action,{...action,phase:'recommendation-search'}],800),undefined)
+  assert.equal(measureBatchMarginalUtility(before,after,[action,{...action,effortReference:2}],800),undefined)
+  assert.equal(measureBatchMarginalUtility(before,after,[action,{...action,selectionMs:undefined}],800),undefined)
 })

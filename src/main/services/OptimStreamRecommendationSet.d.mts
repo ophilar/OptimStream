@@ -50,6 +50,7 @@ export interface MarginalUtilityReceipt {
 export function measureMarginalUtility(before: readonly RecommendationPoint[], after: readonly RecommendationPoint[], options: {
   phase: MarginalUtilityPhase; effortReference?: number; costSeconds: number
 }): MarginalUtilityReceipt | undefined
+export function measureBatchMarginalUtility(before: readonly RecommendationPoint[], after: readonly RecommendationPoint[], actions: readonly { resolved: boolean; phase?: string; effortReference?: number; selectionMs?: number }[], elapsedMs: number): MarginalUtilityReceipt | undefined
 export function estimateMarginalUtilityRate(receipts: readonly MarginalUtilityReceipt[], phase: MarginalUtilityPhase,
   effortReference?: number): { samples: number; rate: number } | undefined
 export interface MarginalUtilityTrajectory {

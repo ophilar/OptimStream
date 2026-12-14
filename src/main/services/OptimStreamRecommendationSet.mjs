@@ -263,6 +263,19 @@ export function measureMarginalUtility(before, after, { phase, effortReference, 
     gain: newUtility - oldUtility, gainPerSecond: (newUtility - oldUtility) / costSeconds }
 }
 
+
+/** One observed batch gain per elapsed second; never sum overlapping
+ * individual gains or infer zero gain from unresolved coordinates. */
+export function measureBatchMarginalUtility(before, after, actions, elapsedMs) {
+  if(!Array.isArray(actions)||!actions.length||actions.some(a=>!a.resolved)||
+    !(Number.isFinite(elapsedMs)&&elapsedMs>0))return undefined
+  const {phase,effortReference}=actions[0]
+  if(actions.some(a=>a.phase!==phase||a.effortReference!==effortReference||
+    !Number.isFinite(a.selectionMs)||a.selectionMs<0))return undefined
+  const costSeconds=(elapsedMs+actions.reduce((sum,a)=>sum+a.selectionMs,0))/1000
+  return measureMarginalUtility(before,after,{phase,effortReference,costSeconds})
+}
+
 /** Experimental current-title opportunity-cost proxy. Compare only matching
  * phase and frozen effort reference. Missing observations are not zero. */
 export function estimateMarginalUtilityRate(receipts, phase, effortReference) {

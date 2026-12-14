@@ -1,5 +1,5 @@
 import { activeOptimStreamSearchCatalogue, candidateEncodingKey, resolvedOptimizationCoordinateKeys, isComparableOptimStreamObservation, type CandidateEncodingParameters, type MeasuredCandidate, type OptimStreamProbeOptions, type createOptimStreamControlVerification } from './MeasuredOptimizationPolicy'
-import { measureMarginalUtility, recommendationQuality, type MarginalUtilityReceipt, type RecommendationPoint } from './OptimStreamRecommendationSet.mjs'
+import { measureMarginalUtility, measureBatchMarginalUtility, recommendationQuality, type MarginalUtilityReceipt, type RecommendationPoint } from './OptimStreamRecommendationSet.mjs'
 import { createOptimStreamPosteriorCache, type OptimStreamSizeLowerBound, type OptimStreamForecastResiduals } from './OptimStreamObjective'
 import { runMeasuredSearchRounds, isSampledSavingsImpossible } from './MeasuredOptimizationService'
 import { createOptimizationSolver, type OptimizationSolverContext, type OptimizationSolverKind } from './OptimizationSolver'
@@ -115,7 +115,7 @@ export interface OptimizationEngineRun {
   measure: (point: CandidateEncodingParameters, dispatchStartedAt: number) => Promise<void>
   /** One alternative measurement action before dispatching the proposed new coordinate. */
   refineBeforeProbe?: (decision: Parameters<NonNullable<OptimStreamProbeOptions['onDecision']>>[0] | undefined) => Promise<boolean>
-  onConcurrentBatch?: (receipt: { keys: string[]; elapsedMs: number }) => void
+  onConcurrentBatch?: (receipt: { keys: string[]; elapsedMs: number; utility?: MarginalUtilityReceipt }) => void
   afterMeasurement?: () => Promise<void>
   onExhausted?: () => Promise<void>
 }
@@ -133,6 +133,7 @@ export function createOptimizationEngine(deadline: number | (() => number), solv
   let dispatchEstimateMs: number | undefined
   const marginalUtilityReceipts: MarginalUtilityReceipt[] = []
   const liveObservationOrder = new Map<string, number>()
+  let revealEpoch = 0
   let lastRecommendationPhase: Parameters<NonNullable<OptimStreamProbeOptions['onDecision']>>[0]['recommendationPhase']
   let lastPrediction: Parameters<NonNullable<OptimStreamProbeOptions['onDecision']>>[0]['prediction']
   let observedForecasts = 0
@@ -184,6 +185,7 @@ export function createOptimizationEngine(deadline: number | (() => number), solv
           feasibilityPolicy: context.probeOptions?.feasibilityPolicy?.economics ? {
             ...context.probeOptions.feasibilityPolicy,
             ...(solver.kind === 'anchored-replacement-experimental' ? { marginalUtilityReceipts, liveObservationOrder } : {}),
+            ...(context.probeOptions.feasibilityPolicy.concurrentAcquisition ? { concurrentAcquisition: true } : {}),
             economics: { ...context.probeOptions.feasibilityPolicy.economics, observedResiduals: { ...observedResiduals }, observedForecasts,
               ...(solver.kind === 'hybrid-adaptive-lexicographic' ? { previousSelectionMs, previousLookahead } : {}) },
           } : context.probeOptions?.feasibilityPolicy,
@@ -236,6 +238,7 @@ export function createOptimizationEngine(deadline: number | (() => number), solv
       const concurrent = options.concurrentProbes === true
       if (concurrent && (calibrated || ordered || !options.deviceScheduler || maximumCandidates !== undefined || solver.kind !== 'anchored-replacement-experimental'))
         throw new Error('Concurrent probes require the unqualified anchored research policy and stage scheduler')
+      const feasibilityPolicy = options.feasibilityPolicy && { ...options.feasibilityPolicy, concurrentAcquisition: concurrent }
       type Decision = Parameters<NonNullable<OptimStreamProbeOptions['onDecision']>>[0]
       let latestDecision: Decision | undefined
       const batchDecisions = new Map<string, { decision: Decision | undefined; estimateMs: number | undefined; selectionMs: number | undefined }>()
@@ -259,7 +262,7 @@ export function createOptimizationEngine(deadline: number | (() => number), solv
               firstProbe: admission.firstProbe,
               reserveSoftwareProbe: !calibrated && maximumCandidates !== undefined &&
                 !admission.hasMeasurementSlot(maximumCandidates - 1),
-              probeWallMs, warmStarts, sizeLowerBounds: options.sizeLowerBounds, feasibilityPolicy: options.feasibilityPolicy, onDecision: decision => {
+              probeWallMs, warmStarts, sizeLowerBounds: options.sizeLowerBounds, feasibilityPolicy, onDecision: decision => {
                 latestDecision = decision
                 options.onDecision?.(decision)
               },
@@ -283,7 +286,7 @@ export function createOptimizationEngine(deadline: number | (() => number), solv
             const second = await engine.nextRound(signal, { catalogue, measurements,
               attempted: new Set([...attempted, candidateEncodingKey(first)]), profile, maximumOutputBytesPerSecond,
               probeOptions: { candidateKeys: allowed, firstProbe: false, probeWallMs, warmStarts,
-                sizeLowerBounds: options.sizeLowerBounds, feasibilityPolicy: options.feasibilityPolicy,
+                sizeLowerBounds: options.sizeLowerBounds, feasibilityPolicy,
                 onDecision: decision => { secondDecision = decision; options.onDecision?.(decision) } } })
             const extra = second[0]
             const extraEstimate = dispatchEstimateMs, extraSelection = previousSelectionMs
@@ -300,6 +303,9 @@ export function createOptimizationEngine(deadline: number | (() => number), solv
         },
         async measureRound(points) {
           const batchStartedAt = performance.now()
+          const beforeBatch = [...measurements]
+          const epoch = revealEpoch++
+          const completedKeys = new Set<string>()
           const dispatch = async (point: CandidateEncodingParameters) => {
           const receipt = batchDecisions.get(candidateEncodingKey(point))
           const estimate = receipt ? receipt.estimateMs : dispatchEstimateMs
@@ -329,7 +335,7 @@ export function createOptimizationEngine(deadline: number | (() => number), solv
           await options.measure(point, dispatchStartedAt)
           if (solver.kind === 'anchored-replacement-experimental') {
             const key = candidateEncodingKey(point)
-            if (!liveObservationOrder.has(key)) liveObservationOrder.set(key, liveObservationOrder.size)
+            if (!liveObservationOrder.has(key)) liveObservationOrder.set(key, epoch)
           }
           // Compare predictions only against newly acquired evidence. Widen
           // subsequent economic envelopes on misses; never label these
@@ -396,10 +402,40 @@ export function createOptimizationEngine(deadline: number | (() => number), solv
           // whole-probe lease around preparation, encode or scoring.
           let completed = false
           await runOptimizationProbeBatch(points, async point => {
-            if (await dispatch(point)) completed = true
+            if (await dispatch(point)) { completed = true; completedKeys.add(candidateEncodingKey(point)) }
           })
-          if (points.length > 1) options.onConcurrentBatch?.({ keys: points.map(candidateEncodingKey),
-            elapsedMs: performance.now() - batchStartedAt })
+          if (points.length > 1) {
+            const elapsedMs = performance.now() - batchStartedAt
+            const scope = options.feasibilityPolicy?.recommendationSource
+            const cap = maximumOutputBytesPerSecond
+            const qualityBasis = options.feasibilityPolicy?.recommendationQualityBasis ?? 'symmetric-filtered'
+            let utility: MarginalUtilityReceipt | undefined
+            if (scope && Number.isFinite(scope.sourceRate) && scope.sourceRate > 0 &&
+                scope.retainedRate !== undefined && cap !== undefined && cap > 0 && scope.sourceRate - scope.retainedRate === cap) {
+              const toPoints = (rows: readonly MeasuredCandidate[]): RecommendationPoint[] => rows.flatMap(row => {
+                const rate = row.outputBytes / row.sampledDurationSeconds
+                const quality = recommendationQuality(row, qualityBasis)
+                if (!quality || !isComparableOptimStreamObservation(row) || !(rate > 0 && rate < cap)) return []
+                const effort = (row.encodingDurationMs ?? NaN) / 1000 / row.sampledDurationSeconds
+                return [{ key: candidateEncodingKey(row), mean: quality.mean / 100, p5: quality.p5 / 100,
+                  savings: (cap - rate) / scope.sourceRate, effort: Number.isFinite(effort) && effort > 0 ? effort : undefined }]
+              })
+              const actions = points.map(point => {
+                const key = candidateEncodingKey(point), receipt = batchDecisions.get(key)
+                const observed = measurements.slice(beforeBatch.length).some(row => candidateEncodingKey(row) === key &&
+                  isComparableOptimStreamObservation(row) && recommendationQuality(row, qualityBasis))
+                const rejected = options.sizeLowerBounds?.some(row => candidateEncodingKey(row) === key &&
+                  isSampledSavingsImpossible(row.prefixOutputBytes, row.plannedSampleDurationSeconds, cap))
+                return { resolved: completedKeys.has(key) && Boolean(observed || rejected),
+                  phase: receipt?.decision?.recommendationPhase?.phase,
+                  effortReference: receipt?.decision?.prediction?.recommendationAcquisition?.effortReference,
+                  selectionMs: receipt?.selectionMs }
+              })
+              utility = measureBatchMarginalUtility(toPoints(beforeBatch), toPoints(measurements), actions, elapsedMs)
+              if (utility) marginalUtilityReceipts.push(utility)
+            }
+            options.onConcurrentBatch?.({ keys: points.map(candidateEncodingKey), elapsedMs, utility })
+          }
           if (completed) await options.afterMeasurement?.()
         },
         onExhausted: options.onExhausted,
