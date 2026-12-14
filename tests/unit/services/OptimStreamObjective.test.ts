@@ -894,3 +894,19 @@ it('uses compatible learned content distances without fabricating missing descri
   expect(sourceContentSimilarity(a,{...b,contract:'other'},[1,1,1,1,1,1],1)).toBe(0)
   expect(summarizeSourceContent([[NaN,0,0]],'panel')).toBeUndefined()
 })
+
+it('learns transfer odds from predictive scores and retains disagreement variance', async () => {
+  const { transferPredictiveLogScore, transferModelWeight, mixTransferPrediction } = await import('@main/services/OptimStreamObjective')
+  const good={mean:.9,sd:.05}, bad={mean:.1,sd:.05}
+  const a=transferPredictiveLogScore(good,.9,.0001)!
+  const b=transferPredictiveLogScore(bad,.9,.0001)!
+  expect(transferModelWeight(0)).toBe(.5)
+  expect(transferModelWeight(b-a)).toBeLessThan(.001)
+  expect(transferModelWeight(a-b)).toBeGreaterThan(.999)
+  expect(transferModelWeight(-Infinity)).toBeGreaterThan(0)
+  expect(transferModelWeight(Infinity)).toBeLessThan(1)
+  expect(transferPredictiveLogScore({mean:0,sd:0},0,0)).toBeUndefined()
+  const mixed=mixTransferPrediction(good,bad,.5)
+  expect(mixed.mean).toBeCloseTo(.5)
+  expect(mixed.sd**2).toBeCloseTo(.05**2+.4**2)
+})

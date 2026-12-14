@@ -159,6 +159,7 @@ export type OptimStreamProbePrediction = {
   cambiLower?: number
   encodeEffortLower?: number
   recommendationAcquisition?: { axes: readonly string[]; effortReference?: number; incumbentKeys: readonly string[]; expectedGainLower: number; gainPerSecond: number }
+  transferGuard?: Partial<Record<keyof HierarchicalChannels, { weight: number; scored: number }>>
   selectionMode?: 'conservative' | 'feasibility-discovery'
 }
 type CensoredProbe = { point: CandidateEncodingParameters; waitedMs: number }
@@ -193,6 +194,7 @@ export function createOptimStreamPosteriorCache() {
     full: factor(),
     quality: factor(),
     transferKernels: new Map<string, TransferKernel>(),
+    transferScores: new Map<string, { prefix: string[]; logOdds: number; scored: number }>(),
     hierarchical: new Map<string, HierarchicalLaneCache>(),
   }
 }
@@ -253,7 +255,10 @@ type Gaussian = { mean: number; sd: number }
 // The existing cold log-rate prior: unit scale in natural-log rate/cap.
 const weakLogRatePrior: Gaussian = { mean: 0, sd: 1 }
 type HierarchicalChannels = { rate: Gaussian; q?: Gaussian; cost?: Gaussian; mean?: Gaussian; banding?: Gaussian; encode?: Gaussian }
-type HierarchicalFit = ReturnType<typeof fitHierarchicalChannel> extends Generator<void, infer T> ? T : never
+type RawHierarchicalFit = ReturnType<typeof fitHierarchicalChannel> extends Generator<void, infer T> ? T : never
+type HierarchicalFit = Pick<RawHierarchicalFit, 'predict' | 'posteriorCovariance'> & {
+  transferGuard?: { weight: number; scored: number }
+}
 type HierarchicalLaneCache = {
   signatures: Record<keyof HierarchicalChannels, string>
   predictions: Map<string, Partial<HierarchicalChannels>>
@@ -325,11 +330,92 @@ function* fitHierarchicalChannel(rows: HierarchicalRow[], channel: 'rate' | 'qua
   const scale = regularizedVariance > Number.EPSILON ? Math.sqrt(regularizedVariance) :
     channel === 'quality' || channel === 'mean' ? 1 / Math.sqrt(12) : channel === 'rate' ? weakLogRatePrior.sd : 1
   const covariance = (a: SourceCoordinate, b: SourceCoordinate) => scale ** 2 * hierarchicalCovariance(a, b, parameters)
-  return yield* fitCensoredGaussianSteps<SourceCoordinate>(rows, meanAt, covariance, scale ** 2 * 1e-6)
+  const noiseVariance = scale ** 2 * 1e-6
+  const fit = yield* fitCensoredGaussianSteps<SourceCoordinate>(rows, meanAt, covariance, noiseVariance)
+  return { ...fit, noiseVariance }
+}
+
+/** Predictive density includes the observation noise of the fitted model.
+ * Evaluate only actually revealed exact values, never a training residual. */
+export function transferPredictiveLogScore(prediction: Gaussian, value: number, noiseVariance: number): number | undefined {
+  const variance = prediction.sd ** 2 + noiseVariance
+  if (![prediction.mean,prediction.sd,value,noiseVariance,variance].every(Number.isFinite) ||
+      prediction.sd < 0 || noiseVariance < 0 || variance <= 0) return undefined
+  const score = -.5 * (Math.log(2*Math.PI) + Math.log(variance) + (value-prediction.mean)**2/variance)
+  return Number.isFinite(score) ? score : undefined
+}
+
+/** Equal initial model odds, updated by strictly prequential log scores.
+ * The numeric floor preserves both experts, not a user-tuned mixing threshold. */
+export function transferModelWeight(logOdds: number): number {
+  if (Number.isNaN(logOdds)) return .5
+  const w = logOdds >= 0 ? 1/(1+Math.exp(-logOdds)) : Math.exp(logOdds)/(1+Math.exp(logOdds))
+  return Math.max(Number.EPSILON,Math.min(1-Number.EPSILON,w))
+}
+
+/** Moment match the two-expert predictive mixture. Disagreement contributes
+ * to uncertainty rather than averaging two confidence intervals. */
+export function mixTransferPrediction(target: Gaussian, transfer: Gaussian, weight: number): Gaussian {
+  const mean=(1-weight)*target.mean+weight*transfer.mean
+  const variance=(1-weight)*target.sd**2+weight*transfer.sd**2+
+    weight*(1-weight)*(transfer.mean-target.mean)**2
+  return {mean,sd:Math.sqrt(Math.max(0,variance))}
+}
+
+function transferRowSignature(row: HierarchicalRow) {
+  return JSON.stringify([row.source,row.logCapRatio,row.sourceContent,row.coordinate.numeric,
+    row.coordinate.categorical,[...row.coordinate.controls].sort(),row.value,Boolean(row.censored)])
+}
+
+function* guardedHierarchicalChannel(rows: HierarchicalRow[], channel: Parameters<typeof fitHierarchicalChannel>[1],
+  parameters: TransferKernel, cache: OptimStreamPosteriorCache): Generator<void, HierarchicalFit> {
+  const historical = rows.filter(row=>row.source!=='')
+  const target = rows.filter(row=>row.source==='')
+  const exact = target.filter(row=>!row.censored)
+  // Fixed weak priors use the existing cold channel scales. Do not use a
+  // prior derived from later target rows or other lanes to score old prefixes.
+  const prior = channel==='rate' ? weakLogRatePrior :
+    channel==='quality'||channel==='mean' ? {mean:.5,sd:1/Math.sqrt(12)} : {mean:0,sd:1}
+  const independent = {shared:0,bandwidth:1}
+  const key=JSON.stringify([channel,parameters,historical.map(transferRowSignature)])
+  const signature=exact.map(transferRowSignature)
+  let receipt=cache.transferScores.get(key)
+  if (!receipt || receipt.prefix.length>signature.length || receipt.prefix.some((v,i)=>v!==signature[i]))
+    receipt={prefix:[],logOdds:0,scored:0}
+  // Target rows arrive in measurement order. Censored target size receipts
+  // lack interleaved chronology in the current API; condition final experts
+  // on them, but do not fabricate their prequential score order.
+  for(let i=receipt.prefix.length;i<exact.length;i++){
+    yield
+    const prefix=exact.slice(0,i), next=exact[i]
+    const targetFit=yield* fitHierarchicalChannel(prefix,channel,independent,prior)
+    const transferFit=yield* fitHierarchicalChannel([...historical,...prefix],channel,parameters,prior)
+    const a=transferPredictiveLogScore(targetFit.predict(next),next.value,targetFit.noiseVariance)
+    const b=transferPredictiveLogScore(transferFit.predict(next),next.value,transferFit.noiseVariance)
+    if(a!==undefined&&b!==undefined&&Number.isFinite(receipt.logOdds+b-a)){
+      receipt.logOdds+=b-a
+      receipt.scored++
+    }
+    receipt.prefix.push(signature[i])
+    cache.transferScores.set(key,receipt)
+  }
+  const weight=transferModelWeight(receipt.logOdds)
+  const targetFit=yield* fitHierarchicalChannel(target,channel,independent,prior)
+  const transferFit=yield* fitHierarchicalChannel(rows,channel,parameters,prior)
+  return {
+    transferGuard:{weight,scored:receipt.scored},
+    predict(point){return mixTransferPrediction(targetFit.predict(point),transferFit.predict(point),weight)},
+    posteriorCovariance(a,b){
+      const da=transferFit.predict(a).mean-targetFit.predict(a).mean
+      const db=transferFit.predict(b).mean-targetFit.predict(b).mean
+      return (1-weight)*targetFit.posteriorCovariance(a,b)+weight*transferFit.posteriorCovariance(a,b)+
+        weight*(1-weight)*da*db
+    },
+  }
 }
 
 function* learnedHierarchicalChannel(rows: HierarchicalRow[], channel: 'rate' | 'quality' | 'mean' | 'banding' | 'time' | 'encode',
-  cache: OptimStreamPosteriorCache, prior?: Gaussian, targetContent?: SourceContentDescriptor) {
+  cache: OptimStreamPosteriorCache, prior?: Gaussian, targetContent?: SourceContentDescriptor, guarded = false): Generator<void, HierarchicalFit> {
   const history = rows.filter(row => row.source !== '' && !row.censored)
   // Fit a content kernel only within one versioned descriptor contract.
   // When history is sparse or incompatible, retain the existing rate-only model.
@@ -361,6 +447,7 @@ function* learnedHierarchicalChannel(rows: HierarchicalRow[], channel: 'rate' | 
     }
     cache.transferKernels.set(key, parameters)
   }
+  if (guarded && rows.some(row=>row.source!=='')) return yield* guardedHierarchicalChannel(rows,channel,parameters,cache)
   return yield* fitHierarchicalChannel(rows, channel, parameters, prior)
 }
 
@@ -532,7 +619,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
           if (saved[channel]) cachedFits++
           return saved[channel]
         }
-        const result = enabled ? yield* learnedHierarchicalChannel(rows, kind, cache, prior, useContentHistory ? targetContent : undefined) : undefined
+        const result = enabled ? yield* learnedHierarchicalChannel(rows, kind, cache, prior, useContentHistory ? targetContent : undefined, Boolean(policy.recommendationAcquisition)) : undefined
         if (saved) {
           saved[channel] = result
           if (result) freshFits++
@@ -595,7 +682,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
       // change this channel's fitted posterior.
       const signature = (rows: HierarchicalRow[], prior?: Gaussian) => JSON.stringify([
         rows.map(row => [row.source, row.logCapRatio, row.sourceContent, row.coordinate.numeric,
-          row.coordinate.categorical, [...row.coordinate.controls].sort(), row.value, Boolean(row.censored)]), prior, useContentHistory ? targetContent : undefined,
+          row.coordinate.categorical, [...row.coordinate.controls].sort(), row.value, Boolean(row.censored)]), prior, useContentHistory ? targetContent : undefined, Boolean(policy.recommendationAcquisition),
       ])
       const signatures = { rate: signature(g.rate, priors.rate), q: signature(g.quality, priors.quality),
         cost: signature(g.time), mean: signature(g.mean, priors.mean), banding: signature(g.banding), encode: signature(g.encode, effortPrior) }
@@ -784,6 +871,8 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
         support: measuredCoordinates.some(row => squaredDistance(row, x) -
           (row.numeric - x.numeric) ** 2 < Number.EPSILON) ? 'observed-categories' : 'unobserved-categories',
         calibration: 'unvalidated', sizeFeasibility: Math.exp(logP),
+        ...(policy.recommendationAcquisition ? { transferGuard: Object.fromEntries(Object.entries(cached.fits ?? {})
+          .flatMap(([channel,fit])=>fit?.transferGuard ? [[channel,fit.transferGuard]] : [])) } : {}),
         sizeUpperBytesPerSecond: Math.exp(upperLogRate) * cap,
         sizeLowerBytesPerSecond: Math.exp(forecast.logRateLower) * cap,
         qualityUpper: forecast.qualityUpper, meanUpper,
