@@ -1,3 +1,4 @@
+import { measuredRecommendationSet } from '../src/main/services/OptimStreamRecommendationSet.mjs'
 import { independentComparisonPlan, independentValidationPlan, isAbortFrom, createOptimizationTimeBudget, estimateFinalistPanelMs, FINALIST_VALIDATION_POSITIONS, FINALIST_VALIDATION_WINDOW_SECONDS, COMPLETED_OUTPUT_VALIDATION_POSITIONS, createIndependentFinalistPanel, selectIndependentPanelFinalist } from '../src/main/services/OptimizationFinalistValidation.mjs'
 import { link, lstat, mkdir, mkdtemp, open, readFile, readdir, stat, statfs } from 'node:fs/promises'
 import { createOptimStreamScratch, cleanOptimStreamScratch } from '../src/main/services/transcoding/OptimStreamScratch.mjs'
@@ -1971,6 +1972,14 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       bestInBudgetSample,
       inBudgetTradeoffs: capture ? undefined : policy.inBudgetOptimStreamTradeoffs(measured, maximumOutputBytesPerSecond),
       diagnosticChoices,
+      // Shadow comparison only: observed primary-reference scores, not qualified output.
+      ...(!capture && metricBasis?.model === 'vmaf_v1.0.16_3d0h' ? {
+        experimentalRecommendationSet: measuredRecommendationSet(measured, {
+          sourceBytes: Number(input.size), durationSeconds: analysis.durationMs / 1000,
+          retainedBytesPerSecond, maximumVideoRate: maximumOutputBytesPerSecond,
+          candidateKey: policy.candidateEncodingKey, comparable: policy.isComparableOptimStreamObservation,
+        }),
+      } : {}),
       ...(profileValidation ? { profileValidation: { plan: auditPlan, ...profileValidation, heldOutChoices } } : {}),
       ...(requiresIndependentValidation && auditPlan ? { finalistValidation: { plan: auditPlan, ...validation }, observedBest, validatedWinner: validation?.winner } : {}),
       domains: summarizeSolverDomains(policy, modules.registry.ENCODER_PROBES, families, measured, sampledSavingsRejections, search.unsupportedKeys),

@@ -1,0 +1,70 @@
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import { selectAnchoredRecommendationSet, measuredRecommendationSet } from '../src/main/services/OptimStreamRecommendationSet.mjs'
+
+const p = (key, mean, p5, savings, effort) => ({ key, mean, p5, savings, effort })
+const sample = [p('quality', .99, .98, .1, 2), p('compact', .9, .89, .8, 1),
+  p('fast', .96, .95, .4, .2), p('other-anchor', .98, .99, .09, 1.8),
+  p('dominated', .8, .8, .1, 3)]
+
+test('selects at most three distinct choices, with a joint-quality anchor and stable order', () => {
+  const r = selectAnchoredRecommendationSet(sample, { effortReference: 4 })
+  assert.equal(r.axes.length, 4)
+  assert.equal(r.keys.length, 3)
+  assert.equal(new Set(r.keys).size, r.keys.length)
+  assert.ok(r.keys.some(key => r.qualityAnchorKeys.includes(key)))
+  assert.deepEqual(r.qualityAnchorKeys, ['other-anchor', 'quality'])
+  assert.deepEqual(r, selectAnchoredRecommendationSet([...sample].reverse(), { effortReference: 4 }))
+  assert.equal(r.optimalityCertified, false)
+})
+
+test('bounds the exhaustive anchored optimum on deterministic small fronts', () => {
+  // Independent inclusion-exclusion oracle for <=3 boxes.
+  const hv = rows => {
+    let value = 0
+    for (let mask = 1; mask < 1 << rows.length; mask++) {
+      const subset = rows.filter((_, i) => mask & (1 << i))
+      const box = [0,1,2,3].reduce((v, axis) => v * Math.min(...subset.map(row =>
+        [row.mean,row.p5,row.savings,1-row.effort/4][axis])), 1)
+      value += subset.length % 2 ? box : -box
+    }
+    return value
+  }
+  for (let seed = 0; seed < 24; seed++) {
+    const rows = Array.from({ length: 7 }, (_, i) => p(String(i),
+      ((seed * 19 + i * 17) % 97 + 1) / 100, ((seed * 31 + i * 23) % 97 + 1) / 100,
+      ((seed * 7 + i * 37) % 97 + 1) / 100, ((seed * 3 + i * 11) % 37 + 1) / 10))
+    const result = selectAnchoredRecommendationSet(rows, { effortReference: 4 })
+    const anchors = rows.filter(a => !rows.some(b => b.mean >= a.mean && b.p5 >= a.p5 &&
+      (b.mean > a.mean || b.p5 > a.p5)))
+    for (const bound of result.bounds) {
+      let optimum = 0
+      for (let mask = 1; mask < 1 << rows.length; mask++) {
+        const set = rows.filter((_, i) => mask & (1 << i))
+        if (set.length <= bound.k && set.some(row => anchors.includes(row))) optimum = Math.max(optimum, hv(set))
+      }
+      assert.ok(bound.lower <= optimum + 1e-12 && bound.upper >= optimum - 1e-12)
+      assert.ok(Math.abs(bound.lower - hv(rows.filter(row => bound.keys.includes(row.key)))) < 1e-12)
+    }
+  }
+})
+
+test('explicitly projects missing or constant effort and removes redundant choices', () => {
+  const row = p('a', .9, .9, .5, 1)
+  assert.deepEqual(selectAnchoredRecommendationSet([row, { ...row, key: 'b' }]).keys, ['a'])
+  assert.equal(selectAnchoredRecommendationSet([row, { ...row, key: 'b', effort: undefined }]).axes.length, 3)
+  assert.equal(selectAnchoredRecommendationSet([row], { effortReference: 2 }).axes.length, 4)
+  assert.deepEqual(selectAnchoredRecommendationSet([]).keys, [])
+  assert.throws(() => selectAnchoredRecommendationSet([row,row]), /duplicate/)
+  assert.throws(() => selectAnchoredRecommendationSet([{ ...row, savings: 0 }]), /Invalid/)
+})
+
+test('uses whole-container savings and requires known retained rates', () => {
+  const row = { key: 'a', outputBytes: 60, sampledDurationSeconds: 1, vmafMean: 100, vmafP5: 100, encodingDurationMs: 1000 }
+  const options = { sourceBytes: 1000, durationSeconds: 10, retainedBytesPerSecond: 20, maximumVideoRate: 80,
+    candidateKey: row => row.key, comparable: () => true }
+  const r = measuredRecommendationSet([row, { ...row, key: 'equal', outputBytes: 80 }], options)
+  assert.deepEqual(r.keys, ['a'])
+  assert.ok(Math.abs(r.bounds[0].lower - .2) < 1e-12)
+  assert.equal(measuredRecommendationSet([row], { ...options, retainedBytesPerSecond: undefined }), undefined)
+})
