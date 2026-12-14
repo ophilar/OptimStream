@@ -1,0 +1,7 @@
+node_modules/
+coverage/
+vendor/fluxcommon/
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+.env

@@ -1,0 +1,31 @@
+{
+  "name": "optimstream",
+  "version": "0.9.0",
+  "description": "Measured media encoding optimization",
+  "license": "MIT",
+  "private": true,
+  "bin": {
+    "optimstream": "scripts/optimization-replay.mjs"
+  },
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "setup": "node scripts/setup-fluxcommon.mjs && npm install",
+    "start": "node scripts/optimization-replay.mjs",
+    "test": "vitest run && npm run test:benchmark",
+    "test:benchmark": "node --test scripts/metric-contract.test.mjs scripts/file-hash.test.mjs scripts/benchmark-resources.test.mjs scripts/benchmark-gpu-resources.test.mjs scripts/calibration-output-evaluation.test.mjs scripts/calibration-benchmark-cleanup.test.mjs scripts/optimization-replay.test.mjs"
+  },
+  "dependencies": {
+    "@fluxcommon/optimization": "file:vendor/fluxcommon/packages/optimization",
+    "better-sqlite3": "^13.2.0",
+    "vite": "^8.4.2",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/better-sqlite3": "^9.6.0",
+    "@types/node": "^26.6.11",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2"
+  }
+}
