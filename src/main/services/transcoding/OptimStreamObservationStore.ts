@@ -10,6 +10,7 @@ import type { FileAnalysisResult } from '../MediaFileAnalyzer'
 import { parseMeasuredEncoderControl } from './OptimizationEncoderPolicy'
 import { hasValidMeasuredCandidateMetrics, isOptimizationMetricBasis, sameOptimizationMetricContract, type OptimizationMetricBasis, VMAF_SCORE_MAXIMUM } from '../OptimizationMetricBasis'
 import { optimStreamCommandFingerprint, optimStreamObservationMatches } from './OptimStreamSourceIdentity.mjs'
+import { isSourceContentDescriptor, type SourceContentDescriptor } from './MeasuredSamplePlan'
 import { canonicalTotalityDataDirectory } from './EncoderCapabilitySnapshotStore'
 
 /** The durable observation deliberately has no source/sample path.  Paths are
@@ -21,15 +22,16 @@ export interface OptimStreamWarmSource {
   compatibility: string
   // The source's available video bytes per second, after retaining other streams.
   maximumVideoRate: number
+  content?: SourceContentDescriptor
 }
 
 export function optimStreamWarmSource(sourceSha256: string | undefined, video: NonNullable<FileAnalysisResult['video']>,
-  context: readonly unknown[], maximumVideoRate: number | undefined): OptimStreamWarmSource | undefined {
+  context: readonly unknown[], maximumVideoRate: number | undefined, content?: SourceContentDescriptor): OptimStreamWarmSource | undefined {
   if (!sourceSha256 || !SHA256.test(sourceSha256) || !isFinitePositive(maximumVideoRate)) return undefined
   const { codec, bitDepth, width, height, frameRate, colorSpace, colorTransfer, colorPrimaries, colorRange } = video
   return { sourceSha256, compatibility: createHash('sha256')
     .update(JSON.stringify([context, codec, bitDepth, width, height, frameRate, colorSpace, colorTransfer, colorPrimaries, colorRange]))
-    .digest('hex'), maximumVideoRate }
+    .digest('hex'), maximumVideoRate, ...(content ? { content } : {}) }
 }
 
 export interface OptimStreamObservation {
@@ -121,6 +123,7 @@ type IndexedSizeRejection = { identity: string; candidate_key: string; timing_mo
 function validateCensoredSizeReceipt(value: StoredSizeRejection): number {
   if (!value || !value.source || !value.bound ||
       !isString(value.source.sourceSha256) || !isString(value.source.compatibility) ||
+      (value.source.content !== undefined && !isSourceContentDescriptor(value.source.content)) ||
       !['isolated', 'parallel-devices', 'desktop-review'].includes(value.timingMode) ||
       (value.commandFingerprint !== undefined && !SHA256.test(value.commandFingerprint))) {
     throw new Error('Invalid OptimStream censored size receipt')
@@ -187,7 +190,8 @@ function validateObservation(value: unknown): value is OptimStreamObservation {
   const observation = value as Record<string, unknown>
   const source = observation.warmSource as Partial<OptimStreamWarmSource> | undefined
   if (source !== undefined && (!source || !isString(source.sourceSha256) || !SHA256.test(source.sourceSha256) ||
-      !isString(source.compatibility) || !SHA256.test(source.compatibility) || !isFinitePositive(source.maximumVideoRate))) return false
+      !isString(source.compatibility) || !SHA256.test(source.compatibility) || !isFinitePositive(source.maximumVideoRate) ||
+      (source.content !== undefined && !isSourceContentDescriptor(source.content)))) return false
   return validateCandidate(observation.candidate) && isFinitePositive(observation.probeWallMs) &&
     (observation.dispatchWallMs === undefined || isFinitePositive(observation.dispatchWallMs) && observation.dispatchWallMs >= observation.probeWallMs) &&
     (observation.timingMode === undefined || observation.timingMode === 'isolated' || observation.timingMode === 'parallel-devices' || observation.timingMode === 'desktop-review') &&
@@ -620,6 +624,8 @@ export function createOptimStreamObservationStore(directory: string, options: Op
       return [{ point: candidate, sourceSha256: warmSource.sourceSha256,
         rateRatio: candidate.outputBytes / candidate.sampledDurationSeconds / warmSource.maximumVideoRate,
         sourceRateRatio: warmSource.maximumVideoRate / currentVideoCap,
+        ...(warmSource.content ? { sourceContent: warmSource.content } : {}),
+        ...(candidate.pooledStructuralVmaf ? { structuralMean: candidate.pooledStructuralVmaf.vmafMean, structuralP5: candidate.pooledStructuralVmaf.vmafP5 } : {}),
         p5: candidate.vmafP5, mean: candidate.vmafMean, cambi: candidate.cambiMean,
         ...(dispatchWallMs === undefined ? {} : { probeSecondsPerSampleSecond: dispatchWallMs / 1000 / candidate.sampledDurationSeconds }) }]
     })
@@ -636,7 +642,8 @@ export function createOptimStreamObservationStore(directory: string, options: Op
       if (seen.has(key)) continue
       seen.add(key)
       scored.push({ point: bound, sourceSha256: previous.sourceSha256, rateRatio: ratio,
-        sourceRateRatio: previous.maximumVideoRate / currentVideoCap, censored: true })
+        sourceRateRatio: previous.maximumVideoRate / currentVideoCap,
+        ...(previous.content ? { sourceContent: previous.content } : {}), censored: true })
     }
     return scored
   })

@@ -2,6 +2,7 @@ import { dispatchBudgetBlock as optimStreamDispatchBudgetBlock, paretoEnvelope a
 export { logNormalCdf, lowerBoundGaussianUpdate } from '@fluxcommon/optimization'
 import { prepareAnchoredReplacementGain, prepareJointQualityDiscovery, estimateMarginalUtilityRate, estimatedEconomicBound, recommendationQuality, type RecommendationQualityBasis, type MarginalUtilityReceipt } from './OptimStreamRecommendationSet.mjs'
 import { vmafIncludesCambi } from './OptimizationMetricContract.mjs'
+import { isSourceContentDescriptor, type SourceContentDescriptor } from './transcoding/MeasuredSamplePlan'
 import type { CandidateEncodingParameters, MeasuredCandidate } from './MeasuredOptimizationPolicy'
 import { candidateDeviceKey, candidateEncodingKey } from './transcoding/OptimStreamSourceIdentity.mjs'
 
@@ -20,6 +21,9 @@ export type OptimStreamSizeLowerBound = CandidateEncodingParameters & {
 export type OptimStreamTransferObservation = {
   point: CandidateEncodingParameters
   sourceSha256: string
+  sourceContent?: SourceContentDescriptor
+  structuralMean?: number
+  structuralP5?: number
   rateRatio: number
   sourceRateRatio: number
   censored?: true
@@ -123,6 +127,7 @@ export type OptimStreamFeasibilityPolicy = {
   marginalUtilityReceipts?: readonly MarginalUtilityReceipt[]
   onRecommendationPhase?: (receipt: OptimStreamRecommendationPhase) => void
   recommendationSource?: { sourceRate: number; retainedRate?: number }
+  sourceContent?: SourceContentDescriptor
   history: readonly OptimStreamTransferObservation[]
   unsupportedKeys?: ReadonlySet<string>
   /** Initial hardware coverage: rank the restricted seed domain, never stop globally. */
@@ -187,7 +192,7 @@ export function createOptimStreamPosteriorCache() {
   return {
     full: factor(),
     quality: factor(),
-    transferKernels: new Map<string, { shared: number; bandwidth: number }>(),
+    transferKernels: new Map<string, TransferKernel>(),
     hierarchical: new Map<string, HierarchicalLaneCache>(),
   }
 }
@@ -242,7 +247,7 @@ export function logBoundedQualityImprovement(incumbent: number, mean: number, sd
   return logBoundedExpectedImprovement(incumbent, mean, sd, 1)
 }
 
-type SourceCoordinate = { coordinate: Coordinate; source: string; logCapRatio: number }
+type SourceCoordinate = { coordinate: Coordinate; source: string; logCapRatio: number; sourceContent?: SourceContentDescriptor }
 type HierarchicalRow = SourceCoordinate & { value: number; censored?: true }
 type Gaussian = { mean: number; sd: number }
 // The existing cold log-rate prior: unit scale in natural-log rate/cap.
@@ -254,7 +259,7 @@ type HierarchicalLaneCache = {
   predictions: Map<string, Partial<HierarchicalChannels>>
   fits?: Partial<Record<keyof HierarchicalChannels, HierarchicalFit | undefined>>
 }
-type TransferKernel = { shared: number; bandwidth: number }
+type TransferKernel = { shared: number; bandwidth: number; contentScales?: number[]; contentBandwidth?: number }
 
 /** Empirical Bayes predictive prior across other encoder/device lanes of
  * this title. Each lane has equal weight, so repeatedly tuning a single
@@ -273,8 +278,19 @@ export function titleLaneQualityPrior(lanes: readonly (readonly number[])[]): Ga
   return { mean, sd: Math.sqrt(Math.max(0, second - mean * mean) + 1 / (12 * summaries.length)) }
 }
 
+/** The learned content term multiplies the existing positive-semidefinite
+ * source-rate kernel. Unknown descriptors use the legacy kernel instead of
+ * inventing feature values. Scales are computed once per distinct title. */
+export function sourceContentSimilarity(a: SourceContentDescriptor, b: SourceContentDescriptor, scales: readonly number[], bandwidth: number): number {
+  if (a.contract !== b.contract) return 0
+  const distance = a.values.reduce((sum,value,i)=>sum+(scales[i]>0?((value-b.values[i])/scales[i])**2:0),0)
+  return Math.exp(-.5*distance/bandwidth**2)
+}
+
 function hierarchicalCovariance(a: SourceCoordinate, b: SourceCoordinate, p: TransferKernel): number {
-  const shared = p.shared * Math.exp(-0.5 * ((a.logCapRatio - b.logCapRatio) / p.bandwidth) ** 2)
+  const similarity = p.contentScales && p.contentBandwidth && a.sourceContent && b.sourceContent
+    ? sourceContentSimilarity(a.sourceContent,b.sourceContent,p.contentScales,p.contentBandwidth) : 1
+  const shared = p.shared * similarity * Math.exp(-0.5 * ((a.logCapRatio - b.logCapRatio) / p.bandwidth) ** 2)
   return Math.exp(-squaredDistance(a.coordinate, b.coordinate) / 2) *
     (shared + (a.source === b.source ? 1 - p.shared : 0))
 }
@@ -313,9 +329,20 @@ function* fitHierarchicalChannel(rows: HierarchicalRow[], channel: 'rate' | 'qua
 }
 
 function* learnedHierarchicalChannel(rows: HierarchicalRow[], channel: 'rate' | 'quality' | 'mean' | 'banding' | 'time' | 'encode',
-  cache: OptimStreamPosteriorCache, prior?: Gaussian) {
+  cache: OptimStreamPosteriorCache, prior?: Gaussian, targetContent?: SourceContentDescriptor) {
   const history = rows.filter(row => row.source !== '' && !row.censored)
-  const key = JSON.stringify([channel, history.map(row => [row.source, row.logCapRatio, row.coordinate.numeric,
+  // Fit a content kernel only within one versioned descriptor contract.
+  // When history is sparse or incompatible, retain the existing rate-only model.
+  const byTitle = new Map(history.filter(row=>row.sourceContent?.contract===targetContent?.contract && row.sourceContent)
+    .map(row=>[row.source,row.sourceContent!]))
+  const titleFeatures = [...byTitle.values()]
+  const contentScales = targetContent && titleFeatures.length>=2 && rows.every(row=>row.sourceContent?.contract===targetContent.contract)
+    ? targetContent.values.map((_,i)=>{
+      const mean=titleFeatures.reduce((sum,row)=>sum+row.values[i],0)/titleFeatures.length
+      return Math.sqrt(titleFeatures.reduce((sum,row)=>sum+(row.values[i]-mean)**2,0)/titleFeatures.length)
+    }) : undefined
+  const useContent = contentScales?.some(v=>v>0)
+  const key = JSON.stringify([channel, targetContent, history.map(row => [row.source, row.logCapRatio, row.sourceContent, row.coordinate.numeric,
     row.coordinate.categorical, [...row.coordinate.controls].sort(), row.value])])
   let parameters = cache.transferKernels.get(key)
   if (!parameters) {
@@ -325,8 +352,9 @@ function* learnedHierarchicalChannel(rows: HierarchicalRow[], channel: 'rate' | 
     parameters = { shared: 0.5, bandwidth: 1 }
     if (new Set(history.map(row => row.source)).size >= 2) {
       let best = -Infinity
-      for (const shared of [0, 0.5, 0.9, 1]) for (const bandwidth of [0.25, 1, 4]) {
-        const trial = { shared, bandwidth }
+      for (const shared of [0, 0.5, 0.9, 1]) for (const bandwidth of [0.25, 1, 4])
+        for (const contentBandwidth of useContent ? [0.25,1,4] : [undefined]) {
+        const trial = { shared, bandwidth, ...(contentBandwidth!==undefined ? {contentBandwidth,contentScales} : {}) }
         const fit = yield* fitHierarchicalChannel(history, channel, trial)
         if (fit.logLikelihood > best) { best = fit.logLikelihood; parameters = trial }
       }
@@ -363,19 +391,25 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
     }
     return result
   }
+  const targetContent = policy.recommendationAcquisition && isSourceContentDescriptor(policy.sourceContent) ? policy.sourceContent : undefined
+  const compatibleContentHistory = targetContent ? history.filter(row=>isSourceContentDescriptor(row.sourceContent) && row.sourceContent.contract===targetContent.contract) : []
+  const useContentHistory = new Set(compatibleContentHistory.filter(row=>!row.censored).map(row=>row.sourceSha256)).size>=2
   const current = (point: CandidateEncodingParameters): SourceCoordinate =>
-    ({ coordinate: coordinate(point), source: '', logCapRatio: 0 })
+    ({ coordinate: coordinate(point), source: '', logCapRatio: 0, sourceContent: useContentHistory ? targetContent : undefined })
   const recommendationBasis = policy.recommendationAcquisition ? policy.recommendationQualityBasis ?? 'symmetric-filtered' : undefined
   const filtered = recommendationBasis !== undefined ? recommendationBasis === 'symmetric-filtered' : measured.some(row => row.rankingP5 !== undefined)
   const sampleSeconds = measured.length ? measured.reduce((sum, row) => sum + row.point.sampledDurationSeconds, 0) / measured.length : undefined
   // Historical rows are never current-file observations or incumbents.
-  for (const row of history) {
+  for (const row of useContentHistory ? compatibleContentHistory : history) {
     const g = group(candidateDeviceKey(row.point))
-    const x = { coordinate: coordinate(row.point), source: row.sourceSha256, logCapRatio: Math.log(row.sourceRateRatio) }
+    const x = { coordinate: coordinate(row.point), source: row.sourceSha256, logCapRatio: Math.log(row.sourceRateRatio),
+      sourceContent: useContentHistory ? row.sourceContent : undefined }
     g.rate.push({ ...x, value: Math.log(row.rateRatio), censored: row.censored })
     if (row.censored) continue
-    if (!filtered && Number.isFinite(row.p5)) g.quality.push({ ...x, value: row.p5! / 100 })
-    if (policy.economics && !filtered && Number.isFinite(row.mean)) g.mean.push({ ...x, value: row.mean! / 100 })
+    const p5 = recommendationBasis === 'symmetric-filtered' ? row.structuralP5 : filtered ? undefined : row.p5
+    const mean = recommendationBasis === 'symmetric-filtered' ? row.structuralMean : filtered ? undefined : row.mean
+    if (Number.isFinite(p5)) g.quality.push({ ...x, value: p5! / 100 })
+    if (policy.economics && Number.isFinite(mean)) g.mean.push({ ...x, value: mean! / 100 })
     if (includeBanding && policy.economics && Number.isFinite(row.cambi) && row.cambi! >= 0) g.banding.push({ ...x, value: Math.log1p(row.cambi!) })
     if (Number.isFinite(row.probeSecondsPerSampleSecond) && row.probeSecondsPerSampleSecond! > 0)
       g.time.push({ ...x, value: Math.log(row.probeSecondsPerSampleSecond!) })
@@ -498,7 +532,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
           if (saved[channel]) cachedFits++
           return saved[channel]
         }
-        const result = enabled ? yield* learnedHierarchicalChannel(rows, kind, cache, prior) : undefined
+        const result = enabled ? yield* learnedHierarchicalChannel(rows, kind, cache, prior, useContentHistory ? targetContent : undefined) : undefined
         if (saved) {
           saved[channel] = result
           if (result) freshFits++
@@ -560,8 +594,8 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
       // diagnostics, output fingerprints and unrelated channels cannot
       // change this channel's fitted posterior.
       const signature = (rows: HierarchicalRow[], prior?: Gaussian) => JSON.stringify([
-        rows.map(row => [row.source, row.logCapRatio, row.coordinate.numeric,
-          row.coordinate.categorical, [...row.coordinate.controls].sort(), row.value, Boolean(row.censored)]), prior,
+        rows.map(row => [row.source, row.logCapRatio, row.sourceContent, row.coordinate.numeric,
+          row.coordinate.categorical, [...row.coordinate.controls].sort(), row.value, Boolean(row.censored)]), prior, useContentHistory ? targetContent : undefined,
       ])
       const signatures = { rate: signature(g.rate, priors.rate), q: signature(g.quality, priors.quality),
         cost: signature(g.time), mean: signature(g.mean, priors.mean), banding: signature(g.banding), encode: signature(g.encode, effortPrior) }

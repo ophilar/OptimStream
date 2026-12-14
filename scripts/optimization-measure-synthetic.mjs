@@ -895,6 +895,7 @@ export async function compareLocalSolvers(policy, measurement, modules, sourcePa
     session.catalogueKey = results[0]?.report.comparisonCatalogueKey
     session.catalogue = results[0]?.report.comparisonCatalogue
     session.seed = results[0]?.report.comparisonSeed
+    session.sourceContent = results[0]?.report.samplePlan?.sourceContent
     session.seedKey = results[0]?.report.measurementCache?.seedKey
     session.cold = results[0]?.report.measurementCache?.status === 'disabled'
     let failure
@@ -1277,6 +1278,13 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       } else contentSampling={status:'insufficient-disjoint-candidate-windows',probabilitySampling:false}
       trace?.('content-sampling',contentSampling)
     }
+    const needsSourceContent = !capture && !qualification && !calibrationPath && !reviewDirectory &&
+      (session ? session.requirePooledSeed && modules.options.experiment.sampling === 'native' : modules.options.solverKind === 'anchored-replacement-experimental')
+    let sourceContent = needsSourceContent ? session?.sourceContent : undefined
+    if (needsSourceContent && !sourceContent) {
+      sourceContent = await service.describeSourceContent(planningRequest, searchWindows)
+      if (session) session.sourceContent = sourceContent
+    }
     const samplingPlanWallMs = performance.now() - planningStarted
     const controlWindow = searchWindows[0]
     const smokeControl = (point, requestSignal) => {
@@ -1477,7 +1485,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         sizeRejectionSource = modules.optimStreamWarmSource(sourceKey, analysis.video,
           [policy.MEASUREMENT_VERSION, fingerprint, measurementFingerprint, metricBasis, outputExtension,
             ...(grainPolicy === 'remove' ? [grainPolicy, referenceFilter] : [])],
-          Number(input.size) * 1000 / analysis.durationMs)
+          Number(input.size) * 1000 / analysis.durationMs, sourceContent)
         warmSource = grainPolicy === 'preserve' ? sizeRejectionSource : undefined
         measurementKey = measurementScope
         measurementCache.status = 'ready'
@@ -1791,7 +1799,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       // economic stop decide whether another measurement is worthwhile.
       feasibilityPolicy: calibrationPath
         ? calibratedPolicy
-        : { history: transferHistory, metricModel: metricBasis?.model,
+        : { history: transferHistory, metricModel: metricBasis?.model, sourceContent,
           recommendationQualityBasis: grainPolicy === 'remove' ? 'primary-reference' : 'symmetric-filtered',
           recommendationSource: { sourceRate: Number(input.size) * 1000 / analysis.durationMs, retainedRate: retainedBytesPerSecond },
           economics: qualification || capture ? undefined : policy.optimStreamEconomicSearch(analysis.durationMs / 1000) },
@@ -2154,7 +2162,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       samplePlan: { durationMs: analysis.durationMs, sampleDurationSeconds, samplePositions,
         startsSeconds: searchWindows.map(window => window.startSeconds),
         ...(experimentalMeasurement ? { windows: searchWindows, planningWallMs: samplingPlanWallMs } : {}),
-        ...(contentSampling ? { contentSampling } : {}) },
+        ...(contentSampling ? { contentSampling } : {}), ...(sourceContent ? { sourceContent, planningWallMs: samplingPlanWallMs } : {}) },
       ...(modules.options.experiment ? { experiment: { ...modules.options.experiment, solverKind: search.solverKind, workspace: workspaceMode }, workspaceDevice, totalWallMs: performance.now() - traceStarted } : {}),
       retainedRateEvidence,
       savingsBasis: capture ? 'video-only benchmark ceiling; retained streams not included' : maximumOutputBytesPerSecond === undefined ? 'unknown; retained streams and final mux not measured' : 'sample video rate plus retained stream metadata; final mux not measured; actual savings require verified output',

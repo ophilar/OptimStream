@@ -434,3 +434,15 @@ it('reuses exact censored observations only with command-bound evidence and the 
     await rm(directory, { recursive: true, force: true })
   }
 })
+
+it('preserves optional source content and distinct structural quality in transfer receipts', async()=>{
+  const directory=await mkdtemp(path.join(os.tmpdir(),'optimstream-content-transfer-'))
+  try {
+    const store=createOptimStreamObservationStore(directory)
+    const content={version:1 as const,contract:'panel',values:[.1,.2,.3,0,0,0]}
+    const warmSource={sourceSha256:'b'.repeat(64),compatibility:'f'.repeat(64),maximumVideoRate:500,content}
+    await store.upsert(identity,{...observation,warmSource,candidate:{...candidate,pooledStructuralVmaf:{frames:72,vmafMean:98,vmafP5:96}}})
+    const rows=await store.readTransferObservations({...warmSource,sourceSha256:'c'.repeat(64)})
+    expect(rows[0]).toMatchObject({sourceContent:content,p5:94,structuralP5:96,structuralMean:98})
+  } finally {await rm(directory,{recursive:true,force:true})}
+})

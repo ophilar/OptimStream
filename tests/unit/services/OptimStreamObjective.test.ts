@@ -880,3 +880,17 @@ it('cancels queued device work without losing the device lane', async () => {
   await first
   await expect(scheduler.run('gpu', undefined, work)).resolves.toBe(1)
 })
+
+it('uses compatible learned content distances without fabricating missing descriptors', async () => {
+  const { sourceContentSimilarity } = await import('@main/services/OptimStreamObjective')
+  const { summarizeSourceContent, isSourceContentDescriptor } = await import('@main/services/transcoding/MeasuredSamplePlan')
+  const a = summarizeSourceContent([[0,0,0],[0,0,0]],'panel')!
+  const b = summarizeSourceContent([[1,0,0],[1,0,0]],'panel')!
+  expect(isSourceContentDescriptor(a)).toBe(true)
+  expect(a.values).toEqual([0,0,0,0,0,0])
+  expect(sourceContentSimilarity(a,a,[1,1,1,1,1,1],1)).toBe(1)
+  expect(sourceContentSimilarity(a,b,[1,1,1,1,1,1],1)).toBeCloseTo(Math.exp(-.5))
+  expect(sourceContentSimilarity(a,b,[1,1,1,1,1,1],.25)).toBeLessThan(sourceContentSimilarity(a,b,[1,1,1,1,1,1],1))
+  expect(sourceContentSimilarity(a,{...b,contract:'other'},[1,1,1,1,1,1],1)).toBe(0)
+  expect(summarizeSourceContent([[NaN,0,0]],'panel')).toBeUndefined()
+})

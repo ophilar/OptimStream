@@ -177,3 +177,23 @@ export function selectContentRepresentatives(features: readonly (readonly number
   }
   return selected.sort((a,b)=>a-b)
 }
+
+/** Versioned summary of a fixed source-only probe panel. Different panel
+ * contracts are not interchangeable content descriptors. */
+export type SourceContentDescriptor = { version: 1; contract: string; values: number[] }
+
+export function isSourceContentDescriptor(value: unknown): value is SourceContentDescriptor {
+  if (!value || typeof value !== 'object') return false
+  const row = value as Partial<SourceContentDescriptor>
+  return row.version === 1 && typeof row.contract === 'string' && row.contract.length > 0 &&
+    Array.isArray(row.values) && row.values.length === 6 &&
+    row.values.every(v => Number.isFinite(v) && v >= 0 && v <= 1)
+}
+
+export function summarizeSourceContent(features: readonly (readonly number[])[], contract: string): SourceContentDescriptor | undefined {
+  if (!contract || !features.length || features.some(row => row.length !== 3 ||
+      row.some(v => !Number.isFinite(v) || v < 0 || v > 1))) return undefined
+  const means = Array.from({length:3},(_,j)=>features.reduce((sum,row)=>sum+row[j],0)/features.length)
+  const spreads = means.map((mean,j)=>Math.sqrt(features.reduce((sum,row)=>sum+(row[j]-mean)**2,0)/features.length))
+  return {version:1,contract,values:[...means,...spreads]}
+}
