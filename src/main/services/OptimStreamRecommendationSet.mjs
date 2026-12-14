@@ -1,4 +1,4 @@
-import { paretoEnvelope, uncoveredParetoBoxes } from '@fluxcommon/optimization'
+import { paretoEnvelope, uncoveredParetoBoxes, prepareParetoGain } from '@fluxcommon/optimization'
 
 const volume = point => point.reduce((product, axis) => product * axis, 1)
 const keyOrder = (a, b) => a.key < b.key ? -1 : a.key > b.key ? 1 : 0
@@ -100,4 +100,36 @@ export function measuredRecommendationSet(measurements, { sourceBytes, durationS
       savings: 1 - outputBytes / sourceBytes, effort: Number.isFinite(effort) && effort > 0 ? effort : undefined }]
   })
   return selectAnchoredRecommendationSet(points, { effortReference })
+}
+
+/** Three-axis acquisition, with a frozen measured anchor and incumbent set.
+ * Candidate savings is relative to the full projected video-rate ceiling;
+ * the caller scales by video ceiling/source rate to recover file utility.
+ * For each retained subset, max(0,E[improvement]) is a lower bound on
+ * E[max(0,improvement)] under the modeled independent marginals. This is
+ * not global reoptimization or an upper bound for stopping. */
+export function prepareAnchoredReplacementGain(points) {
+  const selection = selectAnchoredRecommendationSet(points.map(({ effort, ...point }) => point))
+  if (!selection.keys.length) return undefined
+  const byKey = new Map(points.map(point => [point.key, point]))
+  const selected = selection.keys.map(key => byKey.get(key))
+  const anchors = new Set(selection.qualityAnchorKeys)
+  const baseline = selection.bounds.at(-1).lower
+  const values = row => [row.mean, row.p5, row.savings]
+  const retained = selected.length < 3 ? [selected] :
+    selected.map((_, i) => selected.filter((_, j) => i !== j))
+      .filter(rows => rows.some(row => anchors.has(row.key)))
+  const alternatives = retained.map(rows => {
+    const boxes = uncoveredParetoBoxes(rows.map(values), 3)
+    const utility = rows.reduce((sum, row, i) =>
+      sum + marginal(values(row), uncoveredParetoBoxes(rows.slice(0, i).map(values), 3)), 0)
+    return { loss: Math.max(0, baseline - utility), gain: prepareParetoGain(boxes, 3) }
+  })
+  return {
+    keys: selection.keys, baseline,
+    expectedGain(axes) {
+      if (axes.length !== 3) throw new Error('Replacement acquisition requires mean, P5 and savings axes')
+      return Math.max(0, ...alternatives.map(({ loss, gain }) => gain(axes) - loss))
+    },
+  }
 }

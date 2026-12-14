@@ -15,7 +15,7 @@ import {
 } from './MeasuredOptimizationPolicy'
 import type { OptimizationQualityProfile } from '../../shared/optimizationQualityProfiles'
 
-export const optimizationSolverKinds = ['lexicographic', 'current-adaptive', 'constrained-pareto', 'hierarchical-family', 'size-bracket-linear', 'size-bracket-quadratic', 'hybrid-adaptive-lexicographic'] as const
+export const optimizationSolverKinds = ['lexicographic', 'current-adaptive', 'constrained-pareto', 'hierarchical-family', 'size-bracket-linear', 'size-bracket-quadratic', 'hybrid-adaptive-lexicographic', 'anchored-replacement-experimental'] as const
 export type OptimizationSolverKind = typeof optimizationSolverKinds[number]
 
 export interface OptimizationSolverContext {
@@ -162,6 +162,21 @@ export class CurrentAdaptiveOptimizationSolver extends MeasuredOptimizationSolve
   nextProbe(signal: AbortSignal | undefined, context: OptimizationSolverContext) {
     return nextOptimStreamProbeAsync(signal, context.catalogue, context.measurements, context.attempted, {
       ...context.probeOptions, maximumOutputBytesPerSecond: context.maximumOutputBytesPerSecond,
+    })
+  }
+}
+
+/** Opt-in measured-domain one-step research strategy. */
+export class AnchoredReplacementOptimizationSolver extends MeasuredOptimizationSolver {
+  readonly kind = 'anchored-replacement-experimental' as const
+
+  nextProbe(signal: AbortSignal | undefined, context: OptimizationSolverContext) {
+    const options = context.probeOptions
+    const policy = options?.feasibilityPolicy
+    if (policy?.calibration) throw new Error('Legacy calibration does not qualify anchored replacement acquisition')
+    return nextOptimStreamProbeAsync(signal, context.catalogue, context.measurements, context.attempted, {
+      ...options, maximumOutputBytesPerSecond: context.maximumOutputBytesPerSecond,
+      feasibilityPolicy: { ...policy, history: policy?.history ?? [], recommendationAcquisition: true },
     })
   }
 }
@@ -394,5 +409,6 @@ export function createOptimizationSolver(kind: OptimizationSolverKind): Optimiza
     case 'size-bracket-linear': return new SizeBracketOptimizationSolver('linear')
     case 'size-bracket-quadratic': return new SizeBracketOptimizationSolver('quadratic')
     case 'hybrid-adaptive-lexicographic': return new HybridAdaptiveLexicographicSolver()
+    case 'anchored-replacement-experimental': return new AnchoredReplacementOptimizationSolver()
   }
 }

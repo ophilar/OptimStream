@@ -1,5 +1,6 @@
 import { dispatchBudgetBlock as optimStreamDispatchBudgetBlock, paretoEnvelope as sharedParetoEnvelope, paretoCoverGap, normalizedParetoGap, normalCdf, logNormalCdf, boundedExpectedImprovement, logBoundedExpectedImprovement, softWithinGroupSlope, createCovarianceFactor, fitCensoredGaussianSteps, logCostAwareImprovement, prefersAcquisition, type CovarianceFactor, uncoveredParetoBoxes, prepareParetoGain, bayesianProbeValue, twoStepNetUpperBound, positiveGainUpperBound, preparePositiveParetoPayoffBound, twoStepParetoValuesSteps, twoStepParetoRefinementSteps, type ParetoRefinementOptions, type ParetoRefinementResult, type GaussianUtilityAxis } from '@fluxcommon/optimization'
 export { logNormalCdf, lowerBoundGaussianUpdate } from '@fluxcommon/optimization'
+import { prepareAnchoredReplacementGain } from './OptimStreamRecommendationSet.mjs'
 import { vmafIncludesCambi } from './OptimizationMetricContract.mjs'
 import type { CandidateEncodingParameters, MeasuredCandidate } from './MeasuredOptimizationPolicy'
 import { candidateDeviceKey, candidateEncodingKey } from './transcoding/OptimStreamSourceIdentity.mjs'
@@ -105,6 +106,9 @@ export type OptimStreamEconomicStop = { optimisticAdditionalBytes: number; minim
 export type OptimStreamFeasibilityPolicy = {
   /** Explicit current scoring model, including on a cold start. */
   metricModel?: string
+  /** Experimental replacement acquisition; does not inherit baseline convergence. */
+  recommendationAcquisition?: boolean
+  recommendationSource?: { sourceRate: number; retainedRate?: number }
   history: readonly OptimStreamTransferObservation[]
   unsupportedKeys?: ReadonlySet<string>
   /** Initial hardware coverage: rank the restricted seed domain, never stop globally. */
@@ -135,6 +139,7 @@ export type OptimStreamProbePrediction = {
   meanUpper?: number
   cambiLower?: number
   encodeEffortLower?: number
+  recommendationAcquisition?: { axes: readonly ['mean', 'p5', 'savings']; incumbentKeys: readonly string[]; expectedGainLower: number; gainPerSecond: number }
   selectionMode?: 'conservative' | 'feasibility-discovery'
 }
 type CensoredProbe = { point: CandidateEncodingParameters; waitedMs: number }
@@ -403,7 +408,19 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
   let fallback: HierarchicalPrediction | undefined, fallbackProbability = -Infinity
   let best: HierarchicalPrediction | undefined, bestTier = -1, bestProbability = -Infinity,
     bestGain = -Infinity, bestRate = Infinity, bestSeconds = Infinity, bestCompression = -Infinity
-  const economic = policy.economics && !policy.calibration && !filtered ? policy.economics : undefined
+  const modelEconomics = policy.economics && !policy.calibration && !filtered ? policy.economics : undefined
+  const economic = policy.recommendationAcquisition ? undefined : modelEconomics
+  const scope = policy.recommendationSource
+  const fullCeiling = scope && Number.isFinite(scope.sourceRate) && scope.sourceRate > 0 &&
+    scope.retainedRate !== undefined && Number.isFinite(scope.retainedRate) && scope.retainedRate >= 0 &&
+    scope.sourceRate - scope.retainedRate === cap
+  const replacement = policy.recommendationAcquisition && modelEconomics && vmafIncludesCambi(metricModel) && fullCeiling
+    ? prepareAnchoredReplacementGain(measured.flatMap(({ point }) => {
+      const rate = point.outputBytes / point.sampledDurationSeconds
+      return rate > 0 && rate < cap && [point.vmafMean, point.vmafP5].every(q => Number.isFinite(q) && q >= 0 && q <= 100)
+        ? [{ key: candidateEncodingKey(point), mean: point.vmafMean / 100, p5: point.vmafP5 / 100, savings: 1 - rate / cap }] : []
+    })) : undefined
+  let bestReplacement: HierarchicalPrediction | undefined, bestReplacementRate = 0
   const economicValue = economic && (economic.bytesPerComputeSecond ?? observedComputeOpportunity(measured.map(row => row.point), history, cap))
   const utilityScale = economic ? economic.sourceDurationSeconds * cap : 0
   const evidence = economic && economicValue !== undefined && Number.isFinite(economicValue) && economicValue >= 0 &&
@@ -428,7 +445,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
       const other = [...groups].filter(([lane]) => lane !== key).map(([, group]) => group)
       const values = (channel: 'quality' | 'mean') => other.map(group => group[channel]
         .filter(row => row.source === '' && !row.censored && row.value >= 0 && row.value <= 1).map(row => row.value))
-      priors = economic ? { rate: weakLogRatePrior, quality: titleLaneQualityPrior(values('quality')), mean: titleLaneQualityPrior(values('mean')) } : {}
+      priors = modelEconomics ? { rate: weakLogRatePrior, quality: titleLaneQualityPrior(values('quality')), mean: titleLaneQualityPrior(values('mean')) } : {}
       channelPriors.set(key, priors)
     }
     return priors
@@ -703,6 +720,27 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
         selectionMode: tier === 1 && hasIncumbent ? 'conservative' : 'feasibility-discovery',
       } : undefined,
       ...(budget && Number.isFinite(seconds) ? { completionProbability: Math.exp(logFinish), expectedProbeMs: seconds * 1000 } : {}) }
+    }
+    if (replacement && scope && q && mean) {
+      const probeSeconds = Number.isFinite(seconds) && seconds > 0 ? seconds : meanMeasuredSeconds
+      if (probeSeconds !== undefined && probeSeconds > 0) {
+        const residual = modelEconomics?.observedResiduals
+        const widen = (g: Gaussian, miss: number | undefined, transform: GaussianUtilityAxis['transform']): GaussianUtilityAxis =>
+          ({ mean: g.mean, sd: g.sd + (miss ?? 0) / z, transform })
+        const gain = replacement.expectedGain([
+          widen(mean, residual?.mean, 'identity'), widen(q, residual?.p5, 'identity'),
+          widen(rate, residual?.logRate, 'survival'),
+        ]) * cap / scope.sourceRate
+        const perSecond = gain * Math.exp(logFinish) / probeSeconds
+        if (perSecond > bestReplacementRate) {
+          const choice = proposal()
+          bestReplacementRate = perSecond
+          bestReplacement = { ...choice, gainPerSecond: perSecond, prediction: choice.prediction && {
+            ...choice.prediction, recommendationAcquisition: { axes: ['mean', 'p5', 'savings'],
+              incumbentKeys: replacement.keys, expectedGainLower: gain, gainPerSecond: perSecond },
+          } }
+        }
+      }
     }
     if (lookaheadEntry) lookaheadEntry.proposal = proposal
     if (boundedAxes && boundedCost !== undefined && net !== undefined && economicProbeSeconds !== undefined &&
@@ -1053,7 +1091,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
     }
     if (economicBest) return economicBest
   }
-  return best ?? fallback
+  return bestReplacement ?? best ?? fallback
 }
 
 

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { selectAnchoredRecommendationSet, measuredRecommendationSet } from '../src/main/services/OptimStreamRecommendationSet.mjs'
+import { selectAnchoredRecommendationSet, measuredRecommendationSet, prepareAnchoredReplacementGain } from '../src/main/services/OptimStreamRecommendationSet.mjs'
 
 const p = (key, mean, p5, savings, effort) => ({ key, mean, p5, savings, effort })
 const sample = [p('quality', .99, .98, .1, 2), p('compact', .9, .89, .8, 1),
@@ -57,6 +57,22 @@ test('explicitly projects missing or constant effort and removes redundant choic
   assert.deepEqual(selectAnchoredRecommendationSet([]).keys, [])
   assert.throws(() => selectAnchoredRecommendationSet([row,row]), /duplicate/)
   assert.throws(() => selectAnchoredRecommendationSet([{ ...row, savings: 0 }]), /Invalid/)
+})
+
+test('replacement acquisition charges the removed slot and preserves the measured anchor', () => {
+  const points = [p('anchor', .99, .99, .1), p('middle', .8, .8, .5), p('compact', .5, .5, .99)]
+  const estimate = prepareAnchoredReplacementGain(points)
+  assert.equal(estimate.keys.length, 3)
+  const deterministic = (mean,p5,savings) => [
+    {mean,sd:0,transform:'identity'}, {mean:p5,sd:0,transform:'identity'},
+    {mean:Math.log1p(-savings),sd:0,transform:'survival'},
+  ]
+  assert.ok(estimate.expectedGain(deterministic(.5,.5,.99)) < 1e-12)
+  assert.ok(estimate.expectedGain(deterministic(.1,.1,.01)) < 1e-12)
+  assert.ok(estimate.expectedGain(deterministic(.95,.95,.95)) > 0)
+  assert.equal(prepareAnchoredReplacementGain([]), undefined)
+  const one = prepareAnchoredReplacementGain([points[0]])
+  assert.ok(one.expectedGain(deterministic(.8,.8,.5)) > 0)
 })
 
 test('uses whole-container savings and requires known retained rates', () => {
