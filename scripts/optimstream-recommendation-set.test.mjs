@@ -610,3 +610,31 @@ test('audit-prefix decisions use separately calibrated simultaneous residuals',(
  assert.equal(evaluateLiveJointEpoch({...args,auditRows:[a,a]}).reason,'incompatible-audit-coordinate')
  assert.throws(()=>calibrateJointDecisionResolution({...calibration,training:[title(1),{...title(2),auditPrefixResiduals:undefined}]}),/residual/)
 })
+
+test('catalogue capture pools audit prefixes once and identifies terminal panel truth explicitly',async()=>{
+ const metricBasis={model:'vmaf_v1.0.16_3d0h',domain:'sdr',vmafMaximum:100,qualityContract:'uncalibrated',colorEvidence:'embedded',rangeEvidence:'embedded'}
+ const row=(quality,bytes)=>({encoder:'x265',preset:'medium',quality,metricBasis,vmafMean:90,vmafP5:88,
+   outputBytes:bytes,sampledDurationSeconds:1,encodingDurationMs:100})
+ const tuning=[row(20,40),row(30,120)]
+ const options={sourceBytes:1000,durationSeconds:10,retainedBytesPerSecond:10,maximumVideoRate:90,candidateKey:candidateEncodingKey,comparable:()=>true}
+ const calls=[]
+ const args={catalogue:tuning,tuning,options,tuningWindows:[{startSeconds:0,durationSeconds:1}],
+   plan:{independent:true,windows:[{startSeconds:3,durationSeconds:1},{startSeconds:5,durationSeconds:1}]},signal:new AbortController().signal,
+   async measureAuditBlock(candidate,index){calls.push([candidate.quality,index]);return {candidate:{...candidate,
+     vmafMean:90-index*10,vmafP5:88-index*10,outputBytes:candidate.outputBytes+index*10},sample:{}}},
+   poolBlocks:blocks=>({...blocks[0].candidate,vmafMean:blocks.reduce((sum,b)=>sum+b.candidate.vmafMean,0)/blocks.length,
+     vmafP5:Math.min(...blocks.map(b=>b.candidate.vmafP5)),outputBytes:blocks.reduce((sum,b)=>sum+b.candidate.outputBytes,0),
+     sampledDurationSeconds:blocks.length,encodingDurationMs:100*blocks.length})}
+ const result=await captureMatchedCataloguePanels(args)
+ assert.equal(result.status,'catalogue-panels-observed')
+ assert.deepEqual(calls,[[20,0],[20,1],[30,0],[30,1]])
+ assert.equal(result.audit[0].sampledDurationSeconds,2)
+ assert.equal(result.auditPrefixEvidence.target,'terminal-reserved-panel')
+ assert.equal(result.auditPrefixEvidence.prefixes.length,1)
+ assert.ok(Math.abs(result.auditPrefixEvidence.residualMaxima[0]-.05)<1e-12)
+ assert.ok(Math.abs(result.auditPrefixEvidence.residualMaxima[1]-.10)<1e-12)
+ assert.equal(result.auditPrefixEvidence.statisticalCoverage,false)
+ assert.equal(result.completeCalibrationTrajectory,false)
+ const missing=await captureMatchedCataloguePanels({...args,measureAuditBlock:async()=>undefined})
+ assert.equal(missing.reason,'incomplete-audit-prefix-block')
+})

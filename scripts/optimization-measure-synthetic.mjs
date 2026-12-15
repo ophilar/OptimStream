@@ -2061,12 +2061,13 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     const jointCataloguePanels = modules.options.jointPanelCapture
       ? await captureMatchedCataloguePanels({catalogue,tuning:measured,options:recommendationOptions,
         plan:auditPlan,tuningWindows:searchWindows,signal:budget.validationSignal,
-        async measureAudit(candidate){
+        async measureAuditBlock(candidate,index,window){
+          let sample
           const result=await measureFinalist(candidate,budget.validationSignal,{
-            windows:auditPlan.windows,positions:auditPlan.positions,preparation:auditPreparation,
-            scope:scopeForWindows(auditPlan.windows,'joint-panel-audit')})
-          return result?.candidates[0]
-        }}) : undefined
+            ...progressiveBlocks[index],scope:scopeForWindows([window],'joint-panel-audit-block'),
+            onScoredSample:row=>{sample=row}})
+          return {candidate:result?.candidates[0],sample}
+        },poolBlocks:measurement.poolProgressiveAuditCandidate}) : undefined
     const recommendationPanel = !modules.options.jointPanelCapture && anchoredSolver && finalistPanel && tuningRecommendationSet
       ? await auditProgressiveRecommendationSet({tuningCandidates:measured,tuningSet:tuningRecommendationSet,
         options:recommendationOptions,windows:auditPlan.windows,signal:budget.validationSignal,includeReplacements:true,

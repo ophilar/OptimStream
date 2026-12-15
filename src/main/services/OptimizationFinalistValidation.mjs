@@ -424,8 +424,10 @@ export async function auditProgressiveRecommendationSet({tuningCandidates,tuning
 
 
 /** Capture measured truth for offline replay, not a complete adaptive trajectory. */
-export async function captureMatchedCataloguePanels({catalogue,tuning,options,plan,tuningWindows,signal,measureAudit}) {
+export async function captureMatchedCataloguePanels({catalogue,tuning,options,plan,tuningWindows,signal,measureAudit,measureAuditBlock,poolBlocks}) {
   const audit=[]
+  const prefixRows=measureAuditBlock?plan?.windows?.map(()=>[]):undefined
+  if(measureAuditBlock&&typeof poolBlocks!=='function')throw new Error('Audit prefix capture requires exact frame pooling')
   const incomplete=reason=>({status:'incomplete',reason,audit,
     completeCalibrationTrajectory:false,statisticalCoverage:false})
   if(!plan?.independent||!plan.windows?.length||!tuningWindows?.length||
@@ -444,8 +446,26 @@ export async function captureMatchedCataloguePanels({catalogue,tuning,options,pl
     if(signal.aborted)return incomplete('audit-deadline')
     const key=candidateEncodingKey(point),baseline=rows.get(key)
     let row
-    try{row=await measureAudit(baseline)}
-    catch(error){if(!isAbortFrom(error,signal))throw error;return incomplete('audit-deadline')}
+    try{
+      if(measureAuditBlock){
+        const blocks=[]
+        for(const [index,window] of plan.windows.entries()){
+          if(signal.aborted)return incomplete('audit-deadline')
+          const receipt=await measureAuditBlock(baseline,index,window)
+          if(signal.aborted)return incomplete('audit-deadline')
+          if(!receipt?.sample||!receipt.candidate||candidateEncodingKey(receipt.candidate)!==key||
+            !options.comparable(receipt.candidate)||!sameOptimizationMetricContract(baseline.metricBasis,receipt.candidate.metricBasis))
+            return incomplete('incomplete-audit-prefix-block')
+          blocks.push(receipt)
+          const pooled=poolBlocks(blocks)
+          if(!pooled||candidateEncodingKey(pooled)!==key||!options.comparable(pooled)||
+            !recommendationQuality(pooled,options.qualityBasis)||!sameOptimizationMetricContract(baseline.metricBasis,pooled.metricBasis))
+            return incomplete('incomplete-audit-prefix-pool')
+          prefixRows[index].push(pooled)
+          row=pooled
+        }
+      }else row=await measureAudit(baseline)
+    }catch(error){if(!isAbortFrom(error,signal))throw error;return incomplete('audit-deadline')}
     if(signal.aborted)return incomplete('audit-deadline')
     if(!row||!options.comparable(row)||!recommendationQuality(row,options.qualityBasis)||
       candidateEncodingKey(row)!==key||!sameOptimizationMetricContract(baseline.metricBasis,row.metricBasis))
@@ -457,6 +477,23 @@ export async function captureMatchedCataloguePanels({catalogue,tuning,options,pl
   const projection={...options,effortReference:set.effortReference,includeEffort:set.axes.includes('encode-effort')}
   const evidence=matchedRecommendationPanelEvidence(tuning,audit,projection)
   if(!evidence)return incomplete('incompatible-matched-domain')
-  return {status:'catalogue-panels-observed',audit,evidence,
+  let auditPrefixEvidence
+  if(prefixRows){
+    const maxima=Array(evidence.axes.length).fill(0)
+    const prefixes=[]
+    // Only proper prefixes are compared against the terminal pooled panel.
+    // This is retrospective finite-panel evidence, NOT independent full-file truth.
+    for(let index=0;index<prefixRows.length-1;index++){
+      const comparison=matchedRecommendationPanelEvidence(prefixRows[index],audit,projection)
+      if(!comparison)return incomplete('incompatible-audit-prefix-domain')
+      const residual=Array(evidence.axes.length).fill(0)
+      for(const row of comparison.panelDifferences)row.forEach((v,k)=>{residual[k]=Math.max(residual[k],v)})
+      residual.forEach((v,k)=>{maxima[k]=Math.max(maxima[k],v)})
+      prefixes.push({blocks:index+1,residualMaxima:residual,utilityDifferenceUpperEstimates:comparison.utilityDifferenceUpperEstimates})
+    }
+    auditPrefixEvidence={target:'terminal-reserved-panel',axes:evidence.axes,effortReference:evidence.effortReference,
+      prefixes,residualMaxima:prefixes.length?maxima:undefined,completeCalibrationTrajectory:false,statisticalCoverage:false}
+  }
+  return {status:'catalogue-panels-observed',audit,evidence,...(auditPrefixEvidence?{auditPrefixEvidence}:{}),
     completeCalibrationTrajectory:false,statisticalCoverage:false}
 }
