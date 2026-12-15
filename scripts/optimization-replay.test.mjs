@@ -2,7 +2,7 @@ import { sampleProjectionCutoff, buildLocalSearchCatalogue, resolveBenchmarkCapt
 import { candidateDeviceKey, candidateFamilyKey, candidateEncodingKey, optimStreamMeasurementKey, optimStreamMeasurementScope, optimStreamCommandFingerprint, optimStreamObservationMatches, hashOptimStreamSourceIdentity, resolveOptimStreamSourceIdentity, optimStreamSourceKey, sameOptimStreamSourceStat } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
 import { summarizeSoftwareDecodeChecks } from './optimization-measure-synthetic.mjs'
 import { auditRankedFinalists, independentComparisonPlan, independentValidationPlan, finalistValidationReserveMs, createOptimizationTimeBudget, estimateFinalistPanelMs, planActionableFinalistReserve, evaluateFinalistMeasurement, validateSelectionBindings, createIndependentFinalistPanel, selectIndependentPanelFinalist } from '../src/main/services/OptimizationFinalistValidation.mjs'
-import { optimStreamReportBinding, projectedVideoRateCeiling, projectRetainedPacketBudget, estimateIncrementalMuxOverhead } from './optimization-measure-synthetic.mjs'
+import { optimStreamReportBinding, isTemporalContextPacketStudy, projectedVideoRateCeiling, projectRetainedPacketBudget, estimateIncrementalMuxOverhead } from './optimization-measure-synthetic.mjs'
 import { spawnSync } from 'node:child_process'
 import { requestErrorEnvelope } from '../src/shared/optimstream-protocol.mjs'
 import { nativeOptimStreamCacheDirectory, resolveOptimStreamStorage } from '../src/main/services/transcoding/OptimStreamDataDirectory.mjs'
@@ -12,6 +12,18 @@ import path from 'node:path'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { withPolicy, replayOptimizationEvidence, replayOptimizationFixture, replayOptimStreamBenchmark, replayOptimStreamCapture, replaySingleFamilyBenchmark, replayOptimStreamStopping, replayOptimStreamSeed, compareOptimStreamSeedPolicies, boundedConsumerQualityChoices, optimizationResultExitCode } from './optimization-replay.mjs'
+
+test('explicit context research enables measured packet costing without changing content identity or ordinary paths',()=>{
+  const digest='a'.repeat(64)
+  const identity=Object.freeze({sha256:digest,bytes:'1000'})
+  assert.equal(isTemporalContextPacketStudy(identity,{anchoredSearch:true,captureContextEvidence:true}),true)
+  assert.equal(isTemporalContextPacketStudy(identity,{anchoredSearch:true}),false)
+  assert.equal(isTemporalContextPacketStudy(identity,{captureContextEvidence:true}),false)
+  assert.equal(isTemporalContextPacketStudy({kind:'filesystem-v1',key:digest},{anchoredSearch:true,captureContextEvidence:true}),false)
+  assert.equal(identity.sha256,digest)
+  assert.equal(projectedVideoRateCeiling(1000,10000,undefined),undefined)
+  assert.equal(projectedVideoRateCeiling(1000,10000,20),80)
+})
 
 test('projected video-rate ceiling includes retained streams in discovery and encoding', () => {
   assert.equal(projectedVideoRateCeiling(1000, 10000, 20), 80)

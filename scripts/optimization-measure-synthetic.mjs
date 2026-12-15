@@ -8,6 +8,13 @@ import { admitCompletedReviewCheckpoint } from './optimstream-review-resume.mjs'
 import { protocolVersion } from '../src/shared/optimstream-protocol.mjs'
 import { hashOptimStreamSourceIdentity, resolveOptimStreamSourceIdentity, optimStreamSourceKey, sameOptimStreamSourceStat, optimStreamMeasurementKey, optimStreamMeasurementScope, optimStreamCommandFingerprint } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
 
+/** Only this nonpublishing research opt-in needs a filesystem packet lookup
+ * while retaining a content-SHA acquisition/observation identity. */
+export function isTemporalContextPacketStudy(sourceIdentity,options){
+  return options.captureContextEvidence===true&&options.anchoredSearch===true&&
+    sourceIdentity.kind!=='filesystem-v1'&&typeof sourceIdentity.sha256==='string'
+}
+
 /** Metadata-based video-rate projection, not a full-container size certificate. */
 export function projectedVideoRateCeiling(sourceBytes, durationMs, retainedBytesPerSecond, requestedCeiling = Infinity) {
   if (!Number.isFinite(sourceBytes) || sourceBytes <= 0 || !Number.isFinite(durationMs) || durationMs <= 0 ||
@@ -1509,12 +1516,14 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     let sourcePacketMetrics,sourceSizeProjection
     const comparisonMux = session?.matchedMux
     const matchedMuxPreflightMs = {}
-    const authoritativeSourceKey = comparisonMux ? optimStreamSourceKey(await resolveOptimStreamSourceIdentity(sourcePath,
+    const contextPacketAccounting=isTemporalContextPacketStudy(sourceIdentity,modules.options)
+    let contextPacketReceipt,contextTargetMuxReceipt
+    const authoritativeSourceKey = comparisonMux||contextPacketAccounting ? optimStreamSourceKey(await resolveOptimStreamSourceIdentity(sourcePath,
       { expectedStat: input, identityMode: 'filesystem', signal: parentSignal })) : sourceKey
     const packetAccounting=sourceIdentity.kind==='filesystem-v1'&&!capture&&!session&&!reviewDirectory&&
       !experimentalMeasurement&&!qualification&&!calibrationPath&&
       (anchoredSelection||modules.options.solverKind==='anchored-replacement-experimental')
-    if(packetAccounting || comparisonMux){
+    if(packetAccounting || comparisonMux || contextPacketAccounting){
       // A streaming packet scan is not a ten-second metadata probe. Use
       // the caller's operational budget/cancellation rather than a stale
       // preflight timeout for subsequent source-only sampling work.
@@ -1537,6 +1546,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
           await modules.observationStore.recordSourcePacketMetrics(key,sourcePacketMetrics)
         }
         if(comparisonMux) session.packet ??= freezeComparisonEvidence(comparisonKey, sourcePacketMetrics)
+        if(contextPacketAccounting)contextPacketReceipt={key,fingerprint:optimStreamMeasurementKey(sourcePacketMetrics),reused}
         sourceSizeProjection=projectRetainedPacketBudget({sourceBytes:Number(input.size),durationMs:analysis.durationMs,
           videoIndex:video.index,retainedIndexes:retainedStreams.map(row=>row.index),
           ...sourcePacketMetrics,sameContainer:path.extname(sourcePath).toLowerCase()===outputExtension})
@@ -1549,7 +1559,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         }
         if(comparisonMux) matchedMuxPreflightMs.sourcePackets=performance.now()-started
         trace?.('source-size-projection',{...sourceSizeProjection,reused,wallMs:performance.now()-started})
-      } else if(comparisonMux) {
+      } else if(comparisonMux||contextPacketAccounting) {
         retainedBytesPerSecond=0
         retainedRateEvidence='no-retained-streams'
       }
@@ -1727,9 +1737,19 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         maximumOutputBytesPerSecond=projectedVideoRateCeiling(Number(input.size),analysis.durationMs,retainedBytesPerSecond,modules.options.videoRateCeiling)
       }else if(!sourceSizeProjection.muxProjectionReason)
         sourceSizeProjection={...sourceSizeProjection,muxProjectionReason:'unmatched-packet-sample'}
+      if(contextPacketAccounting&&projection)contextTargetMuxReceipt={key,fingerprint:optimStreamMeasurementKey(pairs),reused}
       if(comparisonMux) matchedMuxPreflightMs.targetMux=performance.now()-started
       trace?.('target-mux-projection',{...sourceSizeProjection,reused,wallMs:performance.now()-started})
     }
+    const contextMuxEvidence=contextPacketAccounting?{
+      packet:contextPacketReceipt??null,targetMux:contextTargetMuxReceipt??null,
+      fieldBasis:retainedRateEvidence,retainedBytesPerSecond:retainedBytesPerSecond??null,
+      maximumVideoBytesPerSecond:maximumOutputBytesPerSecond??null,projection:sourceSizeProjection??null,
+      fingerprint:optimStreamMeasurementKey(['context-mux-v1',sourceKey,authoritativeSourceKey,
+        measurementFingerprint,modules.ffprobe,outputExtension,contextPacketReceipt?.fingerprint??null,
+        contextTargetMuxReceipt?.fingerprint??null,sourceSizeProjection??null,retainedRateEvidence,
+        maximumOutputBytesPerSecond??null]),
+    }:undefined
     const matchedMuxEvidence = comparisonMux ? { packet: session.packet ?? null, mux: session.mux ?? null,
       projectionKey: optimStreamMeasurementKey([sourceKey,authoritativeSourceKey,measurementFingerprint,modules.ffprobe,
         outputExtension,localInput,retainedStreams.map(r=>[r.index,r.codec_type]),searchWindows,session.auditPlan?.windows??null,sourceSizeProjection??null,
@@ -1946,7 +1966,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       ...(modules.options.solverKind==='anchored-replacement-experimental'?['branching-context-policy-v1']:[]),
       ...(weightedSampling?[samplingPlanKey?'frozen-stratified-content-panel-v1':'research-stratified-content-panel-v1']:[])])
     const fullFilePolicyScope=fullFileCalibrationPolicyScope({jointDecisionScope,
-      muxEvidence:sourceSizeProjection?.muxEvidence??((packetAccounting||comparisonMux)?'packet-budget-unavailable-or-video-only':'legacy-stream-metadata'),
+      muxEvidence:sourceSizeProjection?.muxEvidence??((packetAccounting||comparisonMux||contextPacketAccounting)?'packet-budget-unavailable-or-video-only':'legacy-stream-metadata'),
       encoderPolicy,targetCodec:modules.options.targetCodec,qualityProfile,videoRateCeiling:modules.options.videoRateCeiling})
     const referenceRun=Boolean(modules.options.fullFileReferenceCapture||modules.options.fullFileReference)
     const declaredReferenceSeedPolicy=modules.options.referenceSeedPolicy??modules.options.fullFileReference?.referenceSeedPolicy??'cold'
@@ -2466,6 +2486,11 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     let subsetState,subsetSignature,subsetCostSeconds
     const fidelityHistory = [], baselineFrameReceipts=new Map()
     let contextTrial
+    const contextAcquisition=modules.options.captureContextEvidence?{gates:{},maxNominated:0,maxAffordableCold:0}:undefined
+    const contextGate=(reason)=>{
+      if(contextAcquisition)contextAcquisition.gates[reason]=(contextAcquisition.gates[reason]??0)+1
+      return false
+    }
     const measuredBatchHistory={refine:historyForKind('refine'),qualify:historyForKind('qualify'),mixed:historyForKind('mixed'),'probe-refine':historyForKind('probe-refine'),'probe-qualify':historyForKind('probe-qualify')},measuredActionBatches=[]
     const rememberFrames=(key,frames)=>{
       baselineFrameReceipts.delete(key)
@@ -2497,9 +2522,11 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     const learnFidelity = async decision => {
       latestJointEconomics=undefined
       latestJointPanelDecision=undefined
-      if (decision?.reason === 'objective-no-time-fit' || decision?.acquisitionScope && decision.acquisitionScope.stage !== 'unrestricted') return false
-      if (search.solverKind !== 'anchored-replacement-experimental' || capture || reviewDirectory ||
-          !auditPlan?.independent || !(maximumOutputBytesPerSecond > 0)) return false
+      if (decision?.reason === 'objective-no-time-fit') return contextGate('new-coordinate-time-boundary')
+      if (decision?.acquisitionScope && decision.acquisitionScope.stage !== 'unrestricted') return contextGate('restricted-'+decision.acquisitionScope.stage)
+      if (search.solverKind !== 'anchored-replacement-experimental' || capture || reviewDirectory || !auditPlan?.independent)
+        return contextGate('ineligible-research-mode-or-audit')
+      if (!(maximumOutputBytesPerSecond > 0)) return contextGate('missing-measured-positive-video-budget')
       const qualityBasis = grainPolicy === 'remove' ? 'primary-reference' : 'symmetric-filtered'
       const options = { sourceBytes: Number(input.size), durationSeconds: analysis.durationMs / 1000,
         retainedBytesPerSecond, maximumVideoRate: maximumOutputBytesPerSecond, candidateKey: policy.candidateEncodingKey,
@@ -2508,7 +2535,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       const decisionRows=fidelityProgress.project(measured)
       const points=measuredRecommendationPoints(decisionRows,options)
       const initialSet=measuredRecommendationSet(decisionRows, options)
-      if(!initialSet||!points||!measured.length)return false
+      if(!initialSet||!points||!measured.length)return contextGate('missing-comparable-measured-projection')
       const coldQualityDiscovery=initialSet.keys.length===0
       const signature=JSON.stringify(points)
       if(subsetSignature!==signature){
@@ -2604,6 +2631,11 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
           costSeconds:state.wallMs/1000*plan.windows.reduce((sum,w)=>sum+w.durationSeconds,0)/
             state.windows.reduce((sum,w)=>sum+w.durationSeconds,0),
           evidence:'cold-start-paired-learning'}))
+      if(contextAcquisition){
+        contextAcquisition.maxNominated=Math.max(contextAcquisition.maxNominated,candidates.length)
+        contextAcquisition.maxAffordableCold=Math.max(contextAcquisition.maxAffordableCold,cold.filter(action=>
+          Number.isFinite(action.costSeconds)&&action.costSeconds>0&&action.costSeconds<=remainingSeconds).length)
+      }
       const estimates=(coldQualityDiscovery||comparablePhase&&projectionMatches)?candidates.flatMap(candidate=>{
         const {state,key}=candidate
         const estimate=estimateFidelityAction(fidelityModelRows,state.row,compatiblePairs(candidate),{...options,
@@ -2828,6 +2860,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       const choice=selectRecommendationAction({probe:proposedAcquisition,refinements:[...estimates,...concurrentMeasured],
         qualification:qualificationEstimates,modelRefinement:modelPriced,cold:coldActions,
         remainingSeconds:searchBudgetMs===undefined?Infinity:Math.max(0,(budget.tuningDeadline-performance.now())/1000),opportunityRate})
+      contextGate('selected-'+(choice?.kind??'none'))
       if(choice?.kind==='model-refinement'){
         const started=performance.now()
         subsetState??=createMeasuredSubsetRefinement(points,{effortReference:set.effortReference})
@@ -3789,7 +3822,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
           checkpoint:{read:key=>modules.observationStore.readFullFileReferenceCoordinate(key),
             write:(key,row)=>modules.observationStore.recordFullFileReferenceCoordinate(key,row)},
           contract:{candidateKey:policy.candidateEncodingKey(contextTrial.anchor),commandFingerprint:optimStreamCommandFingerprint(commandFor(contextTrial.anchor)),
-            measurementFingerprint,timingMode,muxEvidence:sourceSizeProjection?.muxEvidence??null,reservedAuditWindows:auditPlan.windows,
+            measurementFingerprint,timingMode,muxEvidence:contextMuxEvidence?.fingerprint??null,reservedAuditWindows:auditPlan.windows,
             outputExtension,sameMetric:policy.sameOptimizationMetricContract,
             isTerminationError:error=>error instanceof measurement.OptimStreamTerminationError},
         })
@@ -3805,7 +3838,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       targetCodecs: [...new Set(catalogue.map(row => modules.registry.ENCODER_PROBES[row.encoder].codec))],
       encoderPolicy, ...(encoderPolicy === 'hardware' ? { gpuId: selectedGpuId } : {}), hardwareSnapshotFingerprint: fingerprint, hardwareCapabilityQueries: modules.capabilityQueries(), hardwareCapabilityRechecks: modules.capabilityRechecks(),
       qualityProfile, elapsedMs, measurements: measured, selected, decision, encoding, partial: partialSearch,
-      ...(temporalContextStudy?{temporalContextStudy}:{}),
+      ...(temporalContextStudy?{temporalContextStudy,contextMuxEvidence,contextAcquisition}:{}),
       ...(selection?{selectedExecution:{candidateKey:selection.candidateKey,discoveryRepeated:false,qualificationReused:true}}:{}),
       ...(selectionReceipts.length?{selectionReceipts}:{}),
       ...(reviewDirectory ? { reviewArtifacts: { directory: reviewDirectory, sampleCount: reviewSampleCount,
