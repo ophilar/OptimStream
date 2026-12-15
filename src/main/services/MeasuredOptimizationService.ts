@@ -198,6 +198,24 @@ export function summarizeFrameScores(vmafScores: readonly number[], cambiScores:
     cambiMean: cambiScores.reduce((sum, score) => sum + score, 0) / cambiScores.length }
 }
 
+/** Exact pooled structural order statistic; frame vectors are ephemeral. */
+function summarizePooledStructuralScores(scores: readonly number[]) {
+  if(!scores.length||scores.some(v=>!Number.isFinite(v)||v<0||v>VMAF_MAXIMUM))return undefined
+  const vmafMean=scores.reduce((sum,v)=>sum+v,0)/scores.length
+  const sorted=[...scores].sort((a,b)=>a-b)
+  return {frames:scores.length,vmafMean,vmafP5:sorted[Math.floor(scores.length*VMAF_LOW_PERCENTILE)]}
+}
+
+/** Match pooled denoised quality on the approved reference frame count.
+ * Missing or differently aligned evidence is not a measured regression. */
+export function comparePooledStructuralOutput(approved: NonNullable<MeasuredCandidate['pooledStructuralVmaf']>,
+  matched: MeasuredCandidate['pooledStructuralVmaf']) {
+  const valid=(row: MeasuredCandidate['pooledStructuralVmaf'])=>row&&Number.isSafeInteger(row.frames)&&row.frames>0&&
+    [row.vmafMean,row.vmafP5].every(v=>Number.isFinite(v)&&v>=0&&v<=VMAF_MAXIMUM)
+  if(!valid(approved)||!valid(matched)||matched!.frames!==approved.frames)return 'unavailable'
+  return matched!.vmafMean<approved.vmafMean||matched!.vmafP5<approved.vmafP5?'regressed':'matched'
+}
+
 /** Pool actual structural frame scores, not per-window percentiles.
  * Older partial sample receipts without these scores remain usable for their
  * original diagnostics, but cannot establish pooled structural evidence. */
@@ -212,9 +230,7 @@ export function poolMeasuredStructuralVmaf(samples: readonly MeasuredCandidateSa
         values.some(value => !Number.isFinite(value) || value < 0 || value > VMAF_MAXIMUM)) return undefined
     for (const value of values) scores.push(value)
   }
-  const vmafMean = scores.reduce((sum, score) => sum + score, 0) / scores.length
-  scores.sort((a, b) => a - b)
-  return { frames: scores.length, vmafMean, vmafP5: scores[Math.floor(scores.length * VMAF_LOW_PERCENTILE)] }
+  return summarizePooledStructuralScores(scores)
 }
 
 /** Pool completed single-window audit receipts with the existing frame scorer.
@@ -267,7 +283,9 @@ export interface OutputQualityVerificationResult {
   cambiMean: number
   sampleCount: number
   frameCount: number
-  matchedFinalist?: { vmafMean: number; vmafP5: number; cambiMean: number; sampleCount: number; frameCount: number }
+  pooledStructuralVmaf?: { frames: number; vmafMean: number; vmafP5: number }
+  matchedFinalist?: { vmafMean: number; vmafP5: number; cambiMean: number; sampleCount: number; frameCount: number;
+    pooledStructuralVmaf?: { frames: number; vmafMean: number; vmafP5: number } }
   comparison?: 'no-observed-regression-on-matched-finalist-windows'
 }
 
@@ -1078,6 +1096,7 @@ export class MeasuredOptimizationService {
     const vmaf: number[] = [], cambi: number[] = []
     const evidence = []
     const structuralWindows: Array<{ frames: number } & QualityScores> = []
+    const structuralScores: number[] = []
     let basis: OptimizationMetricBasis | undefined
     // A private child directory avoids deleting or overwriting caller-owned logs.
     await fs.mkdir(request.outputDirectory, { recursive: true })
@@ -1109,12 +1128,17 @@ export class MeasuredOptimizationService {
           const filtered = await this.measureFrameMetrics(binary, request.outputPath, request.sourcePath, path.join(directory, `structural-${index}.json`),
             reference.frames, window, request.signal, undefined, window.startSeconds, GRAIN_REMOVAL_FILTER, [],
             fullWindowScorer(current, reference), [], GRAIN_REMOVAL_FILTER)
+          if(filtered.vmafScores.length!==reference.frames||filtered.cambiScores.length!==reference.frames)
+            throw new Error('Structural output assessment requires one score per aligned frame')
+          structuralScores.push(...filtered.vmafScores)
           structuralWindows.push({ frames: reference.frames, ...summarizeFrameScores(filtered.vmafScores, filtered.cambiScores) })
         }
       }
+      const pooledStructuralVmaf=structural&&structuralScores.length===vmaf.length&&structuralScores.length>0
+        ? summarizePooledStructuralScores(structuralScores):undefined
       return { evidenceKind: 'completed-output-assessment' as const, metricBasis: basis!, referenceFilter: request.referenceFilter,
         ...summarizeFrameScores(vmaf, cambi), sampleCount: evidence.length, frameCount: vmaf.length, windows: evidence,
-        ...(structural ? { structuralWindows } : {}),
+        ...(structural ? { structuralWindows, pooledStructuralVmaf } : {}),
         measurementFingerprint: await this.getMeasurementFingerprint(request.signal), acceptanceEvaluated: false as const,
         publicationQualified: false as const, windowCoverage }
     } catch (error) {
@@ -1142,7 +1166,8 @@ export class MeasuredOptimizationService {
     }
     const approvedStructural = structuralVmafForRanking(approved.measurement)
     const matchedRequest = { ...request, samplePositions: approved.plan.positions }
-    const matched = approvedStructural
+    const approvedPooled=approved.measurement.pooledStructuralVmaf
+    const matched = approvedStructural || approvedPooled
       ? await this.assessOutputQuality(matchedRequest, duration, true)
       : await this.assessOutputQuality(matchedRequest, duration)
     const delta = qualityScoreDelta(matched, approved.measurement)
@@ -1187,18 +1212,28 @@ export class MeasuredOptimizationService {
         throw new FullOutputQualityRegressionError('Completed output regresses against approved finalist on matched symmetric denoised VMAF; refusing output activation')
       }
     }
+    if(approvedPooled){
+      const status=comparePooledStructuralOutput(approvedPooled,matched.pooledStructuralVmaf)
+      if(status==='unavailable')throw new Error('Missing aligned pooled structural output quality evidence')
+      if(status==='regressed')throw new FullOutputQualityRegressionError('Completed output regresses against approved finalist on pooled symmetric denoised VMAF; refusing output activation')
+    }
     const positions = request.samplePositions ?? COMPLETED_OUTPUT_VALIDATION_POSITIONS
     const plan = independentValidationPlan({ planMeasuredSampleWindows }, request.durationMs, positions,
       APP_CONFIG.transcoding.sampleDurationSeconds, approved.plan.windows.map((window,i)=>({ ...window, label: 'finalist-'+i })))
     if (!plan.independent) throw new Error('Additional output verification windows overlap approved finalist')
-    const extra = await this.assessOutputQuality({ ...request, samplePositions: positions })
+    const extra = approvedPooled?
+      await this.assessOutputQuality({ ...request, samplePositions: positions },APP_CONFIG.transcoding.sampleDurationSeconds,true):
+      await this.assessOutputQuality({ ...request, samplePositions: positions })
+    if(approvedPooled&&!extra.pooledStructuralVmaf)throw new Error('Missing pooled structural quality on additional output windows')
     if (!sameOptimizationMetricContract(approved.measurement.metricBasis, extra.metricBasis))
       throw new Error('Additional output verification changed metric basis')
     return { vmafModel: extra.metricBasis.model, vmafMaximum: VMAF_MAXIMUM,
       vmafMean: extra.vmafMean, vmafP5: extra.vmafP5, cambiMean: extra.cambiMean,
       sampleCount: extra.sampleCount, frameCount: extra.frameCount,
+      ...(extra.pooledStructuralVmaf?{pooledStructuralVmaf:extra.pooledStructuralVmaf}:{}),
       matchedFinalist: { vmafMean: matched.vmafMean, vmafP5: matched.vmafP5, cambiMean: matched.cambiMean,
-        sampleCount: matched.sampleCount, frameCount: matched.frameCount },
+        sampleCount: matched.sampleCount, frameCount: matched.frameCount,
+        ...(matched.pooledStructuralVmaf?{pooledStructuralVmaf:matched.pooledStructuralVmaf}:{}) },
       comparison: 'no-observed-regression-on-matched-finalist-windows' }
   }
 

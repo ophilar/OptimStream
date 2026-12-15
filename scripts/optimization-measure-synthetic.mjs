@@ -1696,6 +1696,8 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     }
     let selectedAudit
     if(selection){
+      if(metricBasis?.model!=='vmaf_v1.0.16_3d0h')
+        throw new Error('Selected output verification is not qualified for the current scoring model')
       if(!measurementKey||!auditMeasurementScope||!(maximumOutputBytesPerSecond>0)||measured.length!==1)
         throw new Error('Selected execution requires exact tuning and independent audit observations')
       const cached=await modules.observationStore.readExact(auditMeasurementScope,catalogue,metricBasis,timingMode,
@@ -2594,7 +2596,8 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     // panel. Do not run three independent searches or present its tuning
     // winner as an approved configuration when the held-out winner differs.
     if(!selection&&!output&&!reviewDirectory&&!capture&&!experimentalMeasurement&&!anchoredSolver&&
-      sourceIdentity.kind==='filesystem-v1'&&measurementKey&&auditPlan?.independent&&modules.options.videoRateCeiling===undefined){
+      sourceIdentity.kind==='filesystem-v1'&&measurementKey&&auditPlan?.independent&&metricBasis?.model==='vmaf_v1.0.16_3d0h'&&
+      modules.options.videoRateCeiling===undefined){
       qualityChoices=qualityChoices.map(choice=>{
         const outcome=choice.profile===qualityProfile&&validation?.status==='validated'?validation:
           profileValidation?selectIndependentPanelFinalist(policy,choice.profile,maximumOutputBytesPerSecond,economics,profileValidation):undefined

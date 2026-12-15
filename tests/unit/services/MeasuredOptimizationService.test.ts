@@ -1129,3 +1129,15 @@ it('weights pooled frame quality, rate and effort without changing raw receipts'
   expect(summarizeStratifiedPanel(samples,new Array(2))).toBeUndefined()
   expect(summarizeStratifiedPanel([{...samples[0],screeningOnly:true},samples[1]],[1,1])).toBeUndefined()
 })
+
+
+it('compares aligned pooled denoised output independently of window percentiles',async()=>{
+  const {comparePooledStructuralOutput}=await import('@main/services/MeasuredOptimizationService')
+  const approved={frames:100,vmafMean:95,vmafP5:91}
+  expect(comparePooledStructuralOutput(approved,{...approved,vmafMean:96})).toBe('matched')
+  expect(comparePooledStructuralOutput(approved,{...approved,vmafP5:90})).toBe('regressed')
+  expect(comparePooledStructuralOutput(approved,{...approved,vmafMean:94})).toBe('regressed')
+  expect(comparePooledStructuralOutput(approved,{...approved,frames:99})).toBe('unavailable')
+  expect(comparePooledStructuralOutput(approved,undefined)).toBe('unavailable')
+  expect(comparePooledStructuralOutput(approved,{...approved,vmafP5:NaN})).toBe('unavailable')
+})
