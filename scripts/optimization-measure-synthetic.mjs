@@ -1766,9 +1766,10 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         if(output)reserved.push(...measurement.planMeasuredSampleWindows(analysis.durationMs,
           COMPLETED_OUTPUT_VALIDATION_POSITIONS,modules.config.transcoding.sampleDurationSeconds))
         try{
-          const windows=await service.planTuningWindows({inputPath:sourcePath,durationMs:analysis.durationMs,
-            positions:samplePositions,windowSeconds,signal:searchSignal,refinement:{previous,reserved}})
-          return {windows,scope:scopeForWindows(windows,'refinement')}
+          const windows=service.planNextRefinedTuningWindows({inputPath:sourcePath,durationMs:analysis.durationMs,
+            positions:samplePositions,windowSeconds,signal:searchSignal,refinement:{previous,reserved}},
+            1/analysis.video.frameRate)
+          return windows?{windows,scope:scopeForWindows(windows,'refinement')}:undefined
         }catch(error){
           if(!/^(Refinement requires|Previous tuning window overlaps|Requested refinement)/.test(error.message))throw error
           return undefined
@@ -1810,8 +1811,16 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       const alternatives=domainRows.filter(row=>recommendationQuality(row,qualityBasis)&&
         (fullActions||nominatedKeys.has(policy.candidateEncodingKey(row))))
       const domainStates=domainRows.map(row=>fidelityProgress.read(row,probeWallMsByCandidate.get(policy.candidateEncodingKey(row))))
+      // Resolve geometry once per level before pricing. An unavailable next
+      // context is a geometric exclusion, not a failed measurement or an
+      // unpriced action. Price the actual admitted duration, not a fixed 2x.
+      const nextPlans=new Map()
+      for(const state of domainStates){
+        if(fidelityProgress.eligible(state)&&!nextPlans.has(state.level))
+          nextPlans.set(state.level,await fidelityProgress.plan(state))
+      }
       const candidates=alternatives.map(row=>fidelityProgress.read(row,probeWallMsByCandidate.get(policy.candidateEncodingKey(row))))
-        .filter(state=>fidelityProgress.eligible(state))
+        .filter(state=>fidelityProgress.eligible(state)&&nextPlans.get(state.level))
       const fidelityModelRows=measured.map(row=>fidelityProgress.read(row,probeWallMsByCandidate.get(policy.candidateEncodingKey(row))).row)
       const lane = row => policy.candidateDeviceKey(row)
       const compatiblePairs = state => fidelityHistory.filter(entry=>entry.pair&&entry.level===state.level&&entry.lane===lane(state.origin)).map(entry=>entry.pair)
@@ -1829,7 +1838,8 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         gainPerSecond:comparablePhase&&projectionMatches&&prediction?prediction.gainPerSecond:undefined}:undefined
       const cold=candidates.filter(state=>new Set(compatiblePairs(state).map(pair=>pair.key)).size<2&&
         (fullActions||set.keys.includes(policy.candidateEncodingKey(state.origin))))
-        .map(state=>({kind:'refine',row:state.origin,level:state.level,costSeconds:2*state.wallMs/1000,
+        .map(state=>({kind:'refine',row:state.origin,level:state.level,
+          costSeconds:state.wallMs/1000*nextPlans.get(state.level).windows[0].durationSeconds/state.windows[0].durationSeconds,
           evidence:'cold-start-paired-learning'}))
       const estimates=comparablePhase&&projectionMatches?candidates.flatMap(state=>{
         const estimate=estimateFidelityAction(fidelityModelRows,state.row,compatiblePairs(state),{...options,effortReference:projection.effortReference,

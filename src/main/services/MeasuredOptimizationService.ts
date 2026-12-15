@@ -23,7 +23,7 @@ import { GRAIN_REMOVAL_FILTER, GRAIN_REMOVAL_FILTER_NAME } from './transcoding/G
 import { detectSourceNoise } from './SourceNoiseDetector'
 import { isNativeGrainControl } from './transcoding/OptimizationEncoderPolicy'
 import { independentValidationPlan, COMPLETED_OUTPUT_VALIDATION_POSITIONS } from './OptimizationFinalistValidation.mjs'
-import { planMeasuredSampleWindows, planTuningWindows, resolveMeasuredSampleWindows, parseContentWindowFeatures, selectContentRepresentatives, summarizeSourceContent, type SampleWindow, type SampleWindowPlanRequest, type TuningWindowPlanner } from './transcoding/MeasuredSamplePlan'
+import { planMeasuredSampleWindows, planTuningWindows, planNextRefinedTuningWindows, resolveMeasuredSampleWindows, parseContentWindowFeatures, selectContentRepresentatives, summarizeSourceContent, type SampleWindow, type SampleWindowPlanRequest, type TuningWindowPlanner } from './transcoding/MeasuredSamplePlan'
 export { planMeasuredSampleWindows, type SampleWindow } from './transcoding/MeasuredSamplePlan'
 export { CandidateMeasurementError }
 
@@ -594,6 +594,11 @@ export class MeasuredOptimizationService {
   /** Resolve once per run; pass the same windows to admission, scoring and identity. */
   planTuningWindows(request: SampleWindowPlanRequest) {
     return planTuningWindows(request, this.experiment.tuningWindowPlanner)
+  }
+
+  /** Resolve the largest admissible next context step at the declared resolution. */
+  planNextRefinedTuningWindows(request: SampleWindowPlanRequest, minimumIncrementSeconds: number) {
+    return planNextRefinedTuningWindows(request, minimumIncrementSeconds)
   }
 
   /** Reuse the ordinary planner's window contract. Only decode the supplied

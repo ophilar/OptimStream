@@ -1075,3 +1075,19 @@ it('changes score capacity only at idle boundaries',async()=>{
   expect(scheduler.scoreCapacity).toBe(2)
   expect(()=>scheduler.setScoreCapacity(3)).toThrow(RangeError)
 })
+
+
+it('finds the largest feasible nested context step when doubling would cross reserved windows', () => {
+  const service=new MeasuredOptimizationService({getFFmpegPath:()=> 'ffmpeg'})
+  const previous=[{startSeconds:2,durationSeconds:1},{startSeconds:7,durationSeconds:1}]
+  const reserved=[{startSeconds:1.5,durationSeconds:.5},{startSeconds:3.5,durationSeconds:3.5}]
+  const request={inputPath:'source.mkv',durationMs:10000,positions:[.25,.75],windowSeconds:2,refinement:{previous,reserved}}
+  const result=service.planNextRefinedTuningWindows(request,.25)
+  expect(result).toEqual([{startSeconds:2,durationSeconds:1.5},{startSeconds:7,durationSeconds:1.5}])
+  expect(service.planNextRefinedTuningWindows({...request,refinement:{previous:result!,reserved}},.25)).toBeUndefined()
+  expect(service.planNextRefinedTuningWindows({...request,refinement:{previous,reserved:[]}},.25)?.[0].durationSeconds).toBe(2)
+  expect(service.planNextRefinedTuningWindows({...request,windowSeconds:1.1},.25)).toBeUndefined()
+  expect(()=>service.planNextRefinedTuningWindows(request,0)).toThrow('positive planning resolution')
+  const controller=new AbortController();controller.abort()
+  expect(()=>service.planNextRefinedTuningWindows({...request,signal:controller.signal},.25)).toThrow()
+})

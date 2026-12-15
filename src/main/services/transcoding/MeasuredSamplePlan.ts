@@ -111,6 +111,38 @@ export function planRefinedTuningWindows(request: SampleWindowPlanRequest): Samp
   return resolveMeasuredSampleWindows(durationMs, positions, windowSeconds, result)
 }
 
+/** Find the largest feasible frame-sized increment up to the requested
+ * context extension. Failure of a doubled window is not proof that every
+ * shorter extension is impossible. All admitted windows use the canonical
+ * nested planner; no reserved frames are consumed. The frame period is
+ * a planning resolution, not evidence of exact frame alignment. */
+export function planNextRefinedTuningWindows(request: SampleWindowPlanRequest, minimumIncrementSeconds: number): SampleWindow[] | undefined {
+  request.signal?.throwIfAborted()
+  const previous = request.refinement?.previous
+  if (!previous?.length || !Number.isFinite(minimumIncrementSeconds) || minimumIncrementSeconds <= 0)
+    throw new Error('Refinement requires a previous panel and positive planning resolution')
+  const base = previous[0].durationSeconds
+  const ceiling = Math.min(request.windowSeconds, request.durationMs / 1000 / previous.length)
+  const increments = Math.floor((ceiling - base) / minimumIncrementSeconds)
+  if (!Number.isSafeInteger(increments)) throw new Error('Unrepresentable refinement resolution')
+  if (increments < 1) return undefined
+  let low = 1, high = increments
+  let best: SampleWindow[] | undefined
+  while (low <= high) {
+    request.signal?.throwIfAborted()
+    const middle = low + Math.floor((high - low) / 2)
+    const windowSeconds = Math.min(ceiling, base + middle * minimumIncrementSeconds)
+    try {
+      best = planRefinedTuningWindows({ ...request, windowSeconds })
+      low = middle + 1
+    } catch (error) {
+      if (!(error instanceof Error) || !/^Requested refinement/.test(error.message)) throw error
+      high = middle - 1
+    }
+  }
+  return best
+}
+
 export async function planTuningWindows(request: SampleWindowPlanRequest, planner?: TuningWindowPlanner) {
   request.signal?.throwIfAborted()
   // Validate budget before a strategy performs source analysis.
