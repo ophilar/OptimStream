@@ -1,5 +1,5 @@
 import { measuredRecommendationSet, provisionalRecommendationSet, summarizeRecommendationProjection, recommendationQuality, measuredFidelityPair, matchedFidelityFrameEvidence, estimateFidelityAction, measuredAuditPair, nominateAuditReplacementPool, selectRecommendationAction, accumulatePairedDiscrepancy, evaluateJointActionEconomics, jointEconomicStopReceipt, jointSearchCompletion, preferredProbeAcquisition, createNestedFidelityProgression, estimateTitleMarginalUtilityRate, createMeasuredSubsetRefinement, measuredRecommendationPoints, compatibleRefinedKeys, summarizeMeasuredActionDomain } from '../src/main/services/OptimStreamRecommendationSet.mjs'
-import { independentComparisonPlan, independentValidationPlan, orderIndependentAuditPlan, isAbortFrom, createOptimizationTimeBudget, estimateFinalistPanelMs, FINALIST_VALIDATION_POSITIONS, FINALIST_VALIDATION_WINDOW_SECONDS, COMPLETED_OUTPUT_VALIDATION_POSITIONS, createIndependentFinalistPanel, selectIndependentPanelFinalist, evaluateFinalistMeasurement, validateSelectionBindings, selectionApprovalBinding, qualifiedObservationBinding, auditProgressiveRecommendationSet, captureMatchedCataloguePanels, createProgressiveAuditReceiptCache } from '../src/main/services/OptimizationFinalistValidation.mjs'
+import { independentComparisonPlan, independentValidationPlan, validateFrozenSamplingPlan, orderIndependentAuditPlan, isAbortFrom, createOptimizationTimeBudget, estimateFinalistPanelMs, FINALIST_VALIDATION_POSITIONS, FINALIST_VALIDATION_WINDOW_SECONDS, COMPLETED_OUTPUT_VALIDATION_POSITIONS, createIndependentFinalistPanel, selectIndependentPanelFinalist, evaluateFinalistMeasurement, validateSelectionBindings, selectionApprovalBinding, qualifiedObservationBinding, auditProgressiveRecommendationSet, captureMatchedCataloguePanels, createProgressiveAuditReceiptCache } from '../src/main/services/OptimizationFinalistValidation.mjs'
 import { link, lstat, mkdir, mkdtemp, open, readFile, readdir, stat, statfs } from 'node:fs/promises'
 import { randomInt } from 'node:crypto'
 import { createOptimStreamScratch, cleanOptimStreamScratch } from '../src/main/services/transcoding/OptimStreamScratch.mjs'
@@ -1264,7 +1264,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     const planningRequest = { inputPath: sourcePath, durationMs: analysis.durationMs,
       positions: samplePositions, windowSeconds: sampleDurationSeconds, signal }
     let searchWindows = await service.planTuningWindows(planningRequest)
-    let contentSampling, contentAuditPlan, contentPanelDescriptor
+    let contentSampling, contentAuditPlan, contentPanelDescriptor, samplingPlanKey
     if (session && !session.auditPlan) {
       const nativeWindows = measurement.planMeasuredSampleWindows(analysis.durationMs, samplePositions, sampleDurationSeconds)
       const equalGapWindows = await modules.equalGapPlanner.plan({ inputPath: sourcePath, durationMs: analysis.durationMs,
@@ -1275,7 +1275,57 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         FINALIST_VALIDATION_WINDOW_SECONDS, excluded)
       if (!session.auditPlan.independent) throw new Error('No independent common solver-comparison holdout fits the declared sample budget')
     }
-    if (modules.options.experiment?.sampling === 'content-aware') {
+    // The source-only panel is frozen in the authoritative store before
+    // scoring. Legacy receipts and matched research arms keep their original
+    // native geometry; ordinary anchored discovery needs no sampling flag.
+    const automaticContentSampling = !selection && sourceIdentity.kind==='filesystem-v1' &&
+      modules.options.solverKind==='anchored-replacement-experimental' && !capture && !session &&
+      !reviewDirectory && !qualification && !calibrationPath && !experimentalMeasurement &&
+      !modules.options.jointPanelCapture && !modules.options.jointReference &&
+      !modules.options.jointCalibrationShadow && !modules.options.anchoredSearch
+    if(automaticContentSampling||selection?.samplingPlanKey){
+      const count=samplePositions.length,poolCount=3*count
+      const outputWindows=measurement.planMeasuredSampleWindows(analysis.durationMs,
+        COMPLETED_OUTPUT_VALIDATION_POSITIONS,modules.config.transcoding.sampleDurationSeconds)
+      const key=optimStreamMeasurementKey(['frozen-stratified-content-panel-v1',sourceKey,measurementFingerprint,
+        policy.MEASUREMENT_VERSION,analysis.durationMs,samplePositions,sampleDurationSeconds,outputWindows])
+      if(selection&&selection.samplingPlanKey!==key)throw new Error('Stale selection sampling plan identity')
+      const contract={durationSeconds:analysis.durationMs/1000,count,poolCount,
+        auditCount:FINALIST_VALIDATION_POSITIONS.length,reservedOutputWindows:outputWindows}
+      let frozen=await modules.observationStore.readSamplingPlan(key)
+      if(frozen===undefined&&selection)throw new Error('Authoritative frozen selection sampling plan is missing')
+      if(frozen===undefined){
+        const outputExclusions=outputWindows.map((w,i)=>({...w,label:'output-'+i}))
+        const audit=independentComparisonPlan(measurement,analysis.durationMs,FINALIST_VALIDATION_POSITIONS,
+          FINALIST_VALIDATION_WINDOW_SECONDS,[...searchWindows.map(w=>({...w,label:'native-tuning'})),...outputExclusions])
+        const positions=Array.from({length:poolCount},(_,i)=>(i+.5)/poolCount)
+        const outputIndependent=outputWindows.every((w,i)=>!outputWindows.slice(0,i).some(other=>
+          w.startSeconds<other.startSeconds+other.durationSeconds&&other.startSeconds<w.startSeconds+w.durationSeconds))
+        const pool=outputIndependent&&audit.independent&&independentComparisonPlan(measurement,analysis.durationMs,
+          positions,searchWindows[0].durationSeconds,[...outputExclusions,...audit.windows.map(w=>({...w,label:'reserved-audit'}))])
+        if(pool?.independent&&pool.windows.every(w=>w.durationSeconds===searchWindows[0].durationSeconds)){
+          const result=await service.planContentTuningWindows({...planningRequest,signal:parentSignal},pool.windows)
+          const {windows,sourceContent:descriptor,...evidence}=result
+          if(windows&&evidence.strata&&descriptor){
+            const candidate={version:1,windows,auditPlan:orderIndependentAuditPlan(audit,size=>randomInt(size)),
+              sourceContent:descriptor,contentSampling:{...evidence,candidateWindows:pool.windows,featureVersion:1,
+                axes:['luma-mean','luma-contrast','luma-temporal-difference'],probabilitySampling:true,inferenceTarget:'declared-finite-panel'}}
+            validateFrozenSamplingPlan(candidate,contract)
+            if(!await sourceUnchanged())throw new Error('Source changed before freezing content sampling plan')
+            frozen=await modules.observationStore.recordSamplingPlan(key,candidate)
+          }else contentSampling={status:'insufficient-source-features',probabilitySampling:false}
+        }else contentSampling={status:'insufficient-disjoint-candidate-windows',probabilitySampling:false}
+      }
+      if(frozen!==undefined){
+        const plan=validateFrozenSamplingPlan(frozen,contract)
+        samplingPlanKey=key
+        searchWindows=plan.windows
+        contentSampling=plan.contentSampling
+        contentAuditPlan=plan.auditPlan
+        contentPanelDescriptor=plan.sourceContent
+      }
+      trace?.('content-sampling',{...contentSampling,samplingPlanKey})
+    } else if (modules.options.experiment?.sampling === 'content-aware') {
       // Reserve the independent audit before revealing any content features.
       contentAuditPlan = session?.auditPlan ?? independentComparisonPlan(measurement, analysis.durationMs,
         FINALIST_VALIDATION_POSITIONS, FINALIST_VALIDATION_WINDOW_SECONDS, searchWindows.map(w=>({...w,label:'native-tuning'})))
@@ -1694,7 +1744,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     // uses the geometry-only order frozen in the capture, never its outcomes.
     const auditPlan=anchoredAudit?
       orderIndependentAuditPlan(reservedAuditPlan,size=>randomInt(size),anchoredSelection?selection.auditPlan.windows:
-        modules.options.jointReference?.jointCataloguePanels?.auditWindows):
+        samplingPlanKey?contentAuditPlan.windows:modules.options.jointReference?.jointCataloguePanels?.auditWindows):
       reservedAuditPlan
     const currentFrontier = () => policy.getNonDominatedMeasuredCandidates(qualityProfile, measured, maximumOutputBytesPerSecond)
     const auditPreparation = { samples: [] }
@@ -1706,7 +1756,8 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       const {targetCodec}=modules.options
       return {version:1,qualification:approval?'calibrated-full-file-recommendation':'independently-measured-relative-recommendation',
         ...(approval?{qualificationScope:approval.scope,calibrationFingerprint:approval.calibrationFingerprint,
-          qualificationObservationFingerprint:exactQualificationObservation(candidate,tuning)}:{}),
+          qualificationObservationFingerprint:exactQualificationObservation(candidate,tuning),
+          ...(samplingPlanKey?{samplingPlanKey}:{})}:{}),
         sourceKey,measurementScope,auditScope:auditMeasurementScope,measurementVersion:policy.MEASUREMENT_VERSION,
         searchVersion:policy.OPTIMIZATION_SEARCH_VERSION,capabilityFingerprint:fingerprint,measurementFingerprint,
         candidateKey:policy.candidateEncodingKey(candidate),commandFingerprint:optimStreamCommandFingerprint(commandFor(candidate)),
@@ -1792,13 +1843,14 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       // title trajectories. A stat identity is not a content identity.
       const identityContract=sourceIdentity.sha256===sourceKey?'content-title':'local-filesystem-source'
       marginalUtilityScope = optimStreamMeasurementKey(['marginal-utility-title-prefix-v4',identityContract,warmSource.compatibility,
-        policy.OPTIMIZATION_SEARCH_VERSION, timingMode, modules.options.experiment?.sampling ?? 'native',
+        policy.OPTIMIZATION_SEARCH_VERSION, timingMode, samplingPlanKey?'frozen-stratified-content-panel-v1':modules.options.experiment?.sampling ?? 'native',
         samplePositions,sampleDurationSeconds,adaptiveCatalogueDigest(catalogue)])
       marginalUtilityHistory = await modules.observationStore.readMarginalUtilityHistory(marginalUtilityScope,sourceKey)
     }
     const jointDecisionScope = optimStreamMeasurementKey(['joint-decision-shadow-v11-randomized-audit',policy.MEASUREMENT_VERSION,
       policy.OPTIMIZATION_SEARCH_VERSION,fingerprint,measurementFingerprint,metricBasis,outputExtension,grainPolicy,
-      timingMode,adaptiveCatalogueDigest(catalogue),samplePositions,sampleDurationSeconds])
+      timingMode,adaptiveCatalogueDigest(catalogue),samplePositions,sampleDurationSeconds,
+      ...(weightedSampling?[samplingPlanKey?'frozen-stratified-content-panel-v1':'research-stratified-content-panel-v1']:[])])
     // Qualification evidence is configured by the local host, not by the
     // public discovery request. The research panel envelope is not approval.
     const fullFileQualificationScope=optimStreamMeasurementKey(['full-file-qualification-v1',jointDecisionScope,
@@ -2807,7 +2859,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       samplePlan: { durationMs: analysis.durationMs, sampleDurationSeconds, samplePositions,
         startsSeconds: searchWindows.map(window => window.startSeconds),
         ...(experimentalMeasurement ? { windows: searchWindows, planningWallMs: samplingPlanWallMs } : {}),
-        ...(contentSampling ? { contentSampling } : {}), ...(sourceContent ? { sourceContent, planningWallMs: samplingPlanWallMs } : {}) },
+        ...(contentSampling ? { contentSampling } : {}), ...(samplingPlanKey?{samplingPlanKey}:{}), ...(sourceContent ? { sourceContent, planningWallMs: samplingPlanWallMs } : {}) },
       ...(modules.options.experiment ? { experiment: { ...modules.options.experiment, solverKind: search.solverKind, workspace: workspaceMode }, workspaceDevice, totalWallMs: performance.now() - traceStarted } : {}),
       ...(contentSampling?.probabilitySampling===true?{stratifiedPanelEvidence:measured.flatMap(row=>
         row.stratifiedPanelEvidence?[{key:policy.candidateEncodingKey(row),...row.stratifiedPanelEvidence}]:[])}:{}),

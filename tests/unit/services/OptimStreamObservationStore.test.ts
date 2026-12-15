@@ -507,3 +507,15 @@ it('preserves weighted tuning receipts and transfers only their actual projectio
       {probeWallMs:42},command)).rejects.toThrow('Invalid')
   } finally { await rm(directory,{recursive:true,force:true}) }
 })
+
+
+it('freezes one sampling plan atomically in the authoritative database',async()=>{
+  const directory=await mkdtemp(path.join(os.tmpdir(),'optimstream-sampling-'))
+  try{
+    const first=createOptimStreamObservationStore(directory),second=createOptimStreamObservationStore(directory)
+    expect(await first.readSamplingPlan(identity)).toBeUndefined()
+    const plans=await Promise.all([first.recordSamplingPlan(identity,{draw:1}),second.recordSamplingPlan(identity,{draw:2})])
+    expect(plans[0]).toEqual(plans[1])
+    expect(await second.readSamplingPlan(identity)).toEqual(plans[0])
+  }finally{await rm(directory,{recursive:true,force:true})}
+})

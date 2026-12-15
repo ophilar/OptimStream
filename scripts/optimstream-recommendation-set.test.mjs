@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { createIndependentFinalistPanel, auditProgressiveRecommendationSet, captureMatchedCataloguePanels, createProgressiveAuditReceiptCache, orderIndependentAuditPlan, selectionApprovalBinding, qualifiedObservationBinding } from '../src/main/services/OptimizationFinalistValidation.mjs'
+import { validateFrozenSamplingPlan, createIndependentFinalistPanel, auditProgressiveRecommendationSet, captureMatchedCataloguePanels, createProgressiveAuditReceiptCache, orderIndependentAuditPlan, selectionApprovalBinding, qualifiedObservationBinding } from '../src/main/services/OptimizationFinalistValidation.mjs'
 import { candidateEncodingKey } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
 import { test } from 'node:test'
 import { calibratedPanelEconomicHeadroom, evaluateFullFileApproval, captureFullFileReference, evaluateResearchAuditStop, assembleJointReferenceCalibration, usesIsolatedJointEvidence, createJointReferenceObserver, evaluateLiveJointEpoch, calibrateJointDecisionResolution, replayJointDecision, replayJointCatalogueTrajectory } from './optimstream-adaptive-calibration.mjs'
@@ -1218,4 +1218,19 @@ test('weighted quality survives timing-context invalidation without reusing enco
   assert.equal(recommendationVideoRate(incompatible),80)
   assert.deepEqual(recommendationQuality(incompatible),{mean:98,p5:96})
   assert.ok(Number.isNaN(recommendationEncodeEffort(incompatible)))
+})
+
+
+test('frozen sampling plans bind disjoint windows, complete strata and exact probabilities',()=>{
+  const pool=[1,3,5].map(startSeconds=>({startSeconds,durationSeconds:1}))
+  const plan={version:1,windows:[pool[1]],auditPlan:{independent:true,positions:[.7],windows:[{startSeconds:7,durationSeconds:1}],overlaps:[]},
+    sourceContent:{version:1,contract:'panel',values:[.1,.2,.3,0,0,0]},
+    contentSampling:{probabilitySampling:true,featureVersion:1,inferenceTarget:'declared-finite-panel',
+      candidateWindows:pool,strata:[{medoid:0,selected:1,members:[0,1,2],inclusionProbability:1/3}]}}
+  const contract={durationSeconds:12,count:1,poolCount:3,auditCount:1,reservedOutputWindows:[{startSeconds:9,durationSeconds:1}]}
+  assert.deepEqual(validateFrozenSamplingPlan(plan,contract),plan)
+  const changed=structuredClone(plan);changed.contentSampling.strata[0].inclusionProbability=.5
+  assert.throws(()=>validateFrozenSamplingPlan(changed,contract),/Invalid frozen/)
+  assert.throws(()=>validateFrozenSamplingPlan({...plan,windows:[pool[0]]},contract),/Invalid frozen/)
+  assert.throws(()=>validateFrozenSamplingPlan(plan,{...contract,reservedOutputWindows:[pool[2]]}),/Invalid frozen/)
 })

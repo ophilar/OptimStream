@@ -79,7 +79,7 @@ export function createOptimizationTimeBudget(totalMs, { reserveFinalist = true, 
 export function validateSelectionBindings(receipt, actual) {
   const fields=['sourceKey','measurementScope','auditScope','measurementVersion','searchVersion',
     'capabilityFingerprint','measurementFingerprint','candidateKey','commandFingerprint',
-    'qualityProfile','grainPolicy','outputContainer','encoderPolicy','gpuId','targetCodec','sampleDurationSeconds','qualification','qualificationScope','calibrationFingerprint','qualificationObservationFingerprint']
+    'qualityProfile','grainPolicy','outputContainer','encoderPolicy','gpuId','targetCodec','sampleDurationSeconds','qualification','qualificationScope','calibrationFingerprint','qualificationObservationFingerprint','samplingPlanKey']
   if(receipt?.version!==1||!['independently-measured-relative-recommendation','calibrated-full-file-recommendation'].includes(receipt.qualification))
     throw new Error('Unsupported selection receipt')
   for(const field of fields)if(receipt[field]!==actual[field])throw new Error('Stale selection binding: '+field)
@@ -100,7 +100,8 @@ export function validateSelectionBindings(receipt, actual) {
 export function qualifiedObservationBinding(row){
   return [row.sampleResponseFingerprint,row.metricBasis,row.outputBytes,row.sampledDurationSeconds,
     row.encodingDurationMs,row.vmafMean,row.vmafP5,row.cambiMean,row.pooledStructuralVmaf,row.qualityWindows,
-    row.grainDiagnostics?.map(w=>[w.sampleIndex,w.source.status,w.structural,w.source.sourceRemoved,w.source.signalledFrames])]
+    row.grainDiagnostics?.map(w=>[w.sampleIndex,w.source.status,w.structural,w.source.sourceRemoved,w.source.signalledFrames]),
+    ...(row.stratifiedPanelEvidence!==undefined?[row.stratifiedPanelEvidence]:[])]
 }
 
 export function selectionApprovalBinding(receipt){
@@ -109,7 +110,8 @@ export function selectionApprovalBinding(receipt){
     'candidateKey','tuningResponseFingerprint','auditResponseFingerprint','qualityProfile','grainPolicy','outputContainer',
     'targetCodec','encoderPolicy','gpuId','sampleDurationSeconds','qualification','qualificationScope','calibrationFingerprint','qualificationObservationFingerprint'].map(k=>receipt[k]??null),
     receipt.samplePositions,receipt.auditPlan.positions,receipt.auditPlan.windows.map(w=>[w.startSeconds,w.durationSeconds]),
-    receipt.auditPlan.independent,receipt.auditPlan.overlaps]
+    receipt.auditPlan.independent,receipt.auditPlan.overlaps,
+    ...(receipt.samplingPlanKey!==undefined?[receipt.samplingPlanKey]:[])]
 }
 
 /** Translate measured evidence using the same acceptance policy as search. */
@@ -174,6 +176,40 @@ export function independentComparisonPlan(measurement, durationMs, positions, wi
   }
   const plan = independentValidationPlan(measurement, durationMs, selected.sort((a, b) => a - b), windowSeconds, excluded)
   return plan.independent ? plan : preferred
+}
+
+/** Validate the frozen randomized sampling design before using cached
+ * measurements or permitting selected execution. The finite population
+ * and its inclusion probabilities are part of the measurement identity. */
+export function validateFrozenSamplingPlan(plan,{durationSeconds,count,poolCount,auditCount,reservedOutputWindows}){
+  const fail=()=>{throw new Error('Invalid frozen content sampling plan')}
+  const validWindow=w=>w&&Number.isFinite(w.startSeconds)&&w.startSeconds>=0&&
+    Number.isFinite(w.durationSeconds)&&w.durationSeconds>0&&w.startSeconds+w.durationSeconds<=durationSeconds
+  const sameWindow=(a,b)=>a?.startSeconds===b?.startSeconds&&a?.durationSeconds===b?.durationSeconds
+  const panel=plan?.contentSampling,audit=plan?.auditPlan,pool=panel?.candidateWindows,strata=panel?.strata
+  if(plan?.version!==1||!Array.isArray(plan.windows)||plan.windows.length!==count||
+    panel?.probabilitySampling!==true||panel.featureVersion!==1||panel.inferenceTarget!=='declared-finite-panel'||
+    !Array.isArray(pool)||pool.length!==poolCount||!Array.isArray(strata)||strata.length!==count||
+    audit?.independent!==true||audit.overlaps?.length!==0||
+    !Array.isArray(audit.windows)||audit.windows.length!==auditCount||audit.positions?.length!==auditCount||
+    !audit.positions.every(p=>Number.isFinite(p)&&p>=0&&p<=1))fail()
+  const windows=[...pool,...audit.windows,...reservedOutputWindows].sort((a,b)=>a.startSeconds-b.startSeconds)
+  if(!windows.every(validWindow)||windows.some((w,i)=>i>0&&w.startSeconds<windows[i-1].startSeconds+windows[i-1].durationSeconds))fail()
+  const members=new Set()
+  for(const [i,s] of strata.entries()){
+    if(!Array.isArray(s.members)||!s.members.length||!s.members.includes(s.selected)||!s.members.includes(s.medoid)||
+      s.inclusionProbability!==1/s.members.length||!sameWindow(plan.windows[i],pool[s.selected]))fail()
+    for(const index of s.members){
+      if(!Number.isSafeInteger(index)||index<0||index>=pool.length||members.has(index))fail()
+      members.add(index)
+    }
+  }
+  if(members.size!==pool.length)fail()
+  const descriptor=plan.sourceContent
+  if(descriptor?.version!==1||typeof descriptor.contract!=='string'||!descriptor.contract||
+    !Array.isArray(descriptor.values)||descriptor.values.length!==6||
+    !descriptor.values.every(v=>Number.isFinite(v)&&v>=0&&v<=1))fail()
+  return plan
 }
 
 /** Freeze a uniformly randomized order of the already reserved blocks.

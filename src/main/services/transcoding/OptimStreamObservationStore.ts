@@ -362,6 +362,7 @@ export function createOptimStreamObservationStore(directory: string, options: Op
       );
       CREATE INDEX IF NOT EXISTS size_rejections_compatibility ON size_rejections(compatibility, source_rate);
       CREATE TABLE IF NOT EXISTS selected_approvals (identity TEXT PRIMARY KEY);
+      CREATE TABLE IF NOT EXISTS sampling_plans (identity TEXT PRIMARY KEY, payload TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS marginal_utility_trajectories (
         scope TEXT NOT NULL, source_key TEXT NOT NULL, complete INTEGER NOT NULL,
         receipt_count INTEGER NOT NULL, payload TEXT NOT NULL, PRIMARY KEY(scope, source_key)
@@ -736,5 +737,24 @@ export function createOptimStreamObservationStore(directory: string, options: Op
     assertIdentity(identity)
     return withDatabase(db=>Boolean(db.prepare('SELECT identity FROM selected_approvals WHERE identity=?').get(identity)))
   }
-  return { recordSelectionApprovals, hasSelectionApproval, read, readExact, upsert, upsertMany, upsertMeasured, readWarmStarts, readSameSourceWarmStarts, readTransferObservations, upsertSizeRejection, readSizeRejections, archivedObservationCount, upsertMarginalUtilityTrajectory, readMarginalUtilityHistory }
+  // The first frozen source-only plan wins atomically across processes.
+  // Its geometry and probability contract are checked by the caller before use.
+  const readSamplingPlan = async (identity: string): Promise<unknown | undefined> => {
+    assertIdentity(identity)
+    return withDatabase(db => {
+      const row = db.prepare<[string], {payload: string}>('SELECT payload FROM sampling_plans WHERE identity=?').get(identity)
+      return row ? JSON.parse(row.payload) : undefined
+    })
+  }
+  const recordSamplingPlan = async (identity: string, plan: unknown): Promise<unknown> => {
+    assertIdentity(identity)
+    const payload = JSON.stringify(plan)
+    if (!payload) throw new Error('Missing sampling plan')
+    return withDatabase(db => db.transaction(() => {
+      db.prepare('INSERT OR IGNORE INTO sampling_plans VALUES (?,?)').run(identity,payload)
+      return JSON.parse(db.prepare<[string], {payload: string}>('SELECT payload FROM sampling_plans WHERE identity=?').get(identity)!.payload)
+    }).immediate())
+  }
+
+  return { readSamplingPlan, recordSamplingPlan, recordSelectionApprovals, hasSelectionApproval, read, readExact, upsert, upsertMany, upsertMeasured, readWarmStarts, readSameSourceWarmStarts, readTransferObservations, upsertSizeRejection, readSizeRejections, archivedObservationCount, upsertMarginalUtilityTrajectory, readMarginalUtilityHistory }
 }

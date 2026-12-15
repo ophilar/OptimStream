@@ -74,6 +74,10 @@ test('selected execution has a strict producer receipt and rejects incompatible 
     qualification:'independently-measured-relative-recommendation'}
   const request={...minimal,operation:'encode-selection',expectedSourceKey:h,outputPath:path.resolve('output.mkv'),selection}
   assert.deepEqual(productionRequest.parse(request),request)
+  const calibrated={...selection,qualification:'calibrated-full-file-recommendation',qualificationScope:h,
+    calibrationFingerprint:h,qualificationObservationFingerprint:h,samplingPlanKey:h}
+  assert.deepEqual(productionRequest.parse({...request,selection:calibrated}).selection,calibrated)
+  assert.equal(productionRequest.safeParse({...request,selection:{...selection,samplingPlanKey:h}}).success,false)
   for(const invalid of [{...request,expectedSourceKey:'b'.repeat(64)},
     {...request,outputPath:path.resolve('output.mp4')},{...request,selection:{...selection,ffmpegArgs:['-y']}},
     {...request,selection:{...selection,qualification:'provisional'}},{...request,selection:{...selection,gpuId:'x'}},
