@@ -1744,7 +1744,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     const weightedSampling = contentSampling?.probabilitySampling === true
     const measurementScope = weightedSampling ? optimStreamMeasurementKey([nativeMeasurementScope,
       'stratified-tuning-v1',contentSampling.candidateWindows,contentSampling.strata]) : nativeMeasurementScope
-    const jointDecisionScope = optimStreamMeasurementKey(['joint-decision-shadow-v16-mixed-probe-actions',policy.MEASUREMENT_VERSION,
+    const jointDecisionScope = optimStreamMeasurementKey(['joint-decision-shadow-v17-equivalent-anchor-bound',policy.MEASUREMENT_VERSION,
       policy.OPTIMIZATION_SEARCH_VERSION,fingerprint,measurementFingerprint,metricBasis,outputExtension,grainPolicy,
       timingMode,adaptiveCatalogueDigest(catalogue),samplePositions,sampleDurationSeconds,
       ...(weightedSampling?[samplingPlanKey?'frozen-stratified-content-panel-v1':'research-stratified-content-panel-v1']:[])])

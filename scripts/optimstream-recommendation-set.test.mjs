@@ -676,6 +676,18 @@ test('score capacity is selected from separate measured batch cost histories',()
  assert.equal(choose([one],1).scoreCapacity,1)
 })
 
+test('joint quality equivalence to a different frontier point preserves the optimistic bound',()=>{
+ const make=(key,v)=>({key,lower:v,upper:v,measured:true,qualified:true})
+ const intervals=[make('a',[.99,.8,.01]),make('b',[.79,.81,.01]),
+   make('c',[.8,.8,.9]),make('d',[.5,.5,.9])]
+ const result=boundJointRecommendationGap({catalogueKeys:intervals.map(r=>r.key),
+   intervals,selectedKeys:['a'],qualityResolution:[.02,.02]})
+ // c is dominated by a, yet equivalent to frontier point b in both axes.
+ // Its singleton hypervolume must be covered; d is provably too distant.
+ assert.equal(result.possibleQualityAnchors,3)
+ assert.ok(result.cardinalityBounds[0].upper>=.8*.8*.9)
+})
+
 test('optimistic utility respects feasible quality anchors and bounds exhaustive subsets',()=>{
  const make=(key,v)=>({key,lower:v,upper:v,measured:true,qualified:true})
  const intervals=[make('anchor',[.99,.99,.1]),make('savings',[.8,.8,.9]),make('middle',[.9,.9,.4])]

@@ -1227,11 +1227,14 @@ export function boundJointRecommendationGap({catalogueKeys, intervals, selectedK
   const anchored=anchorKeys.size>0
   const utility=vectors=>vectors.reduce((sum,v,i)=>sum+marginal(v,uncoveredParetoBoxes(vectors.slice(0,i),dims)),0)
   const optimistic=possible.map(row=>row.upper)
-  // Exclude provably dominated anchors, not their savings alternatives.
+  // An anchor may be equivalent to ANY feasible quality-frontier point.
+  // Exclude it only if a proven-feasible lower point dominates the entire
+  // upper corner of its joint equivalence region. Dominance on one axis
+  // beyond resolution alone cannot exclude equivalence to a different
+  // frontier point. The relaxed test is conservative for interval bounds.
   const optimisticAnchors=possible.filter(row=>{
-    const [x,y]=row.upper
-    return !coveredByLower(x,y+qualityResolution[1],false,true)&&
-      !coveredByLower(x+qualityResolution[0],y,true,false)
+    const x=row.upper[0]+qualityResolution[0],y=row.upper[1]+qualityResolution[1]
+    return !coveredByLower(x,y,false,true)&&!coveredByLower(x,y,true,false)
   }).map(row=>row.upper)
   // Enumerate only subsets of the <=3 returned coordinates. For each k,
   // the lower utility must have its own supported quality anchor.
