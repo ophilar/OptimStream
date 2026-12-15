@@ -25,7 +25,7 @@ export function prepareJointQualityDiscovery(points: readonly { mean: number; p5
   baseline: number
   covers(meanUpper: number, p5Upper: number): boolean
   expectedGain(mean: { mean: number; sd: number }, p5: { mean: number; sd: number }, logRate: { mean: number; sd: number }): number | undefined
-} | undefined
+}
 export function prepareAnchoredReplacementGain(points: readonly RecommendationPoint[], options?: { effortReference?: number; refinement?: RecommendationRefinementReceipt }): {
   keys: string[]
   baseline: number

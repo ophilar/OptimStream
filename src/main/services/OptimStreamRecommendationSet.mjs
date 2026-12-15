@@ -321,7 +321,8 @@ export function nominateAuditReplacementPool(measurements, tuningSet, options) {
  * both maximize; no scalar quality ordering or savings reward. Predictions
  * are independent Gaussian marginals under the existing surrogate. */
 export function prepareJointQualityDiscovery(points) {
-  if (!points.length) return undefined
+  // With no feasible observation, the empty frontier has zero utility.
+  // Its full uncovered box prices the first feasible quality discovery.
   const frontier = paretoEnvelope(points.map(point => {
     if (![point.mean, point.p5].every(v => Number.isFinite(v) && v >= 0 && v <= 1))
       throw new Error('Invalid joint quality evidence')

@@ -631,7 +631,8 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
   const fullCeiling = scope && Number.isFinite(scope.sourceRate) && scope.sourceRate > 0 &&
     scope.retainedRate !== undefined && Number.isFinite(scope.retainedRate) && scope.retainedRate >= 0 &&
     scope.sourceRate - scope.retainedRate === cap
-  const recommendationPoints = policy.recommendationAcquisition && modelEconomics && vmafIncludesCambi(metricModel) && fullCeiling
+  const anchoredDomain = policy.recommendationAcquisition && modelEconomics && vmafIncludesCambi(metricModel) && fullCeiling
+  const recommendationPoints = anchoredDomain
     ? measured.flatMap(({ point }) => {
       const rate = recommendationVideoRate(point)
       const quality = recommendationQuality(point, recommendationBasis)
@@ -639,7 +640,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
         ? [{ key: candidateEncodingKey(point), mean: quality.mean / 100, p5: quality.p5 / 100, savings: 1 - rate / cap, effort: measuredEncodeEffort(point) }] : []
     }) : []
   const replacement = prepareAnchoredReplacementGain(recommendationPoints,{refinement:policy.recommendationRefinement?.current})
-  const jointQuality = prepareJointQualityDiscovery(recommendationPoints)
+  const jointQuality = anchoredDomain ? prepareJointQualityDiscovery(recommendationPoints) : undefined
   let bestQuality: HierarchicalPrediction | undefined, bestQualityRate = -Infinity
   let qualityForecasts = 0, qualityBlockers = 0, pricedRecommendationForecasts = 0
   let minimumRecommendationProbeSeconds = Infinity
@@ -1371,7 +1372,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
     const missingMeasuredQuality = measured.filter(({ point }) =>
       (point.stratifiedPanelEvidence!==undefined || recommendationVideoRate(point) < cap) && !recommendationQuality(point, recommendationBasis)).length
     const full = resolvedTrajectory && !policy.coverageOnly && missingMeasuredQuality === 0 && qualityForecasts === forecastPoints.length
-    const covered = Boolean(jointQuality && full && qualityBlockers === 0)
+    const covered = Boolean(jointQuality && recommendationPoints.length && full && qualityBlockers === 0)
     const qualityChoice = !covered && bestQualityRate > 0 ? bestQuality : undefined
     const recommendationChoice = covered ? bestReplacement : undefined
     const chosen = qualityChoice ?? recommendationChoice ?? bestQuality ?? best ?? fallback

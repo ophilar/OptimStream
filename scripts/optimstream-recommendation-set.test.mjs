@@ -118,7 +118,12 @@ test('joint quality discovery covers only jointly dominated corners and prices f
   assert.ok(Math.abs(search.expectedGain(g(.9),g(.9),{mean:0,sd:1})-gain/2)<1e-7)
   assert.ok(search.expectedGain(g(.75),g(.75),g(-1))<1e-12)
   assert.equal(search.expectedGain(g(NaN),g(.9),g(-1)),undefined)
-  assert.equal(prepareJointQualityDiscovery([]),undefined)
+  const empty=prepareJointQualityDiscovery([])
+  assert.equal(empty.baseline,0)
+  assert.equal(empty.covers(0,0),false)
+  assert.ok(Math.abs(empty.expectedGain({mean:.9,sd:0},{mean:.8,sd:0},{mean:-.1,sd:0})-.72)<1e-12)
+  assert.equal(empty.expectedGain({mean:.9,sd:0},{mean:.8,sd:0},{mean:0,sd:0}),0)
+  assert.ok(Math.abs(empty.expectedGain({mean:.9,sd:0},{mean:.8,sd:0},{mean:0,sd:1})-.36)<1e-7)
 })
 
 test('uses whole-container savings and requires known retained rates', () => {
