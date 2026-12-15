@@ -1062,13 +1062,39 @@ export function accumulatePairedDiscrepancy(previous,pair) {
     logEncodeEffort:Number.isFinite(pair.logEffortRatio)?max(previous?.logEncodeEffort,pair.logEffortRatio):previous?.logEncodeEffort}
 }
 
+/** Observed discrepancies from verified staged outputs only. Additional
+ * quality windows are sample evidence, not all-frame truth; size is actual
+ * container bytes. Retained-rate subtraction is a model projection.
+ * Selected successful outputs do not form an exchangeable calibration set. */
+export function completedOutputDiscrepancies(receipts,excludedSource){
+  const lanes=new Map(),seen=new Set()
+  for(const row of receipts){
+    if(row.sourceKey===excludedSource||seen.has(row.identity))continue
+    seen.add(row.identity)
+    const {sourceBytes,actualOutputBytes,durationSeconds,retainedRate,auditVideoRate,auditMean,auditP5,
+      outputMean,outputP5,auditEffort,actualEncodeWallMs,lane}=row
+    if(![sourceBytes,actualOutputBytes,durationSeconds,auditVideoRate,actualEncodeWallMs].every(v=>Number.isFinite(v)&&v>0)||
+      actualOutputBytes>=sourceBytes||!Number.isFinite(retainedRate)||retainedRate<0||
+      ![auditMean,auditP5,outputMean,outputP5].every(v=>Number.isFinite(v)&&v>=0&&v<=100)||typeof lane!=='string'||!lane)continue
+    const actualVideoRate=actualOutputBytes/durationSeconds-retainedRate
+    if(!(actualVideoRate>0))continue
+    const previous=lanes.get(lane),max=(key,value)=>Math.max(previous?.[key]??0,Math.abs(value))
+    lanes.set(lane,{samples:(previous?.samples??0)+1,
+      mean:max('mean',(outputMean-auditMean)/100),p5:max('p5',(outputP5-auditP5)/100),
+      logRate:max('logRate',Math.log(actualVideoRate/auditVideoRate)),
+      logEncodeEffort:Number.isFinite(auditEffort)&&auditEffort>0?
+        max('logEncodeEffort',Math.log1p(actualEncodeWallMs/1000/durationSeconds)-Math.log1p(auditEffort)):previous?.logEncodeEffort})
+  }
+  return lanes
+}
+
 /** Prediction error and measured fidelity discrepancy are different error
  * sources. Add their empirical maxima; use the larger of the two alternate
  * measurement scopes rather than double-counting overlapping discrepancy.
  * This widening is a model heuristic, never a coverage certificate. */
-export function widenWithPairedDiscrepancy(residual,fidelity,audit) {
-  if(!fidelity&&!audit)return residual
-  const add=key=>(residual?.[key]??0)+Math.max(fidelity?.[key]??0,audit?.[key]??0)
+export function widenWithPairedDiscrepancy(residual,fidelity,audit,completedOutput) {
+  if(!fidelity&&!audit&&!completedOutput)return residual
+  const add=key=>(residual?.[key]??0)+Math.max(fidelity?.[key]??0,audit?.[key]??0)+(completedOutput?.[key]??0)
   return {mean:add('mean'),p5:add('p5'),logRate:add('logRate'),
     logEncodeEffort:add('logEncodeEffort'),logCambi:residual?.logCambi??0}
 }

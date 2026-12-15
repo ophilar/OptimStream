@@ -141,6 +141,7 @@ export type OptimStreamFeasibilityPolicy = {
   recommendationEvidence?: (rows: readonly MeasuredCandidate[]) => readonly MeasuredCandidate[]
   fidelityDiscrepancies?: ReadonlyMap<string, PairedDiscrepancy>
   auditDiscrepancies?: ReadonlyMap<string, PairedDiscrepancy>
+  completedOutputDiscrepancies?: ReadonlyMap<string, PairedDiscrepancy>
   marginalUtilityReceipts?: readonly MarginalUtilityReceipt[]
   marginalUtilityHistory?: readonly MarginalUtilityTrajectory[]
   /** Actual completed live dispatch order; cached rows are conditioning evidence, not prequential scores. */
@@ -819,7 +820,8 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
     const cambiLower = includeBanding && banding ? Math.max(0, banding.mean - z * banding.sd) : undefined
     const qualityResidual = policy.recommendationAcquisition
       ? widenWithPairedDiscrepancy(modelEconomics?.observedResiduals,
-        policy.fidelityDiscrepancies?.get(candidateDeviceKey(candidate)), policy.auditDiscrepancies?.get(candidateDeviceKey(candidate)))
+        policy.fidelityDiscrepancies?.get(candidateDeviceKey(candidate)), policy.auditDiscrepancies?.get(candidateDeviceKey(candidate)),
+        policy.completedOutputDiscrepancies?.get(candidateDeviceKey(candidate)))
       : modelEconomics?.observedResiduals
     let devicePrice: { gpuId: string | null; pending: number; priced: number; minimumCostSeconds?: number } | undefined
     if (policy.concurrentAcquisition && (candidate.gpuId !== undefined||policy.pipelinedPairs)) {

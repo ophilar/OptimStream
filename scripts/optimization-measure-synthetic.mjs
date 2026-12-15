@@ -1,4 +1,4 @@
-import { measuredRecommendationSet, isFeasibleAnchoredRecommendation, provisionalRecommendationSet, summarizeRecommendationProjection, recommendationQuality, measuredFidelityPair, matchedFidelityFrameEvidence, estimateFidelityAction, estimateJointFidelityAction, nominateConcurrentRefinement, buildMixedMeasuredActionPanel, summarizeMixedConcurrentDomain, summarizeProbeMeasuredConcurrentDomain, combineConcurrentActionDomains, summarizeConcurrentActionDomain, measuredAuditPair, nominateAuditReplacementPool, selectRecommendationAction, accumulatePairedDiscrepancy, evaluateJointActionEconomics, jointEconomicStopReceipt, jointSearchCompletion, preferredProbeAcquisition, createNestedFidelityProgression, estimateTitleMarginalUtilityRate, createMeasuredSubsetRefinement, measuredRecommendationPoints, compatibleRefinedKeys, summarizeMeasuredActionDomain } from '../src/main/services/OptimStreamRecommendationSet.mjs'
+import { measuredRecommendationSet, isFeasibleAnchoredRecommendation, provisionalRecommendationSet, summarizeRecommendationProjection, recommendationQuality, measuredFidelityPair, matchedFidelityFrameEvidence, estimateFidelityAction, estimateJointFidelityAction, nominateConcurrentRefinement, buildMixedMeasuredActionPanel, summarizeMixedConcurrentDomain, summarizeProbeMeasuredConcurrentDomain, combineConcurrentActionDomains, summarizeConcurrentActionDomain, measuredAuditPair, nominateAuditReplacementPool, selectRecommendationAction, accumulatePairedDiscrepancy, completedOutputDiscrepancies, recommendationVideoRate, recommendationEncodeEffort, evaluateJointActionEconomics, jointEconomicStopReceipt, jointSearchCompletion, preferredProbeAcquisition, createNestedFidelityProgression, estimateTitleMarginalUtilityRate, createMeasuredSubsetRefinement, measuredRecommendationPoints, compatibleRefinedKeys, summarizeMeasuredActionDomain } from '../src/main/services/OptimStreamRecommendationSet.mjs'
 import { independentComparisonPlan, independentValidationPlan, validateFrozenSamplingPlan, orderIndependentAuditPlan, isAbortFrom, createOptimizationTimeBudget, estimateFinalistPanelMs, FINALIST_VALIDATION_POSITIONS, FINALIST_VALIDATION_WINDOW_SECONDS, COMPLETED_OUTPUT_VALIDATION_POSITIONS, createIndependentFinalistPanel, selectIndependentPanelFinalist, evaluateFinalistMeasurement, validateSelectionBindings, selectionApprovalBinding, qualifiedObservationBinding, chooseProgressiveAuditBatch, auditProgressiveRecommendationSet, captureMatchedCataloguePanels, createProgressiveAuditReceiptCache } from '../src/main/services/OptimizationFinalistValidation.mjs'
 import { link, lstat, mkdir, mkdtemp, open, readFile, readdir, stat, statfs } from 'node:fs/promises'
 import { randomInt, randomUUID } from 'node:crypto'
@@ -1755,7 +1755,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     const weightedSampling = contentSampling?.probabilitySampling === true
     const measurementScope = weightedSampling ? optimStreamMeasurementKey([nativeMeasurementScope,
       'stratified-tuning-v1',contentSampling.candidateWindows,contentSampling.strata]) : nativeMeasurementScope
-    const jointDecisionScope = optimStreamMeasurementKey(['joint-decision-shadow-v28-audit-retry',policy.MEASUREMENT_VERSION,
+    const jointDecisionScope = optimStreamMeasurementKey(['joint-decision-shadow-v29-output-feedback',policy.MEASUREMENT_VERSION,
       policy.OPTIMIZATION_SEARCH_VERSION,fingerprint,measurementFingerprint,metricBasis,outputExtension,grainPolicy,
       timingMode,adaptiveCatalogueDigest(catalogue),samplePositions,sampleDurationSeconds,
       ...(weightedSampling?[samplingPlanKey?'frozen-stratified-content-panel-v1':'research-stratified-content-panel-v1']:[])])
@@ -2109,6 +2109,13 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     },measurement.poolProgressiveAuditCandidate)
     const qualificationHistory=[], qualificationAttempted=new Set()
     const fidelityDiscrepancies=new Map(),auditDiscrepancies=new Map()
+    const outputFeedbackScope=measurementKey&&sizeRejectionSource&&(anchoredSelection||modules.options.solverKind==='anchored-replacement-experimental')
+      ?optimStreamMeasurementKey(['verified-output-feedback-v1',sizeRejectionSource.compatibility,evidenceTimingMode,
+        sourceSizeProjection?.muxEvidence??'retained-stream-metadata']):undefined
+    // Keep the frozen reference/calibration trajectory free of changing
+    // production feedback; ordinary discovery learns without a campaign.
+    const outputFeedback=outputFeedbackScope&&!referenceRun&&!session&&!isolatedJointEvidence&&!configuredFullFileCalibration&&!experimentalMeasurement&&!reviewDirectory
+      ?completedOutputDiscrepancies(await modules.observationStore.readVerifiedOutputFeedback(outputFeedbackScope),sourceKey):new Map()
     let latestJointEconomics
     const probeAdmission = policy.createOptimStreamControlVerification(smokeControl, measured, nativeBitDepth, ({ point, ...outcome }) => {
       const row = { ...point, ...outcome }
@@ -2817,7 +2824,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       feasibilityPolicy: calibrationPath
         ? calibratedPolicy
         : { history: transferHistory, metricModel: metricBasis?.model, sourceContent, marginalUtilityHistory,
-          fidelityDiscrepancies,auditDiscrepancies,recommendationRefinement,
+          fidelityDiscrepancies,auditDiscrepancies,completedOutputDiscrepancies:outputFeedback,recommendationRefinement,
           recommendationEvidence:rows=>fidelityProgress.project(rows),
           recommendationQualityBasis: grainPolicy === 'remove' ? 'primary-reference' : 'symmetric-filtered',
           recommendationSource: { sourceRate: Number(input.size) * 1000 / analysis.durationMs, retainedRate: retainedBytesPerSecond },
@@ -3280,6 +3287,24 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
               const finalSource = await lstat(sourcePath, { bigint: true })
               if (!sameOptimStreamSourceStat(input, finalSource)) throw new Error('The input changed during encoding; verification was discarded')
               signal.throwIfAborted()
+              if(outputFeedbackScope&&currentValidation?.winner?.sampleResponseFingerprint){
+                const approved=currentValidation.winner,basis=grainPolicy==='remove'?'primary-reference':'symmetric-filtered'
+                const auditQuality=recommendationQuality(approved,basis),outputQuality=recommendationQuality(quality,basis)
+                const auditVideoRate=recommendationVideoRate(approved),effort=recommendationEncodeEffort(approved)
+                const commandFingerprint=optimStreamCommandFingerprint(commandFor(selected))
+                if(auditQuality&&outputQuality&&Number.isFinite(auditVideoRate)&&auditVideoRate>0&&
+                  Number.isFinite(retainedBytesPerSecond)&&retainedBytesPerSecond>=0&&stageTimes.encoding>0){
+                  await modules.observationStore.recordVerifiedOutputFeedback(outputFeedbackScope,{
+                    identity:optimStreamMeasurementKey(['verified-output-v1',sourceKey,coordinate,commandFingerprint,approved.sampleResponseFingerprint]),
+                    sourceKey,candidateKey:coordinate,lane:policy.candidateDeviceKey(selected),auditResponseFingerprint:approved.sampleResponseFingerprint,commandFingerprint,
+                    sourceBytes:Number(input.size),actualOutputBytes:Number(stagedStat.size),durationSeconds:analysis.durationMs/1000,
+                    retainedRate:retainedBytesPerSecond,auditVideoRate,auditMean:auditQuality.mean,auditP5:auditQuality.p5,
+                    outputMean:outputQuality.mean,outputP5:outputQuality.p5,
+                    ...(Number.isFinite(effort)&&effort>0?{auditEffort:effort}:{}),actualEncodeWallMs:stageTimes.encoding})
+                }
+              }
+              if(!await sourceUnchanged())throw new Error('Source changed before publication')
+              signal.throwIfAborted()
               await link(staged, output)
               encoding = { status: 'verified-output', encodeTimeoutMs, verificationTimeoutMs, stageTimesMs: stageTimes, output, outputBytes: Number(stagedStat.size), bytesSaved: Number(input.size - stagedStat.size),
                 outputQuality: quality, outputQualityPlan: { heldOut: true, windows: heldOutWindows }, retainedAudio: analysis.audioTracks.length, retainedSubtitles: analysis.subtitleTracks.length }
@@ -3480,7 +3505,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         fidelityLearning: fidelityLearning ?? { status: 'not-dispatched' }, fidelityHistory,qualificationHistory,modelRefinementHistory:modelRefinementHistory.map(({signature,...row})=>row),
         acquisitionEconomics:latestJointEconomics??{complete:false,reason:'not-evaluated'},
         newCoordinateEconomicStop:search.newCoordinateEconomicStop,
-        pairedDiscrepancyEvidence:{fidelity:[...fidelityDiscrepancies],audit:[...auditDiscrepancies]} } : {}),
+        pairedDiscrepancyEvidence:{fidelity:[...fidelityDiscrepancies],audit:[...auditDiscrepancies],verifiedOutputs:[...outputFeedback]} } : {}),
       ...(auditMeasurementScope ? { auditMeasurementScope, auditCache } : {}),
       ...(profileValidation ? { profileValidation: { plan: auditPlan, ...profileValidation, heldOutChoices } } : {}),
       ...(requiresIndependentValidation && auditPlan ? { finalistValidation: { plan: auditPlan, ...validation }, observedBest, validatedWinner: validation?.winner } : {}),

@@ -90,7 +90,7 @@ export function accumulatePairedDiscrepancy(previous: PairedDiscrepancy | undefi
   evidence: string; deltaMean: number; deltaP5: number; logRateRatio: number; logEffortRatio?: number
 } | undefined): PairedDiscrepancy | undefined
 export function widenWithPairedDiscrepancy<T extends { mean: number; p5: number; logRate: number; logEncodeEffort?: number; logCambi: number }>(
-  residual: T | undefined, fidelity?: PairedDiscrepancy, audit?: PairedDiscrepancy): T | {
+  residual: T | undefined, fidelity?: PairedDiscrepancy, audit?: PairedDiscrepancy, completedOutput?: PairedDiscrepancy): T | {
     mean: number; p5: number; logRate: number; logEncodeEffort?: number; logCambi: number
   } | undefined
 export function evaluateJointActionEconomics(options: {

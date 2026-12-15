@@ -430,6 +430,7 @@ export function createOptimStreamObservationStore(directory: string, options: Op
         plan_id INTEGER NOT NULL, source_key TEXT NOT NULL, payload TEXT NOT NULL, PRIMARY KEY(plan_id,source_key)
       );
       CREATE TABLE IF NOT EXISTS full_file_reference_coordinates (identity TEXT PRIMARY KEY, payload TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS verified_output_feedback (scope TEXT NOT NULL, identity TEXT NOT NULL, payload TEXT NOT NULL, PRIMARY KEY(scope,identity));
       CREATE TABLE IF NOT EXISTS concurrent_batch_costs (
         seq INTEGER PRIMARY KEY, scope TEXT NOT NULL, replicate TEXT NOT NULL, payload TEXT NOT NULL,
         UNIQUE(scope, replicate)
@@ -969,6 +970,29 @@ export function createOptimStreamObservationStore(directory: string, options: Op
     }).immediate())
   }
 
+  // Ordinary verified outputs are empirical feedback, never hidden
+  // catalogue truth or additional exact sample observations.
+  const readVerifiedOutputFeedback=async(scope:string):Promise<unknown[]>=>{
+    assertIdentity(scope)
+    return withDatabase(db=>db.prepare<[string],{payload:string}>('SELECT payload FROM verified_output_feedback WHERE scope=? ORDER BY identity').all(scope).map(row=>JSON.parse(row.payload)))
+  }
+  const recordVerifiedOutputFeedback=async(scope:string,receipt:{
+    identity:string;sourceKey:string;candidateKey:string;lane:string;auditResponseFingerprint:string;commandFingerprint:string;
+    sourceBytes:number;actualOutputBytes:number;durationSeconds:number;retainedRate:number;auditVideoRate:number;
+    auditMean:number;auditP5:number;outputMean:number;outputP5:number;auditEffort?:number;actualEncodeWallMs:number
+  })=>{
+    for(const key of [scope,receipt.identity,receipt.sourceKey,receipt.auditResponseFingerprint,receipt.commandFingerprint])assertIdentity(key)
+    if(!receipt.candidateKey||!receipt.lane||
+      ![receipt.sourceBytes,receipt.actualOutputBytes,receipt.durationSeconds,receipt.auditVideoRate,receipt.actualEncodeWallMs].every(isFinitePositive)||
+      receipt.actualOutputBytes>=receipt.sourceBytes||!isFiniteNonnegative(receipt.retainedRate)||
+      ![receipt.auditMean,receipt.auditP5,receipt.outputMean,receipt.outputP5].every(v=>isFiniteNonnegative(v)&&v<=VMAF_SCORE_MAXIMUM)||
+      (receipt.auditEffort!==undefined&&!isFinitePositive(receipt.auditEffort)))throw new Error('Invalid verified output feedback')
+    await withDatabase(db=>{
+      // Preserve first verified outcome for the exact audit/command identity.
+      db.prepare('INSERT OR IGNORE INTO verified_output_feedback VALUES (?,?,?)').run(scope,receipt.identity,JSON.stringify(receipt))
+    })
+  }
+
   // Hidden whole-file truth never enters sample exact-cache or transfer.
   const readFullFileReferenceCoordinate = async (identity: string): Promise<unknown | undefined> => {
     assertIdentity(identity)
@@ -1087,5 +1111,5 @@ export function createOptimStreamObservationStore(directory: string, options: Op
     }).immediate())
   }
 
-  return { registerFullFileCalibrationPlan, readFullFileCalibrationPlan, recordFullFileCalibrationTrajectory, rejectFullFileCalibrationPlan, readActiveFullFileCalibration, activateFullFileCalibration, readFullFileReferenceCoordinate, recordFullFileReferenceCoordinate, readConcurrentBatchCosts, recordConcurrentBatchCost, trainingPriorFingerprint, readMuxProjection, recordMuxProjection, readSourcePacketMetrics, recordSourcePacketMetrics, readSamplingPlan, recordSamplingPlan, recordSelectionApprovals, hasSelectionApproval, read, readExact, readProgressiveAuditBlock, upsert, upsertMany, upsertMeasured, readWarmStarts, readSameSourceWarmStarts, readTransferObservations, upsertSizeRejection, readSizeRejections, archivedObservationCount, upsertMarginalUtilityTrajectory, readMarginalUtilityHistory }
+  return { readVerifiedOutputFeedback, recordVerifiedOutputFeedback, registerFullFileCalibrationPlan, readFullFileCalibrationPlan, recordFullFileCalibrationTrajectory, rejectFullFileCalibrationPlan, readActiveFullFileCalibration, activateFullFileCalibration, readFullFileReferenceCoordinate, recordFullFileReferenceCoordinate, readConcurrentBatchCosts, recordConcurrentBatchCost, trainingPriorFingerprint, readMuxProjection, recordMuxProjection, readSourcePacketMetrics, recordSourcePacketMetrics, readSamplingPlan, recordSamplingPlan, recordSelectionApprovals, hasSelectionApproval, read, readExact, readProgressiveAuditBlock, upsert, upsertMany, upsertMeasured, readWarmStarts, readSameSourceWarmStarts, readTransferObservations, upsertSizeRejection, readSizeRejections, archivedObservationCount, upsertMarginalUtilityTrajectory, readMarginalUtilityHistory }
 }
