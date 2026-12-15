@@ -1,4 +1,4 @@
-import { sampleProjectionCutoff, buildLocalSearchCatalogue, resolveBenchmarkCapturePoints, packReplayCatalogue, unpackReplayCatalogue, summarizeSolverDomains, withComparisonCheckpoint, compactComparisonReport } from './optimization-measure-synthetic.mjs'
+import { sampleProjectionCutoff, buildLocalSearchCatalogue, resolveBenchmarkCapturePoints, packReplayCatalogue, unpackReplayCatalogue, summarizeSolverDomains, withComparisonCheckpoint, compactComparisonReport, matchedMuxArms, readFrozenComparisonEvidence, freezeComparisonEvidence } from './optimization-measure-synthetic.mjs'
 import { candidateDeviceKey, candidateFamilyKey, candidateEncodingKey, optimStreamMeasurementKey, optimStreamMeasurementScope, optimStreamCommandFingerprint, optimStreamObservationMatches, hashOptimStreamSourceIdentity, resolveOptimStreamSourceIdentity, optimStreamSourceKey, sameOptimStreamSourceStat } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
 import { summarizeSoftwareDecodeChecks } from './optimization-measure-synthetic.mjs'
 import { auditRankedFinalists, independentComparisonPlan, independentValidationPlan, finalistValidationReserveMs, createOptimizationTimeBudget, estimateFinalistPanelMs, evaluateFinalistMeasurement, validateSelectionBindings, createIndependentFinalistPanel, selectIndependentPanelFinalist } from '../src/main/services/OptimizationFinalistValidation.mjs'
@@ -1858,4 +1858,49 @@ test('matched target mux overhead charges only the additional packet-container r
   assert.equal(estimateIncrementalMuxOverhead([{...pair,withRetained:{...withRetained,streamBytes:{0:99,1:20}}}],10),undefined)
   assert.equal(estimateIncrementalMuxOverhead([{...pair,withRetained:{...withRetained,incompleteStreamIndexes:[1]}}],10),undefined)
   assert.equal(estimateIncrementalMuxOverhead([{...pair,withRetained:{...withRetained,bytes:119}}],10),undefined)
+})
+
+test('matched mux comparison reverses exactly two native arms and isolates its frozen input', () => {
+  const forward = matchedMuxArms('adaptive-first')
+  assert.deepEqual(forward, [{solverKind:'current-adaptive',sampling:'native'},
+    {solverKind:'anchored-replacement-experimental',sampling:'native'}])
+  assert.deepEqual(matchedMuxArms('anchored-first'), forward.toReversed())
+  assert.throws(() => matchedMuxArms('whatever'), /order/)
+  const value = { pairs:[{videoOnly:{bytes:100}}] }
+  const frozen = freezeComparisonEvidence('bound-geometry',value)
+  value.pairs[0].videoOnly.bytes = 99
+  const armOne = readFrozenComparisonEvidence(frozen,'bound-geometry')
+  armOne.pairs.push({videoOnly:{bytes:12}})
+  assert.deepEqual(readFrozenComparisonEvidence(frozen,'bound-geometry'),{pairs:[{videoOnly:{bytes:100}}]})
+  assert.throws(() => readFrozenComparisonEvidence(frozen,'changed-streams'), /changed or is invalid/)
+  assert.throws(() => readFrozenComparisonEvidence({...frozen,value},'bound-geometry'), /invalid/)
+  const unknown = freezeComparisonEvidence('bound-geometry',{failed:'target-mux-incompatible-stream',reused:false})
+  assert.deepEqual(readFrozenComparisonEvidence(unknown,'bound-geometry'),{failed:'target-mux-incompatible-stream',reused:false})
+})
+
+test('matched mux checkpoint rejects post-start seed, mux and order changes', async () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'optimstream-matched-mux-'))
+  const plannedArms = matchedMuxArms('adaptive-first')
+  const contract = { plannedArms, sourceIdentity: { sha256: 'a'.repeat(64), bytes: '42' },
+    matchedMux: { version: 1, order:'adaptive-first',seedPolicy:'cache' }, searchBudgetMs: 1000, searchVersion: 71, measurementVersion: 25 }
+  const matchedMuxEvidence = { packet: null, mux: freezeComparisonEvidence('scope',{ failed:'target-mux-incompatible-stream' }), projectionKey: 'p' }
+  const comparisonSeed = { measured: [], sizeLowerBounds: [], costs: [], warmStarts: [], transferHistory: [], cache: {} }
+  const row = (arm, changes = {}) => ({ event:'comparison-arm-completed', ...arm, report: {
+    ...contract, solverKind:arm.solverKind, experiment:arm, measurementScope:'b'.repeat(64), comparisonCatalogueKey:'c'.repeat(64),
+    comparisonCatalogue:[{encoder:'x265',preset:'medium',quality:20}], matchedMuxEvidence, comparisonSeed, ...changes } })
+  try {
+    const valid = path.join(dir, 'valid.jsonl')
+    await withComparisonCheckpoint(valid, async append => { await append(row(plannedArms[0])); await append(row(plannedArms[1])) }, contract)
+    await withComparisonCheckpoint(valid, async (_append, arms) => {
+      assert.deepEqual(arms.map(arm=>arm.report.comparisonSeed),[comparisonSeed,comparisonSeed])
+      assert.deepEqual(arms.map(arm=>arm.report.matchedMuxEvidence),[matchedMuxEvidence,matchedMuxEvidence])
+    }, contract)
+    await assert.rejects(withComparisonCheckpoint(valid, assert.fail, { ...contract, matchedMux:{...contract.matchedMux,order:'anchored-first'} }), /Incompatible/)
+    for (const [label, changes] of [['seed',{comparisonSeed:{...comparisonSeed,warmStarts:['arm-one-probe']}}],
+      ['mux',{matchedMuxEvidence:{...matchedMuxEvidence,projectionKey:'different-mux'}}]]) {
+      const bad = path.join(dir, label+'.jsonl')
+      await withComparisonCheckpoint(bad, async append => { await append(row(plannedArms[0])); await append(row(plannedArms[1],changes)) }, contract)
+      await assert.rejects(withComparisonCheckpoint(bad, assert.fail, contract), /Invalid/)
+    }
+  } finally { rmSync(dir,{recursive:true,force:true}) }
 })

@@ -916,6 +916,7 @@ export async function withComparisonCheckpoint(file, work, contract) {
           start.sourceIdentity?.bytes !== contract.sourceIdentity.bytes ||
           JSON.stringify(start.plannedArms) !== JSON.stringify(contract.plannedArms) ||
           start.fullSampleEvidence !== contract.fullSampleEvidence ||
+          JSON.stringify(start.matchedMux) !== JSON.stringify(contract.matchedMux) ||
           (start.searchBudgetMs !== undefined && (start.searchBudgetMs !== contract.searchBudgetMs ||
             start.searchVersion !== contract.searchVersion || start.measurementVersion !== contract.measurementVersion)))
         throw new Error('Incompatible comparison checkpoint')
@@ -934,7 +935,9 @@ export async function withComparisonCheckpoint(file, work, contract) {
             (report.comparisonCatalogue && JSON.stringify(report.comparisonCatalogue) !== JSON.stringify(firstCompleted?.report.comparisonCatalogue)) ||
             !report.comparisonSeed ||
             JSON.stringify(report.comparisonSeed) !== JSON.stringify(firstCompleted?.report.comparisonSeed) ||
-            (sampling === 'native' && report.measurementScope !== firstCompleted?.report.measurementScope))
+            (sampling === 'native' && report.measurementScope !== firstCompleted?.report.measurementScope) ||
+            (contract.matchedMux && (!report.matchedMuxEvidence ||
+              JSON.stringify(report.matchedMuxEvidence) !== JSON.stringify(firstCompleted?.report.matchedMuxEvidence))))
           throw new Error('Invalid or terminal comparison checkpoint receipt')
         const hydratedReport = report.comparisonCataloguePacked && !report.comparisonCatalogue
           ? { ...report, comparisonCatalogue: unpackReplayCatalogue(report.comparisonCataloguePacked) }
@@ -957,6 +960,23 @@ export async function withComparisonCheckpoint(file, work, contract) {
   }
 }
 
+export function matchedMuxArms(order) {
+  if (order !== 'adaptive-first' && order !== 'anchored-first') throw new Error('Invalid matched mux comparison order')
+  const kinds = ['current-adaptive', 'anchored-replacement-experimental']
+  return (order === 'adaptive-first' ? kinds : kinds.reverse()).map(solverKind => ({ solverKind, sampling: 'native' }))
+}
+
+export function readFrozenComparisonEvidence(evidence, key) {
+  if (!evidence) return undefined
+  if (evidence.key !== key || evidence.digest !== optimStreamMeasurementKey([key, evidence.value]))
+    throw new Error('Matched mux comparison evidence changed or is invalid')
+  return structuredClone(evidence.value)
+}
+
+export function freezeComparisonEvidence(key, value) {
+  return { key, digest: optimStreamMeasurementKey([key, value]), value: structuredClone(value) }
+}
+
 /** One comparison operation, not a persistent mutable-file digest cache.
  * Every arm has an independent search budget and isolated observations. */
 export async function compareLocalSolvers(policy, measurement, modules, sourcePath) {
@@ -969,13 +989,15 @@ export async function compareLocalSolvers(policy, measurement, modules, sourcePa
   const identity = await resolveOptimStreamSourceIdentity(sourcePath, { expectedStat: input, expectedSha256: modules.options.expectedSourceSha256, identityMode: 'content' })
   const initialHashWallMs = performance.now() - hashStarted
   const solverKinds = modules.options.comparisonSolverKinds ?? modules.solver.optimizationSolverKinds
-  const session = { sourcePath, input, identity, requirePooledSeed: solverKinds.includes('anchored-replacement-experimental') }
-  const arms = [...solverKinds.map(solverKind => ({ solverKind, sampling: 'native' })),
+  const matchedMux = modules.options.matchedMuxOrder ? { version: 1, order: modules.options.matchedMuxOrder,
+    seedPolicy: modules.options.comparisonSeedPolicy } : undefined
+  const session = { sourcePath, input, identity, matchedMux, requirePooledSeed: Boolean(matchedMux) || solverKinds.includes('anchored-replacement-experimental') }
+  const arms = matchedMux ? matchedMuxArms(matchedMux.order) : [...solverKinds.map(solverKind => ({ solverKind, sampling: 'native' })),
     ...(modules.options.comparisonIncludeEqualGap === false ? [] : [{ solverKind: 'current-adaptive', sampling: 'equal-gap' }]),
     ...(solverKinds.includes('anchored-replacement-experimental') ? [{solverKind:'anchored-replacement-experimental',sampling:'content-aware'}] : [])]
   const checkpointFile = modules.options.comparisonCheckpoint
   const contract = { sourceIdentity: identity, plannedArms: arms, searchBudgetMs: modules.options.timeoutSeconds * 1000,
-    ...(session.requirePooledSeed ? { fullSampleEvidence: true } : {}),
+    ...(session.requirePooledSeed ? { fullSampleEvidence: true } : {}), ...matchedMux && { matchedMux },
     searchVersion: policy.OPTIMIZATION_SEARCH_VERSION, measurementVersion: policy.MEASUREMENT_VERSION }
   return withComparisonCheckpoint(checkpointFile, async (checkpoint, results = []) => {
     const resumedArms = results.length
@@ -986,6 +1008,9 @@ export async function compareLocalSolvers(policy, measurement, modules, sourcePa
     session.sourceContent = results[0]?.report.samplePlan?.sourceContent
     session.seedKey = results[0]?.report.measurementCache?.seedKey
     session.cold = results[0]?.report.measurementCache?.status === 'disabled'
+    session.packet = results[0]?.report.matchedMuxEvidence?.packet ?? undefined
+    session.mux = results[0]?.report.matchedMuxEvidence?.mux ?? undefined
+    session.projectionKey = results[0]?.report.matchedMuxEvidence?.projectionKey
     let failure
     for (const arm of arms.slice(resumedArms)) {
       const trace = modules.options.trace && (event => modules.options.trace({ ...event, arm }))
@@ -1015,7 +1040,7 @@ export async function compareLocalSolvers(policy, measurement, modules, sourcePa
         comparisonCatalogue: session.catalogue, comparisonSeed: session.seed } }
       results.push(row)
       await checkpoint({ event: 'comparison-arm-completed', ...arm,
-        report: compactComparisonCheckpointReport(report, session.catalogue), sourceVerification: 'provisional' })
+        report: compactComparisonCheckpointReport(matchedMux ? row.report : report, session.catalogue), sourceVerification: 'provisional' })
     }
     if (!sameOptimStreamSourceStat(input, await lstat(sourcePath, { bigint: true })))
       throw new Error('Source metadata changed during solver comparison; discard all arm results')
@@ -1373,10 +1398,14 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     trace?.('preflight', { stage: 'measurement-fingerprint' })
     const { fingerprint: measurementFingerprint, ffmpegVersion } = await service.getMeasurementToolEvidence(signal)
     let sourcePacketMetrics,sourceSizeProjection
+    const comparisonMux = session?.matchedMux
+    const matchedMuxPreflightMs = {}
+    const authoritativeSourceKey = comparisonMux ? optimStreamSourceKey(await resolveOptimStreamSourceIdentity(sourcePath,
+      { expectedStat: input, identityMode: 'filesystem', signal: parentSignal })) : sourceKey
     const packetAccounting=sourceIdentity.kind==='filesystem-v1'&&!capture&&!session&&!reviewDirectory&&
       !experimentalMeasurement&&!qualification&&!calibrationPath&&
       (anchoredSelection||modules.options.solverKind==='anchored-replacement-experimental')
-    if(packetAccounting){
+    if(packetAccounting || comparisonMux){
       // A streaming packet scan is not a ten-second metadata probe. Use
       // the caller's operational budget/cancellation rather than a stale
       // preflight timeout for subsequent source-only sampling work.
@@ -1385,10 +1414,12 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         retainedBytesPerSecond=undefined
         retainedRateEvidence='unsupported-retained-stream-plan'
       }else if(retainedStreams.length){
-        const key=optimStreamMeasurementKey(['source-packet-accounting-v1',sourceKey,measurementFingerprint,modules.ffprobe,
+        const key=optimStreamMeasurementKey(['source-packet-accounting-v1',authoritativeSourceKey,measurementFingerprint,modules.ffprobe,
           analysis.durationMs,metadata.streams.map(row=>[row.index,row.codec_type])])
         const started=performance.now()
-        sourcePacketMetrics=await modules.observationStore.readSourcePacketMetrics(key)
+        const comparisonKey = optimStreamMeasurementKey(['comparison-packets-v1',sourceKey,key,localInput])
+        sourcePacketMetrics=(comparisonMux && readFrozenComparisonEvidence(session.packet,comparisonKey)) ??
+          await modules.observationStore.readSourcePacketMetrics(key)
         const reused=sourcePacketMetrics!==undefined
         if(!reused){
           sourcePacketMetrics=await modules.packetScanner.scanFFprobePacketMetrics(modules.ffprobe,sourcePath,
@@ -1396,6 +1427,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
           if(!await sourceUnchanged())throw new Error('Source changed during packet accounting')
           await modules.observationStore.recordSourcePacketMetrics(key,sourcePacketMetrics)
         }
+        if(comparisonMux) session.packet ??= freezeComparisonEvidence(comparisonKey, sourcePacketMetrics)
         sourceSizeProjection=projectRetainedPacketBudget({sourceBytes:Number(input.size),durationMs:analysis.durationMs,
           videoIndex:video.index,retainedIndexes:retainedStreams.map(row=>row.index),
           ...sourcePacketMetrics,sameContainer:path.extname(sourcePath).toLowerCase()===outputExtension})
@@ -1406,7 +1438,11 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
           retainedBytesPerSecond=undefined
           retainedRateEvidence=sourceSizeProjection.status
         }
+        if(comparisonMux) matchedMuxPreflightMs.sourcePackets=performance.now()-started
         trace?.('source-size-projection',{...sourceSizeProjection,reused,wallMs:performance.now()-started})
+      } else if(comparisonMux) {
+        retainedBytesPerSecond=0
+        retainedRateEvidence='no-retained-streams'
       }
       maximumOutputBytesPerSecond=projectedVideoRateCeiling(Number(input.size),analysis.durationMs,retainedBytesPerSecond,modules.options.videoRateCeiling)
     }
@@ -1524,14 +1560,17 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       const remuxTemplate=analysis=>modules.command.TranscodeCommandFactory.buildCommandTemplate(undefined,
         {optimizationMode:'remux_only'},analysis,outputExtension)
       const templates=[remuxTemplate({...analysis,audioTracks:[],subtitleTracks:[]}),remuxTemplate(analysis)]
-      const key=optimStreamMeasurementKey(['target-mux-paired-projection-v2',sourceKey,measurementFingerprint,modules.ffprobe,
+      const key=optimStreamMeasurementKey(['target-mux-paired-projection-v2',authoritativeSourceKey,measurementFingerprint,modules.ffprobe,
         outputExtension,templates,searchWindows,probabilities])
       const started=performance.now()
-      let pairs=await modules.observationStore.readMuxProjection(key)
-      const reused=pairs!==undefined
-      if(!reused){
+      const comparisonKey=optimStreamMeasurementKey(['comparison-target-mux-v1',sourceKey,key,localInput])
+      const frozen=comparisonMux&&readFrozenComparisonEvidence(session.mux,comparisonKey)
+      let failed=frozen?.failed
+      let pairs=frozen ? frozen.pairs : await modules.observationStore.readMuxProjection(key)
+      const reused=frozen ? frozen.reused : pairs!==undefined
+      if(!frozen&&pairs===undefined){
         pairs=[]
-        let muxScratch,failed
+        let muxScratch
         try{
           muxScratch=await mkdtemp(path.join(directory,'mux-accounting-'))
           for(const [index,window] of searchWindows.entries()){
@@ -1567,6 +1606,8 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
           pairs=await modules.observationStore.recordMuxProjection(key,pairs)
         }
       }
+      if (failed) sourceSizeProjection={...sourceSizeProjection,muxProjectionReason:failed}
+      if(comparisonMux) session.mux ??= freezeComparisonEvidence(comparisonKey, { reused, ...(failed ? { failed } : {}), ...(pairs ? { pairs } : {}) })
       const projection=estimateIncrementalMuxOverhead(pairs,analysis.durationMs/1000)
       if(reused&&!projection)throw new Error('Invalid stored target mux projection')
       if(projection){
@@ -1577,7 +1618,17 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         maximumOutputBytesPerSecond=projectedVideoRateCeiling(Number(input.size),analysis.durationMs,retainedBytesPerSecond,modules.options.videoRateCeiling)
       }else if(!sourceSizeProjection.muxProjectionReason)
         sourceSizeProjection={...sourceSizeProjection,muxProjectionReason:'unmatched-packet-sample'}
+      if(comparisonMux) matchedMuxPreflightMs.targetMux=performance.now()-started
       trace?.('target-mux-projection',{...sourceSizeProjection,reused,wallMs:performance.now()-started})
+    }
+    const matchedMuxEvidence = comparisonMux ? { packet: session.packet ?? null, mux: session.mux ?? null,
+      projectionKey: optimStreamMeasurementKey([sourceKey,authoritativeSourceKey,measurementFingerprint,modules.ffprobe,
+        outputExtension,localInput,retainedStreams.map(r=>[r.index,r.codec_type]),searchWindows,sourceSizeProjection??null,
+        retainedRateEvidence,retainedBytesPerSecond??null,maximumOutputBytesPerSecond??null]) } : undefined
+    if (matchedMuxEvidence) {
+      if (session.projectionKey && session.projectionKey !== matchedMuxEvidence.projectionKey)
+        throw new Error('Matched comparison whole-file projection changed')
+      session.projectionKey = matchedMuxEvidence.projectionKey
     }
     const controlWindow = searchWindows[0]
     const smokeControl = (point, requestSignal) => {
@@ -1770,8 +1821,8 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     let warmStarts = []
     let transferHistory = []
     let marginalUtilityScope, marginalUtilityHistory = []
-    const scopeForWindows = (windows, purpose = 'tuning') => optimStreamMeasurementScope({
-      sourceSha256: sourceKey, measurementVersion: policy.MEASUREMENT_VERSION,
+    const scopeForWindows = (windows, purpose = 'tuning', identity = sourceKey) => optimStreamMeasurementScope({
+      sourceSha256: identity, measurementVersion: policy.MEASUREMENT_VERSION,
       capabilityFingerprint: fingerprint, measurementFingerprint, metricBasis, windows,
       outputExtension, grainPolicy, referenceFilter, purpose,
     })
@@ -1784,7 +1835,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       timingMode,adaptiveCatalogueDigest(catalogue),samplePositions,sampleDurationSeconds,
       ...(weightedSampling?[samplingPlanKey?'frozen-stratified-content-panel-v1':'research-stratified-content-panel-v1']:[])])
     const fullFilePolicyScope=fullFileCalibrationPolicyScope({jointDecisionScope,
-      muxEvidence:sourceSizeProjection?.muxEvidence??(packetAccounting?'packet-budget-unavailable-or-video-only':'legacy-stream-metadata'),
+      muxEvidence:sourceSizeProjection?.muxEvidence??((packetAccounting||comparisonMux)?'packet-budget-unavailable-or-video-only':'legacy-stream-metadata'),
       encoderPolicy,targetCodec:modules.options.targetCodec,qualityProfile,videoRateCeiling:modules.options.videoRateCeiling})
     const referenceRun=Boolean(modules.options.fullFileReferenceCapture||modules.options.fullFileReference)
     const declaredReferenceSeedPolicy=modules.options.referenceSeedPolicy??modules.options.fullFileReference?.referenceSeedPolicy??'cold'
@@ -1836,13 +1887,13 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         if (!await sourceUnchanged()) throw new Error('source changed after identity resolution')
         // Keep the source-rate baseline independent of the job's retained-stream cap.
         // Denoised size proofs have their own scope and are not preserve-grain priors.
-        sizeRejectionSource = modules.optimStreamWarmSource(sourceKey, analysis.video,
+        sizeRejectionSource = modules.optimStreamWarmSource(authoritativeSourceKey, analysis.video,
           [policy.MEASUREMENT_VERSION, fingerprint, measurementFingerprint, metricBasis, outputExtension,
             ...(grainPolicy === 'remove' ? [grainPolicy, referenceFilter] : []),
             ...(weightedSampling ? ['stratified-content-panel-v1'] : [])],
           Number(input.size) * 1000 / analysis.durationMs, sourceContent)
         warmSource = grainPolicy === 'preserve' && !modules.options.jointPanelCapture ? sizeRejectionSource : undefined
-        measurementKey = measurementScope
+        measurementKey = comparisonMux ? scopeForWindows(searchWindows, 'tuning', authoritativeSourceKey) : measurementScope
         measurementCache.status = 'ready'
       } catch (error) {
         throw new Error('Could not establish OptimStream measurement identity: ' + error.message, { cause: error })
@@ -1886,7 +1937,8 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       // Pathless exact receipts are valid search observations but cannot
       // substitute for a retained review artifact. Reuse their same-source
       // priors below, and remeasure coordinates that need actual samples.
-      const exact = reviewDirectory ? { measurements: [], sizeLowerBounds: [], insufficientEvidence: 0 }
+      const comparisonCold = comparisonMux?.seedPolicy === 'cold'
+      const exact = reviewDirectory || comparisonCold ? { measurements: [], sizeLowerBounds: [], insufficientEvidence: 0 }
         : freshReference?{measurements:[],sizeLowerBounds:[],insufficientEvidence:0}
         : await modules.observationStore.readExact(measurementKey, catalogue, metricBasis, evidenceTimingMode,
           weightedSampling ? undefined : sampleCutoff(maximumOutputBytesPerSecond), commandFor, new Set(), row=>acceptsSeedEvidence(row)&&
@@ -1906,13 +1958,13 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         sampledSavingsRejections.push(bound)
         attempted.add(policy.candidateEncodingKey(bound))
       }
-      if (maximumOutputBytesPerSecond > 0&&!freshReference) {
-        warmStarts = await modules.observationStore.readSameSourceWarmStarts(sourceKey,
+      if (maximumOutputBytesPerSecond > 0&&!freshReference&&!comparisonCold) {
+        warmStarts = await modules.observationStore.readSameSourceWarmStarts(authoritativeSourceKey,
           maximumOutputBytesPerSecond)
       }
       // Ordinary adaptive search admits only same-source warm starts.
       // Other titles enter the hierarchical posterior through transfer evidence.
-      if (warmSource && maximumOutputBytesPerSecond > 0)
+      if (warmSource && maximumOutputBytesPerSecond > 0 && !comparisonCold)
         transferHistory = await modules.observationStore.readTransferObservations(warmSource, timingMode, maximumOutputBytesPerSecond, trainingSources)
       if (nativeComparison) {
         const seed = { measured, sizeLowerBounds: sampledSavingsRejections, costs: [...probeWallMsByCandidate], warmStarts, transferHistory, cache: measurementCache }
@@ -3509,6 +3561,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         row.stratifiedPanelEvidence?[{key:policy.candidateEncodingKey(row),...row.stratifiedPanelEvidence}]:[])}:{}),
       retainedRateEvidence,
       ...(sourceSizeProjection?{sourceSizeProjection}:{}),
+      ...(matchedMuxEvidence ? { matchedMuxEvidence, matchedMuxPreflightMs } : {}),
       savingsBasis: sourceSizeProjection?.status==='observed-packet-budget'?
         'sample video-only container rate plus measured retained packet payload and declared mux allowance; actual bytes require verified output':capture ? 'video-only benchmark ceiling; retained streams not included' : maximumOutputBytesPerSecond === undefined ? 'unknown; retained streams and final mux not measured' : 'sample video rate plus retained stream metadata; final mux not measured; actual savings require verified output',
       maximumOutputBytesPerSecond,
