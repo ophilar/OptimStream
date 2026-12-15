@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { createIndependentFinalistPanel, auditProgressiveRecommendationSet, captureMatchedCataloguePanels, createProgressiveAuditReceiptCache } from '../src/main/services/OptimizationFinalistValidation.mjs'
 import { candidateEncodingKey } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
 import { test } from 'node:test'
-import { evaluateResearchAuditStop, assembleJointReferenceCalibration, usesIsolatedJointEvidence, createJointReferenceObserver, evaluateLiveJointEpoch, calibrateJointDecisionResolution, replayJointDecision, replayJointCatalogueTrajectory } from './optimstream-adaptive-calibration.mjs'
+import { calibratedPanelEconomicHeadroom, evaluateResearchAuditStop, assembleJointReferenceCalibration, usesIsolatedJointEvidence, createJointReferenceObserver, evaluateLiveJointEpoch, calibrateJointDecisionResolution, replayJointDecision, replayJointCatalogueTrajectory } from './optimstream-adaptive-calibration.mjs'
 import { summarizeMeasuredActionDomain, createMeasuredSubsetRefinement, compatibleRefinedKeys, createNestedFidelityProgression, chooseConcurrentScoreCapacity, summarizeConcurrentActionDomain, accumulatePairedDiscrepancy, widenWithPairedDiscrepancy, evaluateJointActionEconomics, jointEconomicStopReceipt, jointSearchCompletion, preferredProbeAcquisition, measuredAuditPair, estimateConcurrentRecommendationPair, estimateConcurrentBatchCost, selectRecommendationAction, nominateAuditReplacementPool, measureBatchMarginalUtility, matchedRecommendationPanelEvidence, boundJointRecommendationGap, estimateFidelityAction, matchedFidelityFrameEvidence, measuredFidelityPair, recommendationQuality, selectAnchoredRecommendationSet, measuredRecommendationSet, prepareAnchoredReplacementGain, prepareJointQualityDiscovery, measureMarginalUtility, estimateMarginalUtilityRate, estimateTitleMarginalUtilityRate, estimatedEconomicBound } from '../src/main/services/OptimStreamRecommendationSet.mjs'
 
 const p = (key, mean, p5, savings, effort) => ({ key, mean, p5, savings, effort })
@@ -1028,4 +1028,19 @@ test('nested fidelity admits temporal expansion without weakening context or ove
   let rejected=false
   try{await bad.plan(bad.read(a,100))}catch(error){rejected=/Non-nested/.test(error.message)}
   assert.equal(rejected,true)
+})
+
+test('only explicitly activated compatible audited-panel adequacy tightens economic headroom',()=>{
+  const evaluation={replayComplete:true,provisional:false,statisticallyAdequate:true,
+    bounds:{covered:true,anchored:true},gapWithNumericalError:.02}
+  assert.deepEqual(calibratedPanelEconomicHeadroom(evaluation,true),{
+    remainingUtility:.02,basis:'calibrated-terminal-reserved-panel',liveQualification:false})
+  assert.equal(calibratedPanelEconomicHeadroom(evaluation,false),undefined)
+  assert.equal(calibratedPanelEconomicHeadroom({...evaluation,provisional:true},true),undefined)
+  assert.equal(calibratedPanelEconomicHeadroom({...evaluation,replayComplete:false},true),undefined)
+  assert.equal(calibratedPanelEconomicHeadroom({...evaluation,bounds:{covered:false,anchored:true}},true),undefined)
+  assert.equal(calibratedPanelEconomicHeadroom({...evaluation,bounds:{covered:true,anchored:false}},true),undefined)
+  assert.equal(calibratedPanelEconomicHeadroom({...evaluation,statisticallyAdequate:false},true),undefined)
+  assert.equal(calibratedPanelEconomicHeadroom({...evaluation,gapWithNumericalError:NaN},true),undefined)
+  assert.equal(calibratedPanelEconomicHeadroom({...evaluation,gapWithNumericalError:1.1},true),undefined)
 })

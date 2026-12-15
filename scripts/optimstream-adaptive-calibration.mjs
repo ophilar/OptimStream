@@ -486,6 +486,18 @@ export function assembleJointReferenceCalibration({training,calibration,axes,alp
 /** Final audit-phase decision only. The empirical cost estimate is not a
  * guaranteed time lower bound; adequate finite-panel uncertainty never
  * proves whole-file feasibility or global acquisition convergence. */
+/** Only an explicitly activated, simultaneous audited-panel decision can
+ * tighten research economics. The reference target is the terminal reserved
+ * panel, not full-file feasibility or independently qualified output. */
+export function calibratedPanelEconomicHeadroom(evaluation, activated) {
+  if(activated!==true||evaluation?.replayComplete!==true||evaluation.provisional!==false||
+    evaluation.statisticallyAdequate!==true||evaluation.bounds?.covered!==true||
+    evaluation.bounds?.anchored!==true||!Number.isFinite(evaluation.gapWithNumericalError)||
+    evaluation.gapWithNumericalError<0||evaluation.gapWithNumericalError>1)return undefined
+  return {remainingUtility:evaluation.gapWithNumericalError,
+    basis:'calibrated-terminal-reserved-panel',liveQualification:false}
+}
+
 export function evaluateResearchAuditStop({evaluation,valuation,pendingCosts}){
   const unresolved=reason=>({stop:false,reason,estimatedOnly:true,liveQualification:false})
   if(evaluation?.replayComplete!==true||evaluation.provisional!==false||

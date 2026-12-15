@@ -62,7 +62,7 @@ function compactComparisonCheckpointReport(report, catalogue) {
   return compact
 }
 
-import { adaptiveCalibrationScope, adaptiveCatalogueDigest, prepareAdaptiveCalibration, calibrateJointDecisionResolution, evaluateLiveJointEpoch, createJointReferenceObserver, usesIsolatedJointEvidence, evaluateResearchAuditStop } from './optimstream-adaptive-calibration.mjs'
+import { adaptiveCalibrationScope, adaptiveCatalogueDigest, prepareAdaptiveCalibration, calibrateJointDecisionResolution, evaluateLiveJointEpoch, createJointReferenceObserver, usesIsolatedJointEvidence, calibratedPanelEconomicHeadroom, evaluateResearchAuditStop } from './optimstream-adaptive-calibration.mjs'
 
 const supportedFileExtensions = new Set(['.mkv', '.mp4', '.webm'])
 
@@ -1721,7 +1721,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       policy.OPTIMIZATION_SEARCH_VERSION,fingerprint,measurementFingerprint,metricBasis,outputExtension,grainPolicy,
       timingMode,adaptiveCatalogueDigest(catalogue),samplePositions,sampleDurationSeconds])
     const jointInput=modules.options.jointCalibrationShadow
-    let jointEnvelope, jointExcludedSources, latestJointDecision
+    let jointEnvelope, jointExcludedSources, latestJointDecision, latestJointPanelDecision
     if(jointInput){
       if(modules.options.jointAuditStop&&(jointInput.evidenceKind!=='joint-reference-calibration'||jointInput.target!=='terminal-reserved-panel'||
         jointInput.shadowOnly!==true||jointInput.liveQualification!==false||jointInput.numericalErrorEvidence!=='supplied-bound'||
@@ -1781,6 +1781,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     })
     const learnFidelity = async decision => {
       latestJointEconomics=undefined
+      latestJointPanelDecision=undefined
       if (decision?.reason === 'objective-no-time-fit' || decision?.acquisitionScope && decision.acquisitionScope.stage !== 'unrestricted') return false
       if (search.solverKind !== 'anchored-replacement-experimental' || capture || reviewDirectory ||
           !auditPlan?.independent || !(maximumOutputBytesPerSecond > 0)) return false
@@ -1808,7 +1809,30 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       // new-coordinate search, or when evaluating convergence.
       const domainRows=measured.filter(policy.isComparableOptimStreamObservation)
       const domainKeys=domainRows.map(policy.candidateEncodingKey)
-      const fullActions=!decision?.point||latestJointDecision?.statisticallyAdequate===true||
+      const auditProgress=new Map(domainRows.map(row=>[policy.candidateEncodingKey(row),
+        qualificationReceipts.progress(row,progressiveBlocks.length,measurement.poolProgressiveAuditCandidate)]))
+      // Capture the actual tuning-time audit exposure as well as the final
+      // audit loop. A prefix envelope must cover every eligible adaptive
+      // decision in the reference trajectory, not only the last panel.
+      if((jointEnvelope||referenceObserver)&&lastJointEpoch?.measuredCount===measured.length&&
+          lastJointEpoch?.attemptedCount===attempted.size){
+        const auditRows=domainRows.flatMap(row=>{
+          const progress=auditProgress.get(policy.candidateEncodingKey(row))
+          return progress?.usable&&!progress.rejected&&progress.pooled?[progress.pooled]:[]
+        })
+        if(auditRows.length){
+          referenceObserver?.observe({measured,forecasts:lastJointEpoch.forecasts,auditRows,effortReference:set.effortReference})
+          const auditSet=measuredRecommendationSet(auditRows,{...options,effortReference:set.effortReference,
+            includeEffort:set.axes.includes('encode-effort')})
+          if(jointEnvelope&&auditSet?.keys.length&&JSON.stringify(auditSet.axes)===JSON.stringify(set.axes))
+            latestJointPanelDecision=evaluateLiveJointEpoch({envelope:jointEnvelope,excludedSources:jointExcludedSources,
+              scope:jointDecisionScope,sourceSha256:sourceKey,catalogue,measured,forecasts:lastJointEpoch.forecasts,
+              ...options,numericalError:jointInput.numericalError,auditRows,auditSelectedKeys:auditSet.keys,
+              effortReference:set.effortReference})
+        }
+      }
+      const calibratedPanel=calibratedPanelEconomicHeadroom(latestJointPanelDecision,modules.options.jointAuditStop===true)
+      const fullActions=!decision?.point||latestJointDecision?.statisticallyAdequate===true||calibratedPanel!==undefined||
         decision?.recommendationPhase?.economicBound?.stop===true
       const nominatedKeys=new Set(pool?.keys??set.keys)
       const alternatives=domainRows.filter(row=>recommendationQuality(row,qualityBasis)&&
@@ -1854,11 +1878,9 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       }):[]
       const opportunityRate=valuation?.phase==='recommendation-search'&&projectionMatches&&
         valuation.effortReference===projection.effortReference?valuation.rate:undefined
-      // Price the first reserved qualification block on the same projection.
+      // Price the next reserved qualification block on the same projection.
       // It remains separate evidence, not a fresh independent test after
       // adaptive use. Subsequent matched blocks are owned by the final audit.
-      const auditProgress=new Map(domainRows.map(row=>[policy.candidateEncodingKey(row),
-        qualificationReceipts.progress(row,progressiveBlocks.length,measurement.poolProgressiveAuditCandidate)]))
       const qualificationCandidates=progressiveBlocks.length?alternatives.flatMap(row=>{
         const key=policy.candidateEncodingKey(row),progress=auditProgress.get(key),block=progress.nextBlock
         if(progress.rejected||progress.complete||!progress.usable||
@@ -1901,7 +1923,8 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       const pricing=decision?.recommendationPhase?.probePricing
       // The shadow calibration epoch can precede a fidelity or audit reveal.
       // Economic stopping uses only the current frozen projection.
-      const remainingUtility=projectionMatches?decision?.recommendationPhase?.remainingUtility:undefined
+      const remainingUtility=projectionMatches?(calibratedPanel?.remainingUtility??
+        decision?.recommendationPhase?.remainingUtility):undefined
       const fidelityPrices=new Map(estimates.map(row=>[policy.candidateEncodingKey(row.row),row]))
       const qualificationPrices=new Map(qualificationEstimates.map(row=>[policy.candidateEncodingKey(row.row),row]))
       const fidelityDomain=summarizeMeasuredActionDomain('fidelity',domainKeys,domainStates.map(state=>{
@@ -1932,6 +1955,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
           minimumCostSeconds:modelPriced[0]?.costSeconds},
       ]})
       latestJointEconomics.measuredActionDomains={fidelity:fidelityDomain,qualification:qualificationDomain}
+      latestJointEconomics.utilityBasis=projectionMatches&&calibratedPanel?calibratedPanel.basis:'model-estimated-utility'
       if(jointEconomicStopReceipt(latestJointEconomics,Number(input.size)))return false
       // Existing cold-start probes are still needed to learn the discrepancy
       // model. Use explicit unpriced learning only before a comparable
@@ -2541,7 +2565,8 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       inBudgetTradeoffs: capture ? undefined : policy.inBudgetOptimStreamTradeoffs(measured, maximumOutputBytesPerSecond),
       diagnosticChoices,
       ...(tuningRecommendationSet ? { experimentalRecommendationSet: tuningRecommendationSet,jointDecisionScope } : {}),
-      ...(jointInput?{jointCalibrationShadow:latestJointDecision??{status:'not-evaluated',shadowOnly:true}}:{}),
+      ...(jointInput?{jointCalibrationShadow:latestJointDecision??{status:'not-evaluated',shadowOnly:true},
+        jointAdaptivePanelDecision:latestJointPanelDecision??{status:'not-evaluated',liveQualification:false}}:{}),
       ...(referenceObserver?{jointReferenceTrajectory:referenceObserver.finish({
         auditCompleted:recommendationPanel?.status==='panel-observed'&&recommendationPanel.prefixes.at(-1)?.blocks===auditPlan.windows.length,
         interrupted:searchTimedOut||budget.validationSignal.aborted})}:{}),
