@@ -434,6 +434,7 @@ export function createNestedFidelityProgression({candidateKey,baseWindows,baseSc
   return {
     read,
     eligible(state){return !state.terminal&&!unavailable.has(state.level)},
+    status(state){return unavailable.has(state.level)?'excluded':state.terminal?'unresolved':'pending'},
     async plan(state){
       if(state.terminal||unavailable.has(state.level))return undefined
       if(!plans.has(state.level)){
@@ -688,6 +689,36 @@ export function widenWithPairedDiscrepancy(residual,fidelity,audit) {
   const add=key=>(residual?.[key]??0)+Math.max(fidelity?.[key]??0,audit?.[key]??0)
   return {mean:add('mean'),p5:add('p5'),logRate:add('logRate'),
     logEncodeEffort:add('logEncodeEffort'),logCambi:residual?.logCambi??0}
+}
+
+
+/** Census an explicitly enumerated action domain. Failed and omitted actions
+ * are unresolved, never geometry exclusions or completed evidence. A cold
+ * cost estimate alone does not constitute a priced decision. */
+export function summarizeMeasuredActionDomain(kind,coordinates,actions){
+  const keys=new Set(coordinates)
+  if(keys.size!==coordinates.length)throw new Error('Duplicate action domain coordinate')
+  const byKey=new Map()
+  for(const action of actions){
+    if(!keys.has(action.key)||byKey.has(action.key))throw new Error('Invalid action domain receipt')
+    byKey.set(action.key,action)
+  }
+  let pending=0,priced=0,minimumCostSeconds=Infinity
+  const unresolved=[],excluded=[]
+  for(const key of keys){
+    const action=byKey.get(key)
+    if(action?.status==='resolved'||action?.status==='excluded'){
+      if(action.status==='excluded')excluded.push(key)
+      continue
+    }
+    pending++
+    if(action?.status==='pending'&&Number.isFinite(action.costSeconds)&&action.costSeconds>0&&
+      Number.isFinite(action.gainPerSecond)&&action.gainPerSecond>=0){
+      priced++;minimumCostSeconds=Math.min(minimumCostSeconds,action.costSeconds)
+    }else unresolved.push({key,reason:action?.reason??'unpriced-or-omitted'})
+  }
+  return {kind,complete:unresolved.length===0,pending,priced,
+    ...(Number.isFinite(minimumCostSeconds)?{minimumCostSeconds}:{}),unresolved,excluded}
 }
 
 /** A new-coordinate-only bound cannot establish economic convergence of

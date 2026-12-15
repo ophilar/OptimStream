@@ -1,4 +1,4 @@
-import { measuredRecommendationSet, recommendationQuality, measuredFidelityPair, matchedFidelityFrameEvidence, estimateFidelityAction, measuredAuditPair, nominateAuditReplacementPool, selectRecommendationAction, accumulatePairedDiscrepancy, evaluateJointActionEconomics, createNestedFidelityProgression, estimateTitleMarginalUtilityRate, createMeasuredSubsetRefinement, measuredRecommendationPoints, compatibleRefinedKeys } from '../src/main/services/OptimStreamRecommendationSet.mjs'
+import { measuredRecommendationSet, recommendationQuality, measuredFidelityPair, matchedFidelityFrameEvidence, estimateFidelityAction, measuredAuditPair, nominateAuditReplacementPool, selectRecommendationAction, accumulatePairedDiscrepancy, evaluateJointActionEconomics, createNestedFidelityProgression, estimateTitleMarginalUtilityRate, createMeasuredSubsetRefinement, measuredRecommendationPoints, compatibleRefinedKeys, summarizeMeasuredActionDomain } from '../src/main/services/OptimStreamRecommendationSet.mjs'
 import { independentComparisonPlan, independentValidationPlan, isAbortFrom, createOptimizationTimeBudget, estimateFinalistPanelMs, FINALIST_VALIDATION_POSITIONS, FINALIST_VALIDATION_WINDOW_SECONDS, COMPLETED_OUTPUT_VALIDATION_POSITIONS, createIndependentFinalistPanel, selectIndependentPanelFinalist, auditProgressiveRecommendationSet, captureMatchedCataloguePanels, createProgressiveAuditReceiptCache } from '../src/main/services/OptimizationFinalistValidation.mjs'
 import { link, lstat, mkdir, mkdtemp, open, readFile, readdir, stat, statfs } from 'node:fs/promises'
 import { createOptimStreamScratch, cleanOptimStreamScratch } from '../src/main/services/transcoding/OptimStreamScratch.mjs'
@@ -1717,7 +1717,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         samplePositions,sampleDurationSeconds,adaptiveCatalogueDigest(catalogue)])
       marginalUtilityHistory = await modules.observationStore.readMarginalUtilityHistory(marginalUtilityScope,sourceKey)
     }
-    const jointDecisionScope = optimStreamMeasurementKey(['joint-decision-shadow-v9-isolated',policy.MEASUREMENT_VERSION,
+    const jointDecisionScope = optimStreamMeasurementKey(['joint-decision-shadow-v10-isolated',policy.MEASUREMENT_VERSION,
       policy.OPTIMIZATION_SEARCH_VERSION,fingerprint,measurementFingerprint,metricBasis,outputExtension,grainPolicy,
       timingMode,adaptiveCatalogueDigest(catalogue),samplePositions,sampleDurationSeconds])
     const jointInput=modules.options.jointCalibrationShadow
@@ -1797,7 +1797,17 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       const set=preferredKeys?measuredRecommendationSet(measured,{...options,preferredKeysByCardinality:preferredKeys}):initialSet
       const selectorSeconds=(performance.now()-modelStarted)/1000
       const pool=nominateAuditReplacementPool(measured,set,options)
-      const alternatives=(pool?.keys??set.keys).map(key=>measured.find(row=>policy.candidateEncodingKey(row)===key)).filter(Boolean)
+      // Include oversized but scored coordinates: their sampled size is
+      // not a proof of whole-file infeasibility. Missing quality remains
+      // unresolved. Expand beyond the replacement shortlist at the end of
+      // new-coordinate search, or when evaluating convergence.
+      const domainRows=measured.filter(policy.isComparableOptimStreamObservation)
+      const domainKeys=domainRows.map(policy.candidateEncodingKey)
+      const fullActions=!decision?.point||latestJointDecision?.statisticallyAdequate===true
+      const nominatedKeys=new Set(pool?.keys??set.keys)
+      const alternatives=domainRows.filter(row=>recommendationQuality(row,qualityBasis)&&
+        (fullActions||nominatedKeys.has(policy.candidateEncodingKey(row))))
+      const domainStates=domainRows.map(row=>fidelityProgress.read(row,probeWallMsByCandidate.get(policy.candidateEncodingKey(row))))
       const candidates=alternatives.map(row=>fidelityProgress.read(row,probeWallMsByCandidate.get(policy.candidateEncodingKey(row))))
         .filter(state=>fidelityProgress.eligible(state))
       const fidelityModelRows=measured.map(row=>fidelityProgress.read(row,probeWallMsByCandidate.get(policy.candidateEncodingKey(row))).row)
@@ -1815,7 +1825,8 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       const projectionMatches=projection&&JSON.stringify(projection.axes)===JSON.stringify(set.axes)&&projection.effortReference===set.effortReference
       const probe=decision?.point?{kind:'probe',costSeconds:(decision.prediction?.probeWallMs??decision.expectedProbeMs)/1000,
         gainPerSecond:comparablePhase&&projectionMatches&&prediction?prediction.gainPerSecond:undefined}:undefined
-      const cold=candidates.filter(state=>new Set(compatiblePairs(state).map(pair=>pair.key)).size<2&&set.keys.includes(policy.candidateEncodingKey(state.origin)))
+      const cold=candidates.filter(state=>new Set(compatiblePairs(state).map(pair=>pair.key)).size<2&&
+        (fullActions||set.keys.includes(policy.candidateEncodingKey(state.origin))))
         .map(state=>({kind:'refine',row:state.origin,level:state.level,costSeconds:2*state.wallMs/1000,
           evidence:'cold-start-paired-learning'}))
       const estimates=comparablePhase&&projectionMatches?candidates.flatMap(state=>{
@@ -1828,7 +1839,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       // Price the first reserved qualification block on the same projection.
       // It remains separate evidence, not a fresh independent test after
       // adaptive use. Subsequent matched blocks are owned by the final audit.
-      const auditProgress=new Map(alternatives.map(row=>[policy.candidateEncodingKey(row),
+      const auditProgress=new Map(domainRows.map(row=>[policy.candidateEncodingKey(row),
         qualificationReceipts.progress(row,progressiveBlocks.length,measurement.poolProgressiveAuditCandidate)]))
       const qualificationCandidates=progressiveBlocks.length?alternatives.flatMap(row=>{
         const key=policy.candidateEncodingKey(row),progress=auditProgress.get(key),block=progress.nextBlock
@@ -1848,7 +1859,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
           effortReference:projection.effortReference,expectedAxes:projection.axes,baselineWallMs})
         return estimate?[{...estimate,kind:'qualify',row,block}]:[]
       }):[]
-      const qualificationCold=qualificationCandidates.filter(candidate=>set.keys.includes(policy.candidateEncodingKey(candidate.row))&&
+      const qualificationCold=qualificationCandidates.filter(candidate=>(fullActions||set.keys.includes(policy.candidateEncodingKey(candidate.row)))&&
         new Set(auditPairs(candidate).map(pair=>pair.key)).size<2)
         .map(({row,block,baseline,baselineWallMs})=>({kind:'qualify',row,block,costSeconds:baselineWallMs/1000*
           progressiveBlocks[block].windows[0].durationSeconds/baseline.sampledDurationSeconds,evidence:'cold-start-audit-learning'}))
@@ -1866,17 +1877,30 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       const pricing=decision?.recommendationPhase?.probePricing
       const remainingUtility=latestJointDecision?.replayComplete?latestJointDecision.gapWithNumericalError:
         decision?.recommendationPhase?.economicBound?.remainingUtility
-      // The current executable fidelity/qualification shortlist is not the
-      // whole admissible action domain. Preserve that distinction explicitly.
+      const fidelityPrices=new Map(estimates.map(row=>[policy.candidateEncodingKey(row.row),row]))
+      const qualificationPrices=new Map(qualificationEstimates.map(row=>[policy.candidateEncodingKey(row.row),row]))
+      const fidelityDomain=summarizeMeasuredActionDomain('fidelity',domainKeys,domainStates.map(state=>{
+        const key=policy.candidateEncodingKey(state.origin),status=fidelityProgress.status(state),price=fidelityPrices.get(key)
+        return {key,status,costSeconds:price?.costSeconds,gainPerSecond:price?.gainPerSecond,
+          reason:status==='unresolved'?'failed-refinement':price?undefined:'missing-compatible-refinement-price'}
+      }))
+      const qualificationDomain=summarizeMeasuredActionDomain('qualification',domainKeys,domainRows.map(row=>{
+        const key=policy.candidateEncodingKey(row),progress=auditProgress.get(key),price=qualificationPrices.get(key)
+        // A rejected audit coordinate is resolved in that audit scope only.
+        const status=progress.complete||progress.rejected?'resolved':
+          !progress.usable||qualificationAttempted.has(JSON.stringify([key,progress.nextBlock]))?'unresolved':'pending'
+        return {key,status,costSeconds:price?.costSeconds,gainPerSecond:price?.gainPerSecond,
+          reason:status==='unresolved'?'incomplete-audit-receipt':price?undefined:'missing-compatible-audit-price'}
+      }))
       latestJointEconomics=evaluateJointActionEconomics({remainingUtility,valuation:opportunityRate,domains:[
         {kind:'probe',complete:pricing!==undefined&&decision?.acquisitionScope?.stage==='unrestricted',
           pending:pricing?.total,priced:pricing?.priced,minimumCostSeconds:pricing?.minimumCostSeconds},
-        {kind:'fidelity',complete:false,pending:candidates.length,priced:estimates.length},
-        {kind:'qualification',complete:false,pending:qualificationCandidates.length,priced:qualificationEstimates.length},
+        fidelityDomain,qualificationDomain,
         {kind:'concurrent',complete:!concurrentProbes,pending:concurrentProbes?undefined:0,priced:concurrentProbes?undefined:0},
         {kind:'model-refinement',complete:modelSnapshot?.complete===true||numericalGap===0,
           pending:modelSnapshot?.complete===true||numericalGap===0?0:undefined,priced:modelSnapshot?.complete===true||numericalGap===0?0:undefined},
       ]})
+      latestJointEconomics.measuredActionDomains={fidelity:fidelityDomain,qualification:qualificationDomain}
       // Existing cold-start probes are still needed to learn the discrepancy
       // model. Use explicit unpriced learning only before a comparable
       // positive forecast is available, never label it expected improvement.
@@ -2026,13 +2050,13 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
             lastJointEpoch={forecasts:new Map(jointForecasts),measuredCount:measured.length,attemptedCount:attempted.size}
           }
           referenceObserver?.observe({measured,forecasts:jointForecasts,eligible})
-          if(jointEnvelope)latestJointDecision=evaluateLiveJointEpoch({envelope:jointEnvelope,excludedSources:jointExcludedSources,
+          if(jointEnvelope&&eligible)latestJointDecision=evaluateLiveJointEpoch({envelope:jointEnvelope,excludedSources:jointExcludedSources,
             scope:jointDecisionScope,sourceSha256:sourceKey,catalogue,measured,forecasts:jointForecasts,
             sourceBytes:Number(input.size),durationSeconds:analysis.durationMs/1000,retainedBytesPerSecond,
             maximumVideoRate:maximumOutputBytesPerSecond,numericalError:jointInput.numericalError,
             comparable:policy.isComparableOptimStreamObservation,qualityBasis:grainPolicy==='remove'?'primary-reference':'symmetric-filtered'})
           jointForecasts.clear()
-          if(jointEnvelope)trace?.('joint-shadow-decision',{status:latestJointDecision.status,reason:latestJointDecision.reason,
+          if(jointEnvelope&&eligible)trace?.('joint-shadow-decision',{status:latestJointDecision.status,reason:latestJointDecision.reason,
             bounds:latestJointDecision.bounds,shadowOnly:true})
         }
       },
