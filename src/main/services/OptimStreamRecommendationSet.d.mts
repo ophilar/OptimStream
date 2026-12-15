@@ -74,6 +74,20 @@ export function measuredFidelityPair<T extends { metricBasis?: unknown; sampledD
   evidence: 'paired-panel-aggregate'; matchedInterior: false; optimalityCertified: false
 } | undefined
 
+export interface PairedDiscrepancy {
+  samples: number; mean: number; p5: number; logRate: number; logEncodeEffort?: number
+}
+export function accumulatePairedDiscrepancy(previous: PairedDiscrepancy | undefined, pair: {
+  evidence: string; deltaMean: number; deltaP5: number; logRateRatio: number; logEffortRatio?: number
+} | undefined): PairedDiscrepancy | undefined
+export function widenWithPairedDiscrepancy<T extends { mean: number; p5: number; logRate: number; logEncodeEffort?: number; logCambi: number }>(
+  residual: T | undefined, fidelity?: PairedDiscrepancy, audit?: PairedDiscrepancy): T | {
+    mean: number; p5: number; logRate: number; logEncodeEffort?: number; logCambi: number
+  } | undefined
+export function evaluateJointActionEconomics(options: {
+  remainingUtility?: number; valuation?: number; domains: readonly { kind: string; complete: boolean; pending?: number;
+    priced?: number; minimumCostSeconds?: number }[]
+}): { complete: boolean; adequate: boolean; reason: string; unresolved?: string[]; estimatedOnly?: boolean }
 export function estimateConcurrentRecommendationPair(points: readonly RecommendationPoint[], first: {
   key: string; channels: readonly { mean: number; sd: number }[]
 }, second: { key: string; channels: readonly { mean: number; sd: number }[] }, options: {

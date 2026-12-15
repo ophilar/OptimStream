@@ -1,6 +1,6 @@
 import { dispatchBudgetBlock as optimStreamDispatchBudgetBlock, paretoEnvelope as sharedParetoEnvelope, paretoCoverGap, normalizedParetoGap, normalCdf, logNormalCdf, boundedExpectedImprovement, logBoundedExpectedImprovement, softWithinGroupSlope, createCovarianceFactor, fitCensoredGaussianSteps, logCostAwareImprovement, prefersAcquisition, type CovarianceFactor, uncoveredParetoBoxes, prepareParetoGain, bayesianProbeValue, twoStepNetUpperBound, positiveGainUpperBound, preparePositiveParetoPayoffBound, twoStepParetoValuesSteps, twoStepParetoRefinementSteps, type ParetoRefinementOptions, type ParetoRefinementResult, type GaussianUtilityAxis } from '@fluxcommon/optimization'
 export { logNormalCdf, lowerBoundGaussianUpdate } from '@fluxcommon/optimization'
-import { prepareAnchoredReplacementGain, prepareJointQualityDiscovery, estimateTitleMarginalUtilityRate, estimatedEconomicBound, recommendationQuality, type RecommendationQualityBasis, type MarginalUtilityReceipt, type MarginalUtilityTrajectory } from './OptimStreamRecommendationSet.mjs'
+import { prepareAnchoredReplacementGain, prepareJointQualityDiscovery, estimateTitleMarginalUtilityRate, estimatedEconomicBound, widenWithPairedDiscrepancy, recommendationQuality, type PairedDiscrepancy, type RecommendationQualityBasis, type MarginalUtilityReceipt, type MarginalUtilityTrajectory } from './OptimStreamRecommendationSet.mjs'
 import { vmafIncludesCambi } from './OptimizationMetricContract.mjs'
 import { isSourceContentDescriptor, type SourceContentDescriptor } from './transcoding/MeasuredSamplePlan'
 import type { CandidateEncodingParameters, MeasuredCandidate } from './MeasuredOptimizationPolicy'
@@ -115,6 +115,7 @@ export type OptimStreamRecommendationPhase = {
   blocking: number
   total: number
   missingMeasuredQuality?: number
+  probePricing?: { priced: number; total: number; minimumCostSeconds?: number }
   optimalityCertified: false
   marginalValuation?: { samples: number; rate: number; historicalTitles: number; incompleteTitles: number; currentTitle: boolean; evidence: 'observed-title-prefixes'; effortReference?: number; phase: 'quality-discovery' | 'recommendation-search' }
   economicBound?: { remainingUtility: number; minimumCost: number; stop: boolean; pricedForecasts: number; minimumProbeSeconds: number }
@@ -127,6 +128,8 @@ export type OptimStreamFeasibilityPolicy = {
   recommendationQualityBasis?: RecommendationQualityBasis
   /** Concurrent policy needs its own priced action-set stopping bound. */
   concurrentAcquisition?: boolean
+  fidelityDiscrepancies?: ReadonlyMap<string, PairedDiscrepancy>
+  auditDiscrepancies?: ReadonlyMap<string, PairedDiscrepancy>
   marginalUtilityReceipts?: readonly MarginalUtilityReceipt[]
   marginalUtilityHistory?: readonly MarginalUtilityTrajectory[]
   /** Actual completed live dispatch order; cached rows are conditioning evidence, not prequential scores. */
@@ -747,7 +750,10 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
     policy.onForecast?.(forecast)
     const meanUpper = mean && Math.min(1, Math.max(0, mean.mean + z * mean.sd))
     const cambiLower = includeBanding && banding ? Math.max(0, banding.mean - z * banding.sd) : undefined
-    const qualityResidual = modelEconomics?.observedResiduals
+    const qualityResidual = policy.recommendationAcquisition
+      ? widenWithPairedDiscrepancy(modelEconomics?.observedResiduals,
+        policy.fidelityDiscrepancies?.get(candidateDeviceKey(candidate)), policy.auditDiscrepancies?.get(candidateDeviceKey(candidate)))
+      : modelEconomics?.observedResiduals
     if (replacement && cost && sampleSeconds && Number.isFinite(cost.mean) && Number.isFinite(cost.sd) && cost.sd >= 0) {
       const predicted = Math.exp(cost.mean + cost.sd ** 2 / 2) * sampleSeconds
       if (Number.isFinite(predicted) && predicted > 0) {
@@ -915,7 +921,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
     if (replacement && scope && q && mean && (replacement.effortReference === undefined || encode)) {
       const probeSeconds = Number.isFinite(seconds) && seconds > 0 ? seconds : meanMeasuredSeconds
       if (probeSeconds !== undefined && probeSeconds > 0) {
-        const residual = modelEconomics?.observedResiduals
+        const residual = qualityResidual
         const widen = (g: Gaussian, miss: number | undefined, transform: GaussianUtilityAxis['transform']): GaussianUtilityAxis =>
           ({ mean: g.mean, sd: g.sd + (miss ?? 0) / z, transform })
         const acquisitionChannels = [
@@ -1322,6 +1328,8 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
       phase: stop ? 'estimated-economic-stop' : qualityChoice ? 'quality-discovery' : recommendationChoice ? 'recommendation-search' : 'fallback',
       coverage: !jointQuality ? 'unavailable' : !full ? 'incomplete' : covered ? 'model-covered' : 'model-uncovered',
       forecasts: qualityForecasts, blocking: qualityBlockers, total: forecastPoints.length, missingMeasuredQuality,
+      probePricing: { priced: pricedRecommendationForecasts, total: forecastPoints.length,
+        ...(Number.isFinite(minimumRecommendationProbeSeconds)?{minimumCostSeconds:minimumRecommendationProbeSeconds}:{}) },
       optimalityCertified: false,
     })
     if (stop && bound && scale !== undefined) {

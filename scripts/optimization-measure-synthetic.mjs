@@ -1,4 +1,4 @@
-import { measuredRecommendationSet, recommendationQuality, measuredFidelityPair, matchedFidelityFrameEvidence, estimateFidelityAction, measuredAuditPair, nominateAuditReplacementPool, selectRecommendationAction } from '../src/main/services/OptimStreamRecommendationSet.mjs'
+import { measuredRecommendationSet, recommendationQuality, measuredFidelityPair, matchedFidelityFrameEvidence, estimateFidelityAction, measuredAuditPair, nominateAuditReplacementPool, selectRecommendationAction, accumulatePairedDiscrepancy, evaluateJointActionEconomics } from '../src/main/services/OptimStreamRecommendationSet.mjs'
 import { independentComparisonPlan, independentValidationPlan, isAbortFrom, createOptimizationTimeBudget, estimateFinalistPanelMs, FINALIST_VALIDATION_POSITIONS, FINALIST_VALIDATION_WINDOW_SECONDS, COMPLETED_OUTPUT_VALIDATION_POSITIONS, createIndependentFinalistPanel, selectIndependentPanelFinalist, auditProgressiveRecommendationSet, captureMatchedCataloguePanels, createProgressiveAuditReceiptCache } from '../src/main/services/OptimizationFinalistValidation.mjs'
 import { link, lstat, mkdir, mkdtemp, open, readFile, readdir, stat, statfs } from 'node:fs/promises'
 import { createOptimStreamScratch, cleanOptimStreamScratch } from '../src/main/services/transcoding/OptimStreamScratch.mjs'
@@ -1697,6 +1697,8 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       return {candidate:result?.candidates[0],sample}
     })
     const qualificationHistory=[], qualificationAttempted=new Set()
+    const fidelityDiscrepancies=new Map(),auditDiscrepancies=new Map()
+    let latestJointEconomics
     const probeAdmission = policy.createOptimStreamControlVerification(smokeControl, measured, nativeBitDepth, ({ point, ...outcome }) => {
       const row = { ...point, ...outcome }
       controlPreflight.push(row)
@@ -1781,6 +1783,19 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         .map(row=>({kind:'qualify',row,costSeconds:probeWallMsByCandidate.get(policy.candidateEncodingKey(row))/1000*
           progressiveBlocks[0].windows[0].durationSeconds/row.sampledDurationSeconds,evidence:'cold-start-audit-learning'}))
       const coldActions=[...cold,...qualificationCold].sort((a,b)=>a.costSeconds-b.costSeconds)
+      const pricing=decision?.recommendationPhase?.probePricing
+      const remainingUtility=latestJointDecision?.replayComplete?latestJointDecision.gapWithNumericalError:
+        decision?.recommendationPhase?.economicBound?.remainingUtility
+      // The current executable fidelity/qualification shortlist is not the
+      // whole admissible action domain. Preserve that distinction explicitly.
+      latestJointEconomics=evaluateJointActionEconomics({remainingUtility,valuation:opportunityRate,domains:[
+        {kind:'probe',complete:pricing!==undefined&&decision?.acquisitionScope?.stage==='unrestricted',
+          pending:pricing?.total,priced:pricing?.priced,minimumCostSeconds:pricing?.minimumCostSeconds},
+        {kind:'fidelity',complete:fidelityUnavailable,pending:fidelityUnavailable?0:candidates.length,priced:fidelityUnavailable?0:estimates.length},
+        {kind:'qualification',complete:false,pending:qualificationCandidates.length,priced:qualificationEstimates.length},
+        {kind:'concurrent',complete:!concurrentProbes,pending:concurrentProbes?undefined:0,priced:concurrentProbes?undefined:0},
+        {kind:'model-refinement',complete:false},
+      ]})
       // Existing cold-start probes are still needed to learn the discrepancy
       // model. Use explicit unpriced learning only before a comparable
       // positive forecast is available, never label it expected improvement.
@@ -1799,6 +1814,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         const evidence={key,lane:lane(candidate),block:0,action,pair,status:pair?'paired':'unresolved',
           elapsedMs:receipt.elapsedMs,adaptiveExposure:true}
         qualificationHistory.push(evidence)
+        if(pair)auditDiscrepancies.set(lane(candidate),accumulatePairedDiscrepancy(auditDiscrepancies.get(lane(candidate)),pair))
         trace?.('qualification-action',evidence)
         return true
       }
@@ -1810,6 +1826,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         refinedKeys.add(anchorKey)
         fidelityLearning = {...receipt,lane:lane(anchor),key:anchorKey,action}
         fidelityHistory.push(fidelityLearning)
+        if(receipt.pair)fidelityDiscrepancies.set(lane(anchor),accumulatePairedDiscrepancy(fidelityDiscrepancies.get(lane(anchor)),receipt.pair))
         trace?.('fidelity-learning',fidelityLearning)
         return true
       }
@@ -1899,6 +1916,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       feasibilityPolicy: calibrationPath
         ? calibratedPolicy
         : { history: transferHistory, metricModel: metricBasis?.model, sourceContent, marginalUtilityHistory,
+          fidelityDiscrepancies,auditDiscrepancies,
           recommendationQualityBasis: grainPolicy === 'remove' ? 'primary-reference' : 'symmetric-filtered',
           recommendationSource: { sourceRate: Number(input.size) * 1000 / analysis.durationMs, retainedRate: retainedBytesPerSecond },
           economics: qualification || capture ? undefined : policy.optimStreamEconomicSearch(analysis.durationMs / 1000),
@@ -1920,6 +1938,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       onDispatchBlocked: (point, reason, remainingMs, dispatchEstimateMs) => trace?.('probe-dispatch-blocked', { reason, point, remainingMs, dispatchEstimateMs }),
       onProbeStart: (point, remainingMs) => trace?.('probe-start', { point, attempt: attempted.size, remainingBudgetMs: Math.floor(remainingMs) }),
       refineBeforeProbe: modules.options.jointPanelCapture ? undefined : learnFidelity,
+      jointEconomicAdequacy:()=>latestJointEconomics?.complete===true&&latestJointEconomics.adequate===true,
       async afterMeasurement() {
         if (modules.options.jointPanelCapture || !audit || searchBudgetMs === undefined || !completeProbeMs.length) return
         // Reserve all objective roles, even if today's provisional winners
@@ -2316,7 +2335,10 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       ...(concurrentProbes ? { concurrentAcquisition: { policy:'distinct-device-joint-utility-pair-v2', choices:concurrentChoices,batches:concurrentBatches, statisticalCoverage:false } } : {}),
       ...(anchoredSolver ? { recommendationPanel, recommendations: recommendationPanel?.recommendations ?? [],
         recommendationQualification: 'calibrated-qualification-pending',
-        fidelityLearning: fidelityLearning ?? { status: 'not-dispatched' }, fidelityHistory,qualificationHistory } : {}),
+        fidelityLearning: fidelityLearning ?? { status: 'not-dispatched' }, fidelityHistory,qualificationHistory,
+        acquisitionEconomics:latestJointEconomics??{complete:false,reason:'not-evaluated'},
+        newCoordinateEconomicStop:search.newCoordinateEconomicStop,
+        pairedDiscrepancyEvidence:{fidelity:[...fidelityDiscrepancies],audit:[...auditDiscrepancies]} } : {}),
       ...(auditMeasurementScope ? { auditMeasurementScope, auditCache } : {}),
       ...(profileValidation ? { profileValidation: { plan: auditPlan, ...profileValidation, heldOutChoices } } : {}),
       ...(requiresIndependentValidation && auditPlan ? { finalistValidation: { plan: auditPlan, ...validation }, observedBest, validatedWinner: validation?.winner } : {}),

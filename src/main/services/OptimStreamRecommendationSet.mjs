@@ -525,6 +525,59 @@ export function estimateConcurrentBatchCost(firstSeconds,secondSeconds,history) 
     evidence:ratios.length?'observed-batch-cost-ratio':'hypothetical-full-overlap'}
 }
 
+
+/** Empirical paired discrepancies in the predictor's units. Distinct
+ * measurement scopes remain separate; these maxima are observations, not
+ * independently calibrated uncertainty bounds. */
+export function accumulatePairedDiscrepancy(previous,pair) {
+  if(!pair||!['paired-panel-aggregate','paired-audit-block'].includes(pair.evidence)||
+    ![pair.deltaMean,pair.deltaP5,pair.logRateRatio].every(Number.isFinite))return previous
+  const max=(old,value)=>Math.max(old??0,Math.abs(value))
+  return {samples:(previous?.samples??0)+1,
+    mean:max(previous?.mean,pair.deltaMean/100),p5:max(previous?.p5,pair.deltaP5/100),
+    logRate:max(previous?.logRate,pair.logRateRatio),
+    logEncodeEffort:Number.isFinite(pair.logEffortRatio)?max(previous?.logEncodeEffort,pair.logEffortRatio):previous?.logEncodeEffort}
+}
+
+/** Prediction error and measured fidelity discrepancy are different error
+ * sources. Add their empirical maxima; use the larger of the two alternate
+ * measurement scopes rather than double-counting overlapping discrepancy.
+ * This widening is a model heuristic, never a coverage certificate. */
+export function widenWithPairedDiscrepancy(residual,fidelity,audit) {
+  if(!fidelity&&!audit)return residual
+  const add=key=>(residual?.[key]??0)+Math.max(fidelity?.[key]??0,audit?.[key]??0)
+  return {mean:add('mean'),p5:add('p5'),logRate:add('logRate'),
+    logEncodeEffort:add('logEncodeEffort'),logCambi:residual?.logCambi??0}
+}
+
+/** A new-coordinate-only bound cannot establish economic convergence of
+ * refinement, qualification, concurrent acquisition and model refinement.
+ * Every required domain must be accounted for before applying a global
+ * economic stopping estimate. */
+export function evaluateJointActionEconomics({remainingUtility,valuation,domains}) {
+  const required=['probe','fidelity','qualification','concurrent','model-refinement']
+  const byKind=new Map((domains??[]).map(row=>[row.kind,row]))
+  if(byKind.size!==required.length||domains.length!==required.length||
+     required.some(kind=>!byKind.has(kind)))return {complete:false,reason:'missing-action-domain',adequate:false}
+  const unresolved=required.filter(kind=>{
+    const row=byKind.get(kind)
+    return row.complete!==true||!Number.isSafeInteger(row.pending)||row.pending<0||
+      !Number.isSafeInteger(row.priced)||row.priced!==row.pending||
+      (row.pending>0&&!(Number.isFinite(row.minimumCostSeconds)&&row.minimumCostSeconds>0))
+  })
+  if(unresolved.length)return {complete:false,reason:'unpriced-action-domain',unresolved,adequate:false}
+  if(!Number.isFinite(remainingUtility)||remainingUtility<0||remainingUtility>1)
+    return {complete:false,reason:'unknown-remaining-utility',adequate:false}
+  const pending=domains.reduce((sum,row)=>sum+row.pending,0)
+  if(!pending)return {complete:true,adequate:true,reason:'declared-action-domain-exhausted',estimatedOnly:true}
+  if(!(Number.isFinite(valuation)&&valuation>0))return {complete:false,reason:'unknown-opportunity-rate',adequate:false}
+  const minimumCostSeconds=Math.min(...domains.filter(row=>row.pending>0).map(row=>row.minimumCostSeconds))
+  const minimumCost=valuation*minimumCostSeconds
+  const adequate=Number.isFinite(minimumCost)&&remainingUtility+Number.EPSILON*16*(remainingUtility+minimumCost)<minimumCost
+  return {complete:true,adequate,remainingUtility,minimumCostSeconds,minimumCost,
+    reason:adequate?'estimated-global-economic-bound':'additional-utility-not-excluded',estimatedOnly:true}
+}
+
 /** Compare priced actions on one frozen recommendation projection.
  * Cold actions are unpriced learning, not infinite expected utility.
  * All estimates remain research estimates, not stopping certificates. */

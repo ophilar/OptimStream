@@ -159,6 +159,7 @@ export interface OptimizationEngineRun {
   measure: (point: CandidateEncodingParameters, dispatchStartedAt: number) => Promise<void>
   /** One alternative measurement action before dispatching the proposed new coordinate. */
   refineBeforeProbe?: (decision: Parameters<NonNullable<OptimStreamProbeOptions['onDecision']>>[0] | undefined) => Promise<boolean>
+  jointEconomicAdequacy?: () => boolean
   onConcurrentBatch?: (receipt: { keys: string[]; elapsedMs: number; predictedMaxMs?: number; utility?: MarginalUtilityReceipt }) => void
   onConcurrentChoice?: (receipt: { keys: string[]; selected: boolean; estimatedBatchSeconds: number; costEvidence: string;
     costSamples: number; firstGain: number; secondGain: number; pairGain: number; scenarios: number }) => void
@@ -174,6 +175,7 @@ export function createOptimizationEngine(deadline: number | (() => number), solv
   let noProbeFits = false
   let noSafeProbe = false
   let economicStop: Parameters<NonNullable<OptimStreamProbeOptions['onDecision']>>[0]['economicStop']
+  let newCoordinateEconomicStop: typeof economicStop
   let calibratedOptimalityGapUpperBound: number | undefined
   let optimalityGapTolerance: number | undefined
   let dispatchEstimateMs: number | undefined
@@ -195,6 +197,7 @@ export function createOptimizationEngine(deadline: number | (() => number), solv
     get noProbeFits() { return noProbeFits },
     get noSafeProbe() { return noSafeProbe },
     get economicStop() { return economicStop },
+    get newCoordinateEconomicStop() { return newCoordinateEconomicStop },
     get recommendationMarginalUtility() { return [...marginalUtilityReceipts] },
     get calibratedStoppingBound() { return { calibratedOptimalityGapUpperBound, optimalityGapTolerance } },
     get dispatchEstimateMs() { return dispatchEstimateMs },
@@ -333,7 +336,14 @@ export function createOptimizationEngine(deadline: number | (() => number), solv
               !await options.refineBeforeProbe(latestDecision)) {
             batchDecisions.clear()
             const first = proposed[0]
-            if (!first) return proposed
+            if (!first) {
+              if(options.refineBeforeProbe && solver.kind==='anchored-replacement-experimental' && economicStop &&
+                  options.jointEconomicAdequacy?.()!==true){
+                newCoordinateEconomicStop=economicStop
+                economicStop=undefined
+              }
+              return proposed
+            }
             batchDecisions.set(candidateEncodingKey(first), { decision: latestDecision, estimateMs: dispatchEstimateMs, selectionMs: previousSelectionMs })
             const firstAcquisition=latestDecision?.prediction?.recommendationAcquisition
             if (!concurrent || admission.firstProbe || first.gpuId === undefined ||

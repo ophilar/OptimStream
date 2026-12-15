@@ -3,7 +3,7 @@ import { createIndependentFinalistPanel, auditProgressiveRecommendationSet, capt
 import { candidateEncodingKey } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
 import { test } from 'node:test'
 import { evaluateLiveJointEpoch, calibrateJointDecisionResolution, replayJointDecision, replayJointCatalogueTrajectory } from './optimstream-adaptive-calibration.mjs'
-import { measuredAuditPair, estimateConcurrentRecommendationPair, estimateConcurrentBatchCost, selectRecommendationAction, nominateAuditReplacementPool, measureBatchMarginalUtility, matchedRecommendationPanelEvidence, boundJointRecommendationGap, estimateFidelityAction, matchedFidelityFrameEvidence, measuredFidelityPair, recommendationQuality, selectAnchoredRecommendationSet, measuredRecommendationSet, prepareAnchoredReplacementGain, prepareJointQualityDiscovery, measureMarginalUtility, estimateMarginalUtilityRate, estimateTitleMarginalUtilityRate, estimatedEconomicBound } from '../src/main/services/OptimStreamRecommendationSet.mjs'
+import { accumulatePairedDiscrepancy, widenWithPairedDiscrepancy, evaluateJointActionEconomics, measuredAuditPair, estimateConcurrentRecommendationPair, estimateConcurrentBatchCost, selectRecommendationAction, nominateAuditReplacementPool, measureBatchMarginalUtility, matchedRecommendationPanelEvidence, boundJointRecommendationGap, estimateFidelityAction, matchedFidelityFrameEvidence, measuredFidelityPair, recommendationQuality, selectAnchoredRecommendationSet, measuredRecommendationSet, prepareAnchoredReplacementGain, prepareJointQualityDiscovery, measureMarginalUtility, estimateMarginalUtilityRate, estimateTitleMarginalUtilityRate, estimatedEconomicBound } from '../src/main/services/OptimStreamRecommendationSet.mjs'
 
 const p = (key, mean, p5, savings, effort) => ({ key, mean, p5, savings, effort })
 const sample = [p('quality', .99, .98, .1, 2), p('compact', .9, .89, .8, 1),
@@ -561,4 +561,29 @@ test('qualification actions share utility ranking and exact run-local block rece
  assert.equal(calls,1)
  await cache.measure(a,1);await cache.measure(a,1)
  assert.equal(calls,3)
+})
+
+test('paired fidelity discrepancies widen later proposals and all action domains govern stopping',()=>{
+ const pair={evidence:'paired-panel-aggregate',deltaMean:-2,deltaP5:3,logRateRatio:-.4,logEffortRatio:.1}
+ const a=accumulatePairedDiscrepancy(undefined,pair)
+ assert.equal(a.mean,.02)
+ assert.equal(a.p5,.03)
+ assert.equal(a.logRate,.4)
+ assert.equal(accumulatePairedDiscrepancy(a,{...pair,deltaP5:1}).p5,.03)
+ assert.equal(accumulatePairedDiscrepancy(a,{...pair,logRateRatio:NaN}),a)
+ const b=accumulatePairedDiscrepancy(undefined,{...pair,evidence:'paired-audit-block',deltaP5:5})
+ const wide=widenWithPairedDiscrepancy({mean:.01,p5:.01,logRate:0,logCambi:0},a,b)
+ assert.ok(Math.abs(wide.p5-.06)<1e-12)
+ assert.equal(wide.logRate,.4)
+ const kinds=['probe','fidelity','qualification','concurrent','model-refinement']
+ const domains=kinds.map(kind=>({kind,complete:true,pending:1,priced:1,minimumCostSeconds:2}))
+ const args={remainingUtility:.1,valuation:.1,domains}
+ assert.equal(evaluateJointActionEconomics(args).adequate,true)
+ assert.equal(evaluateJointActionEconomics({...args,remainingUtility:.3}).adequate,false)
+ assert.equal(evaluateJointActionEconomics({...args,domains:domains.slice(1)}).complete,false)
+ const incomplete=evaluateJointActionEconomics({...args,domains:domains.map(row=>row.kind==='qualification'?{...row,complete:false}:row)})
+ assert.equal(incomplete.adequate,false)
+ assert.deepEqual(incomplete.unresolved,['qualification'])
+ assert.equal(evaluateJointActionEconomics({...args,valuation:undefined}).complete,false)
+ assert.equal(evaluateJointActionEconomics({...args,domains:domains.map(row=>({...row,pending:0,priced:0}))}).adequate,true)
 })
