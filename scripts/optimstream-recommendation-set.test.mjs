@@ -316,6 +316,23 @@ test('paired refinement nominates an oversized base coordinate without replacing
  await assert.rejects(()=>auditProgressiveRecommendationSet({...args,nominationCandidates:[{...refined,quality:30}]}),/nomination domain/)
 })
 
+test('progressive audit cache rehydrates exact persisted blocks before dispatch',async()=>{
+ const candidate={encoder:'x265',preset:'medium',quality:20}
+ const result={candidate,sample:{vmafScores:[90]}}
+ let dispatches=0,reads=0
+ const cache=createProgressiveAuditReceiptCache(async()=>{dispatches++;return result},
+   async(_,index)=>{reads++;return index===0?{result,elapsedMs:50,reused:true}:undefined})
+ const first=await cache.measure(candidate,0,new AbortController().signal)
+ assert.equal(first.reused,true)
+ assert.equal(first.elapsedMs,50)
+ assert.equal(dispatches,0)
+ assert.equal(cache.progress(candidate,2,blocks=>blocks[0].candidate).nextBlock,1)
+ assert.equal((await cache.measure(candidate,0,new AbortController().signal)).reused,true)
+ assert.equal(reads,1)
+ assert.equal((await cache.measure(candidate,1,new AbortController().signal)).reused,false)
+ assert.equal(dispatches,1)
+})
+
 test('progressive finalist audit shares frozen blocks and withholds incomplete prefixes',async()=>{
   const metricBasis={model:'vmaf_v1.0.16_3d0h',domain:'sdr',vmafMaximum:100,
     qualityContract:'uncalibrated',colorEvidence:'embedded',rangeEvidence:'embedded'}

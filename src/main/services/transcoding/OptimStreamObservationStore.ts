@@ -4,11 +4,12 @@ import Database from 'better-sqlite3'
 import type { OptimStreamStorage } from './OptimStreamDataDirectory.mjs'
 import path from 'node:path'
 
-import { candidateEncodingKey, type CandidateEncodingParameters, type MeasuredCandidate } from '../MeasuredOptimizationPolicy'
+import { candidateEncodingKey, type CandidateEncodingParameters, type MeasuredCandidate, type MeasuredCandidateSample, VMAF_LOW_PERCENTILE } from '../MeasuredOptimizationPolicy'
 import type { OptimizationStageTiming } from '../OptimizationEngine'
 import { recommendationQuality, recommendationVideoRate, recommendationEncodeEffort, type MarginalUtilityTrajectory } from '../OptimStreamRecommendationSet.mjs'
 import type { OptimStreamSizeLowerBound, OptimStreamTransferObservation } from '../OptimStreamObjective'
 import type { FileAnalysisResult } from '../MediaFileAnalyzer'
+import { samplePanelResponseFingerprint } from './SamplePanelResponse'
 import { parseMeasuredEncoderControl } from './OptimizationEncoderPolicy'
 import { hasValidMeasuredCandidateMetrics, isOptimizationMetricBasis, sameOptimizationMetricContract, type OptimizationMetricBasis, VMAF_SCORE_MAXIMUM } from '../OptimizationMetricBasis'
 import { optimStreamCommandFingerprint, optimStreamObservationMatches } from './OptimStreamSourceIdentity.mjs'
@@ -70,6 +71,8 @@ export interface OptimStreamObservation {
   /** Measurement identity of the actual FFmpeg command, independent of the search catalogue. */
   commandFingerprint?: string
   warmSource?: OptimStreamWarmSource
+  /** Exact pathless frame vectors for a reserved single audit block. */
+  auditSample?: Omit<MeasuredCandidateSample, 'samplePath' | 'grainDiagnostic' | 'fidelityReference'>
 }
 
 export interface OptimStreamObservationStoreOptions {
@@ -237,6 +240,31 @@ function validateStageTiming(value: unknown): value is OptimizationStageTiming {
     ['completed','failed','cancelled'].includes(row.status)
 }
 
+/** Validate the complete scored block before admitting it to restart reuse. */
+function validateAuditSample(candidate: CachedOptimStreamCandidate, value: unknown): boolean {
+  if (!value || typeof value !== 'object') return false
+  const sample = value as NonNullable<OptimStreamObservation['auditSample']>
+  const scores = (rows: unknown, maximum: number = Infinity): rows is number[] =>
+    Array.isArray(rows) && rows.length > 0 && rows.every(v => typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= maximum)
+  if (sample.sampleIndex !== 0 || sample.screeningOnly || 'samplePath' in sample || 'grainDiagnostic' in sample ||
+      'fidelityReference' in sample || candidateEncodingKey(candidate) !== candidateEncodingKey(sample) ||
+      !sameOptimizationMetricContract(candidate.metricBasis, sample.metricBasis) ||
+      sample.outputBytes !== candidate.outputBytes || sample.sampledDurationSeconds !== candidate.sampledDurationSeconds ||
+      sample.encodingDurationMs !== candidate.encodingDurationMs ||
+      !isFiniteNonnegative(sample.sourceSelfVmaf) || sample.sourceSelfVmaf > VMAF_SCORE_MAXIMUM ||
+      !isFiniteNonnegative(sample.sourceCambiMean) || !scores(sample.vmafScores, VMAF_SCORE_MAXIMUM) ||
+      !scores(sample.cambiScores) || sample.cambiScores.length !== sample.vmafScores.length) return false
+  if (sample.structuralVmafScores !== undefined &&
+      (!scores(sample.structuralVmafScores, VMAF_SCORE_MAXIMUM) || sample.structuralVmafScores.length !== sample.vmafScores.length)) return false
+  if (candidate.pooledStructuralVmaf) {
+    const q=sample.structuralVmafScores
+    if(!q || q.length!==candidate.pooledStructuralVmaf.frames ||
+      q.reduce((sum,v)=>sum+v,0)/q.length!==candidate.pooledStructuralVmaf.vmafMean ||
+      [...q].sort((a,b)=>a-b)[Math.floor(q.length*VMAF_LOW_PERCENTILE)]!==candidate.pooledStructuralVmaf.vmafP5) return false
+  }
+  return candidate.sampleResponseFingerprint === samplePanelResponseFingerprint([sample], candidate.metricBasis?.model)
+}
+
 function validateObservation(value: unknown): value is OptimStreamObservation {
   if (!value || typeof value !== 'object') return false
   const observation = value as Record<string, unknown>
@@ -245,6 +273,7 @@ function validateObservation(value: unknown): value is OptimStreamObservation {
       !isString(source.compatibility) || !SHA256.test(source.compatibility) || !isFinitePositive(source.maximumVideoRate) ||
       (source.content !== undefined && !isSourceContentDescriptor(source.content)))) return false
   return validateCandidate(observation.candidate) && isFinitePositive(observation.probeWallMs) &&
+    (observation.auditSample === undefined || validateAuditSample(observation.candidate as CachedOptimStreamCandidate, observation.auditSample)) &&
     (observation.dispatchWallMs === undefined || isFinitePositive(observation.dispatchWallMs) && observation.dispatchWallMs >= observation.probeWallMs) &&
     (observation.stageTimings === undefined || Array.isArray(observation.stageTimings) && observation.stageTimings.every(validateStageTiming)) &&
     (observation.timingMode === undefined || observation.timingMode === 'isolated' || observation.timingMode === 'parallel-devices' || observation.timingMode === 'parallel-stages-v1' || observation.timingMode === 'parallel-stages-score2-v1' || observation.timingMode === 'parallel-source-batch-v1' || observation.timingMode === 'parallel-source-adaptive-score-v2' || observation.timingMode === 'parallel-source-adaptive-pipeline-v1' || observation.timingMode === 'desktop-review') &&
@@ -666,6 +695,20 @@ export function createOptimStreamObservationStore(directory: string, options: Op
     return { measurements, sizeLowerBounds, insufficientEvidence: insufficientEvidence.size }
   }
 
+  /** Restore only exact frame receipts with compatible original timing. */
+  const readProgressiveAuditBlock = async (identity: string, point: CandidateEncodingParameters,
+    metricBasis: OptimizationMetricBasis | undefined, timingMode: NonNullable<OptimStreamObservation['timingMode']>,
+    command: readonly string[]) => {
+    const rows = (await read(identity)).toReversed()
+    const row = rows.find(row => row.auditSample && (row.timingMode ?? 'isolated') === timingMode &&
+      candidateEncodingKey(row.candidate) === candidateEncodingKey(point) &&
+      sameOptimizationMetricContract(metricBasis, row.candidate.metricBasis) &&
+      optimStreamObservationMatches(row.commandFingerprint, command))
+    if (!row?.auditSample) return undefined
+    return { result: { candidate: { ...row.candidate, playbackBlockers: [] }, sample: { ...row.auditSample, samplePath: '' } },
+      elapsedMs: row.probeWallMs, reused: true as const }
+  }
+
   /** Both feasible and oversized scored evidence, excluding the current title. */
   const readTransferObservations = (source: OptimStreamWarmSource,
     timingMode: NonNullable<OptimStreamObservation['timingMode']> = 'isolated',
@@ -937,5 +980,5 @@ export function createOptimStreamObservationStore(directory: string, options: Op
     }).immediate())
   }
 
-  return { readActiveFullFileCalibration, activateFullFileCalibration, readFullFileReferenceCoordinate, recordFullFileReferenceCoordinate, readConcurrentBatchCosts, recordConcurrentBatchCost, trainingPriorFingerprint, readMuxProjection, recordMuxProjection, readSourcePacketMetrics, recordSourcePacketMetrics, readSamplingPlan, recordSamplingPlan, recordSelectionApprovals, hasSelectionApproval, read, readExact, upsert, upsertMany, upsertMeasured, readWarmStarts, readSameSourceWarmStarts, readTransferObservations, upsertSizeRejection, readSizeRejections, archivedObservationCount, upsertMarginalUtilityTrajectory, readMarginalUtilityHistory }
+  return { readActiveFullFileCalibration, activateFullFileCalibration, readFullFileReferenceCoordinate, recordFullFileReferenceCoordinate, readConcurrentBatchCosts, recordConcurrentBatchCost, trainingPriorFingerprint, readMuxProjection, recordMuxProjection, readSourcePacketMetrics, recordSourcePacketMetrics, readSamplingPlan, recordSamplingPlan, recordSelectionApprovals, hasSelectionApproval, read, readExact, readProgressiveAuditBlock, upsert, upsertMany, upsertMeasured, readWarmStarts, readSameSourceWarmStarts, readTransferObservations, upsertSizeRejection, readSizeRejections, archivedObservationCount, upsertMarginalUtilityTrajectory, readMarginalUtilityHistory }
 }

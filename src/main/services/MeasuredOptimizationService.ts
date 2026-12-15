@@ -14,6 +14,7 @@ export { OptimStreamTerminationError, MediaProcessExitError }
 import { LEGACY_VMAF_AUDIT, LEGACY_VMAF_MODEL, SDR_VMAF_V1_MODEL, HDR_VMAF_V1_MODEL, VMAF_SCORE_MAXIMUM, resolveOptimizationMetricBasis, assessOptimizationMetricBasis, OptimizationMetricEligibilityError, sameOptimizationMetricContract, type OptimizationMetricBasis } from './OptimizationMetricBasis'
 export { resolveOptimizationMetricBasis, type OptimizationMetricBasis } from './OptimizationMetricBasis'
 
+import { samplePanelResponseFingerprint } from './transcoding/SamplePanelResponse'
 import { CandidateMeasurementError } from './transcoding/CandidateMeasurementError'
 import { buildMeasuredCandidateArgs, FfmpegMeasuredSampleEncoder, type MeasuredSampleEncoder } from './transcoding/MeasuredSampleEncoder'
 import { FfmpegFrameMetricScorer, type FrameMetricScorer, type VmafScoringOptions } from './transcoding/FrameMetricScorer'
@@ -236,12 +237,7 @@ export function poolMeasuredStructuralVmaf(samples: readonly MeasuredCandidateSa
 /** Pool completed single-window audit receipts with the existing frame scorer.
  * Individual sample paths and response fingerprints do not identify the prefix. */
 /** Same raw-score identity for native and pooled progressive panels. */
-function samplePanelResponseFingerprint(samples: readonly MeasuredCandidateSample[], model: string | undefined) {
-  return createHash('sha256').update(JSON.stringify(samples.map(sample => [
-    model, sample.sampleIndex, sample.sampledDurationSeconds, sample.outputBytes, sample.screeningOnly ?? false,
-    sample.vmafScores, sample.cambiScores,
-  ]))).digest('hex')
-}
+
 
 export function poolProgressiveAuditCandidate(blocks: readonly { candidate: MeasuredCandidate; sample: MeasuredCandidateSample }[]): MeasuredCandidate | undefined {
   if (!blocks.length) return undefined

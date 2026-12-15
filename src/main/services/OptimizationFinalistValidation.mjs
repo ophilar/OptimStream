@@ -395,13 +395,16 @@ export function selectIndependentPanelFinalist(policy, profile, cap, economics, 
 /** One run-local receipt owner for reserved audit blocks. Retain complete
  * frame vectors for exact pooling; no disk-cache summary can replace them.
  * Failed attempts are not accepted as reusable observations. */
-export function createProgressiveAuditReceiptCache(measureBlock) {
+export function createProgressiveAuditReceiptCache(measureBlock, readBlock) {
   const receipts=new Map()
   return {
     async measure(candidate,index,signal){
       const key=JSON.stringify([candidateEncodingKey(candidate),index])
       if(receipts.has(key))return {...await receipts.get(key).pending,reused:true}
       const pending=(async()=>{
+        signal?.throwIfAborted?.()
+        const previous=await readBlock?.(candidate,index,signal)
+        if(previous)return {...previous,reused:true}
         const started=performance.now()
         const result=await measureBlock(candidate,index,signal)
         return {result,elapsedMs:performance.now()-started,reused:false}

@@ -124,6 +124,31 @@ describe('OptimStreamObservationStore', () => {
     }
   })
 
+  it('restores only exact pathless progressive audit blocks', async () => {
+    const directory = await mkdtemp(path.join(os.tmpdir(), 'optimstream-audit-block-'))
+    try {
+      const { samplePanelResponseFingerprint } = await import('@main/services/transcoding/SamplePanelResponse')
+      const command = ['-c:v','hevc_nvenc']
+      const sample = { encoder:candidate.encoder,gpuId:candidate.gpuId,preset:candidate.preset,quality:candidate.quality,
+        measuredBitDepth:candidate.measuredBitDepth,measuredEncoderControl:candidate.measuredEncoderControl,
+        metricBasis:candidate.metricBasis,sampleIndex:0,outputBytes:candidate.outputBytes,
+        sampledDurationSeconds:candidate.sampledDurationSeconds,encodingDurationMs:candidate.encodingDurationMs,
+        vmafScores:[94,100],cambiScores:[2,2],structuralVmafScores:[94,100],sourceSelfVmaf:100,sourceCambiMean:0 }
+      const row={...candidate,pooledStructuralVmaf:{frames:2,vmafMean:97,vmafP5:94},
+        sampleResponseFingerprint:samplePanelResponseFingerprint([sample],candidate.metricBasis.model)}
+      const store=createOptimStreamObservationStore(directory)
+      await store.upsertMeasured(identity,row,{probeWallMs:42,timingMode:'isolated'},()=>command)
+      expect(await store.readProgressiveAuditBlock(identity,row,row.metricBasis,'isolated',command)).toBeUndefined()
+      await store.upsertMeasured(identity,row,{probeWallMs:42,timingMode:'isolated',auditSample:sample},()=>command)
+      const reopened=createOptimStreamObservationStore(directory)
+      expect(await reopened.readProgressiveAuditBlock(identity,row,row.metricBasis,'isolated',command))
+        .toMatchObject({elapsedMs:42,reused:true,result:{sample:{...sample,samplePath:''}}})
+      expect(await reopened.readProgressiveAuditBlock(identity,row,row.metricBasis,'parallel-devices',command)).toBeUndefined()
+      expect(await reopened.readProgressiveAuditBlock(identity,row,row.metricBasis,'isolated',['other'])).toBeUndefined()
+      await expect(store.upsertMeasured(identity,row,{probeWallMs:42,auditSample:{...sample,vmafScores:[1,2]}},()=>command)).rejects.toThrow(/Invalid or oversized/)
+    } finally { await rm(directory,{recursive:true,force:true}) }
+  })
+
   it('imports valid historical evidence once without relying on the old JSON afterward', async () => {
     const directory = await mkdtemp(path.join(os.tmpdir(), 'optimstream-observations-'))
     const store = createOptimStreamObservationStore(directory, { maxBytes: 4096 })

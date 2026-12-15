@@ -1755,7 +1755,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     const weightedSampling = contentSampling?.probabilitySampling === true
     const measurementScope = weightedSampling ? optimStreamMeasurementKey([nativeMeasurementScope,
       'stratified-tuning-v1',contentSampling.candidateWindows,contentSampling.strata]) : nativeMeasurementScope
-    const jointDecisionScope = optimStreamMeasurementKey(['joint-decision-shadow-v25-refined-acquisition',policy.MEASUREMENT_VERSION,
+    const jointDecisionScope = optimStreamMeasurementKey(['joint-decision-shadow-v26-durable-audit-blocks',policy.MEASUREMENT_VERSION,
       policy.OPTIMIZATION_SEARCH_VERSION,fingerprint,measurementFingerprint,metricBasis,outputExtension,grainPolicy,
       timingMode,adaptiveCatalogueDigest(catalogue),samplePositions,sampleDurationSeconds,
       ...(weightedSampling?[samplingPlanKey?'frozen-stratified-content-panel-v1':'research-stratified-content-panel-v1']:[])])
@@ -2054,11 +2054,16 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     const measureFinalist = async (candidate, auditSignal, block) => {
           const measure = async () => {
             const started = performance.now()
+            let auditSample
             const result = await measureRows([candidate], {
           positions: block?.positions ?? auditPlan.positions, durationSeconds: block?.windows[0].durationSeconds ?? FINALIST_VALIDATION_WINDOW_SECONDS,
           preparation: block?.preparation ?? auditPreparation, requestSignal: auditSignal, phase: 'audit',
           sampleWindows: block?.windows ?? auditPlan.windows, maximumSampleRate: block ? undefined : maximumOutputBytesPerSecond,
-          onScoredSample: block?.onScoredSample,
+          onScoredSample: block?.onScoredSample ? sample=>{
+            const {samplePath,grainDiagnostic,fidelityReference,...compact}=sample
+            auditSample=compact
+            block.onScoredSample(sample)
+          }:undefined,
         })
             const probeWallMs = performance.now() - started
             // Persist completed audit measurements under their actual panel.
@@ -2069,7 +2074,8 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
               if (!await sourceUnchanged()) throw new Error('Source changed before persisting finalist evidence')
               for (const row of result.candidates) {
                 if (await modules.observationStore.upsertMeasured(scope, row,
-                  { probeWallMs, timingMode, stageTimings:result.stageTimings }, () => commandFor(row))) auditCache.saved++
+                  { probeWallMs, timingMode, stageTimings:result.stageTimings,
+                    ...(block?.scope && auditSample && row.sampleResponseFingerprint?{auditSample}:{} ) }, () => commandFor(row))) auditCache.saved++
               }
             }
             return result
@@ -2092,6 +2098,14 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       let sample
       const result=await measureFinalist(candidate,requestSignal,{...progressiveBlocks[index],onScoredSample:row=>{sample=row}})
       return {candidate:result?.candidates[0],sample}
+    },async(candidate,index)=>{
+      // Preserve reference and calibrated trajectories' declared reveal policy.
+      if(!measurementKey||session||isolatedJointEvidence||referenceRun||configuredFullFileCalibration||reviewDirectory)return undefined
+      const previous=await modules.observationStore.readProgressiveAuditBlock(progressiveBlocks[index].scope,
+        candidate,metricBasis,timingMode,commandFor(candidate))
+      if(!previous||!recommendationQuality(previous.result.candidate,grainPolicy==='remove'?'primary-reference':'symmetric-filtered'))return undefined
+      auditCache.reused=(auditCache.reused??0)+1
+      return previous
     })
     const qualificationHistory=[], qualificationAttempted=new Set()
     const fidelityDiscrepancies=new Map(),auditDiscrepancies=new Map()
@@ -3300,7 +3314,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
           const auditRead=await modules.observationStore.readExact(auditMeasurementScope,[candidate],metricBasis,timingMode,
             maximumOutputBytesPerSecond,commandFor,new Set(),row=>row.sampleResponseFingerprint===candidate.sampleResponseFingerprint)
           const tuningRead=await modules.observationStore.readExact(measurementScope,[candidate],metricBasis,timingMode,
-            weightedSampling?undefined:maximumOutputBytesPerSecond,commandFor,new Set(),
+            weightedSampling?undefined:sampleCutoff(maximumOutputBytesPerSecond),commandFor,new Set(),
             row=>acceptsSeedEvidence(row)&&row.sampleResponseFingerprint===tuning.sampleResponseFingerprint)
           const storedAudit=auditRead.measurements[0]?.candidate,storedTuning=tuningRead.measurements[0]?.candidate
           if(storedAudit&&storedTuning&&exactQualificationObservation(storedAudit,storedTuning)===exactQualificationObservation(candidate,tuning))
