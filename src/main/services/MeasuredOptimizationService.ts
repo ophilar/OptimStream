@@ -634,7 +634,8 @@ export class MeasuredOptimizationService {
     const strata = stratifyContentPanel(features, request.positions.length, size=>randomInt(size))
     const selected = strata.map(row=>row.selected)
     const windows = await planTuningWindows(request,{plan:()=>selected.map(index=>candidates[index])})
-    return {status:'stratified-content-panel' as const, features, selected, strata, windows}
+    return {status:'stratified-content-panel' as const, features, selected, strata, windows,
+      sourceContent:summarizeSourceContent(features,JSON.stringify(['stratified-content-panel-v1',request.positions,request.windowSeconds,candidates.length]))}
   }
 
   /** Admission and actual sample production use the same adapter. */

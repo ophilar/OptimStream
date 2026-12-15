@@ -37,7 +37,9 @@ This explicit research mode uses source content identity (including the cost of 
 
 For calibration research, add `--joint-panel-capture` to the anchored command. It visits the entire applicable catalogue on two disjoint panels, including oversized outputs, and reports missing coordinates explicitly. This can be expensive; use an operational budget when needed. The result supplies matched panel observations, not a calibrated adaptive trajectory or export approval.
 
-For single-source concurrency research, add `--parallel-search` to `--anchored-search`. On two or more verified physical GPU devices, the existing solver nominates distinct-device pairs after the first live probe and drains the frozen pair before the next decision. This is a bounded research policy, not learned joint acquisition or calibrated stopping. Timing evidence is scoped separately from serial and folder runs.
+For single-source concurrency, add `--parallel-search` to `--anchored-search`. On verified distinct physical GPU devices, the solver compares joint probe value per elapsed second against other acquisition actions, learns batch costs from compatible receipts, and drains a frozen pair before reconsidering the decision. It can refine the independent-product posterior quadrature when measured computational cost and the compatible opportunity rate justify it. Quadrature estimates are not numerical certificates. Timing evidence is scoped separately from serial and folder runs.
+
+The existing `content-aware` measurement experiment reserves audit windows, partitions a finite source-feature panel, and randomly selects one window per stratum. Its report records the complete strata, selected slots, inclusion probabilities, duration-weighted quality (including pooled P5), video rate and encode effort in `stratifiedPanelEvidence`. These estimates target the declared finite panel; they do not yet replace the ordinary sample projection in the solver or establish full-file statistical coverage. Raw sample receipts remain unchanged.
 
 ## Integration cutover
 

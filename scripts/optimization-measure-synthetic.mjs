@@ -1253,7 +1253,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     const planningRequest = { inputPath: sourcePath, durationMs: analysis.durationMs,
       positions: samplePositions, windowSeconds: sampleDurationSeconds, signal }
     let searchWindows = await service.planTuningWindows(planningRequest)
-    let contentSampling, contentAuditPlan
+    let contentSampling, contentAuditPlan, contentPanelDescriptor
     if (session && !session.auditPlan) {
       const nativeWindows = measurement.planMeasuredSampleWindows(analysis.durationMs, samplePositions, sampleDurationSeconds)
       const equalGapWindows = await modules.equalGapPlanner.plan({ inputPath: sourcePath, durationMs: analysis.durationMs,
@@ -1276,7 +1276,8 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         positions,searchWindows[0].durationSeconds,contentAuditPlan.windows.map(w=>({...w,label:'reserved-audit'})))
       if (pool?.independent && pool.windows.every(w=>w.durationSeconds===searchWindows[0].durationSeconds)) {
         const result=await service.planContentTuningWindows(planningRequest,pool.windows)
-        const {windows,...evidence}=result
+        const {windows,sourceContent:descriptor,...evidence}=result
+        contentPanelDescriptor=descriptor
         contentSampling={...evidence, candidateWindows:pool.windows, featureVersion:1,
           axes:['luma-mean','luma-contrast','luma-temporal-difference'], probabilitySampling:Boolean(windows&&evidence.strata),
           inferenceTarget:'declared-finite-panel'}
@@ -1288,7 +1289,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       (session ? session.requirePooledSeed && modules.options.experiment.sampling === 'native' : modules.options.solverKind === 'anchored-replacement-experimental')
     let sourceContent = needsSourceContent ? session?.sourceContent : undefined
     if (needsSourceContent && !sourceContent) {
-      sourceContent = await service.describeSourceContent(planningRequest, searchWindows)
+      sourceContent = contentPanelDescriptor ?? await service.describeSourceContent(planningRequest, searchWindows)
       if (session) session.sourceContent = sourceContent
     }
     const samplingPlanWallMs = performance.now() - planningStarted

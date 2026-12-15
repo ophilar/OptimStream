@@ -1125,5 +1125,7 @@ it('weights pooled frame quality, rate and effort without changing raw receipts'
   expect(result.statisticalCoverage).toBe(false)
   expect(samples[0].outputBytes).toBe(100)
   expect(summarizeStratifiedPanel(samples,[0,1])).toBeUndefined()
+  expect(summarizeStratifiedPanel(new Array(2),[1,1])).toBeUndefined()
+  expect(summarizeStratifiedPanel(samples,new Array(2))).toBeUndefined()
   expect(summarizeStratifiedPanel([{...samples[0],screeningOnly:true},samples[1]],[1,1])).toBeUndefined()
 })
