@@ -1176,10 +1176,16 @@ export class MeasuredOptimizationService {
       ? await this.assessOutputQuality(matchedRequest, duration, true)
       : await this.assessOutputQuality(matchedRequest, duration)
     const delta = qualityScoreDelta(matched, approved.measurement)
+    const metricContractMatches = sameOptimizationMetricContract(approved.measurement.metricBasis, matched.metricBasis)
+    const matchedPooled = matched.pooledStructuralVmaf
+    const pooledStatus = approvedPooled && metricContractMatches ? comparePooledStructuralOutput(approvedPooled, matchedPooled) : 'unavailable'
+    const pooledDetail = approvedPooled && matchedPooled && pooledStatus !== 'unavailable'
+      ? `pooled denoised VMAF mean ${(matchedPooled.vmafMean - approvedPooled.vmafMean).toPrecision(4)}, P5 ${(matchedPooled.vmafP5 - approvedPooled.vmafP5).toPrecision(4)}`
+      : approvedPooled ? 'comparable pooled denoised VMAF unavailable' : undefined
     // The approved native VMAF v1 model already integrates CAMBI; keep the
     // standalone score in diagnostics, not as an additional output gate.
     const failures = [
-      ...(!sameOptimizationMetricContract(approved.measurement.metricBasis, matched.metricBasis) ? ['scoring contract mismatch'] : []),
+      ...(!metricContractMatches ? ['scoring contract mismatch'] : []),
       ...(delta.vmafMean < 0 ? ['VMAF mean'] : []),
       ...(delta.vmafP5 < 0 ? ['VMAF P5'] : []),
     ]
@@ -1194,12 +1200,13 @@ export class MeasuredOptimizationService {
         }
       })
       this.environment.log?.error('[MeasuredOptimization]', 'Matched finalist quality rejected', {
-        failures, delta, windows: diagnostics,
+        failures, delta, windows: diagnostics, pooledDetail,
         approvedMetricBasis: approved.measurement.metricBasis, outputMetricBasis: matched.metricBasis,
       })
-      const detail = `VMAF mean ${delta.vmafMean.toPrecision(4)}, VMAF P5 ${delta.vmafP5.toPrecision(4)}, CAMBI mean ${delta.cambiMean.toPrecision(4)}`
+      const primaryDetail = `primary VMAF mean ${delta.vmafMean.toPrecision(4)}, VMAF P5 ${delta.vmafP5.toPrecision(4)}, CAMBI mean ${delta.cambiMean.toPrecision(4)}`
+      const detail = pooledDetail ? `${primaryDetail}; ${pooledDetail}` : primaryDetail
       const message = `Completed output regresses against approved finalist on matched scenes (${failures.join(', ')}; output minus finalist: ${detail}); refusing output activation`
-      if (!sameOptimizationMetricContract(approved.measurement.metricBasis, matched.metricBasis)) throw new Error(message)
+      if (!metricContractMatches) throw new Error(message)
       throw new FullOutputQualityRegressionError(message)
     }
     if (approvedStructural) {
@@ -1218,9 +1225,9 @@ export class MeasuredOptimizationService {
       }
     }
     if(approvedPooled){
-      const status=comparePooledStructuralOutput(approvedPooled,matched.pooledStructuralVmaf)
-      if(status==='unavailable')throw new Error('Missing aligned pooled structural output quality evidence')
-      if(status==='regressed')throw new FullOutputQualityRegressionError('Completed output regresses against approved finalist on pooled symmetric denoised VMAF; refusing output activation')
+      if(pooledStatus==='unavailable')throw new Error('Missing aligned pooled structural output quality evidence')
+      if(pooledStatus==='regressed')throw new FullOutputQualityRegressionError(
+        `Completed output regresses against approved finalist on pooled symmetric denoised VMAF (output minus finalist: ${pooledDetail}); refusing output activation`)
     }
     const positions = request.samplePositions ?? COMPLETED_OUTPUT_VALIDATION_POSITIONS
     const plan = independentValidationPlan({ planMeasuredSampleWindows }, request.durationMs, positions,

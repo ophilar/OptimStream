@@ -920,6 +920,17 @@ it('verifies actual output against the approved finalist on matched scenes witho
     windows: [{ output: { ...approvedWindow, frames: 23, vmafP5: 84 }, approved: approvedWindow }],
   }))
 
+  const pooled = { frames: 72, vmafMean: 94, vmafP5: 90 }
+  const pooledRequest = { ...request, approvedFinalist: { plan, measurement: { ...measurement, pooledStructuralVmaf: pooled } } }
+  assess.mockResolvedValue({ ...score, vmafMean: 89.5, pooledStructuralVmaf: { ...pooled, vmafMean: 94.5 } })
+  await expect(service.verifyOutputQuality(pooledRequest)).rejects.toThrow(
+    'primary VMAF mean -0.5000, VMAF P5 1.000, CAMBI mean -1.000; pooled denoised VMAF mean 0.5000, P5 0.000')
+  assess.mockResolvedValue({ ...score, pooledStructuralVmaf: { ...pooled, vmafP5: 89.75 } })
+  await expect(service.verifyOutputQuality(pooledRequest)).rejects.toThrow(
+    'pooled symmetric denoised VMAF (output minus finalist: pooled denoised VMAF mean 0.000, P5 -0.2500)')
+  assess.mockResolvedValue({ ...score, vmafMean: 89.5, pooledStructuralVmaf: { ...pooled, frames: 71 } })
+  await expect(service.verifyOutputQuality(pooledRequest)).rejects.toThrow('comparable pooled denoised VMAF unavailable')
+
   const grainDiagnostics = plan.windows.map((_, sampleIndex) => ({
     sampleIndex, source: { status: 'measured' as const, sourceRemoved: { frames: 24, bitDepth: 8 as const, normalizedRms: { y: .01, u: .01, v: .01 } } },
     structural: { frames: 24, vmafMean: 95, vmafP5: 94, cambiMean: 1 }, acceptanceEvaluated: false as const,
