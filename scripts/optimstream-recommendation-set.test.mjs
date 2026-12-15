@@ -295,6 +295,27 @@ test('joint interval coverage requires the same feasible measured point and all 
  assert.equal(complete.possiblyFeasible,1)
 })
 
+test('paired refinement nominates an oversized base coordinate without replacing its audit binding',async()=>{
+ const metricBasis={model:'vmaf_v1.0.16_3d0h',domain:'sdr',vmafMaximum:100,
+   qualityContract:'uncalibrated',colorEvidence:'embedded',rangeEvidence:'embedded'}
+ const base={encoder:'x265',preset:'medium',quality:20,metricBasis,vmafMean:90,vmafP5:90,outputBytes:100,sampledDurationSeconds:1}
+ const refined={...base,outputBytes:80,sampledDurationSeconds:2}
+ const audit={...base,outputBytes:45}
+ const options={sourceBytes:1000,durationSeconds:10,retainedBytesPerSecond:10,maximumVideoRate:90,
+   candidateKey:candidateEncodingKey,comparable:()=>true}
+ const tuningSet=measuredRecommendationSet([refined],options)
+ assert.deepEqual(measuredRecommendationSet([base],options).keys,[])
+ const args={tuningCandidates:[base],nominationCandidates:[refined],tuningSet,options,
+   windows:[{startSeconds:4,durationSeconds:1}],signal:new AbortController().signal,includeReplacements:true,
+   async measureBlock(candidate){assert.equal(candidate,base);return {candidate:audit,sample:{}}},
+   poolBlocks:blocks=>blocks[0].candidate}
+ const result=await auditProgressiveRecommendationSet(args)
+ assert.equal(result.status,'panel-observed')
+ assert.deepEqual(result.recommendations,[audit])
+ assert.equal(result.statisticalCoverage,false)
+ await assert.rejects(()=>auditProgressiveRecommendationSet({...args,nominationCandidates:[{...refined,quality:30}]}),/nomination domain/)
+})
+
 test('progressive finalist audit shares frozen blocks and withholds incomplete prefixes',async()=>{
   const metricBasis={model:'vmaf_v1.0.16_3d0h',domain:'sdr',vmafMaximum:100,
     qualityContract:'uncalibrated',colorEvidence:'embedded',rangeEvidence:'embedded'}
@@ -639,6 +660,10 @@ test('audit-prefix decisions use separately calibrated simultaneous residuals',(
  assert.equal(evaluateLiveJointEpoch({...args,envelope:{...envelope,auditWidths:undefined}}).reason,'missing-audit-prefix-envelope')
  assert.equal(evaluateLiveJointEpoch({...args,auditRows:[]}).reason,'missing-audited-selection')
  assert.equal(evaluateLiveJointEpoch({...args,auditRows:[a,a]}).reason,'incompatible-audit-coordinate')
+ const oversized={...a,outputBytes:100}
+ assert.equal(evaluateLiveJointEpoch({...args,measured:[oversized]}).statisticallyAdequate,true)
+ assert.equal(evaluateLiveJointEpoch({...args,measured:[oversized],auditRows:undefined,auditSelectedKeys:undefined}).reason,
+   'unavailable-compatible-measured-set')
  assert.throws(()=>calibrateJointDecisionResolution({...calibration,training:[title(1),{...title(2),auditPrefixResiduals:undefined}]}),/residual/)
 })
 

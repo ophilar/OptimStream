@@ -79,6 +79,7 @@ export function selectIndependentPanelFinalist(
 
 export function auditProgressiveRecommendationSet(options: {
   tuningCandidates: readonly MeasuredCandidate[];
+  nominationCandidates?: readonly MeasuredCandidate[];
   tuningSet: import('./OptimStreamRecommendationSet.mjs').RecommendationSet;
   options: Parameters<typeof import('./OptimStreamRecommendationSet.mjs').measuredRecommendationSet<MeasuredCandidate>>[1];
   windows: readonly SampleWindow[]; signal: AbortSignal;

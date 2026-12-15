@@ -473,7 +473,7 @@ export function chooseProgressiveAuditBatch(pending,{price,history,remainingSeco
   return best?[first,best.other]:[first]
 }
 
-export async function auditProgressiveRecommendationSet({tuningCandidates,tuningSet,options,
+export async function auditProgressiveRecommendationSet({tuningCandidates,nominationCandidates=tuningCandidates,tuningSet,options,
   windows,signal,measureBlock,poolBlocks,includeReplacements=false,onPrefix,allowAdaptiveStop=false,selectBatch,measureBatch}) {
   const observations=[],prefixes=[],replacementEvents=[]
   let replacementPool
@@ -485,7 +485,12 @@ export async function auditProgressiveRecommendationSet({tuningCandidates,tuning
     windows.some((w,i)=>windows.slice(0,i).some(p=>w.startSeconds<p.startSeconds+p.durationSeconds&&
       p.startSeconds<w.startSeconds+w.durationSeconds)))throw new Error('Invalid progressive audit block plan')
   const byKey=new Map(tuningCandidates.map(row=>[candidateEncodingKey(row),row]))
-  replacementPool=includeReplacements?nominateAuditReplacementPool(tuningCandidates,tuningSet,options):undefined
+  if(nominationCandidates!==tuningCandidates&&
+    (nominationCandidates.length!==byKey.size||new Set(nominationCandidates.map(candidateEncodingKey)).size!==byKey.size||
+    nominationCandidates.some(row=>!byKey.has(candidateEncodingKey(row))||
+      !sameOptimizationMetricContract(byKey.get(candidateEncodingKey(row)).metricBasis,row.metricBasis))))
+    throw new Error('Invalid fidelity nomination domain')
+  replacementPool=includeReplacements?nominateAuditReplacementPool(nominationCandidates,tuningSet,options):undefined
   if(includeReplacements&&!replacementPool)return incomplete('unavailable-replacement-projection')
   const frozen=(replacementPool?.keys??tuningSet.keys).map(key=>{
     const candidate=byKey.get(key)
@@ -557,7 +562,7 @@ export async function auditProgressiveRecommendationSet({tuningCandidates,tuning
           excluded.add(candidateEncodingKey(row))
       }
       if(excluded.size){
-        const remaining=tuningCandidates.filter(row=>!excluded.has(candidateEncodingKey(row)))
+        const remaining=nominationCandidates.filter(row=>!excluded.has(candidateEncodingKey(row)))
         const alternative=measuredRecommendationSet(remaining,projection)
         if(alternative?.keys.length&&JSON.stringify(alternative.axes)===JSON.stringify(tuningSet.axes)){
           const additions=alternative.keys.filter(key=>!admitted.has(key))

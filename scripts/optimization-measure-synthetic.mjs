@@ -1755,7 +1755,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     const weightedSampling = contentSampling?.probabilitySampling === true
     const measurementScope = weightedSampling ? optimStreamMeasurementKey([nativeMeasurementScope,
       'stratified-tuning-v1',contentSampling.candidateWindows,contentSampling.strata]) : nativeMeasurementScope
-    const jointDecisionScope = optimStreamMeasurementKey(['joint-decision-shadow-v23-cold-fidelity-acquisition',policy.MEASUREMENT_VERSION,
+    const jointDecisionScope = optimStreamMeasurementKey(['joint-decision-shadow-v24-refined-nomination',policy.MEASUREMENT_VERSION,
       policy.OPTIMIZATION_SEARCH_VERSION,fingerprint,measurementFingerprint,metricBasis,outputExtension,grainPolicy,
       timingMode,adaptiveCatalogueDigest(catalogue),samplePositions,sampleDurationSeconds,
       ...(weightedSampling?[samplingPlanKey?'frozen-stratified-content-panel-v1':'research-stratified-content-panel-v1']:[])])
@@ -2917,11 +2917,20 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       retainedBytesPerSecond, maximumVideoRate: maximumOutputBytesPerSecond,
       candidateKey: policy.candidateEncodingKey, comparable: policy.isComparableOptimStreamObservation,
       qualityBasis: grainPolicy === 'remove' ? 'primary-reference' : 'symmetric-filtered' }
+    // Paired higher-fidelity observations can nominate a finalist even
+    // when the base panel projected oversize. Keep the original tuning
+    // receipts for calibrated centers, matched residuals and execution.
+    const refinedStates=anchoredSolver?measured.map(row=>fidelityProgress.read(row,
+      probeWallMsByCandidate.get(policy.candidateEncodingKey(row)))).filter(state=>state.level>0):[]
+    const refinedPanel=refinedStates.length?buildMixedMeasuredActionPanel(measured,
+      refinedStates.map(state=>state.row),[],policy.candidateEncodingKey):measured
+    const refinedSet=refinedStates.length?measuredRecommendationSet(refinedPanel,recommendationOptions):undefined
+    const nominationCandidates=refinedSet?.keys.length?refinedPanel:measured
     const initialTuningSet = !capture && ['vmaf_v1.0.16_3d0h','hdr_vmaf_v1.1.8_3d0h'].includes(metricBasis?.model)
-      ? measuredRecommendationSet(measured, recommendationOptions) : undefined
-    const finalPoints=initialTuningSet&&measuredRecommendationPoints(measured,recommendationOptions)
-    const finalRefinedKeys=finalPoints&&compatibleRefinedKeys(finalPoints,recommendationRefinement.current,initialTuningSet)
-    const tuningRecommendationSet=finalRefinedKeys?measuredRecommendationSet(measured,{...recommendationOptions,
+      ? measuredRecommendationSet(nominationCandidates, recommendationOptions) : undefined
+    const finalPoints=initialTuningSet&&measuredRecommendationPoints(nominationCandidates,recommendationOptions)
+    const finalRefinedKeys=nominationCandidates===measured&&finalPoints&&compatibleRefinedKeys(finalPoints,recommendationRefinement.current,initialTuningSet)
+    const tuningRecommendationSet=finalRefinedKeys?measuredRecommendationSet(nominationCandidates,{...recommendationOptions,
       preferredKeysByCardinality:finalRefinedKeys}):initialTuningSet
     // Reuse run-local full block receipts; adaptive exposure is disclosed.
     const jointCataloguePanels = modules.options.jointPanelCapture
@@ -2945,7 +2954,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       return rate*action.window.durationSeconds
     }
     let recommendationPanel = !modules.options.jointPanelCapture && anchoredSolver && finalistPanel && tuningRecommendationSet
-      ? await auditProgressiveRecommendationSet({tuningCandidates:measured,tuningSet:tuningRecommendationSet,
+      ? await auditProgressiveRecommendationSet({tuningCandidates:measured,nominationCandidates,tuningSet:tuningRecommendationSet,
         options:recommendationOptions,windows:auditPlan.windows,signal:budget.validationSignal,includeReplacements:true,
         allowAdaptiveStop:modules.options.jointAuditStop===true,
         ...(concurrentProbes?{
@@ -3017,7 +3026,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
           return (await qualificationReceipts.measure(candidate,index,budget.validationSignal)).result
         },poolBlocks:measurement.poolProgressiveAuditCandidate}) : undefined
     const provisionalSet=anchoredSolver
-      ? provisionalRecommendationSet(measured,tuningRecommendationSet,recommendationPanel,recommendationOptions) : undefined
+      ? provisionalRecommendationSet(nominationCandidates,tuningRecommendationSet,recommendationPanel,recommendationOptions) : undefined
     const qualifiedOutputPlan=anchoredSolver&&auditPlan?.independent?independentValidationPlan(measurement,analysis.durationMs,
       COMPLETED_OUTPUT_VALIDATION_POSITIONS,modules.config.transcoding.sampleDurationSeconds,
       [...tuningEvidence,...auditPlan.windows.map((w,i)=>({...w,label:'audit-'+i}))]):undefined
@@ -3053,7 +3062,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     }
     let selected, decision
     if (anchoredSolver) {
-      selected = measured.find(row => policy.candidateEncodingKey(row) === tuningRecommendationSet?.keys[0])
+      selected = nominationCandidates.find(row => policy.candidateEncodingKey(row) === tuningRecommendationSet?.keys[0])
       decision = selected ? 'sample-relative-recommendation' : 'search-incomplete-no-sample-qualifier'
     } else try {
       selected = policy.selectMeasuredCandidate(qualityProfile, measured, maximumOutputBytesPerSecond, economics)
@@ -3369,6 +3378,9 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       inBudgetTradeoffs: capture ? undefined : policy.inBudgetOptimStreamTradeoffs(measured, maximumOutputBytesPerSecond),
       diagnosticChoices,
       ...(tuningRecommendationSet ? { experimentalRecommendationSet: tuningRecommendationSet,jointDecisionScope } : {}),
+      ...(nominationCandidates!==measured?{refinedNominationEvidence:{basis:'paired-mixed-fidelity-nomination',
+        coordinates:refinedStates.map(state=>({key:policy.candidateEncodingKey(state.row),scope:state.scope,level:state.level})),
+        statisticalCoverage:false}}:{}),
       ...(jointInput?{jointCalibrationShadow:latestJointDecision??{status:'not-evaluated',shadowOnly:true},
         jointAdaptivePanelDecision:latestJointPanelDecision??{status:'not-evaluated',liveQualification:false}}:{}),
       ...(referenceRun?referenceTrainingContext:{}),

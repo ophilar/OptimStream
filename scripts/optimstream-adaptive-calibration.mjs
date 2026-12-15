@@ -339,9 +339,6 @@ export function evaluateLiveJointEpoch({envelope,excludedSources,scope,sourceSha
     !Number.isFinite(numericalError)||numericalError<0)return incomplete('unavailable-source-projection-or-numerical-bound')
   const options={sourceBytes,durationSeconds,retainedBytesPerSecond,maximumVideoRate,candidateKey:candidateEncodingKey,
     comparable,qualityBasis,includeEffort:envelope.axes.length===4,effortReference}
-  const selection=measuredRecommendationSet(measured,options)
-  if(!selection?.keys.length||JSON.stringify(selection.axes)!==JSON.stringify(envelope.axes))
-    return incomplete('unavailable-compatible-measured-set')
   const byKey=new Map(measured.filter(comparable).map(row=>[candidateEncodingKey(row),row]))
   const audited=new Map()
   if(auditRows!==undefined){
@@ -356,6 +353,12 @@ export function evaluateLiveJointEpoch({envelope,excludedSources,scope,sourceSha
     }
     if(auditSelectedKeys.some(key=>!audited.has(key)))return incomplete('missing-audited-selection')
   }
+  // An independently observed feasible coordinate can rescue an oversized
+  // base estimate. Keep base centers for unaudited coordinates.
+  const compatibleSelection=set=>set?.keys.length&&JSON.stringify(set.axes)===JSON.stringify(envelope.axes)
+  const baseSelection=measuredRecommendationSet(measured,options)
+  const selection=compatibleSelection(baseSelection)?baseSelection:auditRows&&measuredRecommendationSet(auditRows,options)
+  if(!compatibleSelection(selection))return incomplete('unavailable-compatible-measured-set')
   const centers=[]
   for(const point of catalogue){
     const key=candidateEncodingKey(point), row=audited.get(key)??byKey.get(key), q=row&&recommendationQuality(row,qualityBasis)
@@ -416,7 +419,8 @@ function createReferenceTrajectory({scope,sourceSha256,keys,truth,options,truthO
   return {
     observe({measured,forecasts,auditRows,effortReference,eligible=true}){
       if(!eligible){skipped++;return}
-      const set=measuredRecommendationSet(measured,{...options,effortReference})
+      const baseSet=measuredRecommendationSet(measured,{...options,effortReference})
+      const set=baseSet?.keys.length?baseSet:auditRows&&measuredRecommendationSet(auditRows,{...options,effortReference})
       if(!set?.keys.length){skipped++;return}
       const axes=set.axes,dims=axes.length,key=axes.join(',')
       const group=groups.get(key)??{axes,epochs:0,missingEpochs:0,auditEpochs:0,
