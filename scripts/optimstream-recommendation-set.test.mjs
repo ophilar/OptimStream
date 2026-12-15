@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict'
-import { createIndependentFinalistPanel, auditProgressiveRecommendationSet, captureMatchedCataloguePanels } from '../src/main/services/OptimizationFinalistValidation.mjs'
+import { createIndependentFinalistPanel, auditProgressiveRecommendationSet, captureMatchedCataloguePanels, createProgressiveAuditReceiptCache } from '../src/main/services/OptimizationFinalistValidation.mjs'
 import { candidateEncodingKey } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
 import { test } from 'node:test'
 import { evaluateLiveJointEpoch, calibrateJointDecisionResolution, replayJointDecision, replayJointCatalogueTrajectory } from './optimstream-adaptive-calibration.mjs'
-import { estimateConcurrentRecommendationPair, estimateConcurrentBatchCost, selectRecommendationAction, nominateAuditReplacementPool, measureBatchMarginalUtility, matchedRecommendationPanelEvidence, boundJointRecommendationGap, estimateFidelityAction, matchedFidelityFrameEvidence, measuredFidelityPair, recommendationQuality, selectAnchoredRecommendationSet, measuredRecommendationSet, prepareAnchoredReplacementGain, prepareJointQualityDiscovery, measureMarginalUtility, estimateMarginalUtilityRate, estimateTitleMarginalUtilityRate, estimatedEconomicBound } from '../src/main/services/OptimStreamRecommendationSet.mjs'
+import { measuredAuditPair, estimateConcurrentRecommendationPair, estimateConcurrentBatchCost, selectRecommendationAction, nominateAuditReplacementPool, measureBatchMarginalUtility, matchedRecommendationPanelEvidence, boundJointRecommendationGap, estimateFidelityAction, matchedFidelityFrameEvidence, measuredFidelityPair, recommendationQuality, selectAnchoredRecommendationSet, measuredRecommendationSet, prepareAnchoredReplacementGain, prepareJointQualityDiscovery, measureMarginalUtility, estimateMarginalUtilityRate, estimateTitleMarginalUtilityRate, estimatedEconomicBound } from '../src/main/services/OptimStreamRecommendationSet.mjs'
 
 const p = (key, mean, p5, savings, effort) => ({ key, mean, p5, savings, effort })
 const sample = [p('quality', .99, .98, .1, 2), p('compact', .9, .89, .8, 1),
@@ -535,4 +535,30 @@ test('joint pair value removes redundant utility and learns batch cost',()=>{
  assert.equal(learned.costSeconds,6)
  assert.equal(learned.samples,2)
  assert.equal(estimateConcurrentBatchCost(0,3,[]),undefined)
+})
+
+test('qualification actions share utility ranking and exact run-local block receipts',async()=>{
+ const a={encoder:'x265',preset:'medium',quality:20,vmafMean:95,vmafP5:92,outputBytes:100,sampledDurationSeconds:2,encodingDurationMs:200}
+ const b={...a,vmafMean:93,vmafP5:90,outputBytes:60,sampledDurationSeconds:1,encodingDurationMs:150}
+ const options={candidateKey:candidateEncodingKey,comparable:()=>true,sameMetricContract:()=>true,qualityBasis:'primary-reference',
+   baselineScope:'tuning',refinedScope:'audit',baselineWallMs:200,refinedWallMs:150}
+ assert.equal(measuredFidelityPair(a,b,options),undefined)
+ const pair=measuredAuditPair(a,b,options)
+ assert.equal(pair.evidence,'paired-audit-block')
+ assert.equal(pair.deltaP5,-2)
+ assert.equal(pair.refinedWallMs,150)
+ assert.equal(measuredAuditPair(a,b,{...options,refinedScope:'tuning'}),undefined)
+ const qualify={kind:'qualify',costSeconds:1,gainPerSecond:.4}
+ assert.equal(selectRecommendationAction({probe:{kind:'probe',costSeconds:2,gainPerSecond:.2},qualification:[qualify]}),qualify)
+ let calls=0
+ const cache=createProgressiveAuditReceiptCache(async(candidate,index)=>{
+   calls++
+   return index===0?{candidate,sample:{}}:undefined
+ })
+ const first=await cache.measure(a,0),second=await cache.measure(a,0)
+ assert.equal(first.reused,false)
+ assert.equal(second.reused,true)
+ assert.equal(calls,1)
+ await cache.measure(a,1);await cache.measure(a,1)
+ assert.equal(calls,3)
 })

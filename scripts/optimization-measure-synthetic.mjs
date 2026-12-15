@@ -1,5 +1,5 @@
-import { measuredRecommendationSet, recommendationQuality, measuredFidelityPair, matchedFidelityFrameEvidence, estimateFidelityAction, nominateAuditReplacementPool, selectRecommendationAction } from '../src/main/services/OptimStreamRecommendationSet.mjs'
-import { independentComparisonPlan, independentValidationPlan, isAbortFrom, createOptimizationTimeBudget, estimateFinalistPanelMs, FINALIST_VALIDATION_POSITIONS, FINALIST_VALIDATION_WINDOW_SECONDS, COMPLETED_OUTPUT_VALIDATION_POSITIONS, createIndependentFinalistPanel, selectIndependentPanelFinalist, auditProgressiveRecommendationSet, captureMatchedCataloguePanels } from '../src/main/services/OptimizationFinalistValidation.mjs'
+import { measuredRecommendationSet, recommendationQuality, measuredFidelityPair, matchedFidelityFrameEvidence, estimateFidelityAction, measuredAuditPair, nominateAuditReplacementPool, selectRecommendationAction } from '../src/main/services/OptimStreamRecommendationSet.mjs'
+import { independentComparisonPlan, independentValidationPlan, isAbortFrom, createOptimizationTimeBudget, estimateFinalistPanelMs, FINALIST_VALIDATION_POSITIONS, FINALIST_VALIDATION_WINDOW_SECONDS, COMPLETED_OUTPUT_VALIDATION_POSITIONS, createIndependentFinalistPanel, selectIndependentPanelFinalist, auditProgressiveRecommendationSet, captureMatchedCataloguePanels, createProgressiveAuditReceiptCache } from '../src/main/services/OptimizationFinalistValidation.mjs'
 import { link, lstat, mkdir, mkdtemp, open, readFile, readdir, stat, statfs } from 'node:fs/promises'
 import { createOptimStreamScratch, cleanOptimStreamScratch } from '../src/main/services/transcoding/OptimStreamScratch.mjs'
 import path from 'node:path'
@@ -1676,6 +1676,15 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     const finalistPanel = auditPlan?.independent && maximumOutputBytesPerSecond !== undefined
       ? createIndependentFinalistPanel(signal, candidate => measureFinalist(candidate, budget.validationSignal)) : undefined
     const audit = requiresIndependentValidation && Boolean(finalistPanel)
+    const progressiveBlocks = modules.options.solverKind==='anchored-replacement-experimental'&&auditPlan?.independent
+      ? auditPlan.windows.map((window,index)=>({windows:[window],positions:[auditPlan.positions[index]],
+        preparation:{samples:[]},scope:scopeForWindows([window],'finalist-audit')})) : []
+    const qualificationReceipts=createProgressiveAuditReceiptCache(async(candidate,index,requestSignal)=>{
+      let sample
+      const result=await measureFinalist(candidate,requestSignal,{...progressiveBlocks[index],onScoredSample:row=>{sample=row}})
+      return {candidate:result?.candidates[0],sample}
+    })
+    const qualificationHistory=[], qualificationAttempted=new Set()
     const probeAdmission = policy.createOptimStreamControlVerification(smokeControl, measured, nativeBitDepth, ({ point, ...outcome }) => {
       const row = { ...point, ...outcome }
       controlPreflight.push(row)
@@ -1684,12 +1693,12 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     // Do not contaminate matched comparisons with historical economic learning.
     if (warmSource && !session && !capture && !reviewDirectory &&
         modules.options.anchoredSearch && sourceIdentity.sha256 === sourceKey) {
-      marginalUtilityScope = optimStreamMeasurementKey(['marginal-utility-content-title-prefix-v2',warmSource.compatibility,
+      marginalUtilityScope = optimStreamMeasurementKey(['marginal-utility-content-title-prefix-v3',warmSource.compatibility,
         policy.OPTIMIZATION_SEARCH_VERSION, timingMode, modules.options.experiment?.sampling ?? 'native',
         samplePositions,sampleDurationSeconds,adaptiveCatalogueDigest(catalogue)])
       marginalUtilityHistory = await modules.observationStore.readMarginalUtilityHistory(marginalUtilityScope,sourceKey)
     }
-    const jointDecisionScope = optimStreamMeasurementKey(['joint-decision-shadow-v2',policy.MEASUREMENT_VERSION,
+    const jointDecisionScope = optimStreamMeasurementKey(['joint-decision-shadow-v3',policy.MEASUREMENT_VERSION,
       policy.OPTIMIZATION_SEARCH_VERSION,fingerprint,measurementFingerprint,metricBasis,outputExtension,grainPolicy,
       timingMode,adaptiveCatalogueDigest(catalogue),samplePositions,sampleDurationSeconds])
     const jointInput=modules.options.jointCalibrationShadow
@@ -1712,7 +1721,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     const learnFidelity = async decision => {
       if (decision?.reason === 'objective-no-time-fit' || decision?.acquisitionScope && decision.acquisitionScope.stage !== 'unrestricted') return false
       if (search.solverKind !== 'anchored-replacement-experimental' || capture || reviewDirectory ||
-          !auditPlan?.independent || fidelityUnavailable || !(maximumOutputBytesPerSecond > 0)) return false
+          !auditPlan?.independent || !(maximumOutputBytesPerSecond > 0)) return false
       const qualityBasis = grainPolicy === 'remove' ? 'primary-reference' : 'symmetric-filtered'
       const options = { sourceBytes: Number(input.size), durationSeconds: analysis.durationMs / 1000,
         retainedBytesPerSecond, maximumVideoRate: maximumOutputBytesPerSecond, candidateKey: policy.candidateEncodingKey,
@@ -1720,9 +1729,8 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       const set = measuredRecommendationSet(measured, options)
       if(!set?.keys.length)return false
       const pool=nominateAuditReplacementPool(measured,set,options)
-      const candidates=(pool?.keys??set.keys).filter(key=>!refinedKeys.has(key))
-        .map(key=>measured.find(row=>policy.candidateEncodingKey(row)===key)).filter(Boolean)
-      if(!candidates.length)return false
+      const alternatives=(pool?.keys??set.keys).map(key=>measured.find(row=>policy.candidateEncodingKey(row)===key)).filter(Boolean)
+      const candidates=fidelityUnavailable?[]:alternatives.filter(row=>!refinedKeys.has(policy.candidateEncodingKey(row)))
       const lane = row => policy.candidateDeviceKey(row)
       const compatiblePairs = row => fidelityHistory.filter(entry=>entry.pair && entry.lane===lane(row)).map(entry=>entry.pair)
       const phase=decision?.recommendationPhase?.phase
@@ -1747,10 +1755,41 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       }):[]
       const opportunityRate=valuation?.phase==='recommendation-search'&&projectionMatches&&
         valuation.effortReference===projection.effortReference?valuation.rate:undefined
+      // Price the first reserved qualification block on the same projection.
+      // It remains separate evidence, not a fresh independent test after
+      // adaptive use. Subsequent matched blocks are owned by the final audit.
+      const qualificationCandidates=progressiveBlocks.length?alternatives.filter(row=>!qualificationAttempted.has(policy.candidateEncodingKey(row))):[]
+      const auditPairs=row=>qualificationHistory.filter(entry=>entry.pair&&entry.lane===lane(row)).map(entry=>entry.pair)
+      const qualificationEstimates=comparablePhase&&projectionMatches?qualificationCandidates.flatMap(row=>{
+        const estimate=estimateFidelityAction(measured,row,auditPairs(row),{...options,effortReference:projection.effortReference,
+          expectedAxes:projection.axes,baselineWallMs:probeWallMsByCandidate.get(policy.candidateEncodingKey(row))})
+        return estimate?[{...estimate,kind:'qualify',row}]:[]
+      }):[]
+      const qualificationCold=qualificationCandidates.filter(row=>set.keys.includes(policy.candidateEncodingKey(row))&&auditPairs(row).length<2)
+        .map(row=>({kind:'qualify',row,costSeconds:probeWallMsByCandidate.get(policy.candidateEncodingKey(row))/1000*
+          progressiveBlocks[0].windows[0].durationSeconds/row.sampledDurationSeconds,evidence:'cold-start-audit-learning'}))
+      const coldActions=[...cold,...qualificationCold].sort((a,b)=>a.costSeconds-b.costSeconds)
       // Existing cold-start probes are still needed to learn the discrepancy
       // model. Use explicit unpriced learning only before a comparable
       // positive forecast is available, never label it expected improvement.
-      const choice=selectRecommendationAction({probe,refinements:estimates,cold,remainingSeconds,opportunityRate})
+      const choice=selectRecommendationAction({probe,refinements:estimates,qualification:qualificationEstimates,
+        cold:coldActions,remainingSeconds,opportunityRate})
+      if(choice?.kind==='qualify'){
+        const candidate=choice.row,key=policy.candidateEncodingKey(candidate)
+        qualificationAttempted.add(key)
+        const {row:unusedRow,kind:unusedKind,...action}=choice
+        const receipt=await qualificationReceipts.measure(candidate,0,searchSignal)
+        const audited=receipt.result?.candidate
+        const pair=audited&&measuredAuditPair(candidate,audited,{candidateKey:policy.candidateEncodingKey,
+          comparable:policy.isComparableOptimStreamObservation,sameMetricContract:policy.sameOptimizationMetricContract,
+          qualityBasis,baselineScope:measurementScope,refinedScope:progressiveBlocks[0].scope,
+          baselineWallMs:probeWallMsByCandidate.get(key),refinedWallMs:receipt.elapsedMs})
+        const evidence={key,lane:lane(candidate),block:0,action,pair,status:pair?'paired':'unresolved',
+          elapsedMs:receipt.elapsedMs,adaptiveExposure:true}
+        qualificationHistory.push(evidence)
+        trace?.('qualification-action',evidence)
+        return true
+      }
       if(choice?.kind!=='refine')return false
       const anchor=choice.row
       const {row:unusedRow,kind:unusedKind,...action}=choice
@@ -1983,11 +2022,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       qualityBasis: grainPolicy === 'remove' ? 'primary-reference' : 'symmetric-filtered' }
     const tuningRecommendationSet = !capture && metricBasis?.model === 'vmaf_v1.0.16_3d0h'
       ? measuredRecommendationSet(measured, recommendationOptions) : undefined
-    // Keep the predeclared audit order; reuse source preparation for all
-    // candidates within each block. Persist each completed block separately.
-    const progressiveBlocks = anchoredSolver && auditPlan?.independent
-      ? auditPlan.windows.map((window,index)=>({windows:[window],positions:[auditPlan.positions[index]],
-        preparation:{samples:[]},scope:scopeForWindows([window],'finalist-audit')})) : []
+    // Reuse run-local full block receipts; adaptive exposure is disclosed.
     const jointCataloguePanels = modules.options.jointPanelCapture
       ? await captureMatchedCataloguePanels({catalogue,tuning:measured,options:recommendationOptions,
         plan:auditPlan,tuningWindows:searchWindows,signal:budget.validationSignal,
@@ -2001,11 +2036,12 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       ? await auditProgressiveRecommendationSet({tuningCandidates:measured,tuningSet:tuningRecommendationSet,
         options:recommendationOptions,windows:auditPlan.windows,signal:budget.validationSignal,includeReplacements:true,
         async measureBlock(candidate,index) {
-          let sample
-          const result=await measureFinalist(candidate,budget.validationSignal,{...progressiveBlocks[index],
-            onScoredSample:row=>{sample=row}})
-          return {candidate:result?.candidates[0],sample}
+          return (await qualificationReceipts.measure(candidate,index,budget.validationSignal)).result
         },poolBlocks:measurement.poolProgressiveAuditCandidate}) : undefined
+    if(recommendationPanel&&qualificationHistory.length){
+      recommendationPanel.adaptiveExposure=true
+      if(recommendationPanel.qualification==='independent-panel-measured')recommendationPanel.qualification='adaptive-panel-measured'
+    }
     const diagnosticChoices = capture || anchoredSolver ? undefined : policy.inBudgetOptimStreamChoices(measured, maximumOutputBytesPerSecond, economics)
     const diagnostics = finalistPanel && diagnosticChoices ? await finalistPanel.auditProfiles(
       policy, maximumOutputBytesPerSecond, economics, measured, diagnosticChoices) : undefined
@@ -2040,7 +2076,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     if (anchoredSolver) {
       // Do not authorize export from an unqualified panel or substitute a legacy winner.
       selected = recommendationPanel?.recommendations[0]
-      decision = selected ? 'independently-measured-relative-recommendation' : 'insufficient-validation'
+      decision = selected ? recommendationPanel?.adaptiveExposure?'adaptively-audited-relative-recommendation':'independently-measured-relative-recommendation' : 'insufficient-validation'
       validation = { status: 'insufficient-validation', reason: 'anchored-calibrated-qualification-pending',
         observations: recommendationPanel?.observations ?? [] }
     } else if (requiresIndependentValidation && auditPlan) {
@@ -2268,7 +2304,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       ...(concurrentProbes ? { concurrentAcquisition: { policy:'distinct-device-joint-utility-pair-v2', choices:concurrentChoices,batches:concurrentBatches, statisticalCoverage:false } } : {}),
       ...(anchoredSolver ? { recommendationPanel, recommendations: recommendationPanel?.recommendations ?? [],
         recommendationQualification: 'calibrated-qualification-pending',
-        fidelityLearning: fidelityLearning ?? { status: 'not-dispatched' }, fidelityHistory } : {}),
+        fidelityLearning: fidelityLearning ?? { status: 'not-dispatched' }, fidelityHistory,qualificationHistory } : {}),
       ...(auditMeasurementScope ? { auditMeasurementScope, auditCache } : {}),
       ...(profileValidation ? { profileValidation: { plan: auditPlan, ...profileValidation, heldOutChoices } } : {}),
       ...(requiresIndependentValidation && auditPlan ? { finalistValidation: { plan: auditPlan, ...validation }, observedBest, validatedWinner: validation?.winner } : {}),

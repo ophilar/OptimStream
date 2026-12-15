@@ -347,12 +347,22 @@ export function estimatedEconomicBound({ baseline, maximumUtility, minimumProbeS
  * residual, a full-file estimate, or a calibrated confidence interval.
  * Both measurements must use the same coordinate and quality contract. */
 export function measuredFidelityPair(before, after, options) {
+  if(!(after.sampledDurationSeconds>before.sampledDurationSeconds))return undefined
+  return measuredEvidencePair(before,after,options,'paired-panel-aggregate')
+}
+
+/** Disjoint audit blocks may be shorter than the tuning panel. Keep the
+ * paired discrepancy separate from nested fidelity learning. */
+export function measuredAuditPair(before,after,options){
+  return measuredEvidencePair(before,after,options,'paired-audit-block')
+}
+function measuredEvidencePair(before, after, options,evidence) {
   const { candidateKey, comparable, sameMetricContract, qualityBasis, baselineScope, refinedScope,
     baselineWallMs, refinedWallMs } = options
   if (!baselineScope || !refinedScope || baselineScope === refinedScope ||
       !comparable(before) || !comparable(after) || candidateKey(before) !== candidateKey(after) ||
       !sameMetricContract(before.metricBasis, after.metricBasis) ||
-      !(after.sampledDurationSeconds > before.sampledDurationSeconds && before.sampledDurationSeconds > 0)) return undefined
+      !(after.sampledDurationSeconds > 0 && before.sampledDurationSeconds > 0)) return undefined
   const a = recommendationQuality(before, qualityBasis), b = recommendationQuality(after, qualityBasis)
   const rate = row => row.outputBytes / row.sampledDurationSeconds
   const effort = row => row.encodingDurationMs / 1000 / row.sampledDurationSeconds
@@ -365,7 +375,7 @@ export function measuredFidelityPair(before, after, options) {
     deltaMean: b.mean - a.mean, deltaP5: b.p5 - a.p5,
     logRateRatio: Math.log(rate(after) / rate(before)),
     ...(timed(effort(before)) && timed(effort(after)) ? { logEffortRatio: Math.log(effort(after) / effort(before)) } : {}),
-    evidence: 'paired-panel-aggregate', matchedInterior: false, optimalityCertified: false }
+    evidence, matchedInterior: false, optimalityCertified: false }
 }
 
 /** Compare exactly the same reference frame sequence across nested windows.
@@ -518,10 +528,10 @@ export function estimateConcurrentBatchCost(firstSeconds,secondSeconds,history) 
 /** Compare priced actions on one frozen recommendation projection.
  * Cold actions are unpriced learning, not infinite expected utility.
  * All estimates remain research estimates, not stopping certificates. */
-export function selectRecommendationAction({probe, refinements, cold, remainingSeconds=Infinity, opportunityRate}) {
+export function selectRecommendationAction({probe, refinements=[], qualification=[], cold=[], remainingSeconds=Infinity, opportunityRate}) {
   const fits=a=>a&&Number.isFinite(a.costSeconds)&&a.costSeconds>0&&a.costSeconds<=remainingSeconds
   const priced=a=>fits(a)&&Number.isFinite(a.gainPerSecond)&&a.gainPerSecond>0
-  const choices=[probe,...refinements].filter(priced).sort((a,b)=>b.gainPerSecond-a.gainPerSecond)
+  const choices=[probe,...refinements,...qualification].filter(priced).sort((a,b)=>b.gainPerSecond-a.gainPerSecond)
   const best=choices[0]
   if(best&&(!Number.isFinite(opportunityRate)||best.gainPerSecond>opportunityRate))return best
   // Do not use absence of a priced action as a convergence claim.

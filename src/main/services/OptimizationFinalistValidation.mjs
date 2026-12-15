@@ -288,6 +288,33 @@ export function selectIndependentPanelFinalist(policy, profile, cap, economics, 
 /** Visit frozen finalists on common, predeclared, disjoint temporal blocks.
  * Only completed common prefixes are comparable. Temporal disjointness is
  * not statistical independence; these diagnostics cannot authorize export. */
+
+/** One run-local receipt owner for reserved audit blocks. Retain complete
+ * frame vectors for exact pooling; no disk-cache summary can replace them.
+ * Failed attempts are not accepted as reusable observations. */
+export function createProgressiveAuditReceiptCache(measureBlock) {
+  const receipts=new Map()
+  return {
+    async measure(candidate,index,signal){
+      const key=JSON.stringify([candidateEncodingKey(candidate),index])
+      if(receipts.has(key))return {...await receipts.get(key),reused:true}
+      const pending=(async()=>{
+        const started=performance.now()
+        const result=await measureBlock(candidate,index,signal)
+        return {result,elapsedMs:performance.now()-started,reused:false}
+      })()
+      receipts.set(key,pending)
+      try{
+        const receipt=await pending
+        const row=receipt.result?.candidate
+        if(!row||(!receipt.result.sample&&!row.qualityRejectedReason&&!row.playbackBlockers?.length))
+          receipts.delete(key)
+        return receipt
+      }catch(error){receipts.delete(key);throw error}
+    },
+  }
+}
+
 export async function auditProgressiveRecommendationSet({tuningCandidates,tuningSet,options,
   windows,signal,measureBlock,poolBlocks,includeReplacements=false}) {
   const observations=[],prefixes=[],replacementEvents=[]
