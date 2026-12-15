@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { validateFrozenSamplingPlan, chooseProgressiveAuditBatch, createIndependentFinalistPanel, auditProgressiveRecommendationSet, captureMatchedCataloguePanels, createProgressiveAuditReceiptCache, orderIndependentAuditPlan, selectionApprovalBinding, qualifiedObservationBinding } from '../src/main/services/OptimizationFinalistValidation.mjs'
 import { candidateEncodingKey } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
 import { test } from 'node:test'
-import { fullFileCalibrationPolicyScope, boundFullFileQualificationScope, installFullFileCalibration, registerFullFileCalibrationPlan, collectFullFileCalibrationTrajectory, calibratedPanelEconomicHeadroom, calibratedFullFileEconomicHeadroom, evaluateFullFileApproval, resolveCalibratedCardinality, applyCalibratedCardinality, captureFullFileReference, createFullFileReferenceObserver, assembleFullFileCalibration, resolveFullFileCalibration, canonicalPriorSourceKeys, assertReferenceTrainingContext, evaluateResearchAuditStop, assembleJointReferenceCalibration, usesIsolatedJointEvidence, createJointReferenceObserver, evaluateLiveJointEpoch, evaluateJointDecisionEnvelope, calibrateJointDecisionResolution, replayJointDecision, replayJointCatalogueTrajectory } from './optimstream-adaptive-calibration.mjs'
+import { fullFileCalibrationPolicyScope, boundFullFileQualificationScope, installFullFileCalibration, registerFullFileCalibrationPlan, collectFullFileCalibrationTrajectory, calibratedPanelEconomicHeadroom, calibratedFullFileEconomicHeadroom, evaluateFullFileApproval, evaluateAuditedStagingApproval, resolveCalibratedCardinality, applyCalibratedCardinality, captureFullFileReference, createFullFileReferenceObserver, assembleFullFileCalibration, resolveFullFileCalibration, canonicalPriorSourceKeys, assertReferenceTrainingContext, evaluateResearchAuditStop, assembleJointReferenceCalibration, usesIsolatedJointEvidence, createJointReferenceObserver, evaluateLiveJointEpoch, evaluateJointDecisionEnvelope, calibrateJointDecisionResolution, replayJointDecision, replayJointCatalogueTrajectory } from './optimstream-adaptive-calibration.mjs'
 import { provisionalRecommendationSet, isFeasibleAnchoredRecommendation, summarizeRecommendationProjection, summarizeMeasuredActionDomain, createMeasuredSubsetRefinement, compatibleRefinedKeys, createNestedFidelityProgression, chooseConcurrentScoreCapacity, summarizeConcurrentActionDomain, accumulatePairedDiscrepancy, widenWithPairedDiscrepancy, evaluateJointActionEconomics, jointEconomicStopReceipt, jointSearchCompletion, preferredProbeAcquisition, measuredAuditPair, estimateConcurrentRecommendationPair, planConcurrentQuadratureRefinement, estimateConcurrentBatchCost, selectRecommendationAction, nominateAuditReplacementPool, measureBatchMarginalUtility, matchedRecommendationPanelEvidence, boundJointRecommendationGap, estimateFidelityAction, estimateJointFidelityAction, nominateConcurrentRefinement, buildMixedMeasuredActionPanel, summarizeMixedConcurrentDomain, summarizeProbeMeasuredConcurrentDomain, combineConcurrentActionDomains, matchedFidelityFrameEvidence, measuredFidelityPair, recommendationQuality, recommendationVideoRate, recommendationEncodeEffort, measuredRecommendationPoints, selectAnchoredRecommendationSet, measuredRecommendationSet, prepareAnchoredReplacementGain, prepareJointQualityDiscovery, measureMarginalUtility, estimateMarginalUtilityRate, estimateTitleMarginalUtilityRate, estimatedEconomicBound } from '../src/main/services/OptimStreamRecommendationSet.mjs'
 
 const p = (key, mean, p5, savings, effort) => ({ key, mean, p5, savings, effort })
@@ -1777,4 +1777,17 @@ test('policy-bound calibration installs only validated evidence with the frozen 
  assert.equal((await collectFullFileCalibrationTrajectory(miss,automaticStore)).status,'insufficient-calibration')
  assert.equal((await collectFullFileCalibrationTrajectory(title(7),automaticStore)).status,'insufficient-calibration')
  assert.equal(automaticWrites.length,0)
+})
+
+test('ordinary audited staging needs no calibration and grants no publication or statistical authority',()=>{
+ const input={scope:'a'.repeat(64),selectedKeys:['a','b'],auditComplete:true,outputPlanIndependent:true,eligible:true}
+ const result=evaluateAuditedStagingApproval(input)
+ assert.equal(result.status,'validated')
+ assert.equal(result.qualification,'audited-staging-recommendation')
+ assert.equal(result.publicationQualified,false)
+ assert.equal(result.liveQualification,false)
+ assert.equal(result.statisticalCoverage,false)
+ assert.equal(result.calibrationFingerprint,undefined)
+ for(const invalid of [{auditComplete:false},{outputPlanIndependent:false},{eligible:false},{selectedKeys:[]},{selectedKeys:['a','a']},{selectedKeys:['a','b','c','d']},{scope:'invalid'}])
+   assert.equal(evaluateAuditedStagingApproval({...input,...invalid}).status,'insufficient-validation')
 })

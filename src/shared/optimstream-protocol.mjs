@@ -119,17 +119,19 @@ export const selectionReceipt = z.strictObject({
     windows: z.array(z.strictObject({startSeconds:z.number().finite().nonnegative(),durationSeconds:z.number().finite().positive()})).min(1),
     overlaps: z.array(z.strictObject({windowIndex:z.number().int().nonnegative(),with:z.string()})).length(0),
   }),
-  qualification: z.enum(['independently-measured-relative-recommendation','calibrated-full-file-recommendation']),
+  qualification: z.enum(['independently-measured-relative-recommendation','calibrated-full-file-recommendation','audited-staging-recommendation']),
   qualificationScope: digest.optional(), calibrationFingerprint: digest.optional(), qualificationObservationFingerprint:digest.optional(),
   samplingPlanKey: digest.optional(),
   qualificationTimingMode: z.enum(['parallel-source-adaptive-score-v2','parallel-source-adaptive-pipeline-v1','parallel-stages-v1','parallel-stages-score2-v1']).optional(),
 }).superRefine((receipt,ctx)=>{
   const calibrated=receipt.qualification==='calibrated-full-file-recommendation'
-  if(calibrated!==Boolean(receipt.qualificationScope&&receipt.calibrationFingerprint&&receipt.qualificationObservationFingerprint)||
-    (!calibrated&&(receipt.qualificationScope||receipt.calibrationFingerprint||receipt.qualificationObservationFingerprint)))
-    ctx.addIssue({code:'custom',message:'Calibrated selections require a complete calibration binding'})
-  if((receipt.samplingPlanKey!==undefined||receipt.qualificationTimingMode!==undefined)&&!calibrated)
-    ctx.addIssue({code:'custom',message:'Frozen sampling and timing scope require calibrated selection'})
+  const staged=receipt.qualification==='audited-staging-recommendation'
+  if((calibrated||staged)!==Boolean(receipt.qualificationScope&&receipt.qualificationObservationFingerprint)||
+    calibrated!==Boolean(receipt.calibrationFingerprint)||
+    (!calibrated&&!staged&&(receipt.qualificationScope||receipt.qualificationObservationFingerprint)))
+    ctx.addIssue({code:'custom',message:'Anchored selections require a complete evidence binding; only calibrated selections carry a calibration fingerprint'})
+  if((receipt.samplingPlanKey!==undefined||receipt.qualificationTimingMode!==undefined)&&!calibrated&&!staged)
+    ctx.addIssue({code:'custom',message:'Frozen sampling and timing scope require anchored selection'})
 })
 export const encodeSelectionRequest = z.strictObject({
   protocolVersion: z.literal(protocolVersion), operation: z.literal('encode-selection'),
@@ -206,7 +208,7 @@ export function validateAnchoredDiscoveryReport(report,expectedSourceKey){
     fail('search or measurement scope')
   const keys=new Set(),qualified=[]
   const allowed=['relative-sample-recommendation','research-prefix-relative-recommendation',
-    'adaptively-audited-relative-recommendation','independently-measured-relative-recommendation','calibrated-full-file-recommendation']
+    'adaptively-audited-relative-recommendation','independently-measured-relative-recommendation','calibrated-full-file-recommendation','audited-staging-recommendation']
   for(const row of report.recommendations){
     const key=row?.candidateKey
     if(!nonempty(row?.encoder)||!nonempty(row?.preset)||!Number.isFinite(row?.quality)||
@@ -229,7 +231,7 @@ export function validateAnchoredDiscoveryReport(report,expectedSourceKey){
       row.ffmpegArgs.some(arg=>typeof arg!=='string')||row.ffmpegArgs.filter(arg=>arg==='<input>').length!==1||
       row.ffmpegArgs.at(-1)!=='<output>'||!allowed.includes(row.qualification))
       fail('command or qualification')
-    if(row.qualification==='calibrated-full-file-recommendation'){
+    if(['calibrated-full-file-recommendation','audited-staging-recommendation'].includes(row.qualification)){
       const receipt=selectionReceipt.parse(row.selectionReceipt)
       if(receipt.qualification!==row.qualification||receipt.sourceKey!==report.sourceIdentity.key||
         receipt.measurementScope!==report.measurementScope||receipt.measurementFingerprint!==report.measurementFingerprint||
@@ -237,8 +239,8 @@ export function validateAnchoredDiscoveryReport(report,expectedSourceKey){
         receipt.searchVersion!==report.searchVersion||receipt.candidateKey!==key||receipt.outputContainer!==row.outputContainer||
         receipt.auditResponseFingerprint!==row.sampleResponseFingerprint||
         receipt.commandFingerprint!==optimStreamCommandFingerprint(row.ffmpegArgs)||
-        receipt.qualificationScope!==report.fullFileQualificationScope)
-        fail('calibrated selection receipt binding')
+        receipt.qualificationScope!==(row.qualification==='audited-staging-recommendation'?report.fullFilePolicyScope:report.fullFileQualificationScope))
+        fail('anchored selection receipt binding')
       qualified.push(row.selectionReceipt)
     }else if(row.selectionReceipt!==undefined)fail('unqualified candidate contains an execution receipt')
     if(row.qualification==='relative-sample-recommendation'&&!nonempty(row.qualificationReason))
@@ -256,11 +258,12 @@ export function validateAnchoredDiscoveryReport(report,expectedSourceKey){
   }else if(keys.size)fail('recommendations lack measured set')
   if(keys.size?report.recommendationUnavailableReason!==undefined:!nonempty(report.recommendationUnavailableReason))
     fail('recommendation availability')
-  const calibrated=report.recommendationQualification==='calibrated-full-file-recommendation'
-  if(!['calibrated-full-file-recommendation','relative-sample-recommendation',
+  const executable=['calibrated-full-file-recommendation','audited-staging-recommendation'].includes(report.recommendationQualification)
+  if(!['calibrated-full-file-recommendation','audited-staging-recommendation','relative-sample-recommendation',
     'research-prefix-adequate; full qualification pending','calibrated-qualification-pending'].includes(report.recommendationQualification)||
-    calibrated!==(keys.size>0&&qualified.length===keys.size)||
-    (!calibrated&&qualified.length)||JSON.stringify(receipts)!==JSON.stringify(qualified))
+    executable!==(keys.size>0&&qualified.length===keys.size)||
+    (!executable&&qualified.length)||qualified.some(row=>row.qualification!==report.recommendationQualification)||
+    JSON.stringify(receipts)!==JSON.stringify(qualified))
     fail('report qualification or selection receipt list')
   return report
 }

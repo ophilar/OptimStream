@@ -80,7 +80,7 @@ export function validateSelectionBindings(receipt, actual) {
   const fields=['sourceKey','measurementScope','auditScope','measurementVersion','searchVersion',
     'capabilityFingerprint','measurementFingerprint','candidateKey','commandFingerprint',
     'qualityProfile','grainPolicy','outputContainer','encoderPolicy','gpuId','targetCodec','sampleDurationSeconds','qualification','qualificationScope','calibrationFingerprint','qualificationObservationFingerprint','samplingPlanKey','qualificationTimingMode']
-  if(receipt?.version!==1||!['independently-measured-relative-recommendation','calibrated-full-file-recommendation'].includes(receipt.qualification))
+  if(receipt?.version!==1||!['independently-measured-relative-recommendation','calibrated-full-file-recommendation','audited-staging-recommendation'].includes(receipt.qualification))
     throw new Error('Unsupported selection receipt')
   for(const field of fields)if(receipt[field]!==actual[field])throw new Error('Stale selection binding: '+field)
   const plan=r=>[r?.independent,r?.positions,r?.windows?.map(w=>[w.startSeconds,w.durationSeconds]),r?.overlaps?.length]

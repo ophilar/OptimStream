@@ -130,7 +130,7 @@ function compactComparisonCheckpointReport(report, catalogue) {
   return compact
 }
 
-import { fullFileCalibrationPolicyScope, boundFullFileQualificationScope, adaptiveCalibrationScope, adaptiveCatalogueDigest, prepareAdaptiveCalibration, calibrateJointDecisionResolution, evaluateLiveJointEpoch, createJointReferenceObserver, usesIsolatedJointEvidence, calibratedPanelEconomicHeadroom, calibratedFullFileEconomicHeadroom, resolveFullFileCalibration, evaluateFullFileApproval, applyCalibratedCardinality, captureFullFileReference, createFullFileReferenceObserver, canonicalPriorSourceKeys, assertReferenceTrainingContext, evaluateResearchAuditStop, collectFullFileCalibrationTrajectory } from './optimstream-adaptive-calibration.mjs'
+import { fullFileCalibrationPolicyScope, boundFullFileQualificationScope, adaptiveCalibrationScope, adaptiveCatalogueDigest, prepareAdaptiveCalibration, calibrateJointDecisionResolution, evaluateLiveJointEpoch, createJointReferenceObserver, usesIsolatedJointEvidence, calibratedPanelEconomicHeadroom, calibratedFullFileEconomicHeadroom, resolveFullFileCalibration, evaluateFullFileApproval, evaluateAuditedStagingApproval, applyCalibratedCardinality, captureFullFileReference, createFullFileReferenceObserver, canonicalPriorSourceKeys, assertReferenceTrainingContext, evaluateResearchAuditStop, collectFullFileCalibrationTrajectory } from './optimstream-adaptive-calibration.mjs'
 
 const supportedFileExtensions = new Set(['.mkv', '.mp4', '.webm'])
 
@@ -1109,7 +1109,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
   const sourceUnchanged = async () => sameOptimStreamSourceStat(input, await lstat(sourcePath, { bigint: true }))
   const output = modules.options.encodeTo
   const selection = modules.options.selectedExecution
-  const anchoredSelection=selection?.qualification==='calibrated-full-file-recommendation'
+  const anchoredSelection=['calibrated-full-file-recommendation','audited-staging-recommendation'].includes(selection?.qualification)
   const reviewRoot = modules.options.reviewDirectory
   if (reviewRoot && (output || !path.isAbsolute(reviewRoot) || !(await lstat(reviewRoot)).isDirectory() ||
       !modules.options.targetCodec || !modules.options.expectedSourceKey || !Number.isFinite(modules.options.videoRateCeiling) ||
@@ -1128,7 +1128,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
   trace?.('preflight', { stage: 'source-identity' })
   const identityStartedAt = performance.now()
   const session = modules.comparisonSession
-  const sampleCutoff = rate => sampleProjectionCutoff(rate, { solverKind: modules.options.solverKind,
+  const sampleCutoff = rate => sampleProjectionCutoff(rate, { solverKind: anchoredSelection?'anchored-replacement-experimental':modules.options.solverKind,
     sharedAnchoredComparison: session?.requirePooledSeed })
   if (session && (session.sourcePath !== sourcePath || !sameOptimStreamSourceStat(session.input, input)))
     throw new Error('Source changed between solver arms')
@@ -1844,7 +1844,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     // mark a coordinate resolved for a pooled-quality comparison.
     const isolatedJointEvidence=usesIsolatedJointEvidence(modules.options)
     const requirePooledSeed = grainPolicy !== 'remove' && (session?.requirePooledSeed ||
-      modules.options.solverKind === 'anchored-replacement-experimental')
+      anchoredSelection||modules.options.solverKind === 'anchored-replacement-experimental')
     const acceptsSeedEvidence = row => (!weightedSampling || Boolean(row.stratifiedPanelEvidence)) &&
       (!requirePooledSeed || Boolean(recommendationQuality(row, 'symmetric-filtered')))
     if (nativeComparison && session.seed) {
@@ -2010,8 +2010,8 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       ...[candidate,tuning].map(qualifiedObservationBinding)])
     const selectionBinding=(candidate,tuning,profile=qualityProfile,approval)=>{
       const {targetCodec}=modules.options
-      return {version:1,qualification:approval?'calibrated-full-file-recommendation':'independently-measured-relative-recommendation',
-        ...(approval?{qualificationScope:approval.scope,calibrationFingerprint:approval.calibrationFingerprint,
+      return {version:1,qualification:approval?.qualification??'independently-measured-relative-recommendation',
+        ...(approval?{qualificationScope:approval.scope,...(approval.calibrationFingerprint?{calibrationFingerprint:approval.calibrationFingerprint}:{}),
           qualificationObservationFingerprint:exactQualificationObservation(candidate,tuning),
           ...(samplingPlanKey?{samplingPlanKey}:{}),
           ...(evidenceTimingMode!=='isolated'?{qualificationTimingMode:evidenceTimingMode}:{})}:{}),
@@ -2033,10 +2033,10 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       selectedAudit=cached.measurements[0]?.candidate
       if(!selectedAudit)throw new Error('Authoritative selected audit observation is missing; renew qualification')
       validateSelectionBindings(selection,selectionBinding(selectedAudit,measured[0],qualityProfile,
-        anchoredSelection?{scope:selection.qualificationScope,calibrationFingerprint:selection.calibrationFingerprint}:undefined))
+        anchoredSelection?{scope:selection.qualificationScope,qualification:selection.qualification,calibrationFingerprint:selection.calibrationFingerprint}:undefined))
       if(anchoredSelection&&!await modules.observationStore.hasSelectionApproval(
         optimStreamMeasurementKey(selectionApprovalBinding(selection))))
-        throw new Error('Selected anchored configuration has no authoritative local calibrated approval')
+        throw new Error('Selected anchored configuration has no authoritative local staging or calibrated approval')
       if(anchoredSelection){
         if(!isFeasibleAnchoredRecommendation(selectedAudit,{
           sourceBytes:Number(input.size),durationSeconds:analysis.durationMs/1000,retainedBytesPerSecond,
@@ -3082,6 +3082,16 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       anchoredApproval={status:'insufficient-validation',reason:'unsupported-selected-execution-contract',liveQualification:false}
     if(anchoredApproval?.status==='validated')
       recommendationPanel=applyCalibratedCardinality(recommendationPanel,anchoredApproval,policy.candidateEncodingKey)
+    // Formal calibration is optional for an ordinary staged attempt.
+    const stagingApproval=anchoredSolver&&anchoredApproval?.status!=='validated'&&!referenceRun&&
+      !session&&!reviewDirectory&&!experimentalMeasurement&&!modules.options.anchoredSearch&&!jointInput
+      ?evaluateAuditedStagingApproval({scope:fullFilePolicyScope,selectedKeys:recommendationPanel?.set?.keys,
+        auditComplete:recommendationPanel?.status==='panel-observed'&&recommendationPanel.prefixes.at(-1)?.blocks===auditPlan?.windows.length,
+        outputPlanIndependent:qualifiedOutputPlan?.independent===true,
+        eligible:Boolean(nativeMetric&&measurementKey&&sourceIdentity.kind==='filesystem-v1'&&modules.options.videoRateCeiling===undefined&&
+          retainedStreams.every(s=>['audio','subtitle'].includes(s.codec_type))&&recommendationPanel?.recommendations.every(row=>isFeasibleAnchoredRecommendation(row,recommendationOptions)))})
+      :undefined
+    let executionApproval=anchoredApproval?.status==='validated'?anchoredApproval:stagingApproval
     if(recommendationPanel&&qualificationHistory.length){
       recommendationPanel.adaptiveExposure=true
       if(recommendationPanel.qualification==='independent-panel-measured')recommendationPanel.qualification='adaptive-panel-measured'
@@ -3124,11 +3134,11 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       selected = recommendationPanel?.recommendations[0]
       decision = selected ? recommendationPanel?.status==='panel-prefix-observed'?'research-prefix-relative-recommendation':
         recommendationPanel?.adaptiveExposure?'adaptively-audited-relative-recommendation':'independently-measured-relative-recommendation' : provisionalSet ? 'sample-relative-recommendation' : 'insufficient-validation'
-      validation = anchoredApproval?.status==='validated'&&selected?
-        {status:'validated',winner:selected,qualification:anchoredApproval,observations:recommendationPanel.observations}:
+      validation = executionApproval?.status==='validated'&&selected?
+        {status:'validated',winner:selected,qualification:executionApproval,observations:recommendationPanel.observations}:
         {status:'insufficient-validation',reason:anchoredApproval?.reason??'anchored-calibrated-qualification-pending',
           observations:recommendationPanel?.observations??[]}
-      if(validation.status==='validated')decision='calibrated-full-file-recommendation'
+      if(validation.status==='validated')decision=executionApproval.qualification
     } else if (requiresIndependentValidation && auditPlan) {
       validation = !observedBest ? { status: 'not-started-no-observed-qualifier', observations: [] }
         : !auditPlan.independent ? { status: 'insufficient-validation', reason: 'audit-windows-overlap', observations: [] }
@@ -3322,7 +3332,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       maximumVideoBytesPerSecond:maximumOutputBytesPerSecond,...(selection?{searchedProfile:qualityProfile}:{})}
     let qualityChoices=policy.summarizeMeasuredOptimizationQualityChoices(anchoredSolver
       ? {...choiceOptions,unavailableReason:'cardinality-aware-recommendation-set'} : choiceOptions)
-    if(anchoredApproval?.status==='validated'&&!selection&&!output){
+    if(executionApproval?.status==='validated'&&!selection&&!output){
       const prepared=[]
       for(const candidate of recommendationPanel.recommendations){
         const key=policy.candidateEncodingKey(candidate)
@@ -3342,16 +3352,17 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
             row=>acceptsSeedEvidence(row)&&row.sampleResponseFingerprint===tuning.sampleResponseFingerprint)
           const storedAudit=auditRead.measurements[0]?.candidate,storedTuning=tuningRead.measurements[0]?.candidate
           if(storedAudit&&storedTuning&&exactQualificationObservation(storedAudit,storedTuning)===exactQualificationObservation(candidate,tuning))
-            prepared.push(selectionBinding(storedAudit,storedTuning,qualityProfile,anchoredApproval))
+            prepared.push(selectionBinding(storedAudit,storedTuning,qualityProfile,executionApproval))
         }
       }
-      if(prepared.length===anchoredApproval.keys.length){
+      if(prepared.length===executionApproval.keys.length){
         if(!await sourceUnchanged())throw new Error('Source changed before recording calibrated approvals')
         await modules.observationStore.recordSelectionApprovals(prepared.map(receipt=>optimStreamMeasurementKey(selectionApprovalBinding(receipt))))
         selectionReceipts.push(...prepared)
       }else{
-        anchoredApproval={status:'insufficient-validation',reason:'qualified-selection-receipt-unavailable',liveQualification:false}
-        validation={status:'insufficient-validation',reason:anchoredApproval.reason,observations:recommendationPanel.observations}
+        executionApproval={status:'insufficient-validation',reason:'qualified-selection-receipt-unavailable',liveQualification:false}
+        if(anchoredApproval?.status==='validated')anchoredApproval=executionApproval
+        validation={status:'insufficient-validation',reason:executionApproval.reason,observations:recommendationPanel.observations}
         decision='insufficient-validation'
       }
     }
@@ -3459,11 +3470,11 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
             ...(receipt?{selectionReceipt:receipt}:{}),
             ...(provisionalSet?{qualificationReason:provisionalSet.reason}:{})}
         }),
-        fullFilePolicyScope,fullFileQualificationScope,anchoredApproval,
+        fullFilePolicyScope,fullFileQualificationScope,anchoredApproval,stagingApproval,
         ...(fullFileEvaluation?{fullFileDecision:{status:fullFileEvaluation.status,reason:fullFileEvaluation.reason,
           feasibility:fullFileEvaluation.feasibility,feasibleSelectedKeys:fullFileEvaluation.feasibleSelectedKeys,
           gapWithNumericalError:fullFileEvaluation.gapWithNumericalError}}:{}),
-        recommendationQualification:anchoredApproval?.status==='validated'?'calibrated-full-file-recommendation':
+        recommendationQualification:executionApproval?.status==='validated'&&selectionReceipts.length?executionApproval.qualification:
           provisionalSet?'relative-sample-recommendation':
           recommendationPanel?.status==='panel-prefix-observed'?'research-prefix-adequate; full qualification pending':'calibrated-qualification-pending',
         fidelityLearning: fidelityLearning ?? { status: 'not-dispatched' }, fidelityHistory,qualificationHistory,modelRefinementHistory:modelRefinementHistory.map(({signature,...row})=>row),

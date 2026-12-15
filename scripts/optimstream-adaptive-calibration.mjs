@@ -884,6 +884,16 @@ export function applyCalibratedCardinality(panel,approval,candidateKey){
     cardinalityDecision:choice,preReductionKeys:[...panel.set.keys]}
 }
 
+/** Admission to a reversible staged encode is not a statistical certificate. */
+export function evaluateAuditedStagingApproval({scope,selectedKeys,auditComplete,outputPlanIndependent,eligible}){
+  if(!validHash(scope)||auditComplete!==true||outputPlanIndependent!==true||eligible!==true||
+    !Array.isArray(selectedKeys)||!selectedKeys.length||selectedKeys.length>3||new Set(selectedKeys).size!==selectedKeys.length||
+    selectedKeys.some(key=>typeof key!=='string'||!key))
+    return {status:'insufficient-validation',reason:'incomplete-independent-staging-evidence',liveQualification:false}
+  return {status:'validated',qualification:'audited-staging-recommendation',scope,keys:[...selectedKeys],
+    liveQualification:false,statisticalCoverage:false,publicationQualified:false}
+}
+
 export function evaluateFullFileApproval(calibration,evaluation,selectedKeys,{auditComplete,outputPlanIndependent}={}){
   const incomplete=reason=>({status:'insufficient-validation',reason,liveQualification:false})
   if(calibration?.status!=='available'||calibration.target!=='complete-encoded-file')
