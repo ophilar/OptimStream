@@ -519,3 +519,16 @@ it('freezes one sampling plan atomically in the authoritative database',async()=
     expect(await second.readSamplingPlan(identity)).toEqual(plans[0])
   }finally{await rm(directory,{recursive:true,force:true})}
 })
+
+
+test('retains source packet accounting under one exact identity',async()=>{
+  const directory=await mkdtemp(path.join(os.tmpdir(),'optimstream-packet-accounting-'))
+  try{
+    const store=createOptimStreamObservationStore(directory)
+    const metrics={streamBytes:{0:700,1:200},streamDurationTicks:{0:1000},incompleteStreamIndexes:[2]}
+    expect(await store.readSourcePacketMetrics(identity)).toBeUndefined()
+    await store.recordSourcePacketMetrics(identity,metrics)
+    expect(await store.readSourcePacketMetrics(identity)).toEqual(metrics)
+    await expect(store.recordSourcePacketMetrics(identity,{streamBytes:{0:-1}})).rejects.toThrow('Invalid')
+  }finally{await rm(directory,{recursive:true,force:true})}
+})

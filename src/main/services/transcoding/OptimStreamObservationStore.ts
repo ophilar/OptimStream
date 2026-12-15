@@ -363,6 +363,7 @@ export function createOptimStreamObservationStore(directory: string, options: Op
       CREATE INDEX IF NOT EXISTS size_rejections_compatibility ON size_rejections(compatibility, source_rate);
       CREATE TABLE IF NOT EXISTS selected_approvals (identity TEXT PRIMARY KEY);
       CREATE TABLE IF NOT EXISTS sampling_plans (identity TEXT PRIMARY KEY, payload TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS source_packet_metrics (identity TEXT PRIMARY KEY, payload TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS marginal_utility_trajectories (
         scope TEXT NOT NULL, source_key TEXT NOT NULL, complete INTEGER NOT NULL,
         receipt_count INTEGER NOT NULL, payload TEXT NOT NULL, PRIMARY KEY(scope, source_key)
@@ -756,5 +757,36 @@ export function createOptimStreamObservationStore(directory: string, options: Op
     }).immediate())
   }
 
-  return { readSamplingPlan, recordSamplingPlan, recordSelectionApprovals, hasSelectionApproval, read, readExact, upsert, upsertMany, upsertMeasured, readWarmStarts, readSameSourceWarmStarts, readTransferObservations, upsertSizeRejection, readSizeRejections, archivedObservationCount, upsertMarginalUtilityTrajectory, readMarginalUtilityHistory }
+  type SourcePacketMetrics = Awaited<ReturnType<typeof import('../utils/ffprobePacketScanner').scanFFprobePacketMetrics>>
+  const validateSourcePacketMetrics = (value: unknown): value is SourcePacketMetrics => {
+    if(!value||typeof value!=='object')return false
+    const row=value as SourcePacketMetrics
+    const integerMap=(map: unknown)=>Boolean(map&&typeof map==='object'&&!Array.isArray(map)&&
+      Object.entries(map).every(([index,n])=>/^\d+$/.test(index)&&Number.isSafeInteger(Number(index))&&
+        Number.isSafeInteger(n)&&Number(n)>=0))
+    return integerMap(row.streamBytes)&&
+      (row.streamDurationTicks===undefined||integerMap(row.streamDurationTicks))&&
+      (row.incompleteStreamIndexes===undefined||Array.isArray(row.incompleteStreamIndexes)&&
+        row.incompleteStreamIndexes.every(i=>Number.isSafeInteger(i)&&i>=0))&&
+      (row.bitrate===undefined||Object.values(row.bitrate).every(v=>typeof v==='boolean'||typeof v==='number'&&Number.isFinite(v)&&v>=0))
+  }
+  const readSourcePacketMetrics = async (identity: string): Promise<SourcePacketMetrics | undefined> => {
+    assertIdentity(identity)
+    return withDatabase(db=>{
+      const row=db.prepare<[string],{payload:string}>('SELECT payload FROM source_packet_metrics WHERE identity=?').get(identity)
+      if(!row)return undefined
+      const metrics:unknown=JSON.parse(row.payload)
+      if(!validateSourcePacketMetrics(metrics))throw new Error('Invalid stored source packet accounting')
+      return metrics
+    })
+  }
+  const recordSourcePacketMetrics = async (identity: string, metrics: SourcePacketMetrics): Promise<void> => {
+    assertIdentity(identity)
+    if(!validateSourcePacketMetrics(metrics))throw new Error('Invalid source packet accounting')
+    await withDatabase(db=>{
+      db.prepare('INSERT OR IGNORE INTO source_packet_metrics VALUES (?,?)').run(identity,JSON.stringify(metrics))
+    })
+  }
+
+  return { readSourcePacketMetrics, recordSourcePacketMetrics, readSamplingPlan, recordSamplingPlan, recordSelectionApprovals, hasSelectionApproval, read, readExact, upsert, upsertMany, upsertMeasured, readWarmStarts, readSameSourceWarmStarts, readTransferObservations, upsertSizeRejection, readSizeRejections, archivedObservationCount, upsertMarginalUtilityTrajectory, readMarginalUtilityHistory }
 }

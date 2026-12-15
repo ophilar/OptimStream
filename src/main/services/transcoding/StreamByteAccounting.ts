@@ -185,11 +185,13 @@ export class StreamByteAccumulator {
     return Object.fromEntries([...this.totals].filter(([, total]) => total.complete).map(([index, total]) => [index, total.bytes]))
   }
 
-  finishWithBitrate(): { streamBytes: Record<number, number>; bitrate?: PacketBitrateMetrics; streamDurationTicks?: Record<number, number> } {
+  finishWithBitrate(): { streamBytes: Record<number, number>; bitrate?: PacketBitrateMetrics; streamDurationTicks?: Record<number, number>; incompleteStreamIndexes?: number[] } {
     const streamBytes = this.finish()
     const bitrate = this.bitrate?.finish()
     const streamDurationTicks = Object.fromEntries([...this.timings].filter(([, t]) => t.complete && t.lastHasDuration && Number.isSafeInteger(t.end - t.first) && t.end > t.first).map(([index, t]) => [index, t.end - t.first]))
-    return { streamBytes, ...(bitrate ? { bitrate } : {}), ...(Object.keys(streamDurationTicks).length ? { streamDurationTicks } : {}) }
+    const incompleteStreamIndexes = [...this.totals].filter(([, total]) => !total.complete).map(([index]) => index)
+    return { streamBytes, ...(bitrate ? { bitrate } : {}), ...(Object.keys(streamDurationTicks).length ? { streamDurationTicks } : {}),
+      ...(incompleteStreamIndexes.length ? { incompleteStreamIndexes } : {}) }
   }
 
   private addLine(line: string): void {

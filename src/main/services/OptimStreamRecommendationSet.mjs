@@ -248,7 +248,7 @@ export function summarizeRecommendationProjection(row, options) {
     ...(Number.isFinite(effort) && effort > 0 ? { estimatedEncodingSeconds: effort * options.durationSeconds }
       : { estimatedEncodingSecondsUnavailableReason: 'sample-encoding-duration-unavailable' }),
     recommendationQuality: { ...quality, basis: options.qualityBasis ?? 'primary-reference' },
-    projectionBasis: 'sample video rate plus retained stream metadata; final mux not measured' }
+    projectionBasis: options.projectionBasis ?? 'sample video rate plus retained stream metadata; final mux not measured' }
 }
 
 /** Capture comparable observations on the same frozen coordinate domain.

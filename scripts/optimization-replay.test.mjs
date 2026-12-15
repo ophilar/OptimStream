@@ -2,7 +2,7 @@ import { buildLocalSearchCatalogue, resolveBenchmarkCapturePoints, packReplayCat
 import { candidateDeviceKey, candidateFamilyKey, candidateEncodingKey, optimStreamMeasurementKey, optimStreamMeasurementScope, optimStreamCommandFingerprint, optimStreamObservationMatches, hashOptimStreamSourceIdentity, resolveOptimStreamSourceIdentity, optimStreamSourceKey, sameOptimStreamSourceStat } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
 import { summarizeSoftwareDecodeChecks } from './optimization-measure-synthetic.mjs'
 import { auditRankedFinalists, independentComparisonPlan, independentValidationPlan, finalistValidationReserveMs, createOptimizationTimeBudget, estimateFinalistPanelMs, evaluateFinalistMeasurement, validateSelectionBindings, createIndependentFinalistPanel, selectIndependentPanelFinalist } from '../src/main/services/OptimizationFinalistValidation.mjs'
-import { optimStreamReportBinding, projectedVideoRateCeiling } from './optimization-measure-synthetic.mjs'
+import { optimStreamReportBinding, projectedVideoRateCeiling, projectRetainedPacketBudget } from './optimization-measure-synthetic.mjs'
 import { spawnSync } from 'node:child_process'
 import { requestErrorEnvelope } from '../src/shared/optimstream-protocol.mjs'
 import { nativeOptimStreamCacheDirectory, resolveOptimStreamStorage } from '../src/main/services/transcoding/OptimStreamDataDirectory.mjs'
@@ -1785,4 +1785,21 @@ test('one cache root is resolved without losing legacy observations or silently 
     else process.env.TOTALITY_OPTIMSTREAM_DATA_DIR = previous
     rmSync(root, { recursive: true, force: true })
   }
+})
+
+
+test('complete packet accounting resolves missing retained metadata and distinguishes target mux evidence',()=>{
+  const args={sourceBytes:1000,durationMs:10000,videoIndex:0,retainedIndexes:[1,2],streamBytes:{0:700,1:200},sameContainer:true}
+  const measured=projectRetainedPacketBudget(args)
+  assert.equal(measured.retainedPayloadBytes,200)
+  assert.equal(measured.sourceContainerResidualBytes,100)
+  assert.equal(measured.additionalMuxAllowanceBytes,100)
+  assert.equal(measured.effectiveRetainedBytesPerSecond,30)
+  const different=projectRetainedPacketBudget({...args,sameContainer:false})
+  assert.equal(different.effectiveRetainedBytesPerSecond,20)
+  assert.equal(different.additionalMuxAllowanceBytes,undefined)
+  assert.equal(different.muxEvidence,'target-mux-overhead-unmeasured')
+  assert.equal(projectRetainedPacketBudget({...args,incompleteStreamIndexes:[2]}).status,'insufficient-packet-bytes')
+  assert.equal(projectRetainedPacketBudget({...args,streamBytes:{0:900,1:200}}).status,'incompatible-container-byte-accounting')
+  assert.equal(projectRetainedPacketBudget({...args,streamBytes:{0:700,1:200,3:1}}).status,'incompatible-packet-stream-domain')
 })

@@ -16,6 +16,39 @@ export function projectedVideoRateCeiling(sourceBytes, durationMs, retainedBytes
   return Math.max(0, Math.min(requestedCeiling, sourceBytes * 1000 / durationMs - retainedBytesPerSecond))
 }
 
+/** A complete packet scan measures copied payload even when container
+ * bitrate tags are missing. The source container residual is an observed
+ * mux allowance, not a deterministic bound on a different output muxer.
+ * Video-only sample artifacts already include their own mux overhead; the
+ * additional source residual is deliberately a conservative point proxy. */
+export function projectRetainedPacketBudget({sourceBytes,durationMs,videoIndex,retainedIndexes,streamBytes,incompleteStreamIndexes=[],sameContainer}) {
+  if(!Number.isSafeInteger(sourceBytes)||sourceBytes<=0||!Number.isFinite(durationMs)||durationMs<=0||
+    !Number.isSafeInteger(videoIndex)||videoIndex<0||!Array.isArray(retainedIndexes)||
+    retainedIndexes.some(i=>!Number.isSafeInteger(i)||i<0||i===videoIndex)||
+    new Set(retainedIndexes).size!==retainedIndexes.length||!streamBytes||typeof streamBytes!=='object'||
+    !Array.isArray(incompleteStreamIndexes))throw new Error('Invalid retained packet budget')
+  const indexes=new Set([videoIndex,...retainedIndexes])
+  if(incompleteStreamIndexes.some(i=>indexes.has(i)))return {status:'insufficient-packet-bytes'}
+  const entries=Object.entries(streamBytes)
+  if(entries.some(([i,n])=>!indexes.has(Number(i))||!Number.isSafeInteger(n)||n<0))
+    return {status:'incompatible-packet-stream-domain'}
+  const videoBytes=streamBytes[videoIndex]
+  if(!Number.isSafeInteger(videoBytes)||videoBytes<=0)return {status:'missing-video-packet-bytes'}
+  // A successful scan to EOF can contain an empty subtitle track. Its
+  // absence is zero payload only when no size-incomplete packet was seen.
+  const retainedPayloadBytes=retainedIndexes.reduce((sum,i)=>sum+(streamBytes[i]??0),0)
+  const payloadBytes=videoBytes+retainedPayloadBytes
+  if(!Number.isSafeInteger(payloadBytes)||payloadBytes>sourceBytes)return {status:'incompatible-container-byte-accounting'}
+  const sourceContainerResidualBytes=sourceBytes-payloadBytes
+  const additionalMuxAllowanceBytes=sameContainer&&retainedIndexes.length?sourceContainerResidualBytes:undefined
+  const effectiveRetainedBytesPerSecond=(retainedPayloadBytes+(additionalMuxAllowanceBytes??0))*1000/durationMs
+  return {status:'observed-packet-budget',retainedPayloadBytes,sourceContainerResidualBytes,
+    ...(additionalMuxAllowanceBytes!==undefined?{additionalMuxAllowanceBytes}:{}),
+    effectiveRetainedBytesPerSecond,retainedRateEvidence:'complete-source-packet-scan',
+    muxEvidence:!retainedIndexes.length?'video-only-sample-container':sameContainer?'source-container-residual-allowance':'target-mux-overhead-unmeasured',
+    statisticalCoverage:false}
+}
+
 export function optimStreamReportBinding(report, trace) {
   const complete = record => /^[a-f0-9]{64}$/.test(optimStreamSourceKey(record?.sourceIdentity) ?? '') &&
     /^[1-9]\d*$/.test(record?.sourceIdentity?.bytes ?? '') &&
@@ -1204,10 +1237,10 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
   let retainedBytesPerSecond = knownRetainedRates
     ? retainedStreams.reduce((sum, stream) => sum + Number(stream.bit_rate) / 8, 0) : undefined
   let retainedRateEvidence = knownRetainedRates ? 'stream-metadata' : 'unmeasured'
-  // Production discovery and encode-to project the same retained-stream plan.
-  // Do not treat missing metadata as zero, or scan the full input just for a
-  // projection. Capture retains its historical video-only benchmark basis.
-  const maximumOutputBytesPerSecond = projectedVideoRateCeiling(Number(input.size), analysis.durationMs,
+  // Legacy capture and comparisons retain their original projection policy.
+  // Anchored filesystem discovery can resolve missing retained stream rates
+  // from authoritative packet accounting before tuning begins.
+  let maximumOutputBytesPerSecond = projectedVideoRateCeiling(Number(input.size), analysis.durationMs,
     capture ? 0 : retainedBytesPerSecond, modules.options.videoRateCeiling)
   if ((qualification || calibrationPath) && !(maximumOutputBytesPerSecond > 0))
     throw new Error('Adaptive qualification requires a known positive projected video-rate ceiling')
@@ -1263,6 +1296,40 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     }, runner, experimentalMeasurement)
     trace?.('preflight', { stage: 'measurement-fingerprint' })
     const { fingerprint: measurementFingerprint, ffmpegVersion } = await service.getMeasurementToolEvidence(signal)
+    let sourcePacketMetrics,sourceSizeProjection
+    const packetAccounting=sourceIdentity.kind==='filesystem-v1'&&!capture&&!session&&!reviewDirectory&&
+      !experimentalMeasurement&&!qualification&&!calibrationPath&&
+      (anchoredSelection||modules.options.solverKind==='anchored-replacement-experimental')
+    if(packetAccounting){
+      if(retainedStreams.some(row=>!['audio','subtitle'].includes(row.codec_type))){
+        retainedBytesPerSecond=undefined
+        retainedRateEvidence='unsupported-retained-stream-plan'
+      }else if(retainedStreams.length){
+        const key=optimStreamMeasurementKey(['source-packet-accounting-v1',sourceKey,measurementFingerprint,modules.ffprobe,
+          analysis.durationMs,metadata.streams.map(row=>[row.index,row.codec_type])])
+        const started=performance.now()
+        sourcePacketMetrics=await modules.observationStore.readSourcePacketMetrics(key)
+        const reused=sourcePacketMetrics!==undefined
+        if(!reused){
+          sourcePacketMetrics=await modules.packetScanner.scanFFprobePacketMetrics(modules.ffprobe,sourcePath,
+            {signal:parentSignal,inputArgs:localInput})
+          if(!await sourceUnchanged())throw new Error('Source changed during packet accounting')
+          await modules.observationStore.recordSourcePacketMetrics(key,sourcePacketMetrics)
+        }
+        sourceSizeProjection=projectRetainedPacketBudget({sourceBytes:Number(input.size),durationMs:analysis.durationMs,
+          videoIndex:video.index,retainedIndexes:retainedStreams.map(row=>row.index),
+          ...sourcePacketMetrics,sameContainer:path.extname(sourcePath).toLowerCase()===outputExtension})
+        if(sourceSizeProjection.status==='observed-packet-budget'){
+          retainedBytesPerSecond=sourceSizeProjection.effectiveRetainedBytesPerSecond
+          retainedRateEvidence=sourceSizeProjection.retainedRateEvidence
+        }else{
+          retainedBytesPerSecond=undefined
+          retainedRateEvidence=sourceSizeProjection.status
+        }
+        trace?.('source-size-projection',{...sourceSizeProjection,reused,wallMs:performance.now()-started})
+      }
+      maximumOutputBytesPerSecond=projectedVideoRateCeiling(Number(input.size),analysis.durationMs,retainedBytesPerSecond,modules.options.videoRateCeiling)
+    }
     if (modules.options.expectedMeasurementFingerprint && modules.options.expectedMeasurementFingerprint !== measurementFingerprint)
       throw new Error('Requested measurement fingerprint differs from installed OptimStream')
     const optionsFor = row => {
@@ -1868,7 +1935,8 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       ...(weightedSampling?[samplingPlanKey?'frozen-stratified-content-panel-v1':'research-stratified-content-panel-v1']:[])])
     // Qualification evidence is configured by the local host, not by the
     // public discovery request. The research panel envelope is not approval.
-    const fullFileQualificationScope=optimStreamMeasurementKey(['full-file-qualification-v2-joint-stop',jointDecisionScope,
+    const fullFileQualificationScope=optimStreamMeasurementKey(['full-file-qualification-v3-packet-budget',jointDecisionScope,
+      sourceSizeProjection?.muxEvidence??(packetAccounting?'packet-budget-unavailable-or-video-only':'legacy-stream-metadata'),
       encoderPolicy,modules.options.targetCodec??null,qualityProfile,modules.options.videoRateCeiling??null])
     let fullFileCalibration,fullFileEvaluation
     if(modules.options.fullFileReferenceCapture){
@@ -1887,7 +1955,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       const sourceFrames=await countFrames(sourcePath)
       const completeAnalysis=async(file,metadataAnalysis)=>modules.packetScanner.applyPacketMetricsToAnalysis(metadataAnalysis,
         await modules.packetScanner.scanFFprobePacketMetrics(modules.ffprobe,file,{signal:referenceSignal,inputArgs:localInput}))
-      const timingAnalysis=await completeAnalysis(sourcePath,analysis)
+      const timingAnalysis=sourcePacketMetrics?modules.packetScanner.applyPacketMetricsToAnalysis(analysis,sourcePacketMetrics):await completeAnalysis(sourcePath,analysis)
       const copyHash=file=>runner.run(modules.ffmpeg,['-v','error','-i',file,'-map','0:a?','-map','0:s?','-c','copy','-f','streamhash','-hash','sha256','-'],referenceSignal)
       const sourceCopyHash=retainedStreams.length?(await copyHash(sourcePath)).trim():undefined
       const dispositionSignature=streams=>streams.filter(stream=>['audio','subtitle'].includes(stream.codec_type))
@@ -2718,7 +2786,8 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
                 await modules.packetScanner.scanFFprobePacketMetrics(modules.ffprobe, file, { signal, inputArgs: localInput }))
               if (!await sourceUnchanged()) throw new Error('The input changed before packet verification')
               if (!timingAnalysis) {
-                const completed = await exportStage('source-packet-timing', () => completeAnalysis(sourcePath, analysis))
+                const completed = await exportStage('source-packet-timing', () => sourcePacketMetrics?
+                  modules.packetScanner.applyPacketMetricsToAnalysis(analysis,sourcePacketMetrics):completeAnalysis(sourcePath, analysis))
                 if (!await sourceUnchanged()) throw new Error('The input changed during source packet verification')
                 timingAnalysis = completed
               } else trace?.('export-source-packet-evidence-reused', {})
@@ -2889,7 +2958,9 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       ...(contentSampling?.probabilitySampling===true?{stratifiedPanelEvidence:measured.flatMap(row=>
         row.stratifiedPanelEvidence?[{key:policy.candidateEncodingKey(row),...row.stratifiedPanelEvidence}]:[])}:{}),
       retainedRateEvidence,
-      savingsBasis: capture ? 'video-only benchmark ceiling; retained streams not included' : maximumOutputBytesPerSecond === undefined ? 'unknown; retained streams and final mux not measured' : 'sample video rate plus retained stream metadata; final mux not measured; actual savings require verified output',
+      ...(sourceSizeProjection?{sourceSizeProjection}:{}),
+      savingsBasis: sourceSizeProjection?.status==='observed-packet-budget'?
+        'sample video-only container rate plus measured retained packet payload and declared mux allowance; actual bytes require verified output':capture ? 'video-only benchmark ceiling; retained streams not included' : maximumOutputBytesPerSecond === undefined ? 'unknown; retained streams and final mux not measured' : 'sample video rate plus retained stream metadata; final mux not measured; actual savings require verified output',
       maximumOutputBytesPerSecond,
       ...(sampledSavingsRejections.length ? { sampledSavingsRejections } : {}),
       observedFrontier,
@@ -2908,7 +2979,11 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         recommendationSet:provisionalSet?.set??recommendationPanel?.set??tuningRecommendationSet,
         recommendations:(provisionalSet?.recommendations??recommendationPanel?.recommendations??[]).map(candidate=>{
           const receipt=selectionReceipts.find(row=>row.candidateKey===policy.candidateEncodingKey(candidate))
-          return {...observableCandidate(candidate),...summarizeRecommendationProjection(candidate,recommendationOptions),
+          return {...observableCandidate(candidate),...summarizeRecommendationProjection(candidate,{...recommendationOptions,
+              projectionBasis:sourceSizeProjection?.status==='observed-packet-budget'?
+                'sample video-only container rate plus measured retained payload; '+sourceSizeProjection.muxEvidence:undefined}),
+            ...(sourceSizeProjection?.status==='observed-packet-budget'?{retainedPayloadBytes:sourceSizeProjection.retainedPayloadBytes,
+              additionalMuxAllowanceBytes:sourceSizeProjection.additionalMuxAllowanceBytes,muxEvidence:sourceSizeProjection.muxEvidence}:{}),
             outputContainer:outputExtension.slice(1),ffmpegArgs:commandFor(candidate),
             qualification:receipt?.qualification??(provisionalSet?'relative-sample-recommendation':
               recommendationPanel?.status==='panel-prefix-observed'?'research-prefix-relative-recommendation':
