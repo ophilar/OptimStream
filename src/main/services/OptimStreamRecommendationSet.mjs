@@ -652,6 +652,9 @@ export function selectRecommendationAction({probe, refinements=[], qualification
   if(best&&(!Number.isFinite(opportunityRate)||best.gainPerSecond>opportunityRate))return best
   // Do not use absence of a priced action as a convergence claim.
   if(!best&&!Number.isFinite(opportunityRate)){
+    // An unknown probe price cannot justify preferring a supposedly
+    // cheaper learning action. Preserve the existing fallback proposal.
+    if(probe&&!(Number.isFinite(probe.costSeconds)&&probe.costSeconds>0))return probe
     const unpriced=[...cold,...(probe&&(!Number.isFinite(probe.gainPerSecond)||probe.gainPerSecond<=0)?[probe]:[])]
       .filter(fits).sort((a,b)=>a.costSeconds-b.costSeconds)
     if(unpriced.length)return unpriced[0]
