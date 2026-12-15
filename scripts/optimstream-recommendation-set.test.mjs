@@ -1169,6 +1169,10 @@ test('calibrated feasibility can qualify a supported subset without approving un
  const approval=evaluateFullFileApproval(calibration,evaluation,decision.selectedKeys,opts)
  assert.equal(approval.status,'validated')
  assert.deepEqual(approval.keys,['anchor'])
+ const headroom=calibratedFullFileEconomicHeadroom(calibration,evaluation,{axes:envelope.axes})
+ assert.deepEqual(headroom.selectedKeys,['anchor'])
+ assert.equal(calibratedFullFileEconomicHeadroom(calibration,{...evaluation,feasibleSelectedKeys:[]},
+   {axes:envelope.axes}),undefined)
  const uncertain=evaluateJointDecisionEnvelope(envelope,{...decision,selectedKeys:['uncertain']},[])
  assert.equal(uncertain.statisticallyAdequate,false)
  assert.equal(evaluateFullFileApproval(calibration,uncertain,['uncertain'],opts).status,'insufficient-validation')

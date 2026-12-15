@@ -3393,6 +3393,9 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
             ...(provisionalSet?{qualificationReason:provisionalSet.reason}:{})}
         }),
         fullFilePolicyScope,fullFileQualificationScope,anchoredApproval,
+        ...(fullFileEvaluation?{fullFileDecision:{status:fullFileEvaluation.status,reason:fullFileEvaluation.reason,
+          feasibility:fullFileEvaluation.feasibility,feasibleSelectedKeys:fullFileEvaluation.feasibleSelectedKeys,
+          gapWithNumericalError:fullFileEvaluation.gapWithNumericalError}}:{}),
         recommendationQualification:anchoredApproval?.status==='validated'?'calibrated-full-file-recommendation':
           provisionalSet?'relative-sample-recommendation':
           recommendationPanel?.status==='panel-prefix-observed'?'research-prefix-adequate; full qualification pending':'calibrated-qualification-pending',

@@ -872,13 +872,15 @@ export function calibratedFullFileEconomicHeadroom(calibration,evaluation,projec
     evaluation?.envelope!==calibration.envelope||
     JSON.stringify(calibration.envelope.axes)!==JSON.stringify(projection?.axes))return undefined
   const headroom=calibratedPanelEconomicHeadroom(evaluation,true)
+  const selectedKeys=evaluation.feasibleSelectedKeys??evaluation.selectedKeys
   if(!headroom||headroom.remainingUtility>calibration.envelope.utilityResolution||
-    !Array.isArray(evaluation.selectedKeys)||!evaluation.selectedKeys.length||
-    evaluation.selectedKeys.length>3||new Set(evaluation.selectedKeys).size!==evaluation.selectedKeys.length)return undefined
+    !Array.isArray(selectedKeys)||!selectedKeys.length||selectedKeys.length>3||
+    new Set(selectedKeys).size!==selectedKeys.length||
+    selectedKeys.some(key=>!evaluation.selectedKeys?.includes(key)))return undefined
   return {remainingUtility:headroom.remainingUtility,basis:'calibrated-full-file',
     scope:calibration.envelope.scope,calibrationFingerprint:calibration.fingerprint,
     alpha:calibration.envelope.alpha,axes:[...projection.axes],effortReference:projection.effortReference,
-    selectedKeys:[...evaluation.selectedKeys],utilityResolution:calibration.envelope.utilityResolution,
+    selectedKeys:[...selectedKeys],utilityResolution:calibration.envelope.utilityResolution,
     qualityResolution:calibration.envelope.qualityResolution,statisticalCoverage:true,liveQualification:false}
 }
 
