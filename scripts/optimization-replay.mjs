@@ -9,7 +9,7 @@ import { isDeepStrictEqual } from 'node:util'
 import { createInterface } from 'node:readline'
 import { candidateEncodingKey, sameOptimStreamSourceStat, resolveOptimStreamSourceIdentity } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
 import { optimStreamReportBinding, calibrateLocalVmaf, compareOptimStreamReplay, replayEconomicStopping, replaySeededSearch, compareSeededSearchPolicies, compareSameFamilyCatalogue, measureLocalFolder, measureLocalVideo, compareLocalSolvers, measureSyntheticCatalogue } from './optimization-measure-synthetic.mjs'
-import { replayJointDecision, replayJointCatalogueTrajectory, assembleJointReferenceCalibration, assembleFullFileCalibration } from './optimstream-adaptive-calibration.mjs'
+import { replayJointDecision, replayJointCatalogueTrajectory, assembleJointReferenceCalibration, assembleFullFileCalibration, installFullFileCalibration } from './optimstream-adaptive-calibration.mjs'
 import { benchmarkPrefixScoring } from './optimization-screening-benchmark.mjs'
 import { compareExternalOutputs } from './optimstream-external-comparison.mjs'
 import { buildAliases } from '../buildAliases.mts'
@@ -78,7 +78,7 @@ const inputSchema = z.strictObject({
   })).max(512),
 })
 
-export async function withPolicy(run, measure = false, localFile = null, replayEngine = false) {
+export async function withPolicy(run, measure = false, localFile = null, replayEngine = false, storageOnly = false) {
   if ((measure || localFile) && process.platform === 'win32') {
     const { ensureOptimStreamWindowsAffinity } = await import('../src/main/services/transcoding/FfmpegCpuBudget.ts')
     await ensureOptimStreamWindowsAffinity()
@@ -91,11 +91,12 @@ export async function withPolicy(run, measure = false, localFile = null, replayE
   try {
     let capabilitySnapshot, capabilityQueries = 0, capabilityRechecks = 0
     const capability = localFile ? await vite.ssrLoadModule('/src/main/services/transcoding/EncoderCapabilityService.ts') : null
-    const store = localFile ? await vite.ssrLoadModule('/src/main/services/transcoding/EncoderCapabilitySnapshotStore.ts') : null
-    const evidence = localFile ? await vite.ssrLoadModule('/src/main/services/transcoding/OptimStreamObservationStore.ts') : null
+    const store = localFile||storageOnly ? await vite.ssrLoadModule('/src/main/services/transcoding/EncoderCapabilitySnapshotStore.ts') : null
+    const evidence = localFile||storageOnly ? await vite.ssrLoadModule('/src/main/services/transcoding/OptimStreamObservationStore.ts') : null
     const storage = store ? resolveOptimStreamStorage(store.canonicalTotalityDataDirectory(), store.standaloneTotalityDataDirectory()) : null
     if (storage?.ownership === 'legacy')
       process.stderr.write('OptimStream: retaining existing legacy observation store until coordinated cache migration.\n')
+    if(storageOnly)return await run(evidence.createCanonicalOptimStreamObservationStore(storage))
     const snapshots = store && !localFile.software && !localFile.experiment ? store.createEncoderCapabilitySnapshotStore(storage.directory) : null
     const capabilityDiagnostics = []
     const ffmpeg = localFile?.ffmpegPath ?? 'ffmpeg'
@@ -588,7 +589,7 @@ async function main() {
     return
   }
   if (args.length === 1 && args[0] === '--help') {
-    console.log('Usage: node scripts/optimization-replay.mjs --version | --verify-affinity | --request <json-file|-> [--supervised] | --fixture | --fixture-input | --measure-synthetic | --measure-mixed | --benchmark-prefix | --calibrate-vmaf|--calibrate-vmaf-hdr <reference> <encoded> [start-seconds] | --assess-grain <reference> <encoded> [start-seconds|auto] | --assess-hdr-grain-removal <reference> <encoded> [start-seconds] | --assess-output <reference> <encoded> [preserve|remove] | --measure-file <absolute-path> [--expected-source-key HEX] [--expected-source-sha256 HEX (research only)] [--timeout-seconds N] [--trace-search] [--replay-seed-only] [--experiment <manifest.json> | --full-file-reference-capture | --full-file-reference <report.json> [--reference-prior-sources <keys.json>] [--reference-seed-policy cold|cache] | --anchored-search [--joint-panel-capture | --joint-reference <report.json> | --joint-calibration-shadow <receipt.json> | --joint-audit-stop <receipt.json> | --parallel-search]] [--compare-solvers [--comparison-checkpoint <new-absolute-jsonl>]] [--noise-diagnostics] [--libaom-noise-model <absolute-executable>] [--grain-policy preserve|remove] [--diagnose-qsv <manifest.json> | --benchmark-capture <plan.json> | --encode-to <new-absolute-output> [--encode-timeout-seconds N] [--verification-timeout-seconds N]] | --measure-folder <absolute-path> [--timeout-seconds N] [--trace-search] [--noise-diagnostics] [--libaom-noise-model <absolute-executable>] [--grain-policy preserve|remove] [--parallel-devices [--parallel-scoring]] [--file-limit N] [--throughput-capture <plan.json>] | --capabilities [--refresh-capabilities] | --benchmark-os-replay <json-file|-> | --replay-capture <report.json> <trace.jsonl> <budget.json> | --compare-external-outputs <manifest.json> | --replay-search <trace.jsonl> [--lookahead-refinement <options.json>] | --compare-search <trace.jsonl> <options.json> | --replay-stopping <report.json> <trace.jsonl> | --replay-joint-trajectory <json-file|-> | --assemble-joint-calibration <json-file|-> | --assemble-full-file-calibration <json-file|-> | --replay-joint-decision <json-file|-> | --evidence <json-file|->')
+    console.log('Usage: node scripts/optimization-replay.mjs --version | --verify-affinity | --request <json-file|-> [--supervised] | --fixture | --fixture-input | --measure-synthetic | --measure-mixed | --benchmark-prefix | --calibrate-vmaf|--calibrate-vmaf-hdr <reference> <encoded> [start-seconds] | --assess-grain <reference> <encoded> [start-seconds|auto] | --assess-hdr-grain-removal <reference> <encoded> [start-seconds] | --assess-output <reference> <encoded> [preserve|remove] | --measure-file <absolute-path> [--expected-source-key HEX] [--expected-source-sha256 HEX (research only)] [--timeout-seconds N] [--trace-search] [--replay-seed-only] [--experiment <manifest.json> | --full-file-reference-capture | --full-file-reference <report.json> [--reference-prior-sources <keys.json>] [--reference-seed-policy cold|cache] | --anchored-search [--joint-panel-capture | --joint-reference <report.json> | --joint-calibration-shadow <receipt.json> | --joint-audit-stop <receipt.json> | --parallel-search]] [--compare-solvers [--comparison-checkpoint <new-absolute-jsonl>]] [--noise-diagnostics] [--libaom-noise-model <absolute-executable>] [--grain-policy preserve|remove] [--diagnose-qsv <manifest.json> | --benchmark-capture <plan.json> | --encode-to <new-absolute-output> [--encode-timeout-seconds N] [--verification-timeout-seconds N]] | --measure-folder <absolute-path> [--timeout-seconds N] [--trace-search] [--noise-diagnostics] [--libaom-noise-model <absolute-executable>] [--grain-policy preserve|remove] [--parallel-devices [--parallel-scoring]] [--file-limit N] [--throughput-capture <plan.json>] | --capabilities [--refresh-capabilities] | --benchmark-os-replay <json-file|-> | --replay-capture <report.json> <trace.jsonl> <budget.json> | --compare-external-outputs <manifest.json> | --replay-search <trace.jsonl> [--lookahead-refinement <options.json>] | --compare-search <trace.jsonl> <options.json> | --replay-stopping <report.json> <trace.jsonl> | --replay-joint-trajectory <json-file|-> | --assemble-joint-calibration <json-file|-> | --assemble-full-file-calibration <json-file|-> | --install-full-file-calibration <manifest.json|-> | --replay-joint-decision <json-file|-> | --evidence <json-file|->')
     return
   }
   if (args.length === 1 && args[0] === '--fixture-input') {
@@ -793,6 +794,10 @@ async function main() {
   }
   else if (args.length === 2 && args[0] === '--assemble-joint-calibration') result=assembleJointReferenceCalibration(await readEvidence(args[1],64*1024*1024))
   else if (args.length === 2 && args[0] === '--assemble-full-file-calibration') result=assembleFullFileCalibration(await readEvidence(args[1],64*1024*1024))
+  else if (args.length === 2 && args[0] === '--install-full-file-calibration') {
+    const receipt=assembleFullFileCalibration(await readEvidence(args[1],64*1024*1024))
+    result=await withPolicy(store=>installFullFileCalibration(receipt,store),false,null,false,true)
+  }
   else if (args.length === 2 && args[0] === '--replay-joint-decision') result = replayJointDecision(await readEvidence(args[1], 64 * 1024 * 1024))
   else if (args.length === 2 && args[0] === '--benchmark-os-replay') result = await replayOptimStreamBenchmark(await readEvidence(args[1]))
   else if (args.length === 2 && args[0] === '--evidence') result = await replayOptimizationEvidence(await readEvidence(args[1]))

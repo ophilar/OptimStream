@@ -599,3 +599,22 @@ it('stores hidden full-file reference checkpoints separately from sample observa
    expect(await a.readFullFileReferenceCoordinate('b'.repeat(64))).toBeUndefined()
  }finally{await rm(directory,{recursive:true,force:true})}
 })
+
+
+it('activates one immutable calibration version per policy scope',async()=>{
+ const directory=await mkdtemp(path.join(os.tmpdir(),'optimstream-calibration-registry-'))
+ try{
+   const a=createOptimStreamObservationStore(directory),b=createOptimStreamObservationStore(directory)
+   const one='b'.repeat(64),two='c'.repeat(64),other='d'.repeat(64)
+   expect(await a.readActiveFullFileCalibration(identity)).toBeUndefined()
+   await a.activateFullFileCalibration(identity,one,{version:1})
+   expect(await b.readActiveFullFileCalibration(identity)).toEqual({version:1})
+   await b.activateFullFileCalibration(identity,two,{version:2})
+   expect(await a.readActiveFullFileCalibration(identity)).toEqual({version:2})
+   expect(await b.readActiveFullFileCalibration(other)).toBeUndefined()
+   await expect(b.activateFullFileCalibration(identity,one,{version:99})).rejects.toThrow('Conflicting')
+   expect(await a.readActiveFullFileCalibration(identity)).toEqual({version:2})
+   await a.activateFullFileCalibration(identity,one,{version:1})
+   expect(await b.readActiveFullFileCalibration(identity)).toEqual({version:1})
+ }finally{await rm(directory,{recursive:true,force:true})}
+})

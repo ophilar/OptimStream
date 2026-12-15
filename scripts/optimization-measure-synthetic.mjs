@@ -130,7 +130,7 @@ function compactComparisonCheckpointReport(report, catalogue) {
   return compact
 }
 
-import { adaptiveCalibrationScope, adaptiveCatalogueDigest, prepareAdaptiveCalibration, calibrateJointDecisionResolution, evaluateLiveJointEpoch, createJointReferenceObserver, usesIsolatedJointEvidence, calibratedPanelEconomicHeadroom, calibratedFullFileEconomicHeadroom, resolveFullFileCalibration, evaluateFullFileApproval, applyCalibratedCardinality, captureFullFileReference, createFullFileReferenceObserver, canonicalPriorSourceKeys, assertReferenceTrainingContext, evaluateResearchAuditStop } from './optimstream-adaptive-calibration.mjs'
+import { fullFileCalibrationPolicyScope, boundFullFileQualificationScope, adaptiveCalibrationScope, adaptiveCatalogueDigest, prepareAdaptiveCalibration, calibrateJointDecisionResolution, evaluateLiveJointEpoch, createJointReferenceObserver, usesIsolatedJointEvidence, calibratedPanelEconomicHeadroom, calibratedFullFileEconomicHeadroom, resolveFullFileCalibration, evaluateFullFileApproval, applyCalibratedCardinality, captureFullFileReference, createFullFileReferenceObserver, canonicalPriorSourceKeys, assertReferenceTrainingContext, evaluateResearchAuditStop } from './optimstream-adaptive-calibration.mjs'
 
 const supportedFileExtensions = new Set(['.mkv', '.mp4', '.webm'])
 
@@ -1744,19 +1744,32 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     const weightedSampling = contentSampling?.probabilitySampling === true
     const measurementScope = weightedSampling ? optimStreamMeasurementKey([nativeMeasurementScope,
       'stratified-tuning-v1',contentSampling.candidateWindows,contentSampling.strata]) : nativeMeasurementScope
+    const jointDecisionScope = optimStreamMeasurementKey(['joint-decision-shadow-v16-mixed-probe-actions',policy.MEASUREMENT_VERSION,
+      policy.OPTIMIZATION_SEARCH_VERSION,fingerprint,measurementFingerprint,metricBasis,outputExtension,grainPolicy,
+      timingMode,adaptiveCatalogueDigest(catalogue),samplePositions,sampleDurationSeconds,
+      ...(weightedSampling?[samplingPlanKey?'frozen-stratified-content-panel-v1':'research-stratified-content-panel-v1']:[])])
+    const fullFilePolicyScope=fullFileCalibrationPolicyScope({jointDecisionScope,
+      muxEvidence:sourceSizeProjection?.muxEvidence??(packetAccounting?'packet-budget-unavailable-or-video-only':'legacy-stream-metadata'),
+      encoderPolicy,targetCodec:modules.options.targetCodec,qualityProfile,videoRateCeiling:modules.options.videoRateCeiling})
     const referenceRun=Boolean(modules.options.fullFileReferenceCapture||modules.options.fullFileReference)
     const declaredReferenceSeedPolicy=modules.options.referenceSeedPolicy??modules.options.fullFileReference?.referenceSeedPolicy??'cold'
     if(referenceRun&&!['cold','cache'].includes(declaredReferenceSeedPolicy))throw new Error('Invalid reference seed policy')
     const freshReference=referenceRun&&declaredReferenceSeedPolicy==='cold'
     const calibrationFile=process.env.OPTIMSTREAM_FULL_FILE_CALIBRATION
     let configuredFullFileCalibration
-    if(calibrationFile&&!referenceRun&&!selection&&modules.options.solverKind==='anchored-replacement-experimental'&&
+    if(!referenceRun&&!selection&&modules.options.solverKind==='anchored-replacement-experimental'&&
       !modules.options.anchoredSearch&&!modules.options.jointPanelCapture&&!modules.options.jointReference&&
       !experimentalMeasurement&&!session&&!capture&&sourceIdentity.kind==='filesystem-v1'){
-      if(!path.isAbsolute(calibrationFile))throw new Error('OPTIMSTREAM_FULL_FILE_CALIBRATION requires an absolute local path')
-      const info=await lstat(calibrationFile)
-      if(!info.isFile()||info.size>64*1024*1024)throw new Error('Invalid local full-file calibration artifact')
-      configuredFullFileCalibration=JSON.parse(await readFile(calibrationFile,'utf8'))
+      if(calibrationFile){
+        if(!path.isAbsolute(calibrationFile))throw new Error('OPTIMSTREAM_FULL_FILE_CALIBRATION requires an absolute local path')
+        const info=await lstat(calibrationFile)
+        if(!info.isFile()||info.size>64*1024*1024)throw new Error('Invalid local full-file calibration artifact')
+        configuredFullFileCalibration=JSON.parse(await readFile(calibrationFile,'utf8'))
+      }else if(modules.observationStore){
+        configuredFullFileCalibration=await modules.observationStore.readActiveFullFileCalibration(fullFilePolicyScope)
+        if(configuredFullFileCalibration&&configuredFullFileCalibration.policyScope!==fullFilePolicyScope)
+          throw new Error('Stored whole-file calibration policy mismatch')
+      }
     }
     const trainingSources=referenceRun?canonicalPriorSourceKeys(modules.options.referencePriorSources??
       modules.options.fullFileReference?.referencePriorEvidence?.sourceKeys??[]):
@@ -2097,15 +2110,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     if(referenceRun&&!priorSnapshotStable)throw new Error('Training prior corpus changed while reading evidence')
     const referenceTrainingContext={referencePriorEvidence,referenceSeedPolicy,referenceInitialEvidenceFingerprint}
     if(modules.options.fullFileReference)assertReferenceTrainingContext(modules.options.fullFileReference,referenceTrainingContext)
-    const jointDecisionScope = optimStreamMeasurementKey(['joint-decision-shadow-v16-mixed-probe-actions',policy.MEASUREMENT_VERSION,
-      policy.OPTIMIZATION_SEARCH_VERSION,fingerprint,measurementFingerprint,metricBasis,outputExtension,grainPolicy,
-      timingMode,adaptiveCatalogueDigest(catalogue),samplePositions,sampleDurationSeconds,
-      ...(weightedSampling?[samplingPlanKey?'frozen-stratified-content-panel-v1':'research-stratified-content-panel-v1']:[])])
-    // Qualification evidence is configured by the local host, not by the
-    // public discovery request. The research panel envelope is not approval.
-    const fullFileQualificationScope=optimStreamMeasurementKey(['full-file-qualification-v4-training-corpus',jointDecisionScope,referencePriorEvidence??'unrestricted-priors',referenceSeedPolicy,
-      sourceSizeProjection?.muxEvidence??(packetAccounting?'packet-budget-unavailable-or-video-only':'legacy-stream-metadata'),
-      encoderPolicy,modules.options.targetCodec??null,qualityProfile,modules.options.videoRateCeiling??null])
+    const fullFileQualificationScope=boundFullFileQualificationScope(fullFilePolicyScope,referencePriorEvidence,referenceSeedPolicy)
     let fullFileCalibration,fullFileEvaluation
     if(modules.options.fullFileReferenceCapture){
       if(sourceIdentity.kind!=='filesystem-v1'||!nativeMetric||grainPolicy!=='preserve'||
@@ -2181,7 +2186,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
           }finally{if(!terminationUnconfirmed)await cleanMeasurementDirectory(scratch)}
         }})
       if(!await sourceUnchanged())throw new Error('Source changed during full-file reference capture')
-      return {evidenceKind:'full-file-reference-capture-v1',sourceIdentity,fullFileQualificationScope,...referenceTrainingContext,
+      return {evidenceKind:'full-file-reference-capture-v1',sourceIdentity,fullFilePolicyScope,fullFileQualificationScope,...referenceTrainingContext,
         reference,sourceBytes:Number(input.size),durationSeconds:analysis.durationMs/1000,
         retainedBytesPerSecond,maximumVideoRate:maximumOutputBytesPerSecond,measurementFingerprint,
         capabilityFingerprint:fingerprint,tuningWindows:searchWindows,auditWindows:auditPlan.windows,
@@ -3376,7 +3381,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
             ...(receipt?{selectionReceipt:receipt}:{}),
             ...(provisionalSet?{qualificationReason:provisionalSet.reason}:{})}
         }),
-        fullFileQualificationScope,anchoredApproval,
+        fullFilePolicyScope,fullFileQualificationScope,anchoredApproval,
         recommendationQualification:anchoredApproval?.status==='validated'?'calibrated-full-file-recommendation':
           provisionalSet?'relative-sample-recommendation':
           recommendationPanel?.status==='panel-prefix-observed'?'research-prefix-adequate; full qualification pending':'calibrated-qualification-pending',

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { validateFrozenSamplingPlan, chooseProgressiveAuditBatch, createIndependentFinalistPanel, auditProgressiveRecommendationSet, captureMatchedCataloguePanels, createProgressiveAuditReceiptCache, orderIndependentAuditPlan, selectionApprovalBinding, qualifiedObservationBinding } from '../src/main/services/OptimizationFinalistValidation.mjs'
 import { candidateEncodingKey } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
 import { test } from 'node:test'
-import { calibratedPanelEconomicHeadroom, calibratedFullFileEconomicHeadroom, evaluateFullFileApproval, resolveCalibratedCardinality, applyCalibratedCardinality, captureFullFileReference, createFullFileReferenceObserver, assembleFullFileCalibration, resolveFullFileCalibration, canonicalPriorSourceKeys, assertReferenceTrainingContext, evaluateResearchAuditStop, assembleJointReferenceCalibration, usesIsolatedJointEvidence, createJointReferenceObserver, evaluateLiveJointEpoch, calibrateJointDecisionResolution, replayJointDecision, replayJointCatalogueTrajectory } from './optimstream-adaptive-calibration.mjs'
+import { fullFileCalibrationPolicyScope, boundFullFileQualificationScope, installFullFileCalibration, calibratedPanelEconomicHeadroom, calibratedFullFileEconomicHeadroom, evaluateFullFileApproval, resolveCalibratedCardinality, applyCalibratedCardinality, captureFullFileReference, createFullFileReferenceObserver, assembleFullFileCalibration, resolveFullFileCalibration, canonicalPriorSourceKeys, assertReferenceTrainingContext, evaluateResearchAuditStop, assembleJointReferenceCalibration, usesIsolatedJointEvidence, createJointReferenceObserver, evaluateLiveJointEpoch, calibrateJointDecisionResolution, replayJointDecision, replayJointCatalogueTrajectory } from './optimstream-adaptive-calibration.mjs'
 import { provisionalRecommendationSet, isFeasibleAnchoredRecommendation, summarizeRecommendationProjection, summarizeMeasuredActionDomain, createMeasuredSubsetRefinement, compatibleRefinedKeys, createNestedFidelityProgression, chooseConcurrentScoreCapacity, summarizeConcurrentActionDomain, accumulatePairedDiscrepancy, widenWithPairedDiscrepancy, evaluateJointActionEconomics, jointEconomicStopReceipt, jointSearchCompletion, preferredProbeAcquisition, measuredAuditPair, estimateConcurrentRecommendationPair, planConcurrentQuadratureRefinement, estimateConcurrentBatchCost, selectRecommendationAction, nominateAuditReplacementPool, measureBatchMarginalUtility, matchedRecommendationPanelEvidence, boundJointRecommendationGap, estimateFidelityAction, estimateJointFidelityAction, nominateConcurrentRefinement, buildMixedMeasuredActionPanel, summarizeMixedConcurrentDomain, summarizeProbeMeasuredConcurrentDomain, combineConcurrentActionDomains, matchedFidelityFrameEvidence, measuredFidelityPair, recommendationQuality, recommendationVideoRate, recommendationEncodeEffort, measuredRecommendationPoints, selectAnchoredRecommendationSet, measuredRecommendationSet, prepareAnchoredReplacementGain, prepareJointQualityDiscovery, measureMarginalUtility, estimateMarginalUtilityRate, estimateTitleMarginalUtilityRate, estimatedEconomicBound } from '../src/main/services/OptimStreamRecommendationSet.mjs'
 
 const p = (key, mean, p5, savings, effort) => ({ key, mean, p5, savings, effort })
@@ -1509,4 +1509,38 @@ test('full-file reference checkpoints resume completed coordinates without expos
  try{await captureFullFileReference({...args,readCoordinate:async()=>({...row(catalogue[0]),commandFingerprint:'b'.repeat(64)}),measure:async()=>{throw Error('unexpected encode')}})}
  catch(e){rejected=/Incomplete full-file reference/.test(e.message)}
  assert.equal(rejected,true)
+})
+
+
+test('policy-bound calibration installs only validated evidence with the frozen prior corpus',async()=>{
+ const priorEvidence={contract:'training-prior-corpus-v1',sourceKeys:[],fingerprint:'c'.repeat(64)}
+ const policyScope=fullFileCalibrationPolicyScope({jointDecisionScope:'a'.repeat(64),muxEvidence:'observed',encoderPolicy:'automatic',qualityProfile:'transparent'})
+ const scope=boundFullFileQualificationScope(policyScope,priorEvidence,'cold'),axes=['mean','p5','savings']
+ assert.ok(scope!==boundFullFileQualificationScope(policyScope,priorEvidence,'cache'))
+ const title=i=>{
+   const key=i.toString(16).padStart(64,'0')
+   return {sourceIdentity:{kind:'filesystem-v1',key},fullFilePolicyScope:policyScope,fullFileQualificationScope:scope,
+     referencePriorEvidence:priorEvidence,referenceSeedPolicy:'cold',referenceInitialEvidenceFingerprint:key,
+     jointReferenceTrajectory:{evidenceKind:'live-joint-reference-trajectory',target:'complete-encoded-file',liveQualification:false,statisticalCoverage:false,
+       scope,sourceSha256:key,titles:[{sourceSha256:key,scope,axes,complete:true,epochs:3,missingEpochs:0,auditEpochs:1,
+         counts:{panel:1,forecast:1,audit:1,utility:1},panelDifferences:[[.01,.01,.01]],residuals:[[.02,.02,.02]],
+         auditPrefixResiduals:[[.01,.01,.01]],utilityDifferences:[[.01,.01,.01]],fullFileEvidence:{
+           target:'complete-encoded-file',coverage:'all-aligned-frames',rateBasis:'actual-container-bytes',
+           effortBasis:'actual-full-encode-wall-time',catalogueComplete:true,coordinateCount:3,
+           contentSha256:(i+100).toString(16).padStart(64,'0'),referenceFingerprint:'b'.repeat(64)}}]}}
+ }
+ const manifest={training:[title(1),title(2)],calibration:[title(3),title(4),title(5),title(6)],validation:[title(7)],axes,alpha:.25,numericalError:.001}
+ const receipt=assembleFullFileCalibration(manifest),writes=[]
+ assert.equal(receipt.policyScope,policyScope)
+ const store={trainingPriorFingerprint:async()=>priorEvidence.fingerprint,activateFullFileCalibration:async(...args)=>writes.push(args)}
+ assert.equal((await installFullFileCalibration(receipt,store)).status,'installed')
+ assert.equal(writes.length,1)
+ assert.equal(writes[0][0],policyScope)
+ for(const [bad,invalidStore] of [[{...receipt,calibrationFingerprint:'d'.repeat(64)},store],[receipt,{...store,trainingPriorFingerprint:async()=> 'd'.repeat(64)}]]){
+   let rejected=false
+   try{await installFullFileCalibration(bad,invalidStore)}catch{rejected=true}
+   assert.equal(rejected,true)
+ }
+ assert.equal(writes.length,1)
+ assert.throws(()=>assembleFullFileCalibration({...manifest,validation:[{...title(7),fullFilePolicyScope:'d'.repeat(64)}]}),/policy scope/)
 })

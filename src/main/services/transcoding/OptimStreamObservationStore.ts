@@ -387,6 +387,11 @@ export function createOptimStreamObservationStore(directory: string, options: Op
       CREATE TABLE IF NOT EXISTS sampling_plans (identity TEXT PRIMARY KEY, payload TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS source_packet_metrics (identity TEXT PRIMARY KEY, payload TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS mux_projections (identity TEXT PRIMARY KEY, payload TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS full_file_calibrations (
+        policy_scope TEXT NOT NULL, fingerprint TEXT NOT NULL, payload TEXT NOT NULL,
+        active INTEGER NOT NULL CHECK(active IN (0,1)), PRIMARY KEY(policy_scope,fingerprint)
+      );
+      CREATE UNIQUE INDEX IF NOT EXISTS full_file_calibrations_active ON full_file_calibrations(policy_scope) WHERE active=1;
       CREATE TABLE IF NOT EXISTS full_file_reference_coordinates (identity TEXT PRIMARY KEY, payload TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS concurrent_batch_costs (
         seq INTEGER PRIMARY KEY, scope TEXT NOT NULL, replicate TEXT NOT NULL, payload TEXT NOT NULL,
@@ -909,5 +914,28 @@ export function createOptimStreamObservationStore(directory: string, options: Op
     }).immediate())
   }
 
-  return { readFullFileReferenceCoordinate, recordFullFileReferenceCoordinate, readConcurrentBatchCosts, recordConcurrentBatchCost, trainingPriorFingerprint, readMuxProjection, recordMuxProjection, readSourcePacketMetrics, recordSourcePacketMetrics, readSamplingPlan, recordSamplingPlan, recordSelectionApprovals, hasSelectionApproval, read, readExact, upsert, upsertMany, upsertMeasured, readWarmStarts, readSameSourceWarmStarts, readTransferObservations, upsertSizeRejection, readSizeRejections, archivedObservationCount, upsertMarginalUtilityTrajectory, readMarginalUtilityHistory }
+  // Retain immutable calibration versions, with one explicit active
+  // version for each source-independent policy. No best-of-holdout search.
+  const readActiveFullFileCalibration = async (policyScope: string): Promise<unknown | undefined> => {
+    assertIdentity(policyScope)
+    return withDatabase(db=>{
+      const row=db.prepare<[string],{payload:string}>('SELECT payload FROM full_file_calibrations WHERE policy_scope=? AND active=1').get(policyScope)
+      return row?JSON.parse(row.payload):undefined
+    })
+  }
+  const activateFullFileCalibration = async (policyScope: string, fingerprint: string, receipt: unknown): Promise<void> => {
+    assertIdentity(policyScope)
+    assertIdentity(fingerprint)
+    if(!receipt||typeof receipt!=='object'||Array.isArray(receipt))throw new Error('Missing full-file calibration receipt')
+    const payload=JSON.stringify(receipt)
+    await withDatabase(db=>db.transaction(()=>{
+      db.prepare('INSERT OR IGNORE INTO full_file_calibrations(policy_scope,fingerprint,payload,active) VALUES (?,?,?,0)').run(policyScope,fingerprint,payload)
+      const existing=db.prepare<[string,string],{payload:string}>('SELECT payload FROM full_file_calibrations WHERE policy_scope=? AND fingerprint=?').get(policyScope,fingerprint)
+      if(existing?.payload!==payload)throw new Error('Conflicting full-file calibration version')
+      db.prepare('UPDATE full_file_calibrations SET active=0 WHERE policy_scope=? AND active=1').run(policyScope)
+      db.prepare('UPDATE full_file_calibrations SET active=1 WHERE policy_scope=? AND fingerprint=?').run(policyScope,fingerprint)
+    }).immediate())
+  }
+
+  return { readActiveFullFileCalibration, activateFullFileCalibration, readFullFileReferenceCoordinate, recordFullFileReferenceCoordinate, readConcurrentBatchCosts, recordConcurrentBatchCost, trainingPriorFingerprint, readMuxProjection, recordMuxProjection, readSourcePacketMetrics, recordSourcePacketMetrics, readSamplingPlan, recordSamplingPlan, recordSelectionApprovals, hasSelectionApproval, read, readExact, upsert, upsertMany, upsertMeasured, readWarmStarts, readSameSourceWarmStarts, readTransferObservations, upsertSizeRejection, readSizeRejections, archivedObservationCount, upsertMarginalUtilityTrajectory, readMarginalUtilityHistory }
 }

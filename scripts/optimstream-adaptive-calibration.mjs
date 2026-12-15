@@ -608,16 +608,32 @@ export function assertReferenceTrainingContext(expected,actual){
 /** Fit once from explicitly assigned training/calibration titles, then check
  * the frozen envelope against independent validation titles. No automatic
  * selection of favorable residuals or promotion of a panel-only receipt. */
+/** Resolve the source-independent policy before reading its frozen priors.
+ * The qualification scope additionally binds the prior corpus and seed mode. */
+export function fullFileCalibrationPolicyScope({jointDecisionScope,muxEvidence,encoderPolicy,targetCodec,qualityProfile,videoRateCeiling}){
+  if(!validHash(jointDecisionScope))throw new Error('Invalid joint calibration policy scope')
+  return digest(['full-file-calibration-policy-v1',jointDecisionScope,muxEvidence,encoderPolicy,targetCodec??null,qualityProfile,videoRateCeiling??null])
+}
+
+export function boundFullFileQualificationScope(policyScope,priorEvidence,seedPolicy){
+  if(!validHash(policyScope)||!['cold','cache'].includes(seedPolicy))throw new Error('Invalid whole-file qualification scope')
+  return digest(['full-file-qualification-v5-policy',policyScope,priorEvidence??'unrestricted-priors',seedPolicy])
+}
+
 export function assembleFullFileCalibration({training,calibration,validation,axes,alpha,numericalError}){
   if(!Array.isArray(training)||training.length<2||!Array.isArray(calibration)||!Array.isArray(validation)||!validation.length||
     !Array.isArray(axes)||!Number.isFinite(numericalError)||numericalError<0)
     throw new Error('Require separate full-file training, calibration, validation and numerical error evidence')
-  let scope,priorEvidence,seedPolicy
+  let scope,priorEvidence,seedPolicy,policyScope,policyScopeInitialized=false
   const extract=report=>{
     if(!validReferencePriorEvidence(report?.referencePriorEvidence)||!['cold','cache'].includes(report.referenceSeedPolicy)||
       !validHash(report.referenceInitialEvidenceFingerprint))throw new Error('Missing frozen reference prior and initial evidence')
     priorEvidence??=report.referencePriorEvidence
     seedPolicy??=report.referenceSeedPolicy
+    if(!policyScopeInitialized){policyScope=report.fullFilePolicyScope;policyScopeInitialized=true}
+    if(report.fullFilePolicyScope!==policyScope||policyScope!==undefined&&
+      (!validHash(policyScope)||boundFullFileQualificationScope(policyScope,priorEvidence,seedPolicy)!==report.fullFileQualificationScope))
+      throw new Error('Incompatible full-file calibration policy scope')
     if(JSON.stringify(priorEvidence)!==JSON.stringify(report.referencePriorEvidence)||seedPolicy!==report.referenceSeedPolicy)
       throw new Error('Incompatible reference prior corpus or seed policy')
     const trajectory=report?.jointReferenceTrajectory
@@ -638,7 +654,7 @@ export function assembleFullFileCalibration({training,calibration,validation,axe
   input.scope=scope
   const receipt={evidenceKind:'full-file-joint-calibration-v1',target:'complete-encoded-file',
     identityContract:'local-filesystem-source-v1',numericalErrorEvidence:'supplied-bound',numericalError,
-    calibration:input,validation:validationTitles,priorEvidence,seedPolicy}
+    calibration:input,validation:validationTitles,priorEvidence,seedPolicy,...(policyScope!==undefined?{policyScope}:{})}
   // Use a synthetic *exclusion-check key*, never a data row or source
   // observation. This key is only needed to invoke the shared validator.
   const reserved=new Set([...input.training,...input.calibration,...validationTitles].map(t=>t.sourceSha256))
@@ -659,6 +675,8 @@ export function prepareFullFileQualification(receipt,{scope,sourceKey}){
     !Number.isFinite(receipt.numericalError)||receipt.numericalError<0||
     !validHash(scope)||!validHash(sourceKey)||receipt.calibration?.scope!==scope)
     throw new Error('Incompatible full-file qualification contract')
+  if(receipt.policyScope!==undefined&&boundFullFileQualificationScope(receipt.policyScope,receipt.priorEvidence,receipt.seedPolicy)!==scope)
+    throw new Error('Incompatible registered calibration scope')
   const input=receipt.calibration
   const all=[...input.training,...input.calibration,...(receipt.validation??[])]
   const seen=new Set(),contentSeen=new Set()
@@ -695,12 +713,34 @@ export function prepareFullFileQualification(receipt,{scope,sourceKey}){
   return {status:'available',target:receipt.target,envelope,excludedSources:[...seen],
     numericalError:receipt.numericalError,validation,
     fingerprint:digest([receipt.evidenceKind,receipt.identityContract,input,receipt.validation,receipt.numericalError,
-      ...(receipt.priorEvidence!==undefined?[receipt.priorEvidence,receipt.seedPolicy]:[])])}
+      ...(receipt.priorEvidence!==undefined?[receipt.priorEvidence,receipt.seedPolicy]:[]),
+      ...(receipt.policyScope!==undefined?[receipt.policyScope]:[])])}
 }
 
 /** A configured calibration may be valid for another metric, container,
  * device or sampling policy. Keep discovery available with an explicit
  * incompatible-scope status rather than applying it or aborting the file. */
+/** Installation is explicit and may only activate a validated receipt.
+ * No candidate risk, title split or prior selection is inferred from outcomes. */
+export async function installFullFileCalibration(receipt,observationStore){
+  if(!validHash(receipt?.policyScope)||!validReferencePriorEvidence(receipt.priorEvidence)||
+    boundFullFileQualificationScope(receipt.policyScope,receipt.priorEvidence,receipt.seedPolicy)!==receipt.calibration?.scope)
+    throw new Error('Require policy-bound whole-file calibration')
+  const used=new Set([...receipt.calibration.training,...receipt.calibration.calibration,...receipt.validation].map(row=>row.sourceSha256))
+  for(const key of receipt.priorEvidence.sourceKeys)used.add(key)
+  let sourceKey=digest(['calibration-installation',receipt.policyScope])
+  while(used.has(sourceKey))sourceKey=digest([sourceKey])
+  const qualification=prepareFullFileQualification(receipt,{scope:receipt.calibration.scope,sourceKey})
+  if(qualification.status!=='available'||receipt.calibrationFingerprint!==qualification.fingerprint||
+    receipt.qualificationStatus!=='available')throw new Error('Only independently validated whole-file calibration can be installed')
+  // Ensure the exact prior corpus still exists, not just an old file receipt.
+  if(await observationStore.trainingPriorFingerprint(receipt.priorEvidence.sourceKeys)!==receipt.priorEvidence.fingerprint)
+    throw new Error('Installed calibration prior corpus has changed')
+  await observationStore.activateFullFileCalibration(receipt.policyScope,qualification.fingerprint,receipt)
+  return {status:'installed',policyScope:receipt.policyScope,scope:receipt.calibration.scope,
+    calibrationFingerprint:qualification.fingerprint,seedPolicy:receipt.seedPolicy}
+}
+
 export function resolveFullFileCalibration(receipt,{scope,sourceKey,contentSha256}){
   if(receipt?.evidenceKind!=='full-file-joint-calibration-v1'||receipt.target!=='complete-encoded-file'||
     !validHash(receipt.calibration?.scope))throw new Error('Invalid configured full-file calibration')
