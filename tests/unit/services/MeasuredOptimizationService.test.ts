@@ -1033,3 +1033,23 @@ it('drains concurrent probe actions before propagating a failure', async () => {
   await outcome
   expect(events).toEqual(['a','b','b-persisted','probe failure'])
 })
+
+it('records actual stage overlap and releases failed timed stages',async()=>{
+  const scheduler=createOptimizationDeviceScheduler(2)
+  const receipts: import('@main/services/OptimizationEngine').OptimizationStageTiming[]=[]
+  let release!:()=>void
+  const gate=new Promise<void>(resolve=>{release=resolve})
+  const encode=scheduler.runStage('encode','gpu-a',undefined,()=>gate,receipt=>receipts.push(receipt))
+  await scheduler.runStage('score',undefined,undefined,async()=>{},receipt=>receipts.push(receipt))
+  release()
+  await encode
+  expect(receipts.map(r=>r.stage)).toEqual(['score','encode'])
+  expect(receipts.every(r=>r.status==='completed'&&r.queueMs>=0&&r.serviceMs>=0)).toBe(true)
+  expect(receipts.map(r=>r.peakStages)).toEqual([2,2])
+  expect(receipts.map(r=>r.peakScores)).toEqual([1,1])
+  await expect(scheduler.runStage('decode',undefined,undefined,async()=>{throw new Error('failure')},
+    receipt=>receipts.push(receipt))).rejects.toThrow('failure')
+  expect(receipts.at(-1)?.status).toBe('failed')
+  await scheduler.runStage('decode',undefined,undefined,async()=>{},receipt=>receipts.push(receipt))
+  expect(receipts.at(-1)?.status).toBe('completed')
+})

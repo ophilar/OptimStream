@@ -6,6 +6,17 @@ import { createOptimizationSolver, type OptimizationSolverContext, type Optimiza
 import { decideOptimizationStopping, optimStreamDispatchBudgetBlock } from './OptimizationStoppingDecision'
 import type { OptimizationQualityProfile } from '../../shared/optimizationQualityProfiles'
 
+export type OptimizationMeasurementStage = 'encode' | 'preparation' | 'decode' | 'score' | 'playback'
+export interface OptimizationStageTiming {
+  stage: OptimizationMeasurementStage
+  gpuId?: string
+  queueMs: number
+  serviceMs: number
+  peakStages: number
+  peakScores: number
+  status: 'completed' | 'failed' | 'cancelled'
+}
+
 /** Shared stage admission: bounded concurrent scoring, exclusive host
  * preparation/decode/playback, physical GPU encode lanes and exclusive CPU encoding.
  * Additional score capacity is an explicit research configuration. */
@@ -17,6 +28,7 @@ export function createOptimizationDeviceScheduler(scoreCapacity = 1) {
   let activeScores = 0
   type Lane = string | symbol | undefined
   const active = new Set<Lane>()
+  const trackers = new Set<{ peakStages: number; peakScores: number }>()
   type Pending = { gpuId: Lane; signal?: AbortSignal; start: () => void; cancel: () => void }
   const waiting: Pending[] = []
   const pump = () => {
@@ -37,10 +49,20 @@ export function createOptimizationDeviceScheduler(scoreCapacity = 1) {
       waiting.splice(index, 1)
       if (job.gpuId === scoreLane) activeScores++
       else active.add(job.gpuId)
+      for (const tracker of trackers) {
+        tracker.peakStages = Math.max(tracker.peakStages, active.size + activeScores)
+        tracker.peakScores = Math.max(tracker.peakScores, activeScores)
+      }
       job.start()
     }
   }
-  const runLane = async <T>(gpuId: Lane, signal: AbortSignal | undefined, work: () => Promise<T>): Promise<T> => {
+  const runLane = async <T>(gpuId: Lane, signal: AbortSignal | undefined, work: () => Promise<T>,
+    telemetry?: { stage: OptimizationMeasurementStage; gpuId?: string; emit: (receipt: OptimizationStageTiming) => void }): Promise<T> => {
+    const queuedAt = performance.now()
+    let admittedAt: number | undefined
+    let status: OptimizationStageTiming['status'] = 'failed'
+    const tracker = { peakStages: 0, peakScores: 0 }
+    try {
       signal?.throwIfAborted()
       await new Promise<void>((resolve, reject) => {
         const cancel = () => {
@@ -52,29 +74,48 @@ export function createOptimizationDeviceScheduler(scoreCapacity = 1) {
         }
         const job: Pending = { gpuId, signal, cancel, start: () => {
           signal?.removeEventListener('abort', cancel)
+          admittedAt = performance.now()
+          if (telemetry) {
+            tracker.peakStages = active.size + activeScores
+            tracker.peakScores = activeScores
+            trackers.add(tracker)
+          }
           resolve()
         } }
         waiting.push(job)
         signal?.addEventListener('abort', cancel, { once: true })
         pump()
       })
-      try {
-        signal?.throwIfAborted()
-        return await work()
-      } finally {
+      signal?.throwIfAborted()
+      const value = await work()
+      status = 'completed'
+      return value
+    } catch (error) {
+      if (signal?.aborted && error === signal.reason) status = 'cancelled'
+      throw error
+    } finally {
+      const finishedAt = performance.now()
+      if (admittedAt !== undefined) {
+        trackers.delete(tracker)
         if (gpuId === scoreLane) activeScores--
         else active.delete(gpuId)
         pump()
       }
+      telemetry?.emit({ stage: telemetry.stage, gpuId: telemetry.gpuId,
+        queueMs: (admittedAt ?? finishedAt) - queuedAt,
+        serviceMs: admittedAt === undefined ? 0 : finishedAt - admittedAt,
+        ...tracker, status })
+    }
   }
   return {
     scoreCapacity,
     run<T>(gpuId: string | undefined, signal: AbortSignal | undefined, work: () => Promise<T>): Promise<T> {
       return runLane(gpuId, signal, work)
     },
-    runStage<T>(stage: 'encode' | 'preparation' | 'decode' | 'score' | 'playback', gpuId: string | undefined,
-      signal: AbortSignal | undefined, work: () => Promise<T>): Promise<T> {
-      return runLane(stage === 'encode' ? gpuId : stage === 'score' ? scoreLane : hostLane, signal, work)
+    runStage<T>(stage: OptimizationMeasurementStage, gpuId: string | undefined,
+      signal: AbortSignal | undefined, work: () => Promise<T>, onTiming?: (receipt: OptimizationStageTiming) => void): Promise<T> {
+      return runLane(stage === 'encode' ? gpuId : stage === 'score' ? scoreLane : hostLane, signal, work,
+        onTiming ? { stage, gpuId, emit: onTiming } : undefined)
     },
   }
 }

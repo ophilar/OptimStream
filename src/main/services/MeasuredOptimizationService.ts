@@ -92,6 +92,7 @@ export function createMeasurementReferenceCache(root: string) {
 
 export interface MeasuredSampleRequest {
   stageScheduler?: Pick<import('./OptimizationEngine').OptimizationDeviceScheduler, 'runStage'>
+  onStageTiming?: (receipt: import('./OptimizationEngine').OptimizationStageTiming) => void
   referenceClips?: ReturnType<typeof createMeasurementReferenceCache>
   metricMode?: 'automatic' | 'legacy-audit'
   /** Extra model evidence only. Never changes quality selection or cached approval. */
@@ -1193,9 +1194,25 @@ export class MeasuredOptimizationService {
   async measure(request: MeasuredSampleRequest): Promise<MeasuredSampleResult> {
     request.signal?.throwIfAborted()
     const binary = await this.environment.getFFmpegPath()
-    const stage = <T>(kind: 'encode' | 'preparation' | 'decode' | 'score' | 'playback',
-      gpuId: string | undefined, work: () => Promise<T>): Promise<T> =>
-      request.stageScheduler ? request.stageScheduler.runStage(kind, gpuId, request.signal, work) : work()
+    const stage = async <T>(kind: import('./OptimizationEngine').OptimizationMeasurementStage,
+      gpuId: string | undefined, work: () => Promise<T>): Promise<T> => {
+      if (request.stageScheduler) return request.stageScheduler.runStage(kind, gpuId, request.signal, work, request.onStageTiming)
+      if (!request.onStageTiming) return work()
+      const started = performance.now()
+      let status: import('./OptimizationEngine').OptimizationStageTiming['status'] = 'failed'
+      try {
+        request.signal?.throwIfAborted()
+        const value = await work()
+        status = 'completed'
+        return value
+      } catch (error) {
+        if (request.signal?.aborted && error === request.signal.reason) status = 'cancelled'
+        throw error
+      } finally {
+        request.onStageTiming({stage:kind,gpuId,queueMs:0,serviceMs:performance.now()-started,
+          peakStages:1,peakScores:kind==='score'?1:0,status})
+      }
+    }
     const legacyAudit = request.metricMode === 'legacy-audit'
     let metricBasis: OptimizationMetricBasis | undefined
     const establishReferenceBasis = (source: SampleTimingEvidence, reference: SampleTimingEvidence) => {

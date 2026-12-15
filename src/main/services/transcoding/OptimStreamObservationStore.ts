@@ -5,6 +5,7 @@ import { configuredOptimStreamDataDirectory } from './OptimStreamDataDirectory.m
 import path from 'node:path'
 
 import { candidateEncodingKey, type CandidateEncodingParameters, type MeasuredCandidate } from '../MeasuredOptimizationPolicy'
+import type { OptimizationStageTiming } from '../OptimizationEngine'
 import type { MarginalUtilityTrajectory } from '../OptimStreamRecommendationSet.mjs'
 import type { OptimStreamSizeLowerBound, OptimStreamTransferObservation } from '../OptimStreamObjective'
 import type { FileAnalysisResult } from '../MediaFileAnalyzer'
@@ -41,6 +42,8 @@ export interface OptimStreamObservation {
   probeWallMs: number
   /** Elapsed dispatch cost including admission and source preparation; absent in older rows. */
   dispatchWallMs?: number
+  /** Stage timings retain actual queue/service separation and observed peak overlap. */
+  stageTimings?: OptimizationStageTiming[]
   /** Absent for historical isolated observations. Throughput times are not isolated costs. */
   timingMode?: 'isolated' | 'parallel-devices' | 'parallel-stages-v1' | 'parallel-stages-score2-v1' | 'parallel-source-batch-v1' | 'desktop-review'
   /** Measurement identity of the actual FFmpeg command, independent of the search catalogue. */
@@ -186,6 +189,17 @@ function validateCandidate(value: unknown): value is CachedOptimStreamCandidate 
   return true
 }
 
+function validateStageTiming(value: unknown): value is OptimizationStageTiming {
+  if (!value || typeof value !== 'object') return false
+  const row = value as OptimizationStageTiming
+  return ['encode','preparation','decode','score','playback'].includes(row.stage) &&
+    (row.gpuId===undefined || typeof row.gpuId==='string') &&
+    isFiniteNonnegative(row.queueMs) && isFiniteNonnegative(row.serviceMs) &&
+    Number.isSafeInteger(row.peakStages) && row.peakStages>=0 &&
+    Number.isSafeInteger(row.peakScores) && row.peakScores>=0 && row.peakScores<=row.peakStages &&
+    ['completed','failed','cancelled'].includes(row.status)
+}
+
 function validateObservation(value: unknown): value is OptimStreamObservation {
   if (!value || typeof value !== 'object') return false
   const observation = value as Record<string, unknown>
@@ -195,6 +209,7 @@ function validateObservation(value: unknown): value is OptimStreamObservation {
       (source.content !== undefined && !isSourceContentDescriptor(source.content)))) return false
   return validateCandidate(observation.candidate) && isFinitePositive(observation.probeWallMs) &&
     (observation.dispatchWallMs === undefined || isFinitePositive(observation.dispatchWallMs) && observation.dispatchWallMs >= observation.probeWallMs) &&
+    (observation.stageTimings === undefined || Array.isArray(observation.stageTimings) && observation.stageTimings.every(validateStageTiming)) &&
     (observation.timingMode === undefined || observation.timingMode === 'isolated' || observation.timingMode === 'parallel-devices' || observation.timingMode === 'parallel-stages-v1' || observation.timingMode === 'parallel-stages-score2-v1' || observation.timingMode === 'parallel-source-batch-v1' || observation.timingMode === 'desktop-review') &&
     (observation.commandFingerprint === undefined || isString(observation.commandFingerprint) && SHA256.test(observation.commandFingerprint))
 }

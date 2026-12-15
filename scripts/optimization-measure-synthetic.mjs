@@ -1374,11 +1374,12 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       // Local search and audit both submit a single coordinate and visit its windows in planner order.
       const windows = sampleWindows ?? (phase === 'tuning' ? searchWindows :
         measurement.planMeasuredSampleWindows(analysis.durationMs, positions, durationSeconds))
-      const checks = []
+      const checks = [],stageTimings=[]
       const retainReview = Boolean(reviewDirectory && phase === 'tuning')
       try {
         const result = await service.measure({
           metricMode, referenceFilter, sourceSha256: sourceKey, stageScheduler: modules.deviceScheduler,
+          onStageTiming: receipt => { stageTimings.push(receipt); trace?.('stage-timing',{phase,point:policy.candidateEncodingKey(rows[0]),...receipt}) },
           inputPath: sourcePath, outputDirectory: retainReview ? reviewDirectory : reviewDirectory ? path.join(reviewDirectory, 'audit') : directory, durationMs: analysis.durationMs,
           outputExtension, sourcePreparation: preparation, referenceClips, signal: requestSignal,
           previouslyMeasuredSamples: retainReview ? resumedPartialSamples.get(policy.candidateEncodingKey(rows[0])) : undefined,
@@ -1440,7 +1441,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         if (metricBasis && !policy.sameOptimizationMetricContract(metricBasis, result.metricBasis)) {
           throw new Error('Decoded sample measurement basis differs from the expected scoring route')
         }
-        return result
+        return {...result,stageTimings}
       } finally {
         if (checks.length) {
           const { encoder, preset, quality, gpuId, measuredRateControlMode, measuredBitDepth } = rows[0]
@@ -1660,7 +1661,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
               if (!await sourceUnchanged()) throw new Error('Source changed before persisting finalist evidence')
               for (const row of result.candidates) {
                 if (await modules.observationStore.upsertMeasured(scope, row,
-                  { probeWallMs, timingMode }, () => commandFor(row))) auditCache.saved++
+                  { probeWallMs, timingMode, stageTimings:result.stageTimings }, () => commandFor(row))) auditCache.saved++
               }
             }
             return result
@@ -1851,7 +1852,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         if (measurementKey && !session) {
           if (!await sourceUnchanged()) throw new Error('Source changed before persisting refinement evidence')
           if (refined) await modules.observationStore.upsertMeasured(refinedScope, refined,
-            { probeWallMs: refinedWallMs, dispatchWallMs: refinedWallMs, timingMode }, () => commandFor(refined))
+            { probeWallMs: refinedWallMs, dispatchWallMs: refinedWallMs, timingMode,stageTimings:result.stageTimings }, () => commandFor(refined))
           for (const rejection of result.sampledSavingsRejections ?? []) {
             if (sizeRejectionSource && measurement.isSampledSavingsImpossible(rejection.prefixOutputBytes,
               rejection.plannedSampleDurationSeconds, sizeRejectionSource.maximumVideoRate))
@@ -1972,7 +1973,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
           }
           if (measurementKey) for (const candidate of result.candidates) {
             try {
-              if (await modules.observationStore.upsertMeasured(measurementKey, candidate, { probeWallMs, dispatchWallMs, timingMode, warmSource },
+              if (await modules.observationStore.upsertMeasured(measurementKey, candidate, { probeWallMs, dispatchWallMs, timingMode, warmSource,stageTimings:result.stageTimings },
                 () => commandFor(candidate))) measurementCache.saved++
             } catch (error) {
               throw new Error('Could not persist OptimStream observations: ' + error.message, { cause: error })
