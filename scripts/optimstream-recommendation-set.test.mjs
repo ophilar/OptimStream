@@ -3,7 +3,7 @@ import { createIndependentFinalistPanel, auditProgressiveRecommendationSet, capt
 import { candidateEncodingKey } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
 import { test } from 'node:test'
 import { evaluateResearchAuditStop, assembleJointReferenceCalibration, usesIsolatedJointEvidence, createJointReferenceObserver, evaluateLiveJointEpoch, calibrateJointDecisionResolution, replayJointDecision, replayJointCatalogueTrajectory } from './optimstream-adaptive-calibration.mjs'
-import { summarizeMeasuredActionDomain, createMeasuredSubsetRefinement, compatibleRefinedKeys, createNestedFidelityProgression, chooseConcurrentScoreCapacity, summarizeConcurrentActionDomain, accumulatePairedDiscrepancy, widenWithPairedDiscrepancy, evaluateJointActionEconomics, jointEconomicStopReceipt, measuredAuditPair, estimateConcurrentRecommendationPair, estimateConcurrentBatchCost, selectRecommendationAction, nominateAuditReplacementPool, measureBatchMarginalUtility, matchedRecommendationPanelEvidence, boundJointRecommendationGap, estimateFidelityAction, matchedFidelityFrameEvidence, measuredFidelityPair, recommendationQuality, selectAnchoredRecommendationSet, measuredRecommendationSet, prepareAnchoredReplacementGain, prepareJointQualityDiscovery, measureMarginalUtility, estimateMarginalUtilityRate, estimateTitleMarginalUtilityRate, estimatedEconomicBound } from '../src/main/services/OptimStreamRecommendationSet.mjs'
+import { summarizeMeasuredActionDomain, createMeasuredSubsetRefinement, compatibleRefinedKeys, createNestedFidelityProgression, chooseConcurrentScoreCapacity, summarizeConcurrentActionDomain, accumulatePairedDiscrepancy, widenWithPairedDiscrepancy, evaluateJointActionEconomics, jointEconomicStopReceipt, jointSearchCompletion, measuredAuditPair, estimateConcurrentRecommendationPair, estimateConcurrentBatchCost, selectRecommendationAction, nominateAuditReplacementPool, measureBatchMarginalUtility, matchedRecommendationPanelEvidence, boundJointRecommendationGap, estimateFidelityAction, matchedFidelityFrameEvidence, measuredFidelityPair, recommendationQuality, selectAnchoredRecommendationSet, measuredRecommendationSet, prepareAnchoredReplacementGain, prepareJointQualityDiscovery, measureMarginalUtility, estimateMarginalUtilityRate, estimateTitleMarginalUtilityRate, estimatedEconomicBound } from '../src/main/services/OptimStreamRecommendationSet.mjs'
 
 const p = (key, mean, p5, savings, effort) => ({ key, mean, p5, savings, effort })
 const sample = [p('quality', .99, .98, .1, 2), p('compact', .9, .89, .8, 1),
@@ -968,4 +968,26 @@ test('prices oversized but scored refinement targets without admitting them as m
   assert.equal(estimateFidelityAction(rows,rows[1],[good,bad],{...opts,comparable:r=>r.key!=='b'}),undefined)
   assert.equal(estimateFidelityAction([rows[0]],rows[1],[good,bad],opts),undefined)
   assert.equal(estimateFidelityAction(rows,{...rows[1],encodingDurationMs:undefined},[good,bad],{...opts,effortReference:1}),undefined)
+})
+
+test('joint search distinguishes exhausted coordinates from exhausted actions and estimated convergence',()=>{
+  const kinds=['probe','fidelity','qualification','concurrent','model-refinement']
+  const domains=kinds.map(kind=>({kind,complete:true,pending:0,priced:0}))
+  const exhausted=evaluateJointActionEconomics({remainingUtility:.2,domains})
+  const args={economics:exhausted,catalogueExhausted:true,interrupted:false,economicStop:false}
+  assert.equal(jointSearchCompletion(args).status,'catalogue-exhausted')
+  assert.equal(jointSearchCompletion({...args,catalogueExhausted:false}).status,'incomplete')
+  assert.equal(jointSearchCompletion({...args,economics:undefined}).status,'incomplete')
+  assert.equal(jointSearchCompletion({...args,interrupted:true}).status,'incomplete')
+  const pending=evaluateJointActionEconomics({remainingUtility:.2,valuation:.3,domains:domains.map((row,i)=>i===1?
+    {...row,pending:1,priced:1,minimumCostSeconds:1}:row)})
+  assert.equal(jointSearchCompletion({...args,economics:pending}).status,'incomplete')
+  const estimated=jointSearchCompletion({...args,economics:pending,economicStop:true})
+  assert.equal(estimated.status,'estimated-convergence')
+  assert.equal(estimated.coordinateStatus,'exhausted')
+  assert.equal(estimated.optimalityCertified,false)
+  assert.equal(jointSearchCompletion({...args,economics:pending,economicStop:true,interrupted:true}).status,'incomplete')
+  const unresolved=evaluateJointActionEconomics({remainingUtility:.2,domains:domains.map((row,i)=>i===1?
+    {...row,complete:false,pending:1}:row)})
+  assert.equal(jointSearchCompletion({...args,economics:unresolved}).status,'incomplete')
 })

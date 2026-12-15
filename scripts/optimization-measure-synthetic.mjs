@@ -1,4 +1,4 @@
-import { measuredRecommendationSet, recommendationQuality, measuredFidelityPair, matchedFidelityFrameEvidence, estimateFidelityAction, measuredAuditPair, nominateAuditReplacementPool, selectRecommendationAction, accumulatePairedDiscrepancy, evaluateJointActionEconomics, jointEconomicStopReceipt, createNestedFidelityProgression, estimateTitleMarginalUtilityRate, createMeasuredSubsetRefinement, measuredRecommendationPoints, compatibleRefinedKeys, summarizeMeasuredActionDomain } from '../src/main/services/OptimStreamRecommendationSet.mjs'
+import { measuredRecommendationSet, recommendationQuality, measuredFidelityPair, matchedFidelityFrameEvidence, estimateFidelityAction, measuredAuditPair, nominateAuditReplacementPool, selectRecommendationAction, accumulatePairedDiscrepancy, evaluateJointActionEconomics, jointEconomicStopReceipt, jointSearchCompletion, createNestedFidelityProgression, estimateTitleMarginalUtilityRate, createMeasuredSubsetRefinement, measuredRecommendationPoints, compatibleRefinedKeys, summarizeMeasuredActionDomain } from '../src/main/services/OptimStreamRecommendationSet.mjs'
 import { independentComparisonPlan, independentValidationPlan, isAbortFrom, createOptimizationTimeBudget, estimateFinalistPanelMs, FINALIST_VALIDATION_POSITIONS, FINALIST_VALIDATION_WINDOW_SECONDS, COMPLETED_OUTPUT_VALIDATION_POSITIONS, createIndependentFinalistPanel, selectIndependentPanelFinalist, auditProgressiveRecommendationSet, captureMatchedCataloguePanels, createProgressiveAuditReceiptCache } from '../src/main/services/OptimizationFinalistValidation.mjs'
 import { link, lstat, mkdir, mkdtemp, open, readFile, readdir, stat, statfs } from 'node:fs/promises'
 import { createOptimStreamScratch, cleanOptimStreamScratch } from '../src/main/services/transcoding/OptimStreamScratch.mjs'
@@ -2178,10 +2178,14 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     })
     parentSignal?.throwIfAborted()
     const resolvedCount = policy.countResolvedOptimizationCoordinates(catalogue, measured, sampledSavingsRejections, search.unsupportedKeys)
-    searchTimedOut ||= resolvedCount < catalogue.length && performance.now() >= budget.tuningDeadline
+    searchTimedOut ||= (resolvedCount < catalogue.length || search.solverKind==='anchored-replacement-experimental') &&
+      performance.now() >= budget.tuningDeadline
     const tuningElapsedMs = Math.round(performance.now() - startedAt)
     const stopping = search.stoppingEvidence(catalogue.length, resolvedCount, searchTimedOut)
-    const partialSearch = !policy.isOptimizationSearchComplete(stopping)
+    const jointCompletion = search.solverKind==='anchored-replacement-experimental'&&!capture&&!modules.options.jointPanelCapture
+      ?jointSearchCompletion({economics:latestJointEconomics,catalogueExhausted:resolvedCount===catalogue.length,
+        interrupted:searchTimedOut||search.noProbeFits,economicStop:Boolean(search.economicStop)}):undefined
+    const partialSearch = jointCompletion?jointCompletion.status==='incomplete':!policy.isOptimizationSearchComplete(stopping)
     if (marginalUtilityScope && search.recommendationMarginalUtility.length) {
       if (!await sourceUnchanged()) throw new Error('Source changed before persisting marginal utility evidence')
       await modules.observationStore.upsertMarginalUtilityTrajectory(marginalUtilityScope,{
@@ -2496,7 +2500,8 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       qualityProfile, elapsedMs, measurements: measured, selected, decision, encoding, partial: partialSearch,
       ...(reviewDirectory ? { reviewArtifacts: { directory: reviewDirectory, sampleCount: reviewSampleCount,
         playbackScope: 'software decode and target codec only; application playback qualification required' } } : {}),
-      searchCompleteness: partialSearch ? 'incomplete' : stopping.optimalityCertified ? 'calibrated' : 'catalogue-exhausted',
+      searchCompleteness: jointCompletion?.status??(partialSearch ? 'incomplete' : stopping.optimalityCertified ? 'calibrated' : 'catalogue-exhausted'),
+      ...(jointCompletion?{jointSearchCompletion:jointCompletion}:{}),
       ...(outputRejections.length ? { outputRejections } : {}),
       qualityChoices: policy.summarizeMeasuredOptimizationQualityChoices({
         candidates: measured, complete: !partialSearch, sourceSize: Number(input.size),

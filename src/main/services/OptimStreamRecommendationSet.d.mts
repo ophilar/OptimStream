@@ -92,6 +92,11 @@ export function evaluateJointActionEconomics(options: {
     priced?: number; minimumCostSeconds?: number }[]
 }): { complete: boolean; adequate: boolean; reason: string; unresolved?: string[]; estimatedOnly?: boolean;
   remainingUtility?: number; minimumCost?: number }
+export function jointSearchCompletion(options: {
+  economics?: ReturnType<typeof evaluateJointActionEconomics>; catalogueExhausted: boolean;
+  interrupted: boolean; economicStop: boolean
+}): { status: 'incomplete' | 'catalogue-exhausted' | 'estimated-convergence'; reason: string;
+  coordinateStatus: 'exhausted' | 'not-exhausted'; optimalityCertified: false }
 export function jointEconomicStopReceipt(economics: ReturnType<typeof evaluateJointActionEconomics> | undefined,
   sourceBytes: number): { optimisticAdditionalBytes: number; minimumEstimatedProbeCostBytes: number } | undefined
 export function estimateConcurrentRecommendationPair(points: readonly RecommendationPoint[], first: {

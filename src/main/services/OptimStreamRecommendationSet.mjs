@@ -805,6 +805,21 @@ export function jointEconomicStopReceipt(economics, sourceBytes) {
   return {optimisticAdditionalBytes,minimumEstimatedProbeCostBytes}
 }
 
+/** Whole-action search status is separate from coordinate exhaustion and
+ * export qualification. A supplied panel calibration is diagnostic until
+ * independently qualified against the actual adaptive policy. */
+export function jointSearchCompletion({economics, catalogueExhausted, interrupted, economicStop}) {
+  const coordinateStatus=catalogueExhausted?'exhausted':'not-exhausted'
+  if(interrupted)return {status:'incomplete',reason:'operational-boundary',coordinateStatus,optimalityCertified:false}
+  if(economics?.complete===true&&economics.adequate===true){
+    if(economics.reason==='declared-action-domain-exhausted'&&catalogueExhausted)
+      return {status:'catalogue-exhausted',reason:economics.reason,coordinateStatus,optimalityCertified:false}
+    if(economics.reason==='estimated-global-economic-bound'&&economicStop===true)
+      return {status:'estimated-convergence',reason:economics.reason,coordinateStatus,optimalityCertified:false}
+  }
+  return {status:'incomplete',reason:economics?.reason??'joint-domain-not-evaluated',coordinateStatus,optimalityCertified:false}
+}
+
 /** Compare priced actions on one frozen recommendation projection.
  * Cold actions are unpriced learning, not infinite expected utility.
  * All estimates remain research estimates, not stopping certificates. */
