@@ -387,6 +387,7 @@ export function createOptimStreamObservationStore(directory: string, options: Op
       CREATE TABLE IF NOT EXISTS sampling_plans (identity TEXT PRIMARY KEY, payload TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS source_packet_metrics (identity TEXT PRIMARY KEY, payload TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS mux_projections (identity TEXT PRIMARY KEY, payload TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS full_file_reference_coordinates (identity TEXT PRIMARY KEY, payload TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS concurrent_batch_costs (
         seq INTEGER PRIMARY KEY, scope TEXT NOT NULL, replicate TEXT NOT NULL, payload TEXT NOT NULL,
         UNIQUE(scope, replicate)
@@ -890,5 +891,23 @@ export function createOptimStreamObservationStore(directory: string, options: Op
     }).immediate())
   }
 
-  return { readConcurrentBatchCosts, recordConcurrentBatchCost, trainingPriorFingerprint, readMuxProjection, recordMuxProjection, readSourcePacketMetrics, recordSourcePacketMetrics, readSamplingPlan, recordSamplingPlan, recordSelectionApprovals, hasSelectionApproval, read, readExact, upsert, upsertMany, upsertMeasured, readWarmStarts, readSameSourceWarmStarts, readTransferObservations, upsertSizeRejection, readSizeRejections, archivedObservationCount, upsertMarginalUtilityTrajectory, readMarginalUtilityHistory }
+  // Hidden whole-file truth never enters sample exact-cache or transfer.
+  const readFullFileReferenceCoordinate = async (identity: string): Promise<unknown | undefined> => {
+    assertIdentity(identity)
+    return withDatabase(db=>{
+      const row=db.prepare<[string],{payload:string}>('SELECT payload FROM full_file_reference_coordinates WHERE identity=?').get(identity)
+      return row?JSON.parse(row.payload):undefined
+    })
+  }
+  const recordFullFileReferenceCoordinate = async (identity: string, coordinate: unknown): Promise<unknown> => {
+    assertIdentity(identity)
+    if(!coordinate||typeof coordinate!=='object'||Array.isArray(coordinate))throw new Error('Missing full-file reference coordinate')
+    const payload=JSON.stringify(coordinate)
+    return withDatabase(db=>db.transaction(()=>{
+      db.prepare('INSERT OR IGNORE INTO full_file_reference_coordinates VALUES (?,?)').run(identity,payload)
+      return JSON.parse(db.prepare<[string],{payload:string}>('SELECT payload FROM full_file_reference_coordinates WHERE identity=?').get(identity)!.payload)
+    }).immediate())
+  }
+
+  return { readFullFileReferenceCoordinate, recordFullFileReferenceCoordinate, readConcurrentBatchCosts, recordConcurrentBatchCost, trainingPriorFingerprint, readMuxProjection, recordMuxProjection, readSourcePacketMetrics, recordSourcePacketMetrics, readSamplingPlan, recordSamplingPlan, recordSelectionApprovals, hasSelectionApproval, read, readExact, upsert, upsertMany, upsertMeasured, readWarmStarts, readSameSourceWarmStarts, readTransferObservations, upsertSizeRejection, readSizeRejections, archivedObservationCount, upsertMarginalUtilityTrajectory, readMarginalUtilityHistory }
 }

@@ -502,29 +502,49 @@ export function assembleJointReferenceCalibration({training,calibration,axes,alp
 
 /** Collect a complete frozen coordinate domain, including oversized encodes.
  * A failed or unaligned coordinate cannot become an invented numeric target. */
-export async function captureFullFileReference({catalogue,sourceFrames,scope,sourceKey,contentSha256,measure,signal}){
+export async function captureFullFileReference({catalogue,sourceFrames,scope,sourceKey,contentSha256,measure,signal,readCoordinate,recordCoordinate,commandFingerprint,sameMetricContract,metricBasis}){
   if(!validHash(scope)||!validHash(sourceKey)||!validHash(contentSha256)||
     !Number.isSafeInteger(sourceFrames)||sourceFrames<1||!Array.isArray(catalogue)||!catalogue.length)
     throw new Error('Invalid full-file reference domain')
   const keys=catalogue.map(candidateEncodingKey)
   if(new Set(keys).size!==keys.length)throw new Error('Duplicate full-file reference coordinate')
+  if(Boolean(readCoordinate)!==Boolean(recordCoordinate))throw new Error('Require paired full-file checkpoint operations')
+  if(readCoordinate&&(!commandFingerprint||!sameMetricContract||!metricBasis))throw new Error('Require exact full-file checkpoint binding')
   const rows=[]
+  let reusedCoordinates=0
   for(const [index,point] of catalogue.entries()){
     signal?.throwIfAborted()
-    const row=await measure(point)
-    signal?.throwIfAborted()
+    const validate=row=>{
     const q=row?.pooledStructuralVmaf
     if(!row||candidateEncodingKey(row)!==keys[index]||!positive(row.actualOutputBytes)||
       !Number.isSafeInteger(row.actualOutputBytes)||!positive(row.actualEncodeWallMs)||
       row.frameCount!==sourceFrames||row.outputFrameCount!==sourceFrames||q?.frames!==sourceFrames||
       ![row.vmafMean,row.vmafP5,q?.vmafMean,q?.vmafP5].every(v=>Number.isFinite(v)&&v>=0&&v<=100)||
       !Number.isFinite(row.cambiMean)||row.cambiMean<0||row.streamsVerified!==true||
-      !validHash(row.commandFingerprint)||!row.metricBasis)
+      !validHash(row.commandFingerprint)||!row.metricBasis||
+      (commandFingerprint&&row.commandFingerprint!==commandFingerprint(point))||
+      (sameMetricContract&&!sameMetricContract(metricBasis,row.metricBasis)))
       throw new Error('Incomplete full-file reference coordinate: '+keys[index])
+      return row
+    }
+    const identity=digest(['full-file-reference-coordinate-v1',scope,sourceKey,contentSha256,sourceFrames,
+      keys[index],commandFingerprint?.(point),metricBasis])
+    const cached=readCoordinate?await readCoordinate(identity):undefined
+    let row
+    if(cached!==undefined){
+      row=validate(cached)
+      reusedCoordinates++
+    }else{
+      row=validate(await measure(point))
+      // Once verified, checkpoint even if cancellation arrived immediately
+      // after verification completed.
+      if(recordCoordinate)row=validate(await recordCoordinate(identity,row))
+    }
     rows.push(row)
+    signal?.throwIfAborted()
   }
   const referenceFingerprint=digest(['optimstream-full-file-reference-v1',scope,sourceKey,contentSha256,sourceFrames,keys,rows])
-  return {status:'catalogue-full-files-observed',scope,sourceKey,rows,sourceFrames,keys,
+  return {status:'catalogue-full-files-observed',scope,sourceKey,rows,sourceFrames,keys,reusedCoordinates,
     fullFileEvidence:{target:'complete-encoded-file',coverage:'all-aligned-frames',rateBasis:'actual-container-bytes',
       effortBasis:'actual-full-encode-wall-time',catalogueComplete:true,coordinateCount:rows.length,contentSha256,referenceFingerprint},
     publicationQualified:false}
@@ -681,7 +701,7 @@ export function prepareFullFileQualification(receipt,{scope,sourceKey}){
 /** A configured calibration may be valid for another metric, container,
  * device or sampling policy. Keep discovery available with an explicit
  * incompatible-scope status rather than applying it or aborting the file. */
-export function resolveFullFileCalibration(receipt,{scope,sourceKey}){
+export function resolveFullFileCalibration(receipt,{scope,sourceKey,contentSha256}){
   if(receipt?.evidenceKind!=='full-file-joint-calibration-v1'||receipt.target!=='complete-encoded-file'||
     !validHash(receipt.calibration?.scope))throw new Error('Invalid configured full-file calibration')
   if(receipt.calibration.scope!==scope)return {status:'insufficient-calibration',reason:'incompatible-full-file-calibration-scope'}
@@ -690,7 +710,13 @@ export function resolveFullFileCalibration(receipt,{scope,sourceKey}){
   if(receipt.priorEvidence.sourceKeys.includes(sourceKey))return {status:'insufficient-calibration',reason:'source-used-for-training-prior'}
   if([...receipt.calibration.training,...receipt.calibration.calibration,...(receipt.validation??[])].some(row=>row.sourceSha256===sourceKey))
     return {status:'insufficient-calibration',reason:'source-used-for-calibration'}
-  return prepareFullFileQualification(receipt,{scope,sourceKey})
+  const qualification=prepareFullFileQualification(receipt,{scope,sourceKey})
+  if(contentSha256!==undefined){
+    if(!validHash(contentSha256))throw new Error('Invalid live content identity')
+    if([...receipt.calibration.training,...receipt.calibration.calibration,...receipt.validation].some(row=>row.fullFileEvidence.contentSha256===contentSha256))
+      return {status:'insufficient-calibration',reason:'source-content-used-for-calibration'}
+  }
+  return qualification
 }
 
 /** Qualification is a different gate from estimated economic stopping.

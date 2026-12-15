@@ -585,3 +585,17 @@ it('persists exact scoped pair timings without conflating replicates or action k
     await expect(a.recordConcurrentBatchCost(identity,'d'.repeat(64),{...receipt,predictedMaxMs:99})).rejects.toThrow('Invalid')
   }finally{await rm(directory,{recursive:true,force:true})}
 })
+
+
+it('stores hidden full-file reference checkpoints separately from sample observations',async()=>{
+ const directory=await mkdtemp(path.join(os.tmpdir(),'optimstream-full-reference-'))
+ try{
+   const a=createOptimStreamObservationStore(directory),b=createOptimStreamObservationStore(directory)
+   const row={actualOutputBytes:100,actualEncodeWallMs:20,streamsVerified:true}
+   expect(await a.readFullFileReferenceCoordinate(identity)).toBeUndefined()
+   expect(await a.recordFullFileReferenceCoordinate(identity,row)).toEqual(row)
+   expect(await b.recordFullFileReferenceCoordinate(identity,{...row,actualEncodeWallMs:21})).toEqual(row)
+   expect(await b.readFullFileReferenceCoordinate(identity)).toEqual(row)
+   expect(await a.readFullFileReferenceCoordinate('b'.repeat(64))).toBeUndefined()
+ }finally{await rm(directory,{recursive:true,force:true})}
+})

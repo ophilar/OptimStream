@@ -1297,6 +1297,9 @@ test('whole-file assembly preserves explicit title splits and rejects panel-only
     validation:[title(8)],axes,alpha:.25,numericalError:.001}
   const receipt=assembleFullFileCalibration(input)
   assert.equal(receipt.qualificationStatus,'available')
+  const unseenKey='e'.repeat(64)
+  assert.equal(resolveFullFileCalibration(receipt,{scope,sourceKey:unseenKey,contentSha256:input.training[0].jointReferenceTrajectory.titles[0].fullFileEvidence.contentSha256}).reason,'source-content-used-for-calibration')
+  assert.equal(resolveFullFileCalibration(receipt,{scope,sourceKey:unseenKey,contentSha256:'d'.repeat(64)}).status,'available')
   assert.equal(receipt.calibration.scope,scope)
   assert.equal(receipt.seedPolicy,'cold')
   assert.deepEqual(receipt.priorEvidence.sourceKeys,[])
@@ -1477,4 +1480,33 @@ test('mixed probe and measured action use weighted joint outcomes without pre-ob
  assert.equal(domain.complete,true)
  assert.equal(summarizeProbeMeasuredConcurrentDomain(probes,measured,new Map(),1,true,true).complete,false)
  assert.equal(summarizeProbeMeasuredConcurrentDomain(probes,measured,history,1,true,false).pending,0)
+})
+
+
+test('full-file reference checkpoints resume completed coordinates without exposing hidden truth to tuning',async()=>{
+ const h='a'.repeat(64),metricBasis={model:'native'},catalogue=[20,21,22].map(quality=>({encoder:'x265',preset:'medium',quality}))
+ const row=point=>({...point,actualOutputBytes:200,actualEncodeWallMs:100,frameCount:10,outputFrameCount:10,
+   vmafMean:98,vmafP5:95,cambiMean:1,pooledStructuralVmaf:{frames:10,vmafMean:97,vmafP5:94},
+   streamsVerified:true,commandFingerprint:h,metricBasis})
+ const cache=new Map(),calls=[]
+ const args={catalogue,sourceFrames:10,scope:h,sourceKey:h,contentSha256:h,metricBasis,commandFingerprint:()=>h,
+   sameMetricContract:(a,b)=>a.model===b.model,readCoordinate:async key=>cache.get(key),
+   recordCoordinate:async(key,value)=>{cache.set(key,value);return value}}
+ let failed=false
+ try{await captureFullFileReference({...args,measure:async point=>{
+   calls.push(point.quality);if(point.quality===21)throw Error('interrupted');return row(point)
+ }})}catch(e){failed=e.message==='interrupted'}
+ assert.equal(failed,true)
+ assert.equal(cache.size,1)
+ const resumed=await captureFullFileReference({...args,measure:async point=>{calls.push(point.quality);return row(point)}})
+ assert.deepEqual(calls,[20,21,21,22])
+ assert.equal(resumed.reusedCoordinates,1)
+ assert.deepEqual(resumed.rows,catalogue.map(row))
+ const clean=await captureFullFileReference({catalogue,sourceFrames:10,scope:h,sourceKey:h,contentSha256:h,measure:async point=>row(point)})
+ assert.equal(resumed.fullFileEvidence.referenceFingerprint,clean.fullFileEvidence.referenceFingerprint)
+ assert.equal(cache.size,3)
+ let rejected=false
+ try{await captureFullFileReference({...args,readCoordinate:async()=>({...row(catalogue[0]),commandFingerprint:'b'.repeat(64)}),measure:async()=>{throw Error('unexpected encode')}})}
+ catch(e){rejected=/Incomplete full-file reference/.test(e.message)}
+ assert.equal(rejected,true)
 })

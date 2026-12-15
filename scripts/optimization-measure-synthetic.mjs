@@ -2131,7 +2131,14 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       // One private full encode at a time. Do not prune oversized reference
       // coordinates, since their signed savings are part of the truth domain.
       const reference=await captureFullFileReference({catalogue,sourceFrames,scope:fullFileQualificationScope,sourceKey,
-        contentSha256:content.sha256,signal:referenceSignal,async measure(point){
+        contentSha256:content.sha256,signal:referenceSignal,metricBasis,sameMetricContract:policy.sameOptimizationMetricContract,
+        commandFingerprint:point=>optimStreamCommandFingerprint(commandFor(point)),
+        readCoordinate:identity=>modules.observationStore.readFullFileReferenceCoordinate(identity),
+        async recordCoordinate(identity,row){
+          if(!await sourceUnchanged())throw new Error('Source changed before checkpointing full-file reference')
+          return modules.observationStore.recordFullFileReferenceCoordinate(identity,row)
+        },
+        async measure(point){
           referenceSignal?.throwIfAborted()
           if(!await sourceUnchanged())throw new Error('Source changed before full-file reference encoding')
           const scratch=await mkdtemp(path.join(directory,'full-reference-'))
@@ -2184,6 +2191,12 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       fullFileCalibration=priorSnapshotStable?
         resolveFullFileCalibration(configuredFullFileCalibration,{scope:fullFileQualificationScope,sourceKey}):
         {status:'insufficient-calibration',reason:'training-prior-corpus-changed-during-read'}
+      if(fullFileCalibration.status==='available'){
+        // Copied/renamed calibration titles are not independent titles.
+        const content=await hashOptimStreamSourceIdentity(sourcePath,input,parentSignal)
+        fullFileCalibration=resolveFullFileCalibration(configuredFullFileCalibration,
+          {scope:fullFileQualificationScope,sourceKey,contentSha256:content.sha256})
+      }
     }
     const jointInput=modules.options.jointCalibrationShadow
     let jointEnvelope, jointExcludedSources, latestJointDecision, latestJointPanelDecision
