@@ -3236,12 +3236,11 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         if(!budget.validationSignal.aborted&&!searchSignal.aborted)throw error
       }
       if(scopedCandidates.length||budget.validationSignal.aborted||!(maximumOutputBytesPerSecond>0)){
-        const {trial,sampleTrial,...nomination}=planColdTemporalContextPilot({contentSha256:sourceIdentity.sha256,
+        const {sampleTrial,...nomination}=planColdTemporalContextPilot({contentSha256:sourceIdentity.sha256,
           muxFingerprint:maximumOutputBytesPerSecond>0?contextMuxEvidence?.fingerprint:undefined,sourceDurationSeconds:analysis.durationMs/1000,
           ceilingMs:searchBudgetMs,remainingMs:budget.totalDeadline-performance.now(),candidates:scopedCandidates})
-        const temporalContextStudy=trial&&!budget.validationSignal.aborted
-          ?await runTemporalContextStudy(trial,nomination.nominationFingerprint)
-          :sampleTrial&&!budget.validationSignal.aborted?await runTemporalContextStudy(sampleTrial,nomination.nominationFingerprint,true)
+        const temporalContextStudy=sampleTrial&&!budget.validationSignal.aborted
+          ?await runTemporalContextStudy(sampleTrial,nomination.nominationFingerprint,true)
           :{status:'unavailable',reason:nomination.reason??'research-deadline',publicationQualified:false}
         return {evidenceKind:'bounded-context-study',sourceIdentity,sourceBytes:Number(input.size),
           temporalContextStudy,nomination,contextMuxEvidence,measurementCache,
