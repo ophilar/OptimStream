@@ -1203,7 +1203,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
   const sourcePreparation = { samples: [] }
   const workspaceMode = capture || qualification || calibrationPath ? 'system' : modules.options.experiment?.workspace ?? 'auto'
   const minimumFreeBytes = Math.ceil(Math.max(0, maximumOutputBytesPerSecond ?? Number(input.size) * 1000 / analysis.durationMs) *
-    Math.min(analysis.durationMs / 1000, sampleDurationSeconds * samplePositions.length))
+    Math.min(analysis.durationMs / 1000, sampleDurationSeconds * samplePositions.length) * (concurrentProbes ? 2 : 1))
   const directory = await createOptimStreamScratch({ mode: workspaceMode, minimumFreeBytes })
   const workspaceDevice = String((await stat(directory, { bigint: true })).dev)
   trace?.('preflight', { stage: 'scratch-workspace', mode: workspaceMode, device: workspaceDevice })
@@ -1376,11 +1376,15 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         measurement.planMeasuredSampleWindows(analysis.durationMs, positions, durationSeconds))
       const checks = [],stageTimings=[]
       const retainReview = Boolean(reviewDirectory && phase === 'tuning')
+      // Each concurrent request owns its sample and control-log paths.
+      // Reference clips remain shared and independently managed.
+      const probeDirectory = concurrentProbes ? await mkdtemp(path.join(directory,'probe-')) : undefined
+      let preserveProbeDirectory=false
       try {
         const result = await service.measure({
           metricMode, referenceFilter, sourceSha256: sourceKey, stageScheduler: modules.deviceScheduler,
           onStageTiming: receipt => { stageTimings.push(receipt); trace?.('stage-timing',{phase,point:policy.candidateEncodingKey(rows[0]),...receipt}) },
-          inputPath: sourcePath, outputDirectory: retainReview ? reviewDirectory : reviewDirectory ? path.join(reviewDirectory, 'audit') : directory, durationMs: analysis.durationMs,
+          inputPath: sourcePath, outputDirectory: retainReview ? reviewDirectory : reviewDirectory ? path.join(reviewDirectory, 'audit') : probeDirectory ?? directory, durationMs: analysis.durationMs,
           outputExtension, sourcePreparation: preparation, referenceClips, signal: requestSignal,
           previouslyMeasuredSamples: retainReview ? resumedPartialSamples.get(policy.candidateEncodingKey(rows[0])) : undefined,
           onSourcePrepared: async evidence => {
@@ -1442,7 +1446,14 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
           throw new Error('Decoded sample measurement basis differs from the expected scoring route')
         }
         return {...result,stageTimings}
+      } catch(error) {
+        if(error instanceof measurement.OptimStreamTerminationError){
+          preserveProbeDirectory=true
+          terminationUnconfirmed=true
+        }
+        throw error
       } finally {
+        if(probeDirectory&&!preserveProbeDirectory)await cleanMeasurementDirectory(probeDirectory)
         if (checks.length) {
           const { encoder, preset, quality, gpuId, measuredRateControlMode, measuredBitDepth } = rows[0]
           softwareDecodeByProbe.push({ phase, candidate: { encoder, preset, quality, gpuId, measuredRateControlMode, measuredBitDepth },
@@ -2343,7 +2354,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         : 'read-only input; isolated temporary samples; no final transcode or publication',
     }
   } catch (error) {
-    terminationUnconfirmed = error instanceof measurement.OptimStreamTerminationError
+    terminationUnconfirmed ||= error instanceof measurement.OptimStreamTerminationError
     if (error instanceof measurement.MediaProcessExitError) {
       trace?.('media-process-failure', { code: error.code, signal: error.signal, stdout: error.stdout,
         stderr: error.stderr, invocation: error.invocation })

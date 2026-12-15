@@ -3,6 +3,7 @@ import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { GRAIN_REMOVAL_FILTER } from '@main/services/transcoding/GrainPolicy'
 import { resolve } from 'node:path'
+import { OptimStreamTerminationError } from '@main/services/transcoding/OptimStreamMediaProcess'
 import { createOptimizationDeviceScheduler, runOptimizationProbeBatch } from '@main/services/OptimizationEngine'
 import { FfmpegMeasuredSampleEncoder } from '@main/services/transcoding/MeasuredSampleEncoder'
 import { FfmpegFrameMetricScorer } from '@main/services/transcoding/FrameMetricScorer'
@@ -1052,4 +1053,11 @@ it('records actual stage overlap and releases failed timed stages',async()=>{
   expect(receipts.at(-1)?.status).toBe('failed')
   await scheduler.runStage('decode',undefined,undefined,async()=>{},receipt=>receipts.push(receipt))
   expect(receipts.at(-1)?.status).toBe('completed')
+})
+
+it('preserves unconfirmed termination over an earlier ordinary batch failure',async()=>{
+  const fatal=new OptimStreamTerminationError(new Error('still running'))
+  await expect(runOptimizationProbeBatch(['first','second'],async key=>{
+    throw key==='first'?new Error('ordinary failure'):fatal
+  })).rejects.toBe(fatal)
 })

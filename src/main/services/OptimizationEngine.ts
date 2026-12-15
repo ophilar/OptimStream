@@ -1,7 +1,7 @@
 import { activeOptimStreamSearchCatalogue, candidateEncodingKey, resolvedOptimizationCoordinateKeys, isComparableOptimStreamObservation, type CandidateEncodingParameters, type MeasuredCandidate, type OptimStreamProbeOptions, type createOptimStreamControlVerification } from './MeasuredOptimizationPolicy'
 import { measureMarginalUtility, measureBatchMarginalUtility, estimateConcurrentRecommendationPair, estimateConcurrentBatchCost, recommendationQuality, type MarginalUtilityReceipt, type RecommendationPoint } from './OptimStreamRecommendationSet.mjs'
 import { createOptimStreamPosteriorCache, type OptimStreamSizeLowerBound, type OptimStreamForecastResiduals } from './OptimStreamObjective'
-import { runMeasuredSearchRounds, isSampledSavingsImpossible } from './MeasuredOptimizationService'
+import { runMeasuredSearchRounds, isSampledSavingsImpossible, OptimStreamTerminationError } from './MeasuredOptimizationService'
 import { createOptimizationSolver, type OptimizationSolverContext, type OptimizationSolverKind } from './OptimizationSolver'
 import { decideOptimizationStopping, optimStreamDispatchBudgetBlock } from './OptimizationStoppingDecision'
 import type { OptimizationQualityProfile } from '../../shared/optimizationQualityProfiles'
@@ -126,7 +126,10 @@ export type OptimizationDeviceScheduler = ReturnType<typeof createOptimizationDe
  * Callers reserve distinct coordinates and own evidence admission. */
 export async function runOptimizationProbeBatch<T>(points: readonly T[], measure: (point: T) => Promise<unknown>): Promise<void> {
   const results = await Promise.allSettled(points.map(async point => measure(point)))
-  const failure = results.find((row): row is PromiseRejectedResult => row.status === 'rejected')
+  const failures = results.filter((row): row is PromiseRejectedResult => row.status === 'rejected')
+  // An unconfirmed process owns its scratch artifacts until termination
+  // is established. A different earlier rejection must not hide it.
+  const failure = failures.find(row => row.reason instanceof OptimStreamTerminationError) ?? failures[0]
   if (failure) throw failure.reason
 }
 
