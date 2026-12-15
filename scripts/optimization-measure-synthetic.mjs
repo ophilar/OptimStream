@@ -1,4 +1,4 @@
-import { measuredRecommendationSet, recommendationQuality, measuredFidelityPair, matchedFidelityFrameEvidence, estimateFidelityAction, measuredAuditPair, nominateAuditReplacementPool, selectRecommendationAction, accumulatePairedDiscrepancy, evaluateJointActionEconomics, jointEconomicStopReceipt, jointSearchCompletion, createNestedFidelityProgression, estimateTitleMarginalUtilityRate, createMeasuredSubsetRefinement, measuredRecommendationPoints, compatibleRefinedKeys, summarizeMeasuredActionDomain } from '../src/main/services/OptimStreamRecommendationSet.mjs'
+import { measuredRecommendationSet, recommendationQuality, measuredFidelityPair, matchedFidelityFrameEvidence, estimateFidelityAction, measuredAuditPair, nominateAuditReplacementPool, selectRecommendationAction, accumulatePairedDiscrepancy, evaluateJointActionEconomics, jointEconomicStopReceipt, jointSearchCompletion, preferredProbeAcquisition, createNestedFidelityProgression, estimateTitleMarginalUtilityRate, createMeasuredSubsetRefinement, measuredRecommendationPoints, compatibleRefinedKeys, summarizeMeasuredActionDomain } from '../src/main/services/OptimStreamRecommendationSet.mjs'
 import { independentComparisonPlan, independentValidationPlan, isAbortFrom, createOptimizationTimeBudget, estimateFinalistPanelMs, FINALIST_VALIDATION_POSITIONS, FINALIST_VALIDATION_WINDOW_SECONDS, COMPLETED_OUTPUT_VALIDATION_POSITIONS, createIndependentFinalistPanel, selectIndependentPanelFinalist, auditProgressiveRecommendationSet, captureMatchedCataloguePanels, createProgressiveAuditReceiptCache } from '../src/main/services/OptimizationFinalistValidation.mjs'
 import { link, lstat, mkdir, mkdtemp, open, readFile, readdir, stat, statfs } from 'node:fs/promises'
 import { createOptimStreamScratch, cleanOptimStreamScratch } from '../src/main/services/transcoding/OptimStreamScratch.mjs'
@@ -1836,6 +1836,8 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       const projectionMatches=projection&&JSON.stringify(projection.axes)===JSON.stringify(set.axes)&&projection.effortReference===set.effortReference
       const probe=decision?.point?{kind:'probe',costSeconds:(decision.prediction?.probeWallMs??decision.expectedProbeMs)/1000,
         gainPerSecond:comparablePhase&&projectionMatches&&prediction?prediction.gainPerSecond:undefined}:undefined
+      const proposedAcquisition=preferredProbeAcquisition(probe,
+        comparablePhase&&projectionMatches?decision?.concurrentProposal:undefined)
       const cold=candidates.filter(state=>new Set(compatiblePairs(state).map(pair=>pair.key)).size<2&&
         (fullActions||set.keys.includes(policy.candidateEncodingKey(state.origin))))
         .map(state=>({kind:'refine',row:state.origin,level:state.level,
@@ -1930,7 +1932,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       // Existing cold-start probes are still needed to learn the discrepancy
       // model. Use explicit unpriced learning only before a comparable
       // positive forecast is available, never label it expected improvement.
-      const choice=selectRecommendationAction({probe,refinements:estimates,qualification:qualificationEstimates,modelRefinement:modelPriced,
+      const choice=selectRecommendationAction({probe:proposedAcquisition,refinements:estimates,qualification:qualificationEstimates,modelRefinement:modelPriced,
         cold:coldActions,remainingSeconds,opportunityRate})
       if(choice?.kind==='model-refinement'){
         const started=performance.now()
@@ -2071,7 +2073,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       onDecision: choice => {
         trace?.('search-choice', { ...choice, attempted: attempted.size, remainingMs: Math.max(0, budget.tuningDeadline - performance.now()) })
         if(jointEnvelope||referenceObserver){
-          const eligible=choice.acquisitionScope?.stage==='unrestricted'
+          const eligible=!choice.restrictedNomination&&choice.acquisitionScope?.stage==='unrestricted'
           if(eligible){
             lastJointEpoch={forecasts:new Map(jointForecasts),measuredCount:measured.length,attemptedCount:attempted.size}
           }

@@ -820,6 +820,15 @@ export function jointSearchCompletion({economics, catalogueExhausted, interrupte
   return {status:'incomplete',reason:economics?.reason??'joint-domain-not-evaluated',coordinateStatus,optimalityCertified:false}
 }
 
+/** The scheduler's admitted concurrent proposal is one acquisition action,
+ * not two independent improvements. Use its frozen elapsed-time value
+ * when comparing against fidelity, qualification and numerical work. */
+export function preferredProbeAcquisition(single, pair) {
+  if(!single||!pair||!Number.isFinite(pair.costSeconds)||pair.costSeconds<=0||
+    !Number.isFinite(pair.gainPerSecond)||pair.gainPerSecond<=0)return single
+  return {...single,costSeconds:pair.costSeconds,gainPerSecond:pair.gainPerSecond,concurrent:true}
+}
+
 /** Compare priced actions on one frozen recommendation projection.
  * Cold actions are unpriced learning, not infinite expected utility.
  * All estimates remain research estimates, not stopping certificates. */

@@ -834,6 +834,9 @@ type OptimStreamProbeDecision = {
   economicAssessment?: OptimStreamEconomicAssessment
   recommendationPhase?: OptimStreamRecommendationPhase
   concurrentPricing?: ReturnType<typeof import('./OptimStreamRecommendationSet.mjs').summarizeConcurrentActionDomain>
+  /** Frozen candidate pair considered against other actions before dispatch. */
+  concurrentProposal?: { costSeconds: number; gainPerSecond: number }
+  restrictedNomination?: true
   resolution?: { unsupportedCount: number; unresolvedAttempted: Array<{ key: string; reason: string }> }
   selectionTiming?: { preparationMs: number; objectiveMs: number; totalMs: number; cooperativeYields: number; predictedNoFit: number }
   lexicographicAllocation?: { eligibleFamilies: number; attemptedFamilies: number; earnedContrastFamilies: number;

@@ -346,23 +346,11 @@ export function createOptimizationEngine(deadline: number | (() => number), solv
               },
             },
           })
-          if (solver.kind !== 'anchored-replacement-experimental' || !options.refineBeforeProbe ||
-              !await options.refineBeforeProbe(latestDecision)) {
-            batchDecisions.clear()
-            nextScoreCapacity=1
-            if (options.refineBeforeProbe && solver.kind === 'anchored-replacement-experimental') {
-              const jointStop = !noProbeFits ? options.jointEconomicStop?.() : undefined
-              if (jointStop) {
-                economicStop = jointStop
-                noSafeProbe = false
-                return []
-              }
-              // A coordinate-only stop is never a whole-action-domain stop.
-              if (economicStop) {
-                newCoordinateEconomicStop = economicStop
-                economicStop = undefined
-              }
-            }
+          batchDecisions.clear()
+          nextScoreCapacity=1
+          // Price the compatible pair before choosing another action, so a
+          // singleton cannot hide a higher-valued concurrent acquisition.
+          const nominateConcurrent = async () => {
             const first = proposed[0]
             if (!first) return proposed
             batchDecisions.set(candidateEncodingKey(first), { decision: latestDecision, estimateMs: dispatchEstimateMs, selectionMs: previousSelectionMs })
@@ -381,7 +369,10 @@ export function createOptimizationEngine(deadline: number | (() => number), solv
               attempted: new Set([...attempted, candidateEncodingKey(first)]), profile, maximumOutputBytesPerSecond,
               probeOptions: { candidateKeys: allowed, firstProbe: false, probeWallMs, warmStarts,
                 sizeLowerBounds: options.sizeLowerBounds, feasibilityPolicy,
-                onDecision: decision => { secondDecision = decision; options.onDecision?.(decision) } } })
+                onDecision: decision => {
+                  secondDecision = { ...decision, restrictedNomination: true }
+                  options.onDecision?.(secondDecision)
+                } } })
             const extra = second[0]
             const extraEstimate = dispatchEstimateMs, extraSelection = previousSelectionMs
             ;({ noProbeFits, noSafeProbe, economicStop, calibratedOptimalityGapUpperBound,
@@ -409,8 +400,27 @@ export function createOptimizationEngine(deadline: number | (() => number), solv
               scoreCapacity:cost.scoreCapacity,capacityTrial:cost.trial,...value})
             if(!selected)return proposed
             nextScoreCapacity=cost.scoreCapacity
+            if(latestDecision) latestDecision={...latestDecision,concurrentProposal:{
+              costSeconds:batchSeconds,gainPerSecond:value.pairGain/batchSeconds}}
             batchDecisions.set(candidateEncodingKey(extra), { decision: secondDecision, estimateMs: extraEstimate, selectionMs: extraSelection })
             return [first, extra]
+          }
+          const dispatchPoints = await nominateConcurrent()
+          if (solver.kind !== 'anchored-replacement-experimental' || !options.refineBeforeProbe ||
+              !await options.refineBeforeProbe(latestDecision)) {
+            if (options.refineBeforeProbe && solver.kind === 'anchored-replacement-experimental') {
+              const jointStop = !noProbeFits ? options.jointEconomicStop?.() : undefined
+              if (jointStop) {
+                economicStop = jointStop
+                noSafeProbe = false
+                return []
+              }
+              if (economicStop) {
+                newCoordinateEconomicStop = economicStop
+                economicStop = undefined
+              }
+            }
+            return dispatchPoints
           }
           signal?.throwIfAborted()
           // A completed alternative action invalidates the previous proposal.

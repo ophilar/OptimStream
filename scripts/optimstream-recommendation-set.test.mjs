@@ -3,7 +3,7 @@ import { createIndependentFinalistPanel, auditProgressiveRecommendationSet, capt
 import { candidateEncodingKey } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
 import { test } from 'node:test'
 import { evaluateResearchAuditStop, assembleJointReferenceCalibration, usesIsolatedJointEvidence, createJointReferenceObserver, evaluateLiveJointEpoch, calibrateJointDecisionResolution, replayJointDecision, replayJointCatalogueTrajectory } from './optimstream-adaptive-calibration.mjs'
-import { summarizeMeasuredActionDomain, createMeasuredSubsetRefinement, compatibleRefinedKeys, createNestedFidelityProgression, chooseConcurrentScoreCapacity, summarizeConcurrentActionDomain, accumulatePairedDiscrepancy, widenWithPairedDiscrepancy, evaluateJointActionEconomics, jointEconomicStopReceipt, jointSearchCompletion, measuredAuditPair, estimateConcurrentRecommendationPair, estimateConcurrentBatchCost, selectRecommendationAction, nominateAuditReplacementPool, measureBatchMarginalUtility, matchedRecommendationPanelEvidence, boundJointRecommendationGap, estimateFidelityAction, matchedFidelityFrameEvidence, measuredFidelityPair, recommendationQuality, selectAnchoredRecommendationSet, measuredRecommendationSet, prepareAnchoredReplacementGain, prepareJointQualityDiscovery, measureMarginalUtility, estimateMarginalUtilityRate, estimateTitleMarginalUtilityRate, estimatedEconomicBound } from '../src/main/services/OptimStreamRecommendationSet.mjs'
+import { summarizeMeasuredActionDomain, createMeasuredSubsetRefinement, compatibleRefinedKeys, createNestedFidelityProgression, chooseConcurrentScoreCapacity, summarizeConcurrentActionDomain, accumulatePairedDiscrepancy, widenWithPairedDiscrepancy, evaluateJointActionEconomics, jointEconomicStopReceipt, jointSearchCompletion, preferredProbeAcquisition, measuredAuditPair, estimateConcurrentRecommendationPair, estimateConcurrentBatchCost, selectRecommendationAction, nominateAuditReplacementPool, measureBatchMarginalUtility, matchedRecommendationPanelEvidence, boundJointRecommendationGap, estimateFidelityAction, matchedFidelityFrameEvidence, measuredFidelityPair, recommendationQuality, selectAnchoredRecommendationSet, measuredRecommendationSet, prepareAnchoredReplacementGain, prepareJointQualityDiscovery, measureMarginalUtility, estimateMarginalUtilityRate, estimateTitleMarginalUtilityRate, estimatedEconomicBound } from '../src/main/services/OptimStreamRecommendationSet.mjs'
 
 const p = (key, mean, p5, savings, effort) => ({ key, mean, p5, savings, effort })
 const sample = [p('quality', .99, .98, .1, 2), p('compact', .9, .89, .8, 1),
@@ -990,4 +990,18 @@ test('joint search distinguishes exhausted coordinates from exhausted actions an
   const unresolved=evaluateJointActionEconomics({remainingUtility:.2,domains:domains.map((row,i)=>i===1?
     {...row,complete:false,pending:1}:row)})
   assert.equal(jointSearchCompletion({...args,economics:unresolved}).status,'incomplete')
+})
+
+test('compares admitted concurrent acquisition against refinement and audit on one utility rate',()=>{
+  const single={kind:'probe',costSeconds:2,gainPerSecond:.1}
+  const pair={costSeconds:3,gainPerSecond:.3}
+  const audit={kind:'qualify',costSeconds:1,gainPerSecond:.2}
+  assert.equal(selectRecommendationAction({probe:single,qualification:[audit]}),audit)
+  const preferred=preferredProbeAcquisition(single,pair)
+  assert.equal(preferred.concurrent,true)
+  assert.equal(selectRecommendationAction({probe:preferred,qualification:[audit]}),preferred)
+  assert.equal(selectRecommendationAction({probe:preferred,qualification:[audit],remainingSeconds:2}),audit)
+  assert.equal(preferredProbeAcquisition(single,{...pair,costSeconds:0}),single)
+  assert.equal(preferredProbeAcquisition(single,{...pair,gainPerSecond:NaN}),single)
+  assert.equal(preferredProbeAcquisition(undefined,pair),undefined)
 })

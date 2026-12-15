@@ -92,6 +92,8 @@ export function evaluateJointActionEconomics(options: {
     priced?: number; minimumCostSeconds?: number }[]
 }): { complete: boolean; adequate: boolean; reason: string; unresolved?: string[]; estimatedOnly?: boolean;
   remainingUtility?: number; minimumCost?: number }
+export function preferredProbeAcquisition<T extends { costSeconds?: number; gainPerSecond?: number }>(
+  single: T | undefined, pair: { costSeconds: number; gainPerSecond: number } | undefined): T | (T & {concurrent: true}) | undefined
 export function jointSearchCompletion(options: {
   economics?: ReturnType<typeof evaluateJointActionEconomics>; catalogueExhausted: boolean;
   interrupted: boolean; economicStop: boolean
