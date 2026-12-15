@@ -887,6 +887,27 @@ test('assemble independent reference titles and isolate research cache reads',()
  for(const key of ['jointPanelCapture','jointReference','jointCalibrationShadow'])assert.equal(usesIsolatedJointEvidence({[key]:true}),true)
 })
 
+test('fidelity projection updates decision evidence without replacing base receipts',async()=>{
+ const base={key:'a',vmafMean:90,vmafP5:80,outputBytes:100,sampledDurationSeconds:1}
+ const other={...base,key:'b',outputBytes:120}
+ const rows=[base,other]
+ const progress=createNestedFidelityProgression({candidateKey:r=>r.key,baseWindows:[{startSeconds:0,durationSeconds:1}],baseScope:'base',
+   planNext:async()=>({windows:[{startSeconds:0,durationSeconds:2}],scope:'refined'})})
+ assert.equal(progress.project(rows),rows)
+ const state=progress.read(base,100),plan=await progress.plan(state)
+ const refined={...base,outputBytes:120,sampledDurationSeconds:2}
+ progress.settle(state,{row:refined,plan,wallMs:200,paired:true})
+ assert.deepEqual(progress.project(rows),[refined,other])
+ assert.deepEqual(progress.project([other]),[other])
+ assert.equal(rows[0],base)
+ const opts={sourceBytes:1000,durationSeconds:10,retainedBytesPerSecond:10,maximumVideoRate:90,
+   candidateKey:r=>r.key,comparable:()=>true}
+ assert.deepEqual(measuredRecommendationSet(rows,opts).keys,[])
+ assert.deepEqual(measuredRecommendationSet(progress.project(rows),opts).keys,['a'])
+ progress.settle(progress.read(other,100),{paired:false})
+ assert.deepEqual(progress.project(rows),[refined,other])
+})
+
 test('nested fidelity progresses across multiple levels without replacing baseline observations',async()=>{
  const a={key:'a',sampledDurationSeconds:1},b={key:'b',sampledDurationSeconds:1}
  let plans=0

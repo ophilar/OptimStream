@@ -504,6 +504,11 @@ export function createNestedFidelityProgression({candidateKey,baseWindows,baseSc
     {origin,row:origin,windows:baseWindows,scope:baseScope,wallMs,level:0,terminal:false}
   return {
     read,
+    // Decision projection only; base-panel receipts remain authoritative.
+    project(rows){
+      if(!states.size)return rows
+      return rows.map(row=>states.get(candidateKey(row))?.row??row)
+    },
     eligible(state){return !state.terminal&&!unavailable.has(state.level)},
     status(state){return state.terminal?'unresolved':unavailable.has(state.level)?'excluded':'pending'},
     async plan(state){

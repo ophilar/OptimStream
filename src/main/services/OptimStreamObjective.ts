@@ -137,6 +137,8 @@ export type OptimStreamFeasibilityPolicy = {
   /** A coordinator owns the decision across probe, fidelity and audit actions. */
   jointActionAcquisition?: boolean
   recommendationRefinement?: { current?: RecommendationRefinementReceipt }
+  /** Paired fidelity decision projection; base-panel GP training remains separate. */
+  recommendationEvidence?: (rows: readonly MeasuredCandidate[]) => readonly MeasuredCandidate[]
   fidelityDiscrepancies?: ReadonlyMap<string, PairedDiscrepancy>
   auditDiscrepancies?: ReadonlyMap<string, PairedDiscrepancy>
   marginalUtilityReceipts?: readonly MarginalUtilityReceipt[]
@@ -632,8 +634,11 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
     scope.retainedRate !== undefined && Number.isFinite(scope.retainedRate) && scope.retainedRate >= 0 &&
     scope.sourceRate - scope.retainedRate === cap
   const anchoredDomain = policy.recommendationAcquisition && modelEconomics && vmafIncludesCambi(metricModel) && fullCeiling
+  const baseRecommendationRows = measured.map(row=>row.point)
+  const recommendationRows = anchoredDomain && policy.recommendationEvidence
+    ? policy.recommendationEvidence(baseRecommendationRows) : baseRecommendationRows
   const recommendationPoints = anchoredDomain
-    ? measured.flatMap(({ point }) => {
+    ? recommendationRows.flatMap(point => {
       const rate = recommendationVideoRate(point)
       const quality = recommendationQuality(point, recommendationBasis)
       return rate > 0 && rate < cap && quality
@@ -1369,7 +1374,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
     // not an independently calibrated or economic convergence certificate.
     // Recompute on every decision: a new frontier or widened miss can reopen
     // quality discovery. Restricted seeding never establishes global coverage.
-    const missingMeasuredQuality = measured.filter(({ point }) =>
+    const missingMeasuredQuality = recommendationRows.filter(point =>
       (point.stratifiedPanelEvidence!==undefined || recommendationVideoRate(point) < cap) && !recommendationQuality(point, recommendationBasis)).length
     const full = resolvedTrajectory && !policy.coverageOnly && missingMeasuredQuality === 0 && qualityForecasts === forecastPoints.length
     const covered = Boolean(jointQuality && recommendationPoints.length && full && qualityBlockers === 0)

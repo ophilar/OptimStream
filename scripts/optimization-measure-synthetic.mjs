@@ -1755,7 +1755,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     const weightedSampling = contentSampling?.probabilitySampling === true
     const measurementScope = weightedSampling ? optimStreamMeasurementKey([nativeMeasurementScope,
       'stratified-tuning-v1',contentSampling.candidateWindows,contentSampling.strata]) : nativeMeasurementScope
-    const jointDecisionScope = optimStreamMeasurementKey(['joint-decision-shadow-v24-refined-nomination',policy.MEASUREMENT_VERSION,
+    const jointDecisionScope = optimStreamMeasurementKey(['joint-decision-shadow-v25-refined-acquisition',policy.MEASUREMENT_VERSION,
       policy.OPTIMIZATION_SEARCH_VERSION,fingerprint,measurementFingerprint,metricBasis,outputExtension,grainPolicy,
       timingMode,adaptiveCatalogueDigest(catalogue),samplePositions,sampleDurationSeconds,
       ...(weightedSampling?[samplingPlanKey?'frozen-stratified-content-panel-v1':'research-stratified-content-panel-v1']:[])])
@@ -2107,7 +2107,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       // Production metadata keys and research content digests never share
       // title trajectories. A stat identity is not a content identity.
       const identityContract=sourceIdentity.sha256===sourceKey?'content-title':'local-filesystem-source'
-      marginalUtilityScope = optimStreamMeasurementKey(['marginal-utility-title-prefix-v8-cold-fidelity-acquisition',identityContract,warmSource.compatibility,
+      marginalUtilityScope = optimStreamMeasurementKey(['marginal-utility-title-prefix-v9-refined-acquisition',identityContract,warmSource.compatibility,
         policy.OPTIMIZATION_SEARCH_VERSION, timingMode, samplingPlanKey?'frozen-stratified-content-panel-v1':modules.options.experiment?.sampling ?? 'native',
         samplePositions,sampleDurationSeconds,adaptiveCatalogueDigest(catalogue)])
       marginalUtilityHistory = await modules.observationStore.readMarginalUtilityHistory(marginalUtilityScope,sourceKey,trainingSources)
@@ -2293,8 +2293,9 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         retainedBytesPerSecond, maximumVideoRate: maximumOutputBytesPerSecond, candidateKey: policy.candidateEncodingKey,
         comparable: policy.isComparableOptimStreamObservation, qualityBasis }
       const modelStarted=performance.now()
-      const points=measuredRecommendationPoints(measured,options)
-      const initialSet=measuredRecommendationSet(measured, options)
+      const decisionRows=fidelityProgress.project(measured)
+      const points=measuredRecommendationPoints(decisionRows,options)
+      const initialSet=measuredRecommendationSet(decisionRows, options)
       if(!initialSet||!points||!measured.length)return false
       const coldQualityDiscovery=initialSet.keys.length===0
       const signature=JSON.stringify(points)
@@ -2304,9 +2305,9 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         recommendationRefinement.current=undefined
       }
       const preferredKeys=compatibleRefinedKeys(points,recommendationRefinement.current,initialSet)
-      const set=preferredKeys?measuredRecommendationSet(measured,{...options,preferredKeysByCardinality:preferredKeys}):initialSet
+      const set=preferredKeys?measuredRecommendationSet(decisionRows,{...options,preferredKeysByCardinality:preferredKeys}):initialSet
       const selectorSeconds=(performance.now()-modelStarted)/1000
-      const pool=coldQualityDiscovery?undefined:nominateAuditReplacementPool(measured,set,options)
+      const pool=coldQualityDiscovery?undefined:nominateAuditReplacementPool(decisionRows,set,options)
       // Include oversized but scored coordinates: their sampled size is
       // not a proof of whole-file infeasibility. Missing quality remains
       // unresolved. Expand beyond the replacement shortlist at the end of
@@ -2361,7 +2362,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       }
       const candidates=alternatives.map(row=>fidelityProgress.read(row,probeWallMsByCandidate.get(policy.candidateEncodingKey(row))))
         .filter(state=>fidelityProgress.eligible(state)&&nextPlans.get(state.level))
-      const fidelityModelRows=measured.map(row=>fidelityProgress.read(row,probeWallMsByCandidate.get(policy.candidateEncodingKey(row))).row)
+      const fidelityModelRows=decisionRows
       const lane = row => policy.candidateDeviceKey(row)
       const compatiblePairs = state => fidelityHistory.filter(entry=>entry.pair&&entry.level===state.level&&entry.lane===lane(state.origin)).map(entry=>entry.pair)
       const phase=decision?.recommendationPhase?.phase
@@ -2638,6 +2639,12 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       const plan=await fidelityProgress.plan(state)
       const record=(receipt,refinedRow)=>{
         fidelityProgress.settle(state,{row:refinedRow,plan,wallMs:receipt.refinedWallMs,paired:Boolean(receipt.pair)})
+        if(receipt.pair){
+          // New decision evidence invalidates earlier utility bounds.
+          recommendationRefinement.current=undefined
+          latestJointDecision=undefined
+          lastJointEpoch=undefined
+        }
         fidelityLearning={...receipt,level:state.level,lane:lane(anchor),key:anchorKey,action,executionContext}
         fidelityHistory.push(fidelityLearning)
         if(receipt.fromBaseline)fidelityDiscrepancies.set(lane(anchor),accumulatePairedDiscrepancy(fidelityDiscrepancies.get(lane(anchor)),receipt.fromBaseline))
@@ -2773,6 +2780,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         ? calibratedPolicy
         : { history: transferHistory, metricModel: metricBasis?.model, sourceContent, marginalUtilityHistory,
           fidelityDiscrepancies,auditDiscrepancies,recommendationRefinement,
+          recommendationEvidence:rows=>fidelityProgress.project(rows),
           recommendationQualityBasis: grainPolicy === 'remove' ? 'primary-reference' : 'symmetric-filtered',
           recommendationSource: { sourceRate: Number(input.size) * 1000 / analysis.durationMs, retainedRate: retainedBytesPerSecond },
           economics: qualification || capture ? undefined : policy.optimStreamEconomicSearch(analysis.durationMs / 1000),
@@ -2922,14 +2930,11 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     // receipts for calibrated centers, matched residuals and execution.
     const refinedStates=anchoredSolver?measured.map(row=>fidelityProgress.read(row,
       probeWallMsByCandidate.get(policy.candidateEncodingKey(row)))).filter(state=>state.level>0):[]
-    const refinedPanel=refinedStates.length?buildMixedMeasuredActionPanel(measured,
-      refinedStates.map(state=>state.row),[],policy.candidateEncodingKey):measured
-    const refinedSet=refinedStates.length?measuredRecommendationSet(refinedPanel,recommendationOptions):undefined
-    const nominationCandidates=refinedSet?.keys.length?refinedPanel:measured
+    const nominationCandidates=refinedStates.length?fidelityProgress.project(measured):measured
     const initialTuningSet = !capture && ['vmaf_v1.0.16_3d0h','hdr_vmaf_v1.1.8_3d0h'].includes(metricBasis?.model)
       ? measuredRecommendationSet(nominationCandidates, recommendationOptions) : undefined
     const finalPoints=initialTuningSet&&measuredRecommendationPoints(nominationCandidates,recommendationOptions)
-    const finalRefinedKeys=nominationCandidates===measured&&finalPoints&&compatibleRefinedKeys(finalPoints,recommendationRefinement.current,initialTuningSet)
+    const finalRefinedKeys=finalPoints&&compatibleRefinedKeys(finalPoints,recommendationRefinement.current,initialTuningSet)
     const tuningRecommendationSet=finalRefinedKeys?measuredRecommendationSet(nominationCandidates,{...recommendationOptions,
       preferredKeysByCardinality:finalRefinedKeys}):initialTuningSet
     // Reuse run-local full block receipts; adaptive exposure is disclosed.

@@ -324,7 +324,8 @@ export function createOptimizationEngine(deadline: number | (() => number), solv
         const basis=options.feasibilityPolicy?.recommendationQualityBasis??'symmetric-filtered'
         if(!scope||!Number.isFinite(scope.sourceRate)||scope.sourceRate<=0||scope.retainedRate===undefined||
           cap===undefined||cap<=0||scope.sourceRate-scope.retainedRate!==cap)return []
-        return rows.flatMap(row=>{
+        const decisionRows=feasibilityPolicy?.recommendationEvidence?.(rows)??rows
+        return decisionRows.flatMap(row=>{
           const rate=recommendationVideoRate(row), quality=recommendationQuality(row,basis)
           const effort=recommendationEncodeEffort(row)
           return quality&&isComparableOptimStreamObservation(row)&&rate>0&&rate<cap?
@@ -531,15 +532,7 @@ export function createOptimizationEngine(deadline: number | (() => number), solv
             // A proven sample-size rejection is a zero-gain observation.
             // Unresolved actions are excluded rather than imputed as zero.
             if (observed || rejected) {
-              const toPoints = (rows: readonly MeasuredCandidate[]): RecommendationPoint[] => rows.flatMap(row => {
-                const rate = recommendationVideoRate(row)
-                const quality = recommendationQuality(row, qualityBasis)
-                if (!quality || !isComparableOptimStreamObservation(row) || !(rate > 0 && rate < cap)) return []
-                const effort = recommendationEncodeEffort(row)
-                return [{ key: candidateEncodingKey(row), mean: quality.mean / 100, p5: quality.p5 / 100,
-                  savings: (cap - rate) / scope.sourceRate, effort: Number.isFinite(effort) && effort > 0 ? effort : undefined }]
-              })
-              const receipt = measureMarginalUtility(toPoints(measurements.slice(0, before)), toPoints(measurements), {
+              const receipt = measureMarginalUtility(recommendationPoints(measurements.slice(0, before)), recommendationPoints(measurements), {
                 phase, effortReference: prediction?.recommendationAcquisition?.effortReference,
                 costSeconds: (performance.now() - dispatchStartedAt + (previousSelectionMs ?? 0)) / 1000,
               })
@@ -598,14 +591,6 @@ export function createOptimizationEngine(deadline: number | (() => number), solv
             let utility: MarginalUtilityReceipt | undefined
             if (scope && Number.isFinite(scope.sourceRate) && scope.sourceRate > 0 &&
                 scope.retainedRate !== undefined && cap !== undefined && cap > 0 && scope.sourceRate - scope.retainedRate === cap) {
-              const toPoints = (rows: readonly MeasuredCandidate[]): RecommendationPoint[] => rows.flatMap(row => {
-                const rate = recommendationVideoRate(row)
-                const quality = recommendationQuality(row, qualityBasis)
-                if (!quality || !isComparableOptimStreamObservation(row) || !(rate > 0 && rate < cap)) return []
-                const effort = recommendationEncodeEffort(row)
-                return [{ key: candidateEncodingKey(row), mean: quality.mean / 100, p5: quality.p5 / 100,
-                  savings: (cap - rate) / scope.sourceRate, effort: Number.isFinite(effort) && effort > 0 ? effort : undefined }]
-              })
               const actions = points.map(point => {
                 const key = candidateEncodingKey(point), receipt = batchDecisions.get(key)
                 const observed = measurements.slice(beforeBatch.length).some(row => candidateEncodingKey(row) === key &&
@@ -617,7 +602,7 @@ export function createOptimizationEngine(deadline: number | (() => number), solv
                   effortReference: receipt?.decision?.prediction?.recommendationAcquisition?.effortReference,
                   selectionMs: receipt?.selectionMs }
               })
-              utility = measureBatchMarginalUtility(toPoints(beforeBatch), toPoints(measurements), actions, elapsedMs)
+              utility = measureBatchMarginalUtility(recommendationPoints(beforeBatch), recommendationPoints(measurements), actions, elapsedMs)
               if (utility) marginalUtilityReceipts.push(utility)
             }
             const estimates=points.map(point=>batchDecisions.get(candidateEncodingKey(point))?.estimateMs)
