@@ -31,6 +31,8 @@ export type OptimStreamTransferObservation = {
   mean?: number
   cambi?: number
   probeSecondsPerSampleSecond?: number
+  /** Encode-only seconds per media second in the compatible timing scope. */
+  encodeSecondsPerSampleSecond?: number
 }
 export type OptimStreamAdaptiveForecast = {
   point: CandidateEncodingParameters
@@ -523,6 +525,8 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
     if (includeBanding && policy.economics && Number.isFinite(row.cambi) && row.cambi! >= 0) g.banding.push({ ...x, value: Math.log1p(row.cambi!) })
     if (Number.isFinite(row.probeSecondsPerSampleSecond) && row.probeSecondsPerSampleSecond! > 0)
       g.time.push({ ...x, value: Math.log(row.probeSecondsPerSampleSecond!) })
+    if (encodingEffort && Number.isFinite(row.encodeSecondsPerSampleSecond) && row.encodeSecondsPerSampleSecond! > 0)
+      g.encode.push({ ...x, value: Math.log1p(row.encodeSecondsPerSampleSecond!) })
   }
   const frontier: { x: number; y: number }[] = []
   for (const row of measured) {

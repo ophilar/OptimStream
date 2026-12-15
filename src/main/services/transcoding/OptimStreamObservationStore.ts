@@ -639,6 +639,7 @@ export function createOptimStreamObservationStore(directory: string, options: Op
       const value: unknown = JSON.parse(payload)
       if (!validateObservation(value) || !value.warmSource) throw new Error('Invalid stored OptimStream transfer evidence')
       const { candidate, warmSource, dispatchWallMs } = value
+      const encodeEffort = (candidate.encodingDurationMs ?? NaN) / 1000 / candidate.sampledDurationSeconds
       const key = JSON.stringify([warmSource.sourceSha256, candidateEncodingKey(candidate)])
       if (seen.has(key)) return []
       seen.add(key)
@@ -648,6 +649,7 @@ export function createOptimStreamObservationStore(directory: string, options: Op
         ...(warmSource.content ? { sourceContent: warmSource.content } : {}),
         ...(candidate.pooledStructuralVmaf ? { structuralMean: candidate.pooledStructuralVmaf.vmafMean, structuralP5: candidate.pooledStructuralVmaf.vmafP5 } : {}),
         p5: candidate.vmafP5, mean: candidate.vmafMean, cambi: candidate.cambiMean,
+        ...(isFinitePositive(encodeEffort) ? { encodeSecondsPerSampleSecond: encodeEffort } : {}),
         ...(dispatchWallMs === undefined ? {} : { probeSecondsPerSampleSecond: dispatchWallMs / 1000 / candidate.sampledDurationSeconds }) }]
     })
     const rejected = db.prepare<{ compatibility: string; sourceSha256: string; rate: number; limit: number; timingMode: string },

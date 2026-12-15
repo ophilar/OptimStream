@@ -249,7 +249,10 @@ it('transfers scored and censored size observations without current-title leakag
   expect(rows.map(row => row.rateRatio).sort()).toEqual([.8, 1.6])
   expect(rows.find(row => row.censored)).toMatchObject({ censored: true, rateRatio: 1.6 })
   expect(rows.find(row => row.censored)?.p5).toBeUndefined()
+  expect(rows.find(row => row.censored)?.encodeSecondsPerSampleSecond).toBeUndefined()
   expect(rows.find(row => !row.censored)?.p5).toBe(candidate.vmafP5)
+  expect(rows.find(row => !row.censored)?.encodeSecondsPerSampleSecond)
+    .toBe(candidate.encodingDurationMs! / 1000 / candidate.sampledDurationSeconds)
   expect(rows.every(row => row.sourceSha256 !== source('c').sourceSha256)).toBe(true)
 })
 
@@ -460,4 +463,23 @@ it('stores one compatible marginal utility trajectory per title without replacin
     expect(await store.readMarginalUtilityHistory('e'.repeat(64),'a'.repeat(64))).toEqual([])
     await expect(store.upsertMarginalUtilityTrajectory(scope,{...complete,receipts:[{...receipt,gain:1}]})).rejects.toThrow('Invalid')
   } finally { await rm(directory,{recursive:true,force:true}) }
+})
+
+
+it('transfers encode effort separately from probe wall time only in the compatible timing mode', async () => {
+  const directory=await mkdtemp(path.join(os.tmpdir(),'optimstream-transfer-effort-'))
+  try {
+    const store=createOptimStreamObservationStore(directory)
+    const warmSource={sourceSha256:'b'.repeat(64),compatibility:'f'.repeat(64),maximumVideoRate:500}
+    const current={...warmSource,sourceSha256:'c'.repeat(64)}
+    await store.upsert(identity,{...observation,warmSource,dispatchWallMs:120,timingMode:'isolated'})
+    await store.upsert(identity,{...observation,warmSource,candidate:{...candidate,quality:candidate.quality+1,encodingDurationMs:undefined},timingMode:'isolated'})
+    const rows=await store.readTransferObservations(current,'isolated')
+    expect(rows.find(row=>row.point.quality===candidate.quality)).toMatchObject({
+      encodeSecondsPerSampleSecond:40/1000/candidate.sampledDurationSeconds,
+      probeSecondsPerSampleSecond:120/1000/candidate.sampledDurationSeconds,
+    })
+    expect(rows.find(row=>row.point.quality===candidate.quality+1)?.encodeSecondsPerSampleSecond).toBeUndefined()
+    expect(await store.readTransferObservations(current,'parallel-devices')).toEqual([])
+  } finally {await rm(directory,{recursive:true,force:true})}
 })
