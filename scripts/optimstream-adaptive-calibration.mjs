@@ -296,7 +296,10 @@ export function evaluateJointDecisionEnvelope(envelope, decision, excludedSource
   const qualityResolution=envelope.qualityResolution.map(v=>Math.min(1,v))
   const bounds=boundJointRecommendationGap({catalogueKeys,intervals,selectedKeys,qualityResolution})
   if(!bounds)return incomplete('incomplete-catalogue-or-independent-selected-set')
-  const gapWithNumericalError=bounds.maximumCardinalityGap+numericalError
+  // Discovery converges on the at-most-three-set utility (G3). Bounds
+  // for smaller cardinalities remain available for the separate redundancy
+  // decision; an unresolved two-slot optimum must not block a valid G3.
+  const gapWithNumericalError=bounds.gap+numericalError
   const statisticallyAdequate=selectedKeys.length>0&&bounds.covered&&bounds.anchored&&
     gapWithNumericalError<=envelope.utilityResolution
   return {evidenceKind:'joint-decision-replay',status:statisticallyAdequate?'statistical-criteria-met':'statistical-criteria-unresolved',

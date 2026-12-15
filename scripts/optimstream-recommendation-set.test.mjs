@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { validateFrozenSamplingPlan, chooseProgressiveAuditBatch, createIndependentFinalistPanel, auditProgressiveRecommendationSet, captureMatchedCataloguePanels, createProgressiveAuditReceiptCache, orderIndependentAuditPlan, selectionApprovalBinding, qualifiedObservationBinding } from '../src/main/services/OptimizationFinalistValidation.mjs'
 import { candidateEncodingKey } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
 import { test } from 'node:test'
-import { fullFileCalibrationPolicyScope, boundFullFileQualificationScope, installFullFileCalibration, calibratedPanelEconomicHeadroom, calibratedFullFileEconomicHeadroom, evaluateFullFileApproval, resolveCalibratedCardinality, applyCalibratedCardinality, captureFullFileReference, createFullFileReferenceObserver, assembleFullFileCalibration, resolveFullFileCalibration, canonicalPriorSourceKeys, assertReferenceTrainingContext, evaluateResearchAuditStop, assembleJointReferenceCalibration, usesIsolatedJointEvidence, createJointReferenceObserver, evaluateLiveJointEpoch, calibrateJointDecisionResolution, replayJointDecision, replayJointCatalogueTrajectory } from './optimstream-adaptive-calibration.mjs'
+import { fullFileCalibrationPolicyScope, boundFullFileQualificationScope, installFullFileCalibration, calibratedPanelEconomicHeadroom, calibratedFullFileEconomicHeadroom, evaluateFullFileApproval, resolveCalibratedCardinality, applyCalibratedCardinality, captureFullFileReference, createFullFileReferenceObserver, assembleFullFileCalibration, resolveFullFileCalibration, canonicalPriorSourceKeys, assertReferenceTrainingContext, evaluateResearchAuditStop, assembleJointReferenceCalibration, usesIsolatedJointEvidence, createJointReferenceObserver, evaluateLiveJointEpoch, evaluateJointDecisionEnvelope, calibrateJointDecisionResolution, replayJointDecision, replayJointCatalogueTrajectory } from './optimstream-adaptive-calibration.mjs'
 import { provisionalRecommendationSet, isFeasibleAnchoredRecommendation, summarizeRecommendationProjection, summarizeMeasuredActionDomain, createMeasuredSubsetRefinement, compatibleRefinedKeys, createNestedFidelityProgression, chooseConcurrentScoreCapacity, summarizeConcurrentActionDomain, accumulatePairedDiscrepancy, widenWithPairedDiscrepancy, evaluateJointActionEconomics, jointEconomicStopReceipt, jointSearchCompletion, preferredProbeAcquisition, measuredAuditPair, estimateConcurrentRecommendationPair, planConcurrentQuadratureRefinement, estimateConcurrentBatchCost, selectRecommendationAction, nominateAuditReplacementPool, measureBatchMarginalUtility, matchedRecommendationPanelEvidence, boundJointRecommendationGap, estimateFidelityAction, estimateJointFidelityAction, nominateConcurrentRefinement, buildMixedMeasuredActionPanel, summarizeMixedConcurrentDomain, summarizeProbeMeasuredConcurrentDomain, combineConcurrentActionDomains, matchedFidelityFrameEvidence, measuredFidelityPair, recommendationQuality, recommendationVideoRate, recommendationEncodeEffort, measuredRecommendationPoints, selectAnchoredRecommendationSet, measuredRecommendationSet, prepareAnchoredReplacementGain, prepareJointQualityDiscovery, measureMarginalUtility, estimateMarginalUtilityRate, estimateTitleMarginalUtilityRate, estimatedEconomicBound } from '../src/main/services/OptimStreamRecommendationSet.mjs'
 
 const p = (key, mean, p5, savings, effort) => ({ key, mean, p5, savings, effort })
@@ -641,6 +641,25 @@ test('catalogue capture pools audit prefixes once and identifies terminal panel 
  assert.equal(result.completeCalibrationTrajectory,false)
  const missing=await captureMatchedCataloguePanels({...args,measureAuditBlock:async()=>undefined})
  assert.equal(missing.reason,'incomplete-audit-prefix-block')
+})
+
+test('recommendation convergence uses G3 while retaining smaller cardinality gaps',()=>{
+ const scope='a'.repeat(64),sourceSha256='b'.repeat(64)
+ const catalogueKeys=['anchor','savings','middle']
+ const centers=[[.99,.99,.1],[.8,.8,.9],[.9,.9,.4]]
+ // Exact synthetic intervals isolate subset-selection uncertainty.
+ const envelope={scope,axes:['mean','p5','savings'],widths:[0,0,0],
+   panelWidths:[0,0,0],qualityResolution:[0,0],utilityResolution:.001}
+ const decision={scope,sourceSha256,catalogueKeys,selectedKeys:catalogueKeys,
+   coordinates:centers.map((center,i)=>({key:catalogueKeys[i],center,
+     measured:true,independentlyObserved:true})),numericalError:.0001}
+ const result=evaluateJointDecisionEnvelope(envelope,decision,[])
+ assert.ok(result.bounds.maximumCardinalityGap>envelope.utilityResolution)
+ assert.equal(result.bounds.gap,0)
+ assert.equal(result.gapWithNumericalError,decision.numericalError)
+ assert.equal(result.statisticallyAdequate,true)
+ assert.equal(evaluateJointDecisionEnvelope({...envelope,utilityResolution:.00001},
+   decision,[]).statisticallyAdequate,false)
 })
 
 test('joint decision bounds preserve the quality anchor at every recommendation cardinality',()=>{
