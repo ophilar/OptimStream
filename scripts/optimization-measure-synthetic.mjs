@@ -1,4 +1,4 @@
-import { measuredRecommendationSet, recommendationQuality, measuredFidelityPair, matchedFidelityFrameEvidence, estimateFidelityAction, measuredAuditPair, nominateAuditReplacementPool, selectRecommendationAction, accumulatePairedDiscrepancy, evaluateJointActionEconomics } from '../src/main/services/OptimStreamRecommendationSet.mjs'
+import { measuredRecommendationSet, recommendationQuality, measuredFidelityPair, matchedFidelityFrameEvidence, estimateFidelityAction, measuredAuditPair, nominateAuditReplacementPool, selectRecommendationAction, accumulatePairedDiscrepancy, evaluateJointActionEconomics, createNestedFidelityProgression } from '../src/main/services/OptimStreamRecommendationSet.mjs'
 import { independentComparisonPlan, independentValidationPlan, isAbortFrom, createOptimizationTimeBudget, estimateFinalistPanelMs, FINALIST_VALIDATION_POSITIONS, FINALIST_VALIDATION_WINDOW_SECONDS, COMPLETED_OUTPUT_VALIDATION_POSITIONS, createIndependentFinalistPanel, selectIndependentPanelFinalist, auditProgressiveRecommendationSet, captureMatchedCataloguePanels, createProgressiveAuditReceiptCache } from '../src/main/services/OptimizationFinalistValidation.mjs'
 import { link, lstat, mkdir, mkdtemp, open, readFile, readdir, stat, statfs } from 'node:fs/promises'
 import { createOptimStreamScratch, cleanOptimStreamScratch } from '../src/main/services/transcoding/OptimStreamScratch.mjs'
@@ -1717,7 +1717,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         samplePositions,sampleDurationSeconds,adaptiveCatalogueDigest(catalogue)])
       marginalUtilityHistory = await modules.observationStore.readMarginalUtilityHistory(marginalUtilityScope,sourceKey)
     }
-    const jointDecisionScope = optimStreamMeasurementKey(['joint-decision-shadow-v7-isolated',policy.MEASUREMENT_VERSION,
+    const jointDecisionScope = optimStreamMeasurementKey(['joint-decision-shadow-v8-isolated',policy.MEASUREMENT_VERSION,
       policy.OPTIMIZATION_SEARCH_VERSION,fingerprint,measurementFingerprint,metricBasis,outputExtension,grainPolicy,
       timingMode,adaptiveCatalogueDigest(catalogue),samplePositions,sampleDurationSeconds])
     const jointInput=modules.options.jointCalibrationShadow
@@ -1742,8 +1742,31 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     // The first learning action uses the existing sample length as the
     // refinement unit. No inferred fidelity benefit or convergence claim.
     // Keep the baseline catalogue and the paired refinement receipt separate.
-    let fidelityLearning, latestBaselineFrames, fidelityUnavailable = false
-    const fidelityHistory = [], refinedKeys = new Set()
+    let fidelityLearning
+    const fidelityHistory = [], baselineFrameReceipts=new Map()
+    const rememberFrames=(key,frames)=>{
+      baselineFrameReceipts.delete(key)
+      baselineFrameReceipts.set(key,frames)
+      // Retain at most the latest concurrent pair's frame vectors.
+      while(baselineFrameReceipts.size>2)baselineFrameReceipts.delete(baselineFrameReceipts.keys().next().value)
+    }
+    const fidelityProgress=createNestedFidelityProgression({
+      candidateKey:policy.candidateEncodingKey,baseWindows:searchWindows,baseScope:measurementScope,
+      async planNext(previous){
+        const windowSeconds=previous[0].durationSeconds*2
+        const reserved=[...auditPlan.windows]
+        if(output)reserved.push(...measurement.planMeasuredSampleWindows(analysis.durationMs,
+          COMPLETED_OUTPUT_VALIDATION_POSITIONS,modules.config.transcoding.sampleDurationSeconds))
+        try{
+          const windows=await service.planTuningWindows({inputPath:sourcePath,durationMs:analysis.durationMs,
+            positions:samplePositions,windowSeconds,signal:searchSignal,refinement:{previous,reserved}})
+          return {windows,scope:scopeForWindows(windows,'refinement')}
+        }catch(error){
+          if(!/^(Refinement requires|Previous tuning window overlaps|Requested refinement)/.test(error.message))throw error
+          return undefined
+        }
+      }
+    })
     const learnFidelity = async decision => {
       if (decision?.reason === 'objective-no-time-fit' || decision?.acquisitionScope && decision.acquisitionScope.stage !== 'unrestricted') return false
       if (search.solverKind !== 'anchored-replacement-experimental' || capture || reviewDirectory ||
@@ -1756,9 +1779,11 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       if(!set?.keys.length)return false
       const pool=nominateAuditReplacementPool(measured,set,options)
       const alternatives=(pool?.keys??set.keys).map(key=>measured.find(row=>policy.candidateEncodingKey(row)===key)).filter(Boolean)
-      const candidates=fidelityUnavailable?[]:alternatives.filter(row=>!refinedKeys.has(policy.candidateEncodingKey(row)))
+      const candidates=alternatives.map(row=>fidelityProgress.read(row,probeWallMsByCandidate.get(policy.candidateEncodingKey(row))))
+        .filter(state=>fidelityProgress.eligible(state))
+      const fidelityModelRows=measured.map(row=>fidelityProgress.read(row,probeWallMsByCandidate.get(policy.candidateEncodingKey(row))).row)
       const lane = row => policy.candidateDeviceKey(row)
-      const compatiblePairs = row => fidelityHistory.filter(entry=>entry.pair && entry.lane===lane(row)).map(entry=>entry.pair)
+      const compatiblePairs = state => fidelityHistory.filter(entry=>entry.pair&&entry.level===state.level&&entry.lane===lane(state.origin)).map(entry=>entry.pair)
       const phase=decision?.recommendationPhase?.phase
       const prediction=decision?.prediction?.recommendationAcquisition
       const valuation=decision?.recommendationPhase?.marginalValuation
@@ -1771,13 +1796,13 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       const projectionMatches=projection&&JSON.stringify(projection.axes)===JSON.stringify(set.axes)&&projection.effortReference===set.effortReference
       const probe=decision?.point?{kind:'probe',costSeconds:(decision.prediction?.probeWallMs??decision.expectedProbeMs)/1000,
         gainPerSecond:comparablePhase&&projectionMatches&&prediction?prediction.gainPerSecond:undefined}:undefined
-      const cold=candidates.filter(row=>compatiblePairs(row).length<2&&set.keys.includes(policy.candidateEncodingKey(row)))
-        .map(row=>({kind:'refine',row,costSeconds:2*probeWallMsByCandidate.get(policy.candidateEncodingKey(row))/1000,
+      const cold=candidates.filter(state=>new Set(compatiblePairs(state).map(pair=>pair.key)).size<2&&set.keys.includes(policy.candidateEncodingKey(state.origin)))
+        .map(state=>({kind:'refine',row:state.origin,level:state.level,costSeconds:2*state.wallMs/1000,
           evidence:'cold-start-paired-learning'}))
-      const estimates=comparablePhase&&projectionMatches?candidates.flatMap(row=>{
-        const estimate=estimateFidelityAction(measured,row,compatiblePairs(row),{...options,effortReference:projection.effortReference,
-          expectedAxes:projection.axes,baselineWallMs:probeWallMsByCandidate.get(policy.candidateEncodingKey(row))})
-        return estimate?[{...estimate,kind:'refine',row}]:[]
+      const estimates=comparablePhase&&projectionMatches?candidates.flatMap(state=>{
+        const estimate=estimateFidelityAction(fidelityModelRows,state.row,compatiblePairs(state),{...options,effortReference:projection.effortReference,
+          expectedAxes:projection.axes,baselineWallMs:state.wallMs})
+        return estimate?[{...estimate,kind:'refine',row:state.origin,level:state.level}]:[]
       }):[]
       const opportunityRate=valuation?.phase==='recommendation-search'&&projectionMatches&&
         valuation.effortReference===projection.effortReference?valuation.rate:undefined
@@ -1817,7 +1842,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       latestJointEconomics=evaluateJointActionEconomics({remainingUtility,valuation:opportunityRate,domains:[
         {kind:'probe',complete:pricing!==undefined&&decision?.acquisitionScope?.stage==='unrestricted',
           pending:pricing?.total,priced:pricing?.priced,minimumCostSeconds:pricing?.minimumCostSeconds},
-        {kind:'fidelity',complete:fidelityUnavailable,pending:fidelityUnavailable?0:candidates.length,priced:fidelityUnavailable?0:estimates.length},
+        {kind:'fidelity',complete:false,pending:candidates.length,priced:estimates.length},
         {kind:'qualification',complete:false,pending:qualificationCandidates.length,priced:qualificationEstimates.length},
         {kind:'concurrent',complete:!concurrentProbes,pending:concurrentProbes?undefined:0,priced:concurrentProbes?undefined:0},
         {kind:'model-refinement',complete:false},
@@ -1853,33 +1878,22 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         return true
       }
       if(choice?.kind!=='refine')return false
-      const anchor=choice.row
+      const anchor=choice.row,anchorKey=policy.candidateEncodingKey(anchor)
+      const state=candidates.find(row=>policy.candidateEncodingKey(row.origin)===anchorKey&&row.level===choice.level)
+      if(!state)throw new Error('Refinement action lost its frozen evidence')
       const {row:unusedRow,kind:unusedKind,...action}=choice
-      const anchorKey = policy.candidateEncodingKey(anchor)
-      const record = receipt => {
-        refinedKeys.add(anchorKey)
-        fidelityLearning = {...receipt,lane:lane(anchor),key:anchorKey,action}
+      const plan=await fidelityProgress.plan(state)
+      const record=(receipt,refinedRow)=>{
+        fidelityProgress.settle(state,{row:refinedRow,plan,wallMs:receipt.refinedWallMs,paired:Boolean(receipt.pair)})
+        fidelityLearning={...receipt,level:state.level,lane:lane(anchor),key:anchorKey,action}
         fidelityHistory.push(fidelityLearning)
-        if(receipt.pair)fidelityDiscrepancies.set(lane(anchor),accumulatePairedDiscrepancy(fidelityDiscrepancies.get(lane(anchor)),receipt.pair))
+        if(receipt.fromBaseline)fidelityDiscrepancies.set(lane(anchor),accumulatePairedDiscrepancy(fidelityDiscrepancies.get(lane(anchor)),receipt.fromBaseline))
         trace?.('fidelity-learning',fidelityLearning)
         return true
       }
-      const baselineWallMs = probeWallMsByCandidate.get(policy.candidateEncodingKey(anchor))
-      const windowSeconds = searchWindows[0].durationSeconds * 2
-      const reserved = [...auditPlan.windows]
-      if (output) reserved.push(...measurement.planMeasuredSampleWindows(analysis.durationMs,
-        COMPLETED_OUTPUT_VALIDATION_POSITIONS, modules.config.transcoding.sampleDurationSeconds))
-      let windows
-      try {
-        windows = await service.planTuningWindows({ inputPath: sourcePath, durationMs: analysis.durationMs,
-          positions: samplePositions, windowSeconds, signal: searchSignal, refinement: { previous: searchWindows, reserved } })
-      } catch (error) {
-        if (!/^(Refinement requires|Previous tuning window overlaps|Requested refinement)/.test(error.message)) throw error
-        fidelityUnavailable = true
-        fidelityLearning = { status: 'no-admissible-next-unit', reason: error.message }
-        return false
-      }
-      const refinedScope = scopeForWindows(windows, 'refinement')
+      if(!plan)return record({status:'no-admissible-next-unit',baselineScope:state.scope})
+      const {windows,scope:refinedScope}=plan
+      const baselineWallMs=state.wallMs,windowSeconds=windows[0].durationSeconds
       const started = performance.now()
       let refined, refinedWallMs, reused = false
       const refinedFrames = []
@@ -1890,7 +1904,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         refinedWallMs = cached.measurements[0]?.dispatchWallMs
         reused = Boolean(refined)
         if (!refined && cached.sizeLowerBounds.length) {
-          return record({ status: 'sample-size-rejected', baselineScope: measurementScope, refinedScope,
+          return record({ status: 'sample-size-rejected', baselineScope: state.scope, refinedScope,
             windows, sizeLowerBounds: cached.sizeLowerBounds, reused: true })
         }
       }
@@ -1907,7 +1921,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
           result = await measure()
         } catch (error) {
           if (searchSignal.aborted || !(error instanceof measurement.CandidateMeasurementError)) throw error
-          return record({ status: 'unresolved', reason: error.message, baselineScope: measurementScope, refinedScope, windows })
+          return record({ status: 'unresolved', reason: error.message, baselineScope: state.scope, refinedScope, windows })
         }
         refinedWallMs = performance.now() - started
         refined = result.candidates[0]
@@ -1923,17 +1937,20 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         }
         if (!refined) {
           return record({ status: result.sampledSavingsRejections?.length ? 'sample-size-rejected' : 'unresolved',
-            baselineScope: measurementScope, refinedScope, windows, sampledSavingsRejections: result.sampledSavingsRejections, refinedWallMs })
+            baselineScope: state.scope, refinedScope, windows, sampledSavingsRejections: result.sampledSavingsRejections, refinedWallMs })
         }
       }
-      const pair = measuredFidelityPair(anchor, refined, { candidateKey: policy.candidateEncodingKey,
-        comparable: policy.isComparableOptimStreamObservation, sameMetricContract: policy.sameOptimizationMetricContract,
-        qualityBasis, baselineScope: measurementScope, refinedScope, baselineWallMs, refinedWallMs })
-      const matchedFrames = pair && latestBaselineFrames?.key === policy.candidateEncodingKey(anchor)
-        ? matchedFidelityFrameEvidence(latestBaselineFrames.frames, refinedFrames) : undefined
-      latestBaselineFrames = undefined
-      return record({ status: pair ? 'paired' : 'insufficient-evidence', windows, reused, pair, matchedFrames,
-        matchedFrameStatus: matchedFrames ? 'observed' : 'unavailable-or-ambiguous', baselineScope: measurementScope, refinedScope })
+      const pairOptions={candidateKey:policy.candidateEncodingKey,comparable:policy.isComparableOptimStreamObservation,
+        sameMetricContract:policy.sameOptimizationMetricContract,qualityBasis,refinedScope,refinedWallMs}
+      const pair=measuredFidelityPair(state.row,refined,{...pairOptions,baselineScope:state.scope,baselineWallMs})
+      const fromBaseline=pair&&measuredFidelityPair(anchor,refined,{...pairOptions,baselineScope:measurementScope,
+        baselineWallMs:probeWallMsByCandidate.get(anchorKey)})
+      const previousFrames=baselineFrameReceipts.get(anchorKey)
+      const matchedFrames=pair&&previousFrames?matchedFidelityFrameEvidence(previousFrames,refinedFrames):undefined
+      baselineFrameReceipts.delete(anchorKey)
+      if(pair&&refinedFrames.length)rememberFrames(anchorKey,refinedFrames)
+      return record({status:pair?'paired':'insufficient-evidence',windows,reused,pair,fromBaseline,matchedFrames,refinedWallMs,
+        matchedFrameStatus:matchedFrames?'observed':'unavailable-or-ambiguous',baselineScope:state.scope,refinedScope},refined)
     }
     const concurrentBatches = [],concurrentChoices=[]
     await search.run({
@@ -2004,7 +2021,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
           const preparationStarted = performance.now()
           let probeStarted = preparationStarted
           const frames = []
-          const collectFidelityFrames = search.solverKind === 'anchored-replacement-experimental' && !fidelityUnavailable && !reviewDirectory && auditPlan?.independent
+          const collectFidelityFrames = search.solverKind === 'anchored-replacement-experimental' && !reviewDirectory && auditPlan?.independent
           const result = await measureRows(rows, {
             positions: samplePositions, durationSeconds: sampleDurationSeconds, preparation: sourcePreparation, requestSignal: searchSignal,
             maximumSampleRate: !capture && !modules.options.jointPanelCapture ? maximumOutputBytesPerSecond : undefined,
@@ -2023,7 +2040,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
           }
           probeWallMsByCandidate.set(policy.candidateEncodingKey(point), dispatchWallMs)
           measured.push(...result.candidates.map(row => capture ? { ...row, probeWallMs } : row))
-          if (collectFidelityFrames) latestBaselineFrames = { key: policy.candidateEncodingKey(point), frames }
+          if (collectFidelityFrames) rememberFrames(policy.candidateEncodingKey(point),frames)
           sampledSavingsRejections.push(...result.sampledSavingsRejections ?? [])
           if (measurementKey && sizeRejectionSource && result.sampledSavingsRejections?.length) {
             if (!await sourceUnchanged()) throw new Error('Source changed before persisting size rejections')

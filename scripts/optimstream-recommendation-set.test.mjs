@@ -3,7 +3,7 @@ import { createIndependentFinalistPanel, auditProgressiveRecommendationSet, capt
 import { candidateEncodingKey } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
 import { test } from 'node:test'
 import { assembleJointReferenceCalibration, usesIsolatedJointEvidence, createJointReferenceObserver, evaluateLiveJointEpoch, calibrateJointDecisionResolution, replayJointDecision, replayJointCatalogueTrajectory } from './optimstream-adaptive-calibration.mjs'
-import { chooseConcurrentScoreCapacity, accumulatePairedDiscrepancy, widenWithPairedDiscrepancy, evaluateJointActionEconomics, measuredAuditPair, estimateConcurrentRecommendationPair, estimateConcurrentBatchCost, selectRecommendationAction, nominateAuditReplacementPool, measureBatchMarginalUtility, matchedRecommendationPanelEvidence, boundJointRecommendationGap, estimateFidelityAction, matchedFidelityFrameEvidence, measuredFidelityPair, recommendationQuality, selectAnchoredRecommendationSet, measuredRecommendationSet, prepareAnchoredReplacementGain, prepareJointQualityDiscovery, measureMarginalUtility, estimateMarginalUtilityRate, estimateTitleMarginalUtilityRate, estimatedEconomicBound } from '../src/main/services/OptimStreamRecommendationSet.mjs'
+import { createNestedFidelityProgression, chooseConcurrentScoreCapacity, accumulatePairedDiscrepancy, widenWithPairedDiscrepancy, evaluateJointActionEconomics, measuredAuditPair, estimateConcurrentRecommendationPair, estimateConcurrentBatchCost, selectRecommendationAction, nominateAuditReplacementPool, measureBatchMarginalUtility, matchedRecommendationPanelEvidence, boundJointRecommendationGap, estimateFidelityAction, matchedFidelityFrameEvidence, measuredFidelityPair, recommendationQuality, selectAnchoredRecommendationSet, measuredRecommendationSet, prepareAnchoredReplacementGain, prepareJointQualityDiscovery, measureMarginalUtility, estimateMarginalUtilityRate, estimateTitleMarginalUtilityRate, estimatedEconomicBound } from '../src/main/services/OptimStreamRecommendationSet.mjs'
 
 const p = (key, mean, p5, savings, effort) => ({ key, mean, p5, savings, effort })
 const sample = [p('quality', .99, .98, .1, 2), p('compact', .9, .89, .8, 1),
@@ -783,4 +783,31 @@ test('assemble independent reference titles and isolate research cache reads',()
  assert.equal(usesIsolatedJointEvidence({}),false)
  assert.equal(usesIsolatedJointEvidence({anchoredSearch:true}),false)
  for(const key of ['jointPanelCapture','jointReference','jointCalibrationShadow'])assert.equal(usesIsolatedJointEvidence({[key]:true}),true)
+})
+
+test('nested fidelity progresses across multiple levels without replacing baseline observations',async()=>{
+ const a={key:'a',sampledDurationSeconds:1},b={key:'b',sampledDurationSeconds:1}
+ let plans=0
+ const progress=createNestedFidelityProgression({candidateKey:r=>r.key,baseWindows:[{startSeconds:0,durationSeconds:1}],baseScope:'base',
+   planNext:windows=>{plans++;const w=windows[0];return w.durationSeconds>=4?undefined:{
+     windows:[{startSeconds:0,durationSeconds:2*w.durationSeconds}],scope:'s'+2*w.durationSeconds}}})
+ const first=progress.read(a,100),other=progress.read(b,200)
+ const p1=await progress.plan(first),p2=await progress.plan(other)
+ assert.equal(p1,p2);assert.equal(plans,1)
+ progress.settle(first,{row:{...a,sampledDurationSeconds:2},plan:p1,wallMs:200,paired:true})
+ assert.equal(progress.read(a,100).level,1)
+ assert.equal(progress.read(a,100).row.sampledDurationSeconds,2)
+ assert.equal(a.sampledDurationSeconds,1)
+ assert.throws(()=>progress.settle(first,{paired:false}),/Stale/)
+ const second=progress.read(a,100),p4=await progress.plan(second)
+ progress.settle(second,{row:{...a,sampledDurationSeconds:4},plan:p4,wallMs:400,paired:true})
+ assert.equal(progress.read(a,100).level,2)
+ assert.equal(await progress.plan(progress.read(a,100)),undefined)
+ assert.equal(progress.eligible(progress.read(a,100)),false)
+ assert.equal(progress.eligible(other),true)
+ progress.settle(other,{paired:false})
+ assert.equal(progress.eligible(progress.read(b,200)),false)
+ assert.equal(progress.read(b,200).row.sampledDurationSeconds,1)
+ const probe={kind:'probe',costSeconds:4},cold={kind:'refine',costSeconds:1}
+ assert.equal(selectRecommendationAction({probe,cold:[cold]}),cold)
 })

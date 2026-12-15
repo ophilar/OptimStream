@@ -346,6 +346,50 @@ export function estimatedEconomicBound({ baseline, maximumUtility, minimumProbeS
 /** A paired aggregate discrepancy is model evidence, not a matched-interior
  * residual, a full-file estimate, or a calibrated confidence interval.
  * Both measurements must use the same coordinate and quality contract. */
+
+/** One run-local nested-fidelity state per coordinate. Geometrically
+ * admissible windows are shared by level; receipts are never relabelled
+ * as baseline observations. Failed levels/coordinates remain explicit. */
+export function createNestedFidelityProgression({candidateKey,baseWindows,baseScope,planNext}){
+  const states=new Map(),plans=new Map(),unavailable=new Set()
+  const read=(origin,wallMs)=>states.get(candidateKey(origin))??
+    {origin,row:origin,windows:baseWindows,scope:baseScope,wallMs,level:0,terminal:false}
+  return {
+    read,
+    eligible(state){return !state.terminal&&!unavailable.has(state.level)},
+    async plan(state){
+      if(state.terminal||unavailable.has(state.level))return undefined
+      if(!plans.has(state.level)){
+        const pending=Promise.resolve().then(()=>planNext(state.windows))
+        plans.set(state.level,pending)
+      }
+      try{
+        const plan=await plans.get(state.level)
+        if(!plan){unavailable.add(state.level);return undefined}
+        if(!plan.scope||plan.scope===state.scope||!Array.isArray(plan.windows)||plan.windows.length!==state.windows.length||
+          plan.windows.some((w,i)=>!(w.durationSeconds>state.windows[i].durationSeconds)||
+            w.startSeconds>state.windows[i].startSeconds||
+            w.startSeconds+w.durationSeconds<state.windows[i].startSeconds+state.windows[i].durationSeconds))
+          throw new Error('Non-nested fidelity plan')
+        return plan
+      }catch(error){plans.delete(state.level);throw error}
+    },
+    settle(state,{row,plan,wallMs,paired}){
+      const key=candidateKey(state.origin),current=states.get(key)
+      if(current?current!==state:state.level!==0)throw new Error('Stale fidelity action')
+      if(state.terminal)throw new Error('Fidelity coordinate is terminal')
+      if(paired!==true){
+        states.set(key,{...state,terminal:true})
+        return
+      }
+      if(!plan||!row||candidateKey(row)!==key||!(row.sampledDurationSeconds>state.row.sampledDurationSeconds))
+        throw new Error('Invalid refined fidelity receipt')
+      states.set(key,{origin:state.origin,row,windows:plan.windows,scope:plan.scope,wallMs,
+        level:state.level+1,terminal:false})
+    }
+  }
+}
+
 export function measuredFidelityPair(before, after, options) {
   if(!(after.sampledDurationSeconds>before.sampledDurationSeconds))return undefined
   return measuredEvidencePair(before,after,options,'paired-panel-aggregate')
@@ -607,8 +651,12 @@ export function selectRecommendationAction({probe, refinements=[], qualification
   const best=choices[0]
   if(best&&(!Number.isFinite(opportunityRate)||best.gainPerSecond>opportunityRate))return best
   // Do not use absence of a priced action as a convergence claim.
+  if(!best&&!Number.isFinite(opportunityRate)){
+    const unpriced=[...cold,...(probe&&(!Number.isFinite(probe.gainPerSecond)||probe.gainPerSecond<=0)?[probe]:[])]
+      .filter(fits).sort((a,b)=>a.costSeconds-b.costSeconds)
+    if(unpriced.length)return unpriced[0]
+  }
   if(probe&&(!Number.isFinite(opportunityRate)||opportunityRate<=0))return probe
-  if(!best&&!Number.isFinite(opportunityRate))return cold.find(fits)
   return undefined
 }
 
