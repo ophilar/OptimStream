@@ -316,7 +316,7 @@ export function createProgressiveAuditReceiptCache(measureBlock) {
 }
 
 export async function auditProgressiveRecommendationSet({tuningCandidates,tuningSet,options,
-  windows,signal,measureBlock,poolBlocks,includeReplacements=false}) {
+  windows,signal,measureBlock,poolBlocks,includeReplacements=false,onPrefix}) {
   const observations=[],prefixes=[],replacementEvents=[]
   let replacementPool
   const incomplete=(reason,status='panel-incomplete')=>({status,reason,observations,prefixes,
@@ -409,9 +409,11 @@ export async function auditProgressiveRecommendationSet({tuningCandidates,tuning
     // rejected finalist is evidence of rejection, not a numeric residual.
     const matchedPanel=rows.length===frozen.length
       ? matchedRecommendationPanelEvidence(frozen.map(entry=>entry.candidate),rows,projection) : undefined
-    prefixes.push({blocks:index+1,keys:set.keys,axes:set.axes,bounds:set.bounds,
+    const prefix={blocks:index+1,keys:set.keys,axes:set.axes,bounds:set.bounds,
       matchedPanel,matchedPanelStatus:matchedPanel?'observed':'incomplete-matched-domain',
-      status:'provisional',statisticalCoverage:false})
+      status:'provisional',statisticalCoverage:false}
+    if(onPrefix)prefix.calibratedDecision=await onPrefix({blocks:index+1,rows,set,rejectedKeys:frozen.filter(e=>e.rejected).map(e=>e.key)})
+    prefixes.push(prefix)
     break
     }
     if(frozen.every(e=>e.rejected))break

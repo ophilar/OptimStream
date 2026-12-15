@@ -206,6 +206,7 @@ export function calibrateJointDecisionResolution({scope, axes, training, calibra
   if(!validHash(scope)||JSON.stringify(axes)!==JSON.stringify(expected)||
     !Array.isArray(training)||training.length<2||!Array.isArray(calibration)||
     !positive(alpha)||alpha>=1)throw new Error('Invalid joint decision calibration contract')
+  const auditPrefixes=training.some(t=>t.auditPrefixResiduals!==undefined)||calibration.some(t=>t.auditPrefixResiduals!==undefined)
   const seen=new Set()
   const maxRows=(rows,length)=>{
     if(!Array.isArray(rows)||!rows.length)throw new Error('Missing joint decision residuals')
@@ -223,7 +224,8 @@ export function calibrateJointDecisionResolution({scope, axes, training, calibra
     seen.add(title.sourceSha256)
     return {sourceSha256:title.sourceSha256,panel:maxRows(title.panelDifferences,axes.length),
       utility:Math.max(...maxRows(title.utilityDifferences,3)),
-      forecast:maxRows(title.residuals,axes.length)}
+      forecast:maxRows(title.residuals,axes.length),
+      ...(auditPrefixes?{audit:maxRows(title.auditPrefixResiduals,axes.length)}:{})}
   }
   const train=training.map(maxima), held=calibration.map(maxima)
   // One vote per title, irrespective of trajectory length.
@@ -236,20 +238,24 @@ export function calibrateJointDecisionResolution({scope, axes, training, calibra
   const panelScales=axes.map((_,i)=>median(train.map(t=>t.panel[i])))
   const forecastScales=axes.map((_,i)=>median(train.map(t=>t.forecast[i])))
   const utilityScale=median(train.map(t=>t.utility))
-  const contract='joint-decision-separate-scales-v2'
+  const auditScales=auditPrefixes?axes.map((_,i)=>median(train.map(t=>t.audit[i]))):undefined
+  const contract=auditPrefixes?'joint-decision-audit-prefix-scales-v3':'joint-decision-separate-scales-v2'
   // Zero empirical variation is not proof of an exactly deterministic axis.
-  if(!panelScales.every(positive)||!forecastScales.every(positive)||!positive(utilityScale))
+  if(!panelScales.every(positive)||!forecastScales.every(positive)||!positive(utilityScale)||
+    (auditScales&&!auditScales.every(positive)))
     return {contract,scope,axes:[...axes],alpha,panelScales,forecastScales,utilityScale,status:'unresolved-training-resolution',liveQualification:false}
   const scores=held.map(t=>({sourceSha256:t.sourceSha256,residual:Math.max(
-    ...t.panel.map((v,i)=>v/panelScales[i]),...t.forecast.map((v,i)=>v/forecastScales[i]),t.utility/utilityScale)}))
+    ...t.panel.map((v,i)=>v/panelScales[i]),...t.forecast.map((v,i)=>v/forecastScales[i]),t.utility/utilityScale,
+    ...(auditScales?t.audit.map((v,i)=>v/auditScales[i]):[]))}))
   const {rank,residual}=independentTitleUpperQuantile(scores.map(t=>t.residual),alpha)
   const widths=residual===null?undefined:forecastScales.map(s=>s*residual)
   const panelWidths=residual===null?undefined:panelScales.map(s=>s*residual)
   const utilityResolution=residual===null?undefined:utilityScale*residual
-  if(widths&&(![...widths,...panelWidths].every(Number.isFinite)||!Number.isFinite(utilityResolution)))
+  const auditWidths=residual===null?undefined:auditScales?.map(s=>s*residual)
+  if(widths&&(![...widths,...panelWidths,...(auditWidths??[])].every(Number.isFinite)||!Number.isFinite(utilityResolution)))
     throw new Error('Unrepresentable joint decision resolution')
   return {contract,scope,axes:[...axes],alpha,trainingSources:train.map(t=>t.sourceSha256),panelScales,forecastScales,utilityScale,
-    scores,rank,residual,widths,panelWidths,qualityResolution:panelWidths?.slice(0,2),utilityResolution,
+    scores,rank,residual,widths,panelWidths,auditScales,auditWidths,qualityResolution:panelWidths?.slice(0,2),utilityResolution,
     status:residual===null?'insufficient-independent-titles':'finite-joint-decision-envelope',liveQualification:false}
 }
 
@@ -274,13 +280,14 @@ export function evaluateJointDecisionEnvelope(envelope, decision, excludedSource
     !Number.isFinite(numericalError)||numericalError<0)
     throw new Error('Invalid frozen joint decision')
   const dims=envelope.axes.length
+  if(coordinates.some(row=>row.auditPrefix===true)&&!envelope.auditWidths)return incomplete('missing-audit-prefix-envelope')
   const intervals=coordinates.map(row=>{
     if(!Array.isArray(row.center)||row.center.length!==dims||
       row.center.some((v,i)=>!Number.isFinite(v)||v>1||(i!==2&&v<0)))
       throw new Error('Invalid normalized joint decision coordinate')
     // Measured tuning centers use the matched-panel discrepancy envelope;
     // forecast centers use the separate prediction error envelope.
-    const widths=row.measured===true?envelope.panelWidths:envelope.widths
+    const widths=row.auditPrefix===true?envelope.auditWidths:row.measured===true?envelope.panelWidths:envelope.widths
     return {key:row.key,measured:row.measured===true,
       qualified:row.measured===true&&(provisional||row.independentlyObserved===true),
       lower:row.center.map((v,i)=>i===2?v-widths[i]:Math.max(0,v-widths[i])),
@@ -303,7 +310,8 @@ export function evaluateJointDecisionEnvelope(envelope, decision, excludedSource
  * replay. Missing coordinates, mismatched effort projections and unknown
  * numerical error prevent even provisional adequacy. No live stop or export. */
 export function evaluateLiveJointEpoch({envelope,excludedSources,scope,sourceSha256,catalogue,measured,forecasts,
-  sourceBytes,durationSeconds,retainedBytesPerSecond,maximumVideoRate,numericalError,comparable,qualityBasis='symmetric-filtered'}) {
+  sourceBytes,durationSeconds,retainedBytesPerSecond,maximumVideoRate,numericalError,comparable,qualityBasis='symmetric-filtered',
+  auditRows,auditSelectedKeys,effortReference}) {
   const incomplete=reason=>({status:'insufficient-evidence',reason,shadowOnly:true,liveQualification:false})
   if(!envelope.widths)return incomplete(envelope.status)
   if(scope!==envelope.scope||!validHash(sourceSha256)||excludedSources.includes(sourceSha256))
@@ -312,14 +320,27 @@ export function evaluateLiveJointEpoch({envelope,excludedSources,scope,sourceSha
     !Number.isFinite(retainedBytesPerSecond)||retainedBytesPerSecond<0||
     !Number.isFinite(numericalError)||numericalError<0)return incomplete('unavailable-source-projection-or-numerical-bound')
   const options={sourceBytes,durationSeconds,retainedBytesPerSecond,maximumVideoRate,candidateKey:candidateEncodingKey,
-    comparable,qualityBasis,includeEffort:envelope.axes.length===4}
+    comparable,qualityBasis,includeEffort:envelope.axes.length===4,effortReference}
   const selection=measuredRecommendationSet(measured,options)
   if(!selection?.keys.length||JSON.stringify(selection.axes)!==JSON.stringify(envelope.axes))
     return incomplete('unavailable-compatible-measured-set')
   const byKey=new Map(measured.filter(comparable).map(row=>[candidateEncodingKey(row),row]))
+  const audited=new Map()
+  if(auditRows!==undefined){
+    if(!envelope.auditWidths)return incomplete('missing-audit-prefix-envelope')
+    if(!Array.isArray(auditRows)||!Array.isArray(auditSelectedKeys)||!auditSelectedKeys.length)
+      return incomplete('missing-audited-selection')
+    for(const row of auditRows){
+      const key=candidateEncodingKey(row)
+      if(!byKey.has(key)||audited.has(key)||!comparable(row))
+        return incomplete('incompatible-audit-coordinate')
+      audited.set(key,row)
+    }
+    if(auditSelectedKeys.some(key=>!audited.has(key)))return incomplete('missing-audited-selection')
+  }
   const centers=[]
   for(const point of catalogue){
-    const key=candidateEncodingKey(point), row=byKey.get(key), q=row&&recommendationQuality(row,qualityBasis)
+    const key=candidateEncodingKey(point), row=audited.get(key)??byKey.get(key), q=row&&recommendationQuality(row,qualityBasis)
     const g=forecasts.get(key)
     const effort=row?row.encodingDurationMs/1000/row.sampledDurationSeconds:Math.expm1(g?.logEncodeEffort)
     const rate=row?row.outputBytes/row.sampledDurationSeconds:Math.exp(g?.logRate)*maximumVideoRate
@@ -328,10 +349,10 @@ export function evaluateLiveJointEpoch({envelope,excludedSources,scope,sourceSha
       ...(envelope.axes.length===4?[Math.max(0,1-effort/selection.effortReference)]:[])]
     if(!positive(rate)||!center.every(Number.isFinite)||center.some((v,i)=>v>1||(i!==2&&v<0))||
       (envelope.axes.length===4&&!positive(effort)))return incomplete('missing-or-invalid-coordinate-center')
-    centers.push({key,center,measured:Boolean(row),independentlyObserved:false})
+    centers.push({key,center,measured:Boolean(row),independentlyObserved:audited.has(key),auditPrefix:audited.has(key)})
   }
   return evaluateJointDecisionEnvelope(envelope,{scope,sourceSha256,catalogueKeys:catalogue.map(candidateEncodingKey),
-    coordinates:centers,selectedKeys:selection.keys,numericalError},excludedSources,{provisional:true})
+    coordinates:centers,selectedKeys:auditSelectedKeys??selection.keys,numericalError},excludedSources,{provisional:auditRows===undefined})
 }
 
 /** Replay new-coordinate decisions against hidden audit measurements.

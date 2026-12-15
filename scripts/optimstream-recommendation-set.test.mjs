@@ -587,3 +587,26 @@ test('paired fidelity discrepancies widen later proposals and all action domains
  assert.equal(evaluateJointActionEconomics({...args,valuation:undefined}).complete,false)
  assert.equal(evaluateJointActionEconomics({...args,domains:domains.map(row=>({...row,pending:0,priced:0}))}).adequate,true)
 })
+
+test('audit-prefix decisions use separately calibrated simultaneous residuals',()=>{
+ const scope='d'.repeat(64), id=n=>n.toString(16).padStart(64,'0')
+ const title=n=>({sourceSha256:id(n),scope,complete:true,panelDifferences:[[.001,.001,.001]],
+   residuals:[[.01,.01,.01]],utilityDifferences:[[.02,.02,.02]],auditPrefixResiduals:[[.002,.002,.002]]})
+ const calibration={scope,axes:['mean','p5','savings'],alpha:.05,training:[title(1),title(2)],
+   calibration:Array.from({length:19},(_,i)=>title(i+3))}
+ const envelope=calibrateJointDecisionResolution(calibration)
+ assert.equal(envelope.contract,'joint-decision-audit-prefix-scales-v3')
+ assert.deepEqual(envelope.auditWidths,[.002,.002,.002])
+ const a={encoder:'x265',preset:'medium',quality:20,vmafMean:90,vmafP5:90,outputBytes:40,sampledDurationSeconds:1,encodingDurationMs:100}
+ const args={envelope,excludedSources:[id(1)],scope,sourceSha256:id(99),catalogue:[a],measured:[a],
+   forecasts:new Map(),sourceBytes:1000,durationSeconds:10,retainedBytesPerSecond:10,maximumVideoRate:90,
+   numericalError:0,comparable:()=>true,qualityBasis:'primary-reference',auditRows:[a],auditSelectedKeys:[candidateEncodingKey(a)]}
+ const out=evaluateLiveJointEpoch(args)
+ assert.equal(out.statisticallyAdequate,true)
+ assert.equal(out.provisional,false)
+ assert.equal(out.liveQualification,false)
+ assert.equal(evaluateLiveJointEpoch({...args,envelope:{...envelope,auditWidths:undefined}}).reason,'missing-audit-prefix-envelope')
+ assert.equal(evaluateLiveJointEpoch({...args,auditRows:[]}).reason,'missing-audited-selection')
+ assert.equal(evaluateLiveJointEpoch({...args,auditRows:[a,a]}).reason,'incompatible-audit-coordinate')
+ assert.throws(()=>calibrateJointDecisionResolution({...calibration,training:[title(1),{...title(2),auditPrefixResiduals:undefined}]}),/residual/)
+})
