@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto'
+import { createHash, randomInt } from 'node:crypto'
 import * as fs from 'node:fs/promises'
 import * as path from 'node:path'
 import { PathUtils } from './utils/PathUtils'
@@ -23,8 +23,8 @@ import { GRAIN_REMOVAL_FILTER, GRAIN_REMOVAL_FILTER_NAME } from './transcoding/G
 import { detectSourceNoise } from './SourceNoiseDetector'
 import { isNativeGrainControl } from './transcoding/OptimizationEncoderPolicy'
 import { independentValidationPlan, COMPLETED_OUTPUT_VALIDATION_POSITIONS } from './OptimizationFinalistValidation.mjs'
-import { planMeasuredSampleWindows, planTuningWindows, planNextRefinedTuningWindows, planExpandedTuningWindows, resolveMeasuredSampleWindows, parseContentWindowFeatures, selectContentRepresentatives, summarizeSourceContent, type SampleWindow, type SampleWindowPlanRequest, type TuningWindowPlanner } from './transcoding/MeasuredSamplePlan'
-export { planMeasuredSampleWindows, type SampleWindow } from './transcoding/MeasuredSamplePlan'
+import { planMeasuredSampleWindows, planTuningWindows, planNextRefinedTuningWindows, planExpandedTuningWindows, resolveMeasuredSampleWindows, parseContentWindowFeatures, stratifyContentPanel, summarizeSourceContent, type SampleWindow, type SampleWindowPlanRequest, type TuningWindowPlanner } from './transcoding/MeasuredSamplePlan'
+export { planMeasuredSampleWindows, summarizeStratifiedPanel, type SampleWindow } from './transcoding/MeasuredSamplePlan'
 export { CandidateMeasurementError }
 
 export interface MeasurementProcessRunner {
@@ -631,9 +631,10 @@ export class MeasuredOptimizationService {
   async planContentTuningWindows(request: SampleWindowPlanRequest, candidates: readonly SampleWindow[]) {
     const features = await this.measureContentWindowFeatures(request, candidates)
     if (!features) return { status: 'insufficient-source-features' as const, features: [], windows: undefined }
-    const selected = selectContentRepresentatives(features, request.positions.length)
+    const strata = stratifyContentPanel(features, request.positions.length, size=>randomInt(size))
+    const selected = strata.map(row=>row.selected)
     const windows = await planTuningWindows(request,{plan:()=>selected.map(index=>candidates[index])})
-    return {status:'content-representatives' as const, features, selected, windows}
+    return {status:'stratified-content-panel' as const, features, selected, strata, windows}
   }
 
   /** Admission and actual sample production use the same adapter. */

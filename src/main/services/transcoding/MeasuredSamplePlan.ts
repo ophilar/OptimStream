@@ -244,6 +244,75 @@ export function selectContentRepresentatives(features: readonly (readonly number
   return selected.sort((a,b)=>a-b)
 }
 
+/** Partition a declared finite feature panel around existing medoids, then
+ * draw one uniform member per stratum. Each candidate slot has positive
+ * inclusion probability; the population is the declared panel, not the
+ * entire video. Inject the uniform integer draw for deterministic replay. */
+export function stratifyContentPanel(features: readonly (readonly number[])[], count: number, draw: (size: number) => number) {
+  const medoids=selectContentRepresentatives(features,count)
+  const scales=Array.from({length:3},(_,j)=>{
+    const mean=features.reduce((sum,row)=>sum+row[j],0)/features.length
+    return Math.sqrt(features.reduce((sum,row)=>sum+(row[j]-mean)**2,0)/features.length)
+  })
+  const strata=medoids.map(medoid=>({medoid,members:[medoid]}))
+  for(let i=0;i<features.length;i++){
+    if(medoids.includes(i))continue
+    const distance=(medoid: number)=>features[i].reduce((sum,v,j)=>sum+(scales[j]>0?((v-features[medoid][j])/scales[j])**2:0),0)
+    let nearest=0
+    for(let k=1;k<medoids.length;k++)if(distance(medoids[k])<distance(medoids[nearest]))nearest=k
+    strata[nearest].members.push(i)
+  }
+  return strata.map(({medoid,members})=>{
+    members.sort((a,b)=>a-b)
+    const index=draw(members.length)
+    if(!Number.isSafeInteger(index)||index<0||index>=members.length)throw new Error('Invalid uniform stratum draw')
+    return {medoid,members,selected:members[index],inclusionProbability:1/members.length}
+  }).sort((a,b)=>a.selected-b.selected)
+}
+
+type WeightedPanelSample = {
+  sampledDurationSeconds: number; outputBytes: number; encodingDurationMs: number
+  vmafScores: readonly number[]; cambiScores: readonly number[]
+  structuralVmafScores?: readonly number[]; screeningOnly?: boolean
+}
+
+/** Duration-weighted inverse-probability ratio estimates on the declared
+ * finite panel. Distribute each sampled interval's weight across its actual
+ * frame scores; invert the weighted pooled CDF, never average window P5s.
+ * Raw measured bytes and durations remain unchanged. No confidence bound
+ * or extrapolation to unrepresented source intervals is implied. */
+export function summarizeStratifiedPanel(samples: readonly WeightedPanelSample[], inclusionProbabilities: readonly number[]) {
+  if(!samples.length||samples.length!==inclusionProbabilities.length||
+    inclusionProbabilities.some(p=>!Number.isFinite(p)||p<=0||p>1))return undefined
+  const validScores=(values: readonly number[],upper: number)=>values.length>0&&values.every(v=>Number.isFinite(v)&&v>=0&&v<=upper)
+  if(samples.some(row=>!row||row.screeningOnly||!Number.isFinite(row.sampledDurationSeconds)||row.sampledDurationSeconds<=0||
+    !Number.isFinite(row.outputBytes)||row.outputBytes<=0||!Number.isFinite(row.encodingDurationMs)||row.encodingDurationMs<=0||
+    !validScores(row.vmafScores,100)||row.cambiScores.length!==row.vmafScores.length||!validScores(row.cambiScores,Infinity)))return undefined
+  const durations=samples.map((row,i)=>row.sampledDurationSeconds/inclusionProbabilities[i])
+  const total=durations.reduce((sum,v)=>sum+v,0)
+  if(!Number.isFinite(total)||total<=0)return undefined
+  const mean=(rows: readonly (readonly number[])[])=>rows.reduce((sum,values,i)=>
+    sum+durations[i]/total*values.reduce((s,v)=>s+v,0)/values.length,0)
+  const quality=(rows: readonly (readonly number[])[])=>{
+    const scores=rows.flatMap((values,i)=>values.map(value=>({value,weight:durations[i]/total/values.length})))
+      .sort((a,b)=>a.value-b.value)
+    let cumulative=0
+    // Match the ordinary pooled order statistic at exact mass boundaries.
+    for(const row of scores){cumulative+=row.weight;if(cumulative>.05+Number.EPSILON*8)
+      return {vmafMean:mean(rows),vmafP5:row.value}}
+    return {vmafMean:mean(rows),vmafP5:scores.at(-1)!.value}
+  }
+  const rate=samples.reduce((sum,row,i)=>sum+row.outputBytes/inclusionProbabilities[i],0)/total
+  const effort=samples.reduce((sum,row,i)=>sum+row.encodingDurationMs/inclusionProbabilities[i],0)/1000/total
+  if(!Number.isFinite(rate)||!Number.isFinite(effort))return undefined
+  const structural=samples.every(row=>row.structuralVmafScores&&row.structuralVmafScores.length===row.vmafScores.length&&
+    validScores(row.structuralVmafScores,100))?quality(samples.map(row=>row.structuralVmafScores!)):undefined
+  return {target:'declared-finite-panel' as const,estimatedPopulationSeconds:total,
+    ...quality(samples.map(row=>row.vmafScores)),cambiMean:mean(samples.map(row=>row.cambiScores)),
+    videoBytesPerSecond:rate,encodeSecondsPerSampleSecond:effort,
+    ...(structural?{structural}:{}),statisticalCoverage:false}
+}
+
 /** Versioned summary of a fixed source-only probe panel. Different panel
  * contracts are not interchangeable content descriptors. */
 export type SourceContentDescriptor = { version: 1; contract: string; values: number[] }

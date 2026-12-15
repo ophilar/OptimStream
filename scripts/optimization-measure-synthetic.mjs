@@ -1278,7 +1278,8 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         const result=await service.planContentTuningWindows(planningRequest,pool.windows)
         const {windows,...evidence}=result
         contentSampling={...evidence, candidateWindows:pool.windows, featureVersion:1,
-          axes:['luma-mean','luma-contrast','luma-temporal-difference'], probabilitySampling:false}
+          axes:['luma-mean','luma-contrast','luma-temporal-difference'], probabilitySampling:Boolean(windows&&evidence.strata),
+          inferenceTarget:'declared-finite-panel'}
         if(windows)searchWindows=windows
       } else contentSampling={status:'insufficient-disjoint-candidate-windows',probabilitySampling:false}
       trace?.('content-sampling',contentSampling)
@@ -1373,11 +1374,14 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       return []
     }
     const softwareDecodeByProbe = []
+    const stratifiedPanelEvidence = new Map()
     const measureRows = async (rows, { positions, durationSeconds, preparation, requestSignal, maximumSampleRate, onSourcePrepared, phase = 'tuning', sampleWindows, onFidelityFrames, onScoredSample }) => {
       // Local search and audit both submit a single coordinate and visit its windows in planner order.
       const windows = sampleWindows ?? (phase === 'tuning' ? searchWindows :
         measurement.planMeasuredSampleWindows(analysis.durationMs, positions, durationSeconds))
       const checks = [],stageTimings=[]
+      const panelSamples=[]
+      const weightedPanel=phase==='tuning'&&contentSampling?.probabilitySampling===true
       const retainReview = Boolean(reviewDirectory && phase === 'tuning')
       // Each concurrent request owns its sample and control-log paths.
       // Reference clips remain shared and independently managed.
@@ -1411,8 +1415,9 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
           allowSdrBitDepthChange: metricBasis?.domain === 'sdr',
           captureQualityWindows: phase === 'audit',
           captureFidelityFrames: Boolean(onFidelityFrames),
-          onSampleScored: (trace || onFidelityFrames || onScoredSample) && (sample => {
+          onSampleScored: (trace || onFidelityFrames || onScoredSample || weightedPanel) && (sample => {
             onScoredSample?.(sample)
+            if(weightedPanel)panelSamples[sample.sampleIndex]=sample
             if (onFidelityFrames && sample.fidelityReference && !sample.screeningOnly) {
               const scores = grainPolicy === 'remove' ? sample.vmafScores : sample.structuralVmafScores
               if (scores) onFidelityFrames(sample.sampleIndex, { ...windows[sample.sampleIndex], ...sample.fidelityReference, scores })
@@ -1447,6 +1452,10 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         })
         if (metricBasis && !policy.sameOptimizationMetricContract(metricBasis, result.metricBasis)) {
           throw new Error('Decoded sample measurement basis differs from the expected scoring route')
+        }
+        if(weightedPanel&&result.candidates.length===1&&panelSamples.length===windows.length){
+          const evidence=measurement.summarizeStratifiedPanel(panelSamples,contentSampling.strata.map(row=>row.inclusionProbability))
+          if(evidence)stratifiedPanelEvidence.set(policy.candidateEncodingKey(rows[0]),evidence)
         }
         return {...result,stageTimings}
       } catch(error) {
@@ -2555,6 +2564,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         ...(experimentalMeasurement ? { windows: searchWindows, planningWallMs: samplingPlanWallMs } : {}),
         ...(contentSampling ? { contentSampling } : {}), ...(sourceContent ? { sourceContent, planningWallMs: samplingPlanWallMs } : {}) },
       ...(modules.options.experiment ? { experiment: { ...modules.options.experiment, solverKind: search.solverKind, workspace: workspaceMode }, workspaceDevice, totalWallMs: performance.now() - traceStarted } : {}),
+      ...(stratifiedPanelEvidence.size?{stratifiedPanelEvidence:[...stratifiedPanelEvidence].map(([key,evidence])=>({key,...evidence}))}:{}),
       retainedRateEvidence,
       savingsBasis: capture ? 'video-only benchmark ceiling; retained streams not included' : maximumOutputBytesPerSecond === undefined ? 'unknown; retained streams and final mux not measured' : 'sample video rate plus retained stream metadata; final mux not measured; actual savings require verified output',
       maximumOutputBytesPerSecond,

@@ -7,7 +7,7 @@ import { OptimStreamTerminationError } from '@main/services/transcoding/OptimStr
 import { createOptimizationDeviceScheduler, runOptimizationProbeBatch } from '@main/services/OptimizationEngine'
 import { FfmpegMeasuredSampleEncoder } from '@main/services/transcoding/MeasuredSampleEncoder'
 import { FfmpegFrameMetricScorer } from '@main/services/transcoding/FrameMetricScorer'
-import { parseContentWindowFeatures, selectContentRepresentatives, EqualGapTuningWindowPlanner, planMeasuredSampleWindows, planTuningWindows, resolveMeasuredSampleWindows } from '@main/services/transcoding/MeasuredSamplePlan'
+import { parseContentWindowFeatures, selectContentRepresentatives, stratifyContentPanel, summarizeStratifiedPanel, EqualGapTuningWindowPlanner, planMeasuredSampleWindows, planTuningWindows, resolveMeasuredSampleWindows } from '@main/services/transcoding/MeasuredSamplePlan'
 import { ChildProcessMeasurementRunner, createMeasurementReferenceCache, matchesMeasurementSourcePreparation, inspectGrainShowinfo, compareAv1DecodedGrain, FullOutputQualityRegressionError, MeasuredOptimizationService, assertLegacySdrQualityBasis, isSampledSavingsImpossible, buildMeasuredCandidateArgs, findReusableMeasuredSample, measuredSampleStem, poolSourceControlMetrics, runMeasuredSearchRounds, resolveOptimizationMetricBasis, verifyOptimStreamEncoderFrameProduction, verifyQsvQualityMode, verifySampleFrameAlignment, verifyReferenceBoundScoredOutput, type SampleTimingEvidence } from '@main/services/MeasuredOptimizationService'
 
 it.skipIf(process.env.TOTALITY_FFMPEG_SMOKE !== '1')('runs real sample encoding and admission through the injectable encoder boundary', async () => {
@@ -1101,4 +1101,29 @@ it('expands a common temporal panel into the largest unobserved gap without touc
   expect(service.planExpandedTuningWindows(request)).toEqual([...previous,{startSeconds:6,durationSeconds:1}])
   expect(service.planExpandedTuningWindows({...request,refinement:{previous,reserved:[{startSeconds:0,durationSeconds:1},{startSeconds:2,durationSeconds:6},{startSeconds:9,durationSeconds:1}]}})).toBeUndefined()
   expect(service.planExpandedTuningWindows({...request,refinement:{previous,reserved:[{startSeconds:1.5,durationSeconds:1}]}})).toBeUndefined()
+})
+
+it('stratifies every finite panel slot with known positive inclusion probabilities',()=>{
+  const features=[[0,0,0],[0,0,0],[0,0,0],[1,1,1]]
+  const strata=stratifyContentPanel(features,2,size=>size-1)
+  expect(strata.map(row=>row.selected)).toEqual([2,3])
+  expect(strata.map(row=>row.inclusionProbability)).toEqual([1/3,1])
+  expect(strata.flatMap(row=>row.members).sort((a,b)=>a-b)).toEqual([0,1,2,3])
+  expect(()=>stratifyContentPanel(features,2,size=>size)).toThrow('Invalid uniform stratum draw')
+})
+it('weights pooled frame quality, rate and effort without changing raw receipts',()=>{
+  const samples=[{sampledDurationSeconds:1,outputBytes:100,encodingDurationMs:1000,vmafScores:[80],cambiScores:[1],structuralVmafScores:[70]},
+    {sampledDurationSeconds:1,outputBytes:200,encodingDurationMs:2000,vmafScores:Array(20).fill(100),cambiScores:Array(20).fill(3),structuralVmafScores:Array(20).fill(90)}]
+  const result=summarizeStratifiedPanel(samples,[1/3,1])!
+  expect(result.estimatedPopulationSeconds).toBe(4)
+  expect(result.vmafMean).toBe(85)
+  expect(result.vmafP5).toBe(80)
+  expect(result.videoBytesPerSecond).toBe(125)
+  expect(result.encodeSecondsPerSampleSecond).toBe(1.25)
+  expect(result.cambiMean).toBe(1.5)
+  expect(result.structural).toEqual({vmafMean:75,vmafP5:70})
+  expect(result.statisticalCoverage).toBe(false)
+  expect(samples[0].outputBytes).toBe(100)
+  expect(summarizeStratifiedPanel(samples,[0,1])).toBeUndefined()
+  expect(summarizeStratifiedPanel([{...samples[0],screeningOnly:true},samples[1]],[1,1])).toBeUndefined()
 })
