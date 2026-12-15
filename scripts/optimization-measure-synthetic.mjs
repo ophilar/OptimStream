@@ -1885,7 +1885,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       const pricing=decision?.recommendationPhase?.probePricing
       // The shadow calibration epoch can precede a fidelity or audit reveal.
       // Economic stopping uses only the current frozen projection.
-      const remainingUtility=projectionMatches?decision?.recommendationPhase?.economicBound?.remainingUtility:undefined
+      const remainingUtility=projectionMatches?decision?.recommendationPhase?.remainingUtility:undefined
       const fidelityPrices=new Map(estimates.map(row=>[policy.candidateEncodingKey(row.row),row]))
       const qualificationPrices=new Map(qualificationEstimates.map(row=>[policy.candidateEncodingKey(row.row),row]))
       const fidelityDomain=summarizeMeasuredActionDomain('fidelity',domainKeys,domainStates.map(state=>{

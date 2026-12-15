@@ -121,6 +121,8 @@ export type OptimStreamRecommendationPhase = {
     devices?: { gpuId: string; pending: number; priced: number; minimumCostSeconds?: number }[] }
   optimalityCertified: false
   marginalValuation?: { samples: number; rate: number; historicalTitles: number; incompleteTitles: number; currentTitle: boolean; evidence: 'observed-title-prefixes'; effortReference?: number; phase: 'quality-discovery' | 'recommendation-search' }
+  /** Estimated headroom in the frozen whole-container utility, independent of probe prices. */
+  remainingUtility?: number
   economicBound?: { remainingUtility: number; minimumCost: number; stop: boolean; pricedForecasts: number; minimumProbeSeconds: number }
 }
 export type OptimStreamFeasibilityPolicy = {
@@ -1331,12 +1333,15 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
     // resolved trajectory, nominal joint-quality coverage, full priced domain
     // and no operational budget/restricted nomination. No calibration inherited.
     const scale = scope && modelEconomics ? scope.sourceRate * modelEconomics.sourceDurationSeconds : undefined
+    const fullProbeDomain = candidateKeys.size === forecastPoints.length &&
+      forecastPoints.every(p => candidateKeys.has(candidateEncodingKey(p)))
+    const remainingUtility = covered && replacement && scope && fullProbeDomain && !budget
+      ? Math.max(0, (1 - replacement.baseline) * cap / scope.sourceRate) : undefined
     const bound = covered && replacement && scope && valuation && scale !== undefined && Number.isFinite(scale) && scale > 0
       ? estimatedEconomicBound({
         baseline: replacement.baseline * cap / scope.sourceRate, maximumUtility: cap / scope.sourceRate,
         minimumProbeSeconds: minimumRecommendationProbeSeconds, valuation: valuation.rate,
-        complete: pricedRecommendationForecasts === forecastPoints.length && !budget &&
-          candidateKeys.size === forecastPoints.length && forecastPoints.every(p => candidateKeys.has(candidateEncodingKey(p))),
+        complete: pricedRecommendationForecasts === forecastPoints.length && !budget && fullProbeDomain,
       }) : undefined
     const stop = bound?.stop === true && scale !== undefined && bound.remainingUtility * scale < bound.minimumCost * scale &&
       Number.isFinite(bound.minimumCost * scale)
@@ -1344,7 +1349,8 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
       ...(bound ? { economicBound: { ...bound, stop, pricedForecasts: pricedRecommendationForecasts,
         minimumProbeSeconds: minimumRecommendationProbeSeconds } } : {}),
       ...(valuation ? { marginalValuation: { ...valuation, effortReference: valuationReference, phase: valuationPhase } } : {}),
-      phase: stop && !policy.jointActionAcquisition && !policy.concurrentAcquisition ? 'estimated-economic-stop' : qualityChoice ? 'quality-discovery' : recommendationChoice ? 'recommendation-search' : 'fallback',
+      phase: stop && !policy.jointActionAcquisition && !policy.concurrentAcquisition ? 'estimated-economic-stop' : qualityChoice ? 'quality-discovery' : covered && replacement ? 'recommendation-search' : 'fallback',
+      ...(remainingUtility === undefined ? {} : { remainingUtility }),
       coverage: !jointQuality ? 'unavailable' : !full ? 'incomplete' : covered ? 'model-covered' : 'model-uncovered',
       forecasts: qualityForecasts, blocking: qualityBlockers, total: forecastPoints.length, missingMeasuredQuality,
       probePricing: { priced: pricedRecommendationForecasts, total: forecastPoints.length,
@@ -1469,7 +1475,9 @@ export function* optimStreamObjectiveSteps(
   sizeLowerBounds: readonly OptimStreamSizeLowerBound[] = [],
   feasibilityPolicy?: OptimStreamFeasibilityPolicy,
 ): Generator<void, { point: CandidateEncodingParameters; gainPerSecond?: number; completionProbability?: number; expectedProbeMs?: number; prediction?: OptimStreamProbePrediction } | undefined> {
-  if (!pending.length || budget && !(budget.remainingMs > 0)) return undefined
+  // Exhausting new coordinates does not exhaust the joint action domain.
+  // The coordinator still needs the frozen measured utility and coverage.
+  if ((!pending.length && !feasibilityPolicy?.jointActionAcquisition) || budget && !(budget.remainingMs > 0)) return undefined
   const decisionDeadline = budget ? performance.now() + budget.remainingMs : Infinity
   // Cached evidence may inform scoring, not waive the first live hardware probe.
   const gpuFirst = firstProbe && pending.some(point => point.gpuId !== undefined)

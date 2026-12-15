@@ -917,3 +917,27 @@ it('learns transfer odds from predictive scores and retains disagreement varianc
   expect(mixed.mean).toBeCloseTo(.5)
   expect(mixed.sd**2).toBeCloseTo(.05**2+.4**2)
 })
+
+
+it('keeps joint-action pricing available after the new-coordinate catalogue is exhausted', async () => {
+  const a=point('a',20), b=point('a',21)
+  const rows=[measured(a)]
+  const onDecision=vi.fn()
+  const options={maximumOutputBytesPerSecond:100,onDecision,
+    feasibilityPolicy:{history:[],metricModel:'vmaf_v1.0.16_3d0h',
+      recommendationQualityBasis:'primary-reference' as const,recommendationAcquisition:true,jointActionAcquisition:true,
+      recommendationSource:{sourceRate:100,retainedRate:0},economics:{sourceDurationSeconds:10}}}
+  expect(await nextOptimStreamProbeAsync(undefined,[a],rows,new Set([candidateEncodingKey(a)]),options)).toBeUndefined()
+  const decision=onDecision.mock.lastCall![0]
+  expect(decision.reason).toBe('no-eligible-coordinate')
+  expect(decision.recommendationPhase).toMatchObject({phase:'recommendation-search',coverage:'model-covered',
+    probePricing:{total:0,priced:0}})
+  expect(decision.recommendationPhase.remainingUtility).toBeCloseTo(1-.96*.9*.2)
+  expect(decision.economicStop).toBeUndefined()
+  // Failed coordinates are not exhaustion or a covered zero-action domain.
+  expect(await nextOptimStreamProbeAsync(undefined,[a,b],rows,new Set([candidateEncodingKey(a),candidateEncodingKey(b)]),options)).toBeUndefined()
+  const failed=onDecision.mock.lastCall![0]
+  expect(failed.recommendationPhase?.coverage).not.toBe('model-covered')
+  expect(failed.recommendationPhase?.remainingUtility).toBeUndefined()
+  expect(failed.economicStop).toBeUndefined()
+})

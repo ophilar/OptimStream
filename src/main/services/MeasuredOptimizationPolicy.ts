@@ -929,7 +929,7 @@ export async function nextOptimStreamProbeAsync(
   if (new Set(observations.map(point => point.metricBasis?.model ?? LEGACY_VMAF_MODEL)).size > 1) {
     throw new Error('OptimStream cannot search using mixed scoring models')
   }
-  if (!pending.length) return choose('no-eligible-coordinate')
+  if (!pending.length && !options.feasibilityPolicy?.jointActionAcquisition) return choose('no-eligible-coordinate')
   // Keep measurement arrival order so appended live evidence extends the GP factor.
   const observed = new Set(observations)
   const comparable = measurements.filter(point => observed.has(point) && isComparableOptimStreamObservation(point))
@@ -1107,6 +1107,7 @@ export async function nextOptimStreamProbeAsync(
         continue
       }
       if (!model && predictedNoFit > 0) return choose('objective-no-time-fit')
+      if (!model && !pending.length) return choose('no-eligible-coordinate')
       if (!model && options.feasibilityPolicy && (!budget || pending.some(timeAllowed))) return choose('objective-no-safe-coordinate')
       if (!model && budget) return choose('objective-no-time-fit')
       return choose(model?.gainPerSecond === undefined ? 'objective-coverage' : 'objective-improvement', model?.point, model)
