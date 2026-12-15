@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict'
-import { createIndependentFinalistPanel, auditProgressiveRecommendationSet, captureMatchedCataloguePanels, createProgressiveAuditReceiptCache, orderIndependentAuditPlan } from '../src/main/services/OptimizationFinalistValidation.mjs'
+import { createIndependentFinalistPanel, auditProgressiveRecommendationSet, captureMatchedCataloguePanels, createProgressiveAuditReceiptCache, orderIndependentAuditPlan, selectionApprovalBinding } from '../src/main/services/OptimizationFinalistValidation.mjs'
 import { candidateEncodingKey } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
 import { test } from 'node:test'
-import { calibratedPanelEconomicHeadroom, evaluateResearchAuditStop, assembleJointReferenceCalibration, usesIsolatedJointEvidence, createJointReferenceObserver, evaluateLiveJointEpoch, calibrateJointDecisionResolution, replayJointDecision, replayJointCatalogueTrajectory } from './optimstream-adaptive-calibration.mjs'
+import { calibratedPanelEconomicHeadroom, evaluateFullFileApproval, evaluateResearchAuditStop, assembleJointReferenceCalibration, usesIsolatedJointEvidence, createJointReferenceObserver, evaluateLiveJointEpoch, calibrateJointDecisionResolution, replayJointDecision, replayJointCatalogueTrajectory } from './optimstream-adaptive-calibration.mjs'
 import { summarizeMeasuredActionDomain, createMeasuredSubsetRefinement, compatibleRefinedKeys, createNestedFidelityProgression, chooseConcurrentScoreCapacity, summarizeConcurrentActionDomain, accumulatePairedDiscrepancy, widenWithPairedDiscrepancy, evaluateJointActionEconomics, jointEconomicStopReceipt, jointSearchCompletion, preferredProbeAcquisition, measuredAuditPair, estimateConcurrentRecommendationPair, planConcurrentQuadratureRefinement, estimateConcurrentBatchCost, selectRecommendationAction, nominateAuditReplacementPool, measureBatchMarginalUtility, matchedRecommendationPanelEvidence, boundJointRecommendationGap, estimateFidelityAction, matchedFidelityFrameEvidence, measuredFidelityPair, recommendationQuality, recommendationVideoRate, recommendationEncodeEffort, measuredRecommendationPoints, selectAnchoredRecommendationSet, measuredRecommendationSet, prepareAnchoredReplacementGain, prepareJointQualityDiscovery, measureMarginalUtility, estimateMarginalUtilityRate, estimateTitleMarginalUtilityRate, estimatedEconomicBound } from '../src/main/services/OptimStreamRecommendationSet.mjs'
 
 const p = (key, mean, p5, savings, effort) => ({ key, mean, p5, savings, effort })
@@ -1116,4 +1116,25 @@ test('audit order is drawn once and replays only the exact reserved panel',()=>{
   assert.equal(orderIndependentAuditPlan(undefined,()=>0),undefined)
   const unavailable={...plan,independent:false}
   assert.equal(orderIndependentAuditPlan(unavailable,()=>0),unavailable)
+})
+
+test('full-file approval requires simultaneous audited feasibility and independent output geometry',()=>{
+ const h='a'.repeat(64),c={status:'available',target:'complete-encoded-file',fingerprint:h,
+   envelope:{scope:h,alpha:.05,utilityResolution:.02}}
+ const e={replayComplete:true,provisional:false,statisticallyAdequate:true,bounds:{covered:true,anchored:true},
+   selectedKeys:['a'],gapWithNumericalError:.01}
+ const opts={auditComplete:true,outputPlanIndependent:true}
+ assert.equal(evaluateFullFileApproval(c,e,['a'],opts).status,'validated')
+ assert.equal(evaluateFullFileApproval({...c,target:'terminal-reserved-panel'},e,['a'],opts).status,'insufficient-validation')
+ assert.equal(evaluateFullFileApproval(c,{...e,provisional:true},['a'],opts).status,'insufficient-validation')
+ assert.equal(evaluateFullFileApproval(c,{...e,bounds:{covered:false,anchored:true}},['a'],opts).status,'insufficient-validation')
+ assert.equal(evaluateFullFileApproval(c,{...e,gapWithNumericalError:.03},['a'],opts).status,'insufficient-validation')
+ assert.equal(evaluateFullFileApproval(c,e,['b'],opts).status,'insufficient-validation')
+ assert.equal(evaluateFullFileApproval(c,e,['a'],{...opts,outputPlanIndependent:false}).status,'insufficient-validation')
+ assert.equal(evaluateFullFileApproval(c,e,['a'],{...opts,auditComplete:false}).status,'insufficient-validation')
+ const receipt={version:1,sourceKey:h,candidateKey:'a',qualification:'calibrated-full-file-recommendation',
+   calibrationFingerprint:h,samplePositions:[.1],auditPlan:{positions:[.5],windows:[{startSeconds:4,durationSeconds:1}],independent:true,overlaps:[]}}
+ assert.deepEqual(selectionApprovalBinding(receipt),selectionApprovalBinding({...receipt}))
+ assert.ok(JSON.stringify(selectionApprovalBinding(receipt))!==JSON.stringify(selectionApprovalBinding({...receipt,calibrationFingerprint:'b'.repeat(64)})))
+ assert.ok(JSON.stringify(selectionApprovalBinding(receipt))!==JSON.stringify(selectionApprovalBinding({...receipt,qualification:'independently-measured-relative-recommendation'})))
 })

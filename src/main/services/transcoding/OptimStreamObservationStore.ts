@@ -351,6 +351,7 @@ export function createOptimStreamObservationStore(directory: string, options: Op
         payload TEXT NOT NULL, PRIMARY KEY(identity, candidate_key, timing_mode)
       );
       CREATE INDEX IF NOT EXISTS size_rejections_compatibility ON size_rejections(compatibility, source_rate);
+      CREATE TABLE IF NOT EXISTS selected_approvals (identity TEXT PRIMARY KEY);
       CREATE TABLE IF NOT EXISTS marginal_utility_trajectories (
         scope TEXT NOT NULL, source_key TEXT NOT NULL, complete INTEGER NOT NULL,
         receipt_count INTEGER NOT NULL, payload TEXT NOT NULL, PRIMARY KEY(scope, source_key)
@@ -707,5 +708,13 @@ export function createOptimStreamObservationStore(directory: string, options: Op
   const archivedObservationCount = () => withDatabase(db => db.prepare<[], { count: number }>(
     'SELECT count(*) AS count FROM archived_observations').get()!.count)
 
-  return { read, readExact, upsert, upsertMany, upsertMeasured, readWarmStarts, readSameSourceWarmStarts, readTransferObservations, upsertSizeRejection, readSizeRejections, archivedObservationCount, upsertMarginalUtilityTrajectory, readMarginalUtilityHistory }
+  const recordSelectionApproval = async (identity: string) => {
+    assertIdentity(identity)
+    await withDatabase(db=>{db.prepare('INSERT OR IGNORE INTO selected_approvals VALUES (?)').run(identity)})
+  }
+  const hasSelectionApproval = async (identity: string): Promise<boolean> => {
+    assertIdentity(identity)
+    return withDatabase(db=>Boolean(db.prepare('SELECT identity FROM selected_approvals WHERE identity=?').get(identity)))
+  }
+  return { recordSelectionApproval, hasSelectionApproval, read, readExact, upsert, upsertMany, upsertMeasured, readWarmStarts, readSameSourceWarmStarts, readTransferObservations, upsertSizeRejection, readSizeRejections, archivedObservationCount, upsertMarginalUtilityTrajectory, readMarginalUtilityHistory }
 }

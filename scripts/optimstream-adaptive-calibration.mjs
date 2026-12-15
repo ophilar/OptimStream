@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { boundJointRecommendationGap, matchedRecommendationPanelEvidence, measuredRecommendationSet, recommendationQuality } from '../src/main/services/OptimStreamRecommendationSet.mjs'
+import { boundJointRecommendationGap, matchedRecommendationPanelEvidence, measuredRecommendationSet, recommendationQuality, recommendationVideoRate, recommendationEncodeEffort } from '../src/main/services/OptimStreamRecommendationSet.mjs'
 import { candidateEncodingKey } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
 
 const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex')
@@ -302,7 +302,7 @@ export function evaluateJointDecisionEnvelope(envelope, decision, excludedSource
   return {evidenceKind:'joint-decision-replay',status:statisticallyAdequate?'statistical-criteria-met':'statistical-criteria-unresolved',
     envelope,bounds,gapWithNumericalError,statisticallyAdequate,
     liveQualification:false,economicStoppingEvaluated:false,replayComplete:true,
-    provisional,shadowOnly:true}
+    provisional,selectedKeys:[...selectedKeys],shadowOnly:true}
 }
 
 
@@ -355,8 +355,8 @@ export function evaluateLiveJointEpoch({envelope,excludedSources,scope,sourceSha
 /** Shared normalized center, including signed whole-container savings. */
 function jointCoordinateCenter(row,g,options,q=row&&recommendationQuality(row,options.qualityBasis)){
   const {sourceBytes,durationSeconds,retainedBytesPerSecond,maximumVideoRate,includeEffort,effortReference}=options
-  const effort=row?row.encodingDurationMs/1000/row.sampledDurationSeconds:Math.expm1(g?.logEncodeEffort)
-  const rate=row?row.outputBytes/row.sampledDurationSeconds:Math.exp(g?.logRate)*maximumVideoRate
+  const effort=row?recommendationEncodeEffort(row):Math.expm1(g?.logEncodeEffort)
+  const rate=row?recommendationVideoRate(row):Math.exp(g?.logRate)*maximumVideoRate
   const center=[row?q?.mean/100:g?.mean,row?q?.p5/100:g?.p5,
     1-(rate+retainedBytesPerSecond)*durationSeconds/sourceBytes,
     ...(includeEffort?[Math.max(0,1-effort/effortReference)]:[])]
@@ -482,6 +482,71 @@ export function assembleJointReferenceCalibration({training,calibration,axes,alp
     calibration:input,envelope,...(numericalError!==undefined?{numericalError,numericalErrorEvidence:'supplied-bound'}:{}),shadowOnly:true,liveQualification:false}
 }
 
+
+/** Validate a full-file-targeted calibration assembled from separate
+ * training, calibration and validation title trajectories. The caller owns
+ * reference collection and title independence; no panel-only receipt is
+ * promoted here. Recompute the envelope instead of trusting supplied bounds. */
+export function prepareFullFileQualification(receipt,{scope,sourceKey}){
+  if(receipt?.evidenceKind!=='full-file-joint-calibration-v1'||receipt.target!=='complete-encoded-file'||
+    receipt.identityContract!=='local-filesystem-source-v1'||receipt.numericalErrorEvidence!=='supplied-bound'||
+    !Number.isFinite(receipt.numericalError)||receipt.numericalError<0||
+    !validHash(scope)||!validHash(sourceKey)||receipt.calibration?.scope!==scope)
+    throw new Error('Incompatible full-file qualification contract')
+  const input=receipt.calibration
+  const all=[...input.training,...input.calibration,...(receipt.validation??[])]
+  const seen=new Set(),contentSeen=new Set()
+  if(!Array.isArray(receipt.validation)||!receipt.validation.length)throw new Error('Missing independent full-file validation titles')
+  for(const title of all){
+    const proof=title.fullFileEvidence
+    if(title.scope!==scope||title.complete!==true||!validHash(title.sourceSha256)||seen.has(title.sourceSha256)||
+      title.sourceSha256===sourceKey||!validHash(proof?.contentSha256)||contentSeen.has(proof.contentSha256)||
+      proof.target!=='complete-encoded-file'||proof.coverage!=='all-aligned-frames'||
+      proof.rateBasis!=='actual-container-bytes'||proof.effortBasis!=='actual-full-encode-wall-time'||
+      proof.catalogueComplete!==true||!validHash(proof.referenceFingerprint)||
+      !Number.isSafeInteger(proof.coordinateCount)||proof.coordinateCount<1||
+      !Number.isSafeInteger(title.epochs)||title.epochs<1||title.missingEpochs!==0||
+      !Number.isSafeInteger(title.auditEpochs)||title.auditEpochs<1)
+      throw new Error('Incomplete, overlapping or incompatible full-file reference trajectory')
+    seen.add(title.sourceSha256);contentSeen.add(proof.contentSha256)
+  }
+  const envelope=calibrateJointDecisionResolution(input)
+  if(envelope.status!=='finite-joint-decision-envelope'||!envelope.auditWidths)
+    return {status:'insufficient-calibration',reason:envelope.status}
+  // Evaluate held-out residual coverage on the frozen fitted scales. The
+  // validation titles cannot change the envelope or its declared risk.
+  const covered=(rows,widths)=>Array.isArray(rows)&&rows.length>0&&rows.every(row=>
+    Array.isArray(row)&&row.length===widths.length&&row.every((v,i)=>Number.isFinite(v)&&v>=0&&v<=widths[i]))
+  const validation=receipt.validation.map(title=>({sourceKey:title.sourceSha256,covered:
+    covered(title.panelDifferences,envelope.panelWidths)&&covered(title.residuals,envelope.widths)&&
+    covered(title.auditPrefixResiduals,envelope.auditWidths)&&covered(title.utilityDifferences,Array(3).fill(envelope.utilityResolution))}))
+  if(validation.some(row=>!row.covered))return {status:'insufficient-calibration',reason:'held-out-full-file-coverage-failed',validation}
+  return {status:'available',target:receipt.target,envelope,excludedSources:[...seen],
+    numericalError:receipt.numericalError,validation,
+    fingerprint:digest([receipt.evidenceKind,receipt.identityContract,input,receipt.validation,receipt.numericalError])}
+}
+
+/** Qualification is a different gate from estimated economic stopping.
+ * Require actual audited selected rows and simultaneous full-file bounds,
+ * including positive savings for every selected member. */
+export function evaluateFullFileApproval(calibration,evaluation,selectedKeys,{auditComplete,outputPlanIndependent}={}){
+  const incomplete=reason=>({status:'insufficient-validation',reason,liveQualification:false})
+  if(calibration?.status!=='available'||calibration.target!=='complete-encoded-file')
+    return incomplete(calibration?.reason??'full-file-calibration-unavailable')
+  if(auditComplete!==true||outputPlanIndependent!==true)return incomplete('incomplete-independent-output-evidence')
+  if(evaluation?.replayComplete!==true||evaluation.provisional!==false||
+    evaluation.statisticallyAdequate!==true||evaluation.bounds?.covered!==true||evaluation.bounds?.anchored!==true||
+    !Number.isFinite(evaluation.gapWithNumericalError)||evaluation.gapWithNumericalError<0||
+    evaluation.gapWithNumericalError>calibration.envelope.utilityResolution)
+    return incomplete('full-file-simultaneous-bounds-unresolved')
+  if(!Array.isArray(selectedKeys)||!selectedKeys.length||selectedKeys.length>3||new Set(selectedKeys).size!==selectedKeys.length||
+    !Array.isArray(evaluation.selectedKeys)||JSON.stringify(evaluation.selectedKeys)!==JSON.stringify(selectedKeys))
+    return incomplete('incompatible-audited-selection')
+  return {status:'validated',qualification:'calibrated-full-file-recommendation',
+    target:calibration.target,scope:calibration.envelope.scope,calibrationFingerprint:calibration.fingerprint,
+    alpha:calibration.envelope.alpha,keys:[...selectedKeys],bounds:evaluation.bounds,
+    gapWithNumericalError:evaluation.gapWithNumericalError,liveQualification:true}
+}
 
 /** Final audit-phase decision only. The empirical cost estimate is not a
  * guaranteed time lower bound; adequate finite-panel uncertainty never

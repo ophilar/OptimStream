@@ -79,8 +79,8 @@ export function createOptimizationTimeBudget(totalMs, { reserveFinalist = true, 
 export function validateSelectionBindings(receipt, actual) {
   const fields=['sourceKey','measurementScope','auditScope','measurementVersion','searchVersion',
     'capabilityFingerprint','measurementFingerprint','candidateKey','commandFingerprint',
-    'qualityProfile','grainPolicy','outputContainer','encoderPolicy','gpuId','targetCodec','sampleDurationSeconds']
-  if(receipt?.version!==1||receipt.qualification!=='independently-measured-relative-recommendation')
+    'qualityProfile','grainPolicy','outputContainer','encoderPolicy','gpuId','targetCodec','sampleDurationSeconds','qualification','qualificationScope','calibrationFingerprint']
+  if(receipt?.version!==1||!['independently-measured-relative-recommendation','calibrated-full-file-recommendation'].includes(receipt.qualification))
     throw new Error('Unsupported selection receipt')
   for(const field of fields)if(receipt[field]!==actual[field])throw new Error('Stale selection binding: '+field)
   const plan=r=>[r?.independent,r?.positions,r?.windows?.map(w=>[w.startSeconds,w.durationSeconds]),r?.overlaps?.length]
@@ -91,6 +91,17 @@ export function validateSelectionBindings(receipt, actual) {
     if(!/^[a-f0-9]{64}$/.test(receipt[field]??'')||receipt[field]!==actual[field])
       throw new Error('Missing or changed authoritative selection observation: '+field)
   return true
+}
+
+/** Canonical ordering is independent of JSON property insertion order.
+ * The local producer stores the digest, not a duplicate measurement. */
+export function selectionApprovalBinding(receipt){
+  return ['optimstream-selected-approval-v1',...['version','sourceKey','measurementScope','auditScope',
+    'measurementVersion','searchVersion','capabilityFingerprint','measurementFingerprint','commandFingerprint',
+    'candidateKey','tuningResponseFingerprint','auditResponseFingerprint','qualityProfile','grainPolicy','outputContainer',
+    'targetCodec','encoderPolicy','gpuId','sampleDurationSeconds','qualification','qualificationScope','calibrationFingerprint'].map(k=>receipt[k]??null),
+    receipt.samplePositions,receipt.auditPlan.positions,receipt.auditPlan.windows.map(w=>[w.startSeconds,w.durationSeconds]),
+    receipt.auditPlan.independent,receipt.auditPlan.overlaps]
 }
 
 /** Translate measured evidence using the same acceptance policy as search. */
