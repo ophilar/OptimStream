@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { validateFrozenSamplingPlan, chooseProgressiveAuditBatch, createIndependentFinalistPanel, auditProgressiveRecommendationSet, captureMatchedCataloguePanels, createProgressiveAuditReceiptCache, orderIndependentAuditPlan, selectionApprovalBinding, qualifiedObservationBinding } from '../src/main/services/OptimizationFinalistValidation.mjs'
 import { candidateEncodingKey } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
 import { test } from 'node:test'
-import { fullFileCalibrationPolicyScope, boundFullFileQualificationScope, installFullFileCalibration, calibratedPanelEconomicHeadroom, calibratedFullFileEconomicHeadroom, evaluateFullFileApproval, resolveCalibratedCardinality, applyCalibratedCardinality, captureFullFileReference, createFullFileReferenceObserver, assembleFullFileCalibration, resolveFullFileCalibration, canonicalPriorSourceKeys, assertReferenceTrainingContext, evaluateResearchAuditStop, assembleJointReferenceCalibration, usesIsolatedJointEvidence, createJointReferenceObserver, evaluateLiveJointEpoch, evaluateJointDecisionEnvelope, calibrateJointDecisionResolution, replayJointDecision, replayJointCatalogueTrajectory } from './optimstream-adaptive-calibration.mjs'
+import { fullFileCalibrationPolicyScope, boundFullFileQualificationScope, installFullFileCalibration, registerFullFileCalibrationPlan, collectFullFileCalibrationTrajectory, calibratedPanelEconomicHeadroom, calibratedFullFileEconomicHeadroom, evaluateFullFileApproval, resolveCalibratedCardinality, applyCalibratedCardinality, captureFullFileReference, createFullFileReferenceObserver, assembleFullFileCalibration, resolveFullFileCalibration, canonicalPriorSourceKeys, assertReferenceTrainingContext, evaluateResearchAuditStop, assembleJointReferenceCalibration, usesIsolatedJointEvidence, createJointReferenceObserver, evaluateLiveJointEpoch, evaluateJointDecisionEnvelope, calibrateJointDecisionResolution, replayJointDecision, replayJointCatalogueTrajectory } from './optimstream-adaptive-calibration.mjs'
 import { provisionalRecommendationSet, isFeasibleAnchoredRecommendation, summarizeRecommendationProjection, summarizeMeasuredActionDomain, createMeasuredSubsetRefinement, compatibleRefinedKeys, createNestedFidelityProgression, chooseConcurrentScoreCapacity, summarizeConcurrentActionDomain, accumulatePairedDiscrepancy, widenWithPairedDiscrepancy, evaluateJointActionEconomics, jointEconomicStopReceipt, jointSearchCompletion, preferredProbeAcquisition, measuredAuditPair, estimateConcurrentRecommendationPair, planConcurrentQuadratureRefinement, estimateConcurrentBatchCost, selectRecommendationAction, nominateAuditReplacementPool, measureBatchMarginalUtility, matchedRecommendationPanelEvidence, boundJointRecommendationGap, estimateFidelityAction, estimateJointFidelityAction, nominateConcurrentRefinement, buildMixedMeasuredActionPanel, summarizeMixedConcurrentDomain, summarizeProbeMeasuredConcurrentDomain, combineConcurrentActionDomains, matchedFidelityFrameEvidence, measuredFidelityPair, recommendationQuality, recommendationVideoRate, recommendationEncodeEffort, measuredRecommendationPoints, selectAnchoredRecommendationSet, measuredRecommendationSet, prepareAnchoredReplacementGain, prepareJointQualityDiscovery, measureMarginalUtility, estimateMarginalUtilityRate, estimateTitleMarginalUtilityRate, estimatedEconomicBound } from '../src/main/services/OptimStreamRecommendationSet.mjs'
 
 const p = (key, mean, p5, savings, effort) => ({ key, mean, p5, savings, effort })
@@ -1722,4 +1722,32 @@ test('policy-bound calibration installs only validated evidence with the frozen 
  }
  assert.equal(writes.length,1)
  assert.throws(()=>assembleFullFileCalibration({...manifest,validation:[{...title(7),fullFilePolicyScope:'d'.repeat(64)}]}),/policy scope/)
+ const reports=new Map()
+ let registration
+ const automaticWrites=[]
+ const automaticStore={...store,
+   registerFullFileCalibrationPlan:async(_,plan)=>{registration={plan,expectedActiveFingerprint:null}},
+   readFullFileCalibrationPlan:async()=>registration,
+   recordFullFileCalibrationTrajectory:async(_,key,report)=>{
+     if(!reports.has(key))reports.set(key,report)
+     return [...reports.values()]
+   },
+   activateFullFileCalibration:async(...args)=>automaticWrites.push(args)}
+ const plan={policyScope,priorEvidence,seedPolicy:'cold',axes,alpha:.25,numericalError:.001,
+   ...Object.fromEntries(['training','calibration','validation'].map(group=>[group,manifest[group].map(r=>r.sourceIdentity.key)]))}
+ assert.equal((await registerFullFileCalibrationPlan(plan,automaticStore)).status,'registered')
+ assert.equal((await collectFullFileCalibrationTrajectory(title(8),automaticStore)).status,'not-assigned')
+ const incomplete=title(1);incomplete.jointReferenceTrajectory.titles[0].complete=false
+ assert.equal((await collectFullFileCalibrationTrajectory(incomplete,automaticStore)).status,'incomplete-trajectory')
+ for(let i=1;i<=6;i++)assert.equal((await collectFullFileCalibrationTrajectory(title(i),automaticStore)).status,'collecting')
+ assert.equal(automaticWrites.length,0)
+ assert.equal((await collectFullFileCalibrationTrajectory(title(7),automaticStore)).status,'installed')
+ assert.equal(automaticWrites[0][1],receipt.calibrationFingerprint)
+ assert.equal(automaticWrites[0][3],null)
+ reports.clear();automaticWrites.length=0
+ const miss=title(7);miss.jointReferenceTrajectory.titles[0].residuals=[[.5,.5,.5]]
+ for(let i=1;i<=6;i++)await collectFullFileCalibrationTrajectory(title(i),automaticStore)
+ assert.equal((await collectFullFileCalibrationTrajectory(miss,automaticStore)).status,'insufficient-calibration')
+ assert.equal((await collectFullFileCalibrationTrajectory(title(7),automaticStore)).status,'insufficient-calibration')
+ assert.equal(automaticWrites.length,0)
 })

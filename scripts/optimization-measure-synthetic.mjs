@@ -130,7 +130,7 @@ function compactComparisonCheckpointReport(report, catalogue) {
   return compact
 }
 
-import { fullFileCalibrationPolicyScope, boundFullFileQualificationScope, adaptiveCalibrationScope, adaptiveCatalogueDigest, prepareAdaptiveCalibration, calibrateJointDecisionResolution, evaluateLiveJointEpoch, createJointReferenceObserver, usesIsolatedJointEvidence, calibratedPanelEconomicHeadroom, calibratedFullFileEconomicHeadroom, resolveFullFileCalibration, evaluateFullFileApproval, applyCalibratedCardinality, captureFullFileReference, createFullFileReferenceObserver, canonicalPriorSourceKeys, assertReferenceTrainingContext, evaluateResearchAuditStop } from './optimstream-adaptive-calibration.mjs'
+import { fullFileCalibrationPolicyScope, boundFullFileQualificationScope, adaptiveCalibrationScope, adaptiveCatalogueDigest, prepareAdaptiveCalibration, calibrateJointDecisionResolution, evaluateLiveJointEpoch, createJointReferenceObserver, usesIsolatedJointEvidence, calibratedPanelEconomicHeadroom, calibratedFullFileEconomicHeadroom, resolveFullFileCalibration, evaluateFullFileApproval, applyCalibratedCardinality, captureFullFileReference, createFullFileReferenceObserver, canonicalPriorSourceKeys, assertReferenceTrainingContext, evaluateResearchAuditStop, collectFullFileCalibrationTrajectory } from './optimstream-adaptive-calibration.mjs'
 
 const supportedFileExtensions = new Set(['.mkv', '.mp4', '.webm'])
 
@@ -3377,6 +3377,16 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     }
     trace?.('file-result', { decision, qualityAcceptanceEvaluated: !absoluteQualityUnestablished,
       finalistStatus: validation?.status, encodingStatus: encoding?.status, searchComplete: !partialSearch, stopping })
+    const jointReferenceTrajectory=referenceObserver?.finish({
+      auditCompleted:recommendationPanel?.status==='panel-observed'&&recommendationPanel.prefixes.at(-1)?.blocks===auditPlan?.windows.length,
+      interrupted:searchTimedOut||budget.validationSignal.aborted})
+    let automaticCalibrationUpdate
+    if(modules.options.fullFileReference&&jointReferenceTrajectory&&modules.observationStore){
+      if(!await sourceUnchanged())throw new Error('Source changed before registering reference trajectory')
+      automaticCalibrationUpdate=await collectFullFileCalibrationTrajectory({
+        sourceIdentity,fullFilePolicyScope,fullFileQualificationScope,...referenceTrainingContext,jointReferenceTrajectory
+      },modules.observationStore)
+    }
     return {
       evidenceKind: 'local-file-sample', runtimeMeasured: true, hardwareMeasured: measured.some(row => row.gpuId !== undefined),
       executionMode: modules.options.throughputCapture ? 'throughput-capture' : modules.deviceScheduler ? 'parallel-device-search' : 'isolated-search',
@@ -3427,9 +3437,8 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       ...(jointInput?{jointCalibrationShadow:latestJointDecision??{status:'not-evaluated',shadowOnly:true},
         jointAdaptivePanelDecision:latestJointPanelDecision??{status:'not-evaluated',liveQualification:false}}:{}),
       ...(referenceRun?referenceTrainingContext:{}),
-      ...(referenceObserver?{jointReferenceTrajectory:referenceObserver.finish({
-        auditCompleted:recommendationPanel?.status==='panel-observed'&&recommendationPanel.prefixes.at(-1)?.blocks===auditPlan.windows.length,
-        interrupted:searchTimedOut||budget.validationSignal.aborted})}:{}),
+      ...(jointReferenceTrajectory?{jointReferenceTrajectory}:{}),
+      ...(automaticCalibrationUpdate?{automaticCalibrationUpdate}:{}),
       ...(concurrentProbes ? { concurrentAcquisition: { policy:automaticPipeline?'stage-pipeline-adaptive-pair-v1':'distinct-device-adaptive-score-pair-v3', choices:concurrentChoices,batches:concurrentBatches,auditBatches,measuredActionBatches, statisticalCoverage:false } } : {}),
       ...(anchoredSolver ? { sourceBytes:Number(input.size),durationSeconds:analysis.durationMs/1000,recommendationPanel,
         ...((provisionalSet?.recommendations??recommendationPanel?.recommendations??[]).length?{}:{

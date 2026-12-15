@@ -744,7 +744,7 @@ export function prepareFullFileQualification(receipt,{scope,sourceKey}){
  * incompatible-scope status rather than applying it or aborting the file. */
 /** Installation is explicit and may only activate a validated receipt.
  * No candidate risk, title split or prior selection is inferred from outcomes. */
-export async function installFullFileCalibration(receipt,observationStore){
+export async function installFullFileCalibration(receipt,observationStore,expectedActiveFingerprint){
   if(!validHash(receipt?.policyScope)||!validReferencePriorEvidence(receipt.priorEvidence)||
     boundFullFileQualificationScope(receipt.policyScope,receipt.priorEvidence,receipt.seedPolicy)!==receipt.calibration?.scope)
     throw new Error('Require policy-bound whole-file calibration')
@@ -758,9 +758,62 @@ export async function installFullFileCalibration(receipt,observationStore){
   // Ensure the exact prior corpus still exists, not just an old file receipt.
   if(await observationStore.trainingPriorFingerprint(receipt.priorEvidence.sourceKeys)!==receipt.priorEvidence.fingerprint)
     throw new Error('Installed calibration prior corpus has changed')
-  await observationStore.activateFullFileCalibration(receipt.policyScope,qualification.fingerprint,receipt)
+  await observationStore.activateFullFileCalibration(receipt.policyScope,qualification.fingerprint,receipt,expectedActiveFingerprint)
   return {status:'installed',policyScope:receipt.policyScope,scope:receipt.calibration.scope,
     calibrationFingerprint:qualification.fingerprint,seedPolicy:receipt.seedPolicy}
+}
+
+/** Freeze title roles, axes and risk before collecting the automatic update. */
+export async function registerFullFileCalibrationPlan(input,store){
+  const {policyScope,priorEvidence,seedPolicy,axes,alpha,numericalError,training,calibration,validation}=input??{}
+  if(!validHash(policyScope)||!validReferencePriorEvidence(priorEvidence)||!['cold','cache'].includes(seedPolicy)||
+    ![['mean','p5','savings'],['mean','p5','savings','encode-effort']].some(a=>JSON.stringify(a)===JSON.stringify(axes))||
+    !positive(alpha)||alpha>=1||!Number.isFinite(numericalError)||numericalError<0||
+    !Array.isArray(training)||training.length<2||!Array.isArray(calibration)||!calibration.length||
+    Math.ceil((calibration.length+1)*(1-alpha))>calibration.length||
+    !Array.isArray(validation)||!validation.length)
+    throw new Error('Invalid frozen full-file calibration plan')
+  const keys=[...training,...calibration,...validation]
+  if(keys.some(key=>!validHash(key)||priorEvidence.sourceKeys.includes(key))||new Set(keys).size!==keys.length)
+    throw new Error('Overlapping calibration plan title assignments')
+  if(await store.trainingPriorFingerprint(priorEvidence.sourceKeys)!==priorEvidence.fingerprint)
+    throw new Error('Calibration plan prior corpus has changed')
+  const plan={policyScope,scope:boundFullFileQualificationScope(policyScope,priorEvidence,seedPolicy),
+    priorEvidence,seedPolicy,axes,alpha,numericalError,training:[...training],calibration:[...calibration],validation:[...validation]}
+  await store.registerFullFileCalibrationPlan(policyScope,plan)
+  return {status:'registered',...plan}
+}
+
+/** The first complete trajectory per assigned title is immutable. A failed
+ * complete holdout cannot be replaced by rerunning it. */
+export async function collectFullFileCalibrationTrajectory(report,store){
+  const policyScope=report?.fullFilePolicyScope
+  if(!validHash(policyScope))return {status:'not-registered'}
+  const registration=await store.readFullFileCalibrationPlan(policyScope)
+  if(!registration)return {status:'not-registered'}
+  const {plan,expectedActiveFingerprint}=registration
+  const key=report.sourceIdentity?.key,groups=['training','calibration','validation']
+  const assigned=groups.flatMap(group=>plan[group])
+  if(!assigned.includes(key))return {status:'not-assigned'}
+  if(report.fullFileQualificationScope!==plan.scope||report.referenceSeedPolicy!==plan.seedPolicy||
+    JSON.stringify(report.referencePriorEvidence)!==JSON.stringify(plan.priorEvidence))
+    return {status:'incompatible-trajectory'}
+  const trajectory=report.jointReferenceTrajectory
+  const title=trajectory?.titles?.filter(row=>JSON.stringify(row.axes)===JSON.stringify(plan.axes))
+  if(trajectory?.evidenceKind!=='live-joint-reference-trajectory'||trajectory.target!=='complete-encoded-file'||
+    trajectory.sourceSha256!==key||trajectory.scope!==plan.scope||report.sourceIdentity.kind!=='filesystem-v1'||
+    title?.length!==1||title[0].complete!==true||title[0].missingEpochs!==0)
+    return {status:'incomplete-trajectory'}
+  const reports=await store.recordFullFileCalibrationTrajectory(policyScope,key,report)
+  const byKey=new Map(reports.map(row=>[row.sourceIdentity.key,row]))
+  const missing=assigned.filter(key=>!byKey.has(key))
+  if(missing.length)return {status:'collecting',remaining:missing.length,total:assigned.length}
+  const receipt=assembleFullFileCalibration({axes:plan.axes,alpha:plan.alpha,numericalError:plan.numericalError,
+    ...Object.fromEntries(groups.map(group=>[group,plan[group].map(key=>byKey.get(key))]))})
+  if(receipt.qualificationStatus!=='available')
+    return {status:receipt.qualificationStatus,reason:receipt.qualificationReason}
+  const installed=await installFullFileCalibration(receipt,store,expectedActiveFingerprint)
+  return {...installed,automatic:true}
 }
 
 export function resolveFullFileCalibration(receipt,{scope,sourceKey,contentSha256}){

@@ -421,6 +421,8 @@ export function createOptimStreamObservationStore(directory: string, options: Op
         active INTEGER NOT NULL CHECK(active IN (0,1)), PRIMARY KEY(policy_scope,fingerprint)
       );
       CREATE UNIQUE INDEX IF NOT EXISTS full_file_calibrations_active ON full_file_calibrations(policy_scope) WHERE active=1;
+      CREATE TABLE IF NOT EXISTS full_file_calibration_plans (policy_scope TEXT PRIMARY KEY, payload TEXT NOT NULL, expected_active TEXT);
+      CREATE TABLE IF NOT EXISTS full_file_calibration_trajectories (policy_scope TEXT NOT NULL, source_key TEXT NOT NULL, payload TEXT NOT NULL, PRIMARY KEY(policy_scope,source_key));
       CREATE TABLE IF NOT EXISTS full_file_reference_coordinates (identity TEXT PRIMARY KEY, payload TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS concurrent_batch_costs (
         seq INTEGER PRIMARY KEY, scope TEXT NOT NULL, replicate TEXT NOT NULL, payload TEXT NOT NULL,
@@ -966,12 +968,16 @@ export function createOptimStreamObservationStore(directory: string, options: Op
       return row?JSON.parse(row.payload):undefined
     })
   }
-  const activateFullFileCalibration = async (policyScope: string, fingerprint: string, receipt: unknown): Promise<void> => {
+  const activateFullFileCalibration = async (policyScope: string, fingerprint: string, receipt: unknown, expectedActiveFingerprint?: string | null): Promise<void> => {
     assertIdentity(policyScope)
     assertIdentity(fingerprint)
     if(!receipt||typeof receipt!=='object'||Array.isArray(receipt))throw new Error('Missing full-file calibration receipt')
     const payload=JSON.stringify(receipt)
     await withDatabase(db=>db.transaction(()=>{
+      if(expectedActiveFingerprint!==undefined){
+        const active=db.prepare<[string],{fingerprint:string}>('SELECT fingerprint FROM full_file_calibrations WHERE policy_scope=? AND active=1').get(policyScope)?.fingerprint??null
+        if(active!==expectedActiveFingerprint&&active!==fingerprint)throw new Error('Active full-file calibration changed since plan registration')
+      }
       db.prepare('INSERT OR IGNORE INTO full_file_calibrations(policy_scope,fingerprint,payload,active) VALUES (?,?,?,0)').run(policyScope,fingerprint,payload)
       const existing=db.prepare<[string,string],{payload:string}>('SELECT payload FROM full_file_calibrations WHERE policy_scope=? AND fingerprint=?').get(policyScope,fingerprint)
       if(existing?.payload!==payload)throw new Error('Conflicting full-file calibration version')
@@ -980,5 +986,37 @@ export function createOptimStreamObservationStore(directory: string, options: Op
     }).immediate())
   }
 
-  return { readActiveFullFileCalibration, activateFullFileCalibration, readFullFileReferenceCoordinate, recordFullFileReferenceCoordinate, readConcurrentBatchCosts, recordConcurrentBatchCost, trainingPriorFingerprint, readMuxProjection, recordMuxProjection, readSourcePacketMetrics, recordSourcePacketMetrics, readSamplingPlan, recordSamplingPlan, recordSelectionApprovals, hasSelectionApproval, read, readExact, readProgressiveAuditBlock, upsert, upsertMany, upsertMeasured, readWarmStarts, readSameSourceWarmStarts, readTransferObservations, upsertSizeRejection, readSizeRejections, archivedObservationCount, upsertMarginalUtilityTrajectory, readMarginalUtilityHistory }
+  // Capture the active version at registration so a stale plan cannot
+  // overwrite a concurrent explicit calibration installation.
+  const registerFullFileCalibrationPlan=async(policyScope:string,plan:unknown)=>{
+    assertIdentity(policyScope)
+    const payload=JSON.stringify(plan)
+    await withDatabase(db=>db.transaction(()=>{
+      const active=db.prepare<[string],{fingerprint:string}>('SELECT fingerprint FROM full_file_calibrations WHERE policy_scope=? AND active=1').get(policyScope)?.fingerprint??null
+      db.prepare('INSERT OR IGNORE INTO full_file_calibration_plans VALUES (?,?,?)').run(policyScope,payload,active)
+      const existing=db.prepare<[string],{payload:string}>('SELECT payload FROM full_file_calibration_plans WHERE policy_scope=?').get(policyScope)
+      if(existing?.payload!==payload)throw new Error('Conflicting frozen full-file calibration plan')
+    }).immediate())
+  }
+  const readFullFileCalibrationPlan=async(policyScope:string)=>{
+    assertIdentity(policyScope)
+    return withDatabase(db=>{
+      const row=db.prepare<[string],{payload:string;expected_active:string|null}>('SELECT payload,expected_active FROM full_file_calibration_plans WHERE policy_scope=?').get(policyScope)
+      return row?{plan:JSON.parse(row.payload),expectedActiveFingerprint:row.expected_active}:undefined
+    })
+  }
+  const recordFullFileCalibrationTrajectory=async(policyScope:string,sourceKey:string,report:unknown)=>{
+    assertIdentity(policyScope);assertIdentity(sourceKey)
+    return withDatabase(db=>db.transaction(()=>{
+      const plan=db.prepare<[string],{payload:string}>('SELECT payload FROM full_file_calibration_plans WHERE policy_scope=?').get(policyScope)
+      if(!plan)throw new Error('Missing frozen full-file calibration plan')
+      const assignment=JSON.parse(plan.payload)
+      if(![...assignment.training,...assignment.calibration,...assignment.validation].includes(sourceKey))
+        throw new Error('Unassigned calibration trajectory')
+      db.prepare('INSERT OR IGNORE INTO full_file_calibration_trajectories VALUES (?,?,?)').run(policyScope,sourceKey,JSON.stringify(report))
+      return db.prepare<[string],{payload:string}>('SELECT payload FROM full_file_calibration_trajectories WHERE policy_scope=? ORDER BY source_key').all(policyScope).map(row=>JSON.parse(row.payload))
+    }).immediate())
+  }
+
+  return { registerFullFileCalibrationPlan, readFullFileCalibrationPlan, recordFullFileCalibrationTrajectory, readActiveFullFileCalibration, activateFullFileCalibration, readFullFileReferenceCoordinate, recordFullFileReferenceCoordinate, readConcurrentBatchCosts, recordConcurrentBatchCost, trainingPriorFingerprint, readMuxProjection, recordMuxProjection, readSourcePacketMetrics, recordSourcePacketMetrics, readSamplingPlan, recordSamplingPlan, recordSelectionApprovals, hasSelectionApproval, read, readExact, readProgressiveAuditBlock, upsert, upsertMany, upsertMeasured, readWarmStarts, readSameSourceWarmStarts, readTransferObservations, upsertSizeRejection, readSizeRejections, archivedObservationCount, upsertMarginalUtilityTrajectory, readMarginalUtilityHistory }
 }
