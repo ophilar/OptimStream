@@ -434,6 +434,13 @@ async function readEvidence(filePath, maximumBytes = 1024 * 1024) {
   return JSON.parse(Buffer.concat(chunks).toString('utf8'))
 }
 
+async function discoverCapabilities(options) {
+  return withPolicy(async (_policy, _measurement, _encoderPolicy, modules) => {
+    const { snapshot, fingerprint } = await modules.capabilities()
+    return { fingerprint, detectedAt: snapshot.detectedAt, deviceEncoders: snapshot.deviceEncoders }
+  }, false, options)
+}
+
 async function main() {
   const args = process.argv.slice(2)
   if (args.length === 1 && args[0] === '--verify-affinity') {
@@ -447,6 +454,13 @@ async function main() {
   }
   if (args[0] === '--request' && (args.length === 2 || args.length === 3 && args[2] === '--supervised' && args[1] !== '-')) {
     const request = productionRequest.parse(await readEvidence(args[1], args[2] === '--supervised' ? 32 * 1024 * 1024 : undefined))
+    if (request.operation === 'capabilities') {
+      if (args[2] === '--supervised') throw new Error('Capability requests do not use supervised media execution')
+      const { refreshCapabilities, ffmpegPath, ffprobePath } = request
+      const report = await discoverCapabilities({ refreshCapabilities, ffmpegPath, ffprobePath })
+      console.log(JSON.stringify({ protocolVersion, operation: 'capabilities', report }))
+      return
+    }
     if (request.operation === 'identify-source') {
       if (args[2] === '--supervised') throw new Error('Source identity requests do not use supervised media execution')
       const sourceIdentity = await resolveOptimStreamSourceIdentity(request.sourcePath, { expectedSourceKey: request.expectedSourceKey })
@@ -580,10 +594,7 @@ async function main() {
       calibrateLocalVmaf(measurement, modules, args[1], args[2], args[0] === '--assess-grain' && args[3] === 'auto' ? 'auto' : args[3] === undefined ? 0 : Number(args[3]), args[0] === '--calibrate-vmaf-hdr', args[0] === '--assess-grain'), true, { software: true })
   }
   else if (args[0] === '--capabilities' && (args.length === 1 || args.length === 2 && args[1] === '--refresh-capabilities')) {
-    result = await withPolicy(async (_policy, _measurement, _encoderPolicy, modules) => {
-      const { snapshot, fingerprint } = await modules.capabilities()
-      return { fingerprint, detectedAt: snapshot.detectedAt, deviceEncoders: snapshot.deviceEncoders }
-    }, false, { refreshCapabilities: args.length === 2 })
+    result = await discoverCapabilities({ refreshCapabilities: args.length === 2 })
   }
   else if (args.length >= 2 && (args[0] === '--measure-file' || args[0] === '--measure-folder')) {
     const options = {}

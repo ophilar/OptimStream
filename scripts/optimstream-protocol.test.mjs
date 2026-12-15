@@ -80,3 +80,23 @@ test('selected execution has a strict producer receipt and rejects incompatible 
     {...request,selection:{...selection,auditPlan:{...selection.auditPlan,independent:false}}}])
     assert.equal(productionRequest.safeParse(invalid).success,false)
 })
+
+
+test('capability requests accept a paired tool override without source or publication inputs', () => {
+  const request = { protocolVersion, operation: 'capabilities' }
+  assert.deepEqual(productionRequest.parse(request), request)
+  const tools = { ffmpegPath: path.resolve('ffmpeg'), ffprobePath: path.resolve('ffprobe') }
+  for (const refreshCapabilities of [true, false]) {
+    const full = { ...request, ...tools, refreshCapabilities }
+    assert.deepEqual(productionRequest.parse(full), full)
+  }
+  for (const invalid of [
+    { ...request, ffmpegPath: tools.ffmpegPath },
+    { ...request, ffprobePath: tools.ffprobePath },
+    { ...request, ffmpegPath: 'relative/ffmpeg', ffprobePath: tools.ffprobePath },
+    { ...request, refreshCapabilities: 'true' },
+    { ...request, sourcePath: minimal.sourcePath },
+    { ...request, outputPath: path.resolve('output.mkv') },
+    { ...request, protocolVersion: protocolVersion + 1 },
+  ]) assert.equal(productionRequest.safeParse(invalid).success, false)
+})

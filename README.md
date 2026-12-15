@@ -23,6 +23,8 @@ npm test
 
 The JSON request interface uses protocol version 2 and validates against the [public request schema](src/shared/optimstream-protocol.mjs). A minimal request is `{"protocolVersion":2,"sourcePath":"/absolute/input.mkv"}`. Add `outputPath` to request a distinct verified output. Input is read-only. Production uses local filesystem identity, with no full-source content hashing. Protocol 2 requires a coordinated Totality adapter migration; keep the existing installed protocol 1 executable for the current desktop review route until cutover. The engine returns JSON and exit codes 0 (complete), 1 (error), or 2 (incomplete evidence). To obtain or validate the canonical local file identity without media probing, use `{"protocolVersion":2,"operation":"identify-source","sourcePath":"/absolute/input.mkv"}` (optionally supply `expectedSourceKey`).
 
+To discover capabilities using a specific tool pair, send `{"protocolVersion":2,"operation":"capabilities","ffmpegPath":"ffmpeg","ffprobePath":"ffprobe","refreshCapabilities":true}`. Absolute tool paths are also accepted. The result is a protocol 2 envelope with the capability report; `--capabilities` retains its existing CLI output.
+
 Set `TOTALITY_OPTIMSTREAM_DATA_DIR` to the existing absolute canonical observation directory to reuse existing measurements. Keep the same directory during migration. The mathematical specification is in [docs/optimstream-mathematical-model.html](docs/optimstream-mathematical-model.html).
 
 ## Anchored design research

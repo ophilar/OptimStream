@@ -251,7 +251,7 @@ The following protocol 2 wire contract evolves the existing OptimStream and Tota
 | Verify | `--request <json-file\|->` with `operation: "verify-output"` | `{protocolVersion, operation, report}` or `{protocolVersion, operation, error}` |
 | Folder | `--measure-folder <absolute-path>`, optional `--file-limit` | Per-file reports, skips/errors and batch statistics |
 
-The existing file-path CLI and JSON discovery use the same engine. The identity-only request is optional and local file identification never requires another application. Folder remains a wrapper over that single-file operation. Capability discovery currently uses PATH; providing a consumer tool pair to the capability operation is an identified contract gap, not a supported capability flag.
+The existing file-path CLI and JSON discovery use the same engine. The identity-only request is optional and local file identification never requires another application. Folder remains a wrapper over that single-file operation. Capability discovery also accepts a protocol 2 JSON request with `operation: "capabilities"`, optional paired `ffmpegPath`/`ffprobePath` and optional boolean `refreshCapabilities`. It returns `{protocolVersion, operation, report: {fingerprint, detectedAt, deviceEncoders}}` through the same capability path as the standalone CLI. The request does not accept a source or publication path.
 
 Discovery request fields:
 

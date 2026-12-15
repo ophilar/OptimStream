@@ -141,5 +141,15 @@ export const encodeSelectionRequest = z.strictObject({
   if(Boolean(request.ffmpegPath)!==Boolean(request.ffprobePath))
     ctx.addIssue({code:'custom',message:'FFmpeg and FFprobe paths must be supplied together'})
 })
-export const productionRequest = z.union([optimizeRequest, verifyOutputRequest, identifySourceRequest, encodeSelectionRequest])
+export const capabilitiesRequest = z.strictObject({
+  protocolVersion: z.literal(protocolVersion),
+  operation: z.literal('capabilities'),
+  refreshCapabilities: z.boolean().optional(),
+  ffmpegPath: z.union([absoluteLocalPath, z.literal('ffmpeg')]).optional(),
+  ffprobePath: z.union([absoluteLocalPath, z.literal('ffprobe')]).optional(),
+}).superRefine((request, ctx) => {
+  if (Boolean(request.ffmpegPath) !== Boolean(request.ffprobePath))
+    ctx.addIssue({ code: 'custom', message: 'FFmpeg and FFprobe paths must be supplied together' })
+})
+export const productionRequest = z.union([optimizeRequest, verifyOutputRequest, identifySourceRequest, encodeSelectionRequest, capabilitiesRequest])
 
