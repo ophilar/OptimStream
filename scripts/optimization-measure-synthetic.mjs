@@ -1664,7 +1664,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
           allowSdrBitDepthChange: metricBasis?.domain === 'sdr',
           captureQualityWindows: phase === 'audit',
           captureFidelityFrames: Boolean(onFidelityFrames),
-          onSampleScored: (trace || onFidelityFrames || onScoredSample || weightedPanel) && (sample => {
+          onSampleScored: (trace || onFidelityFrames || onScoredSample || weightedPanel) ? sample => {
             onScoredSample?.(sample)
             if(weightedPanel)panelSamples[sample.sampleIndex]=sample
             if (onFidelityFrames && sample.fidelityReference && !sample.screeningOnly) {
@@ -1679,7 +1679,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
               model: metricBasis?.model, outputBytes, encodingDurationMs, screeningOnly, frames: vmafScores.length,
               ...scoreSummary, sourceSelfVmaf, sourceCambiMean,
               ...(grainDiagnostic?.structural ? { structural: grainDiagnostic.structural } : {}) })
-          }),
+          } : undefined,
           samplePositions: positions, sampleDurationSeconds: durationSeconds, sampleWindows: windows, qualityProfile, retainSamples: retainReview,
           maximumSampleOutputBytesPerSecond: retainReview || weightedPanel ? undefined : maximumSampleRate,
           candidates: rows.map(row => ({ ...row, ffmpegArgs: commandFor(row) })),
