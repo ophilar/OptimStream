@@ -931,8 +931,12 @@ export async function captureLocalTemporalContext({trial,sourcePath,sourceBytes,
     const child=await measureRows(trial.anchor,trial.childWindows,path.join(scratch,'refined'))
     incrementalProbeWallMs=performance.now()-childStarted
     researchProbeWallMs=performance.now()-probesStarted
-    const match=matchedFrames(short.frames,child.frames)
-    if(!match?.matchedInterior)return researchStatus('unavailable',{reason:'center-frame-identity-ambiguous'})
+    let frameMatchDiagnostic
+    const match=matchedFrames(short.frames,child.frames,value=>{frameMatchDiagnostic=value})
+    if(!match?.matchedInterior)return researchStatus('unavailable',{reason:'center-frame-identity-ambiguous',
+      frameMatchDiagnostic,parentWindows:trial.parentWindows,childWindows:trial.childWindows,
+      ...(sampleOnly?{unpairedProbeTiming:{parent:{measuredMediaSeconds:short.measuredMediaSeconds,stages:short.stageTimings},
+        child:{measuredMediaSeconds:child.measuredMediaSeconds,stages:child.stageTimings},fitEligible:false}}:{})})
     const first=match.matches[0],scoredWindow=trial.parentWindows[0],refinedWindow=trial.childWindows[0]
     const terminal=path.join(scratch,'continuous'+contract.outputExtension)
     let actualOutputBytes

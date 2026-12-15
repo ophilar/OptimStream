@@ -604,8 +604,10 @@ function measuredEvidencePair(before, after, options,evidence) {
  * evidence (not cryptographic proof). Ambiguous repeated sequences or
  * incomplete frame scores are explicitly unresolved. Do not infer rate
  * differences on the matching subsegment from whole-window output bytes. */
-export function matchedFidelityFrameEvidence(baseline, refined) {
-  if (!baseline?.length || baseline.length !== refined?.length) return undefined
+export function matchedFidelityFrameEvidence(baseline, refined, diagnose) {
+  const unresolved=(reason,details={})=>{diagnose?.({reason,...details});return undefined}
+  if (!baseline?.length || baseline.length !== refined?.length)
+    return unresolved('incomplete-window-panel',{parentWindows:baseline?.length??0,childWindows:refined?.length??0})
   const before = [], after = [], matches = []
   const valid = row => row && row.checksums?.length > 0 &&
     row.checksums.length === row.timestamps?.length && row.checksums.length === row.scores?.length &&
@@ -615,24 +617,37 @@ export function matchedFidelityFrameEvidence(baseline, refined) {
     row.scores.every(v => Number.isFinite(v) && v >= 0 && v <= 100)
   for (let i=0;i<baseline.length;i++) {
     const a = baseline[i], b = refined[i]
-    if (!valid(a) || !valid(b) || b.checksums.length <= a.checksums.length ||
+    if (!valid(a) || !valid(b)) {
+      const lengths=row=>({checksums:row?.checksums?.length??0,timestamps:row?.timestamps?.length??0,scores:row?.scores?.length??0})
+      return unresolved('missing-or-invalid-frames',{sampleIndex:i,parent:lengths(a),child:lengths(b)})
+    }
+    if (b.checksums.length <= a.checksums.length)
+      return unresolved('child-not-longer-in-decoded-frames',{sampleIndex:i,parentFrames:a.checksums.length,childFrames:b.checksums.length})
+    if (
         !Number.isFinite(a.startSeconds) || !Number.isFinite(b.startSeconds) ||
         !Number.isFinite(a.durationSeconds) || !Number.isFinite(b.durationSeconds) ||
         !(a.durationSeconds > 0 && b.durationSeconds > a.durationSeconds) ||
-        b.startSeconds > a.startSeconds || b.startSeconds + b.durationSeconds < a.startSeconds + a.durationSeconds) return undefined
-    let offset = -1
+        b.startSeconds > a.startSeconds || b.startSeconds + b.durationSeconds < a.startSeconds + a.durationSeconds)
+      return unresolved('parent-outside-child-window',{sampleIndex:i,parentStart:a.startSeconds,parentDuration:a.durationSeconds,
+        childStart:b.startSeconds,childDuration:b.durationSeconds})
+    let offset = -1, pixelMatches = 0
     const tolerance = a.precision + b.precision
     for (let j=0;j<=b.checksums.length-a.checksums.length;j++) {
       if (a.checksums[0] !== b.checksums[j]) continue
-      if (!a.checksums.every((checksum,k) => checksum === b.checksums[j+k] &&
-          Math.abs((a.timestamps[k]-a.timestamps[0])-(b.timestamps[j+k]-b.timestamps[j])) <= tolerance)) continue
-      if (offset !== -1) return undefined
+      if (!a.checksums.every((checksum,k) => checksum === b.checksums[j+k])) continue
+      pixelMatches++
+      if (!a.timestamps.every((time,k) =>
+          Math.abs((time-a.timestamps[0])-(b.timestamps[j+k]-b.timestamps[j])) <= tolerance)) continue
+      if (offset !== -1) return unresolved('repeated-content-and-relative-timestamps',{sampleIndex:i,matchedOffsets:[offset,j]})
       offset = j
     }
-    if (offset < 0) return undefined
+    if (offset < 0) return unresolved(pixelMatches?'matching-content-timestamp-drift':'no-matching-decoded-content',
+      {sampleIndex:i,parentFrames:a.checksums.length,childFrames:b.checksums.length,pixelMatches})
     for (let k=0;k<a.scores.length;k++) { before.push(a.scores[k]); after.push(b.scores[offset+k]) }
     matches.push({ sampleIndex:i, frames:a.scores.length, leadingFrames:offset, trailingFrames:b.scores.length-offset-a.scores.length })
   }
+  const boundary=matches.find(row=>row.leadingFrames===0||row.trailingFrames===0)
+  if(boundary)diagnose?.({reason:'match-touches-child-boundary',...boundary})
   const summarize = values => ({ mean:values.reduce((sum,v)=>sum+v,0)/values.length,
     p5:[...values].sort((a,b)=>a-b)[Math.floor(values.length*.05)] })
   const a=summarize(before), b=summarize(after)

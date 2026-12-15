@@ -235,9 +235,21 @@ test('fidelity diagnostics isolate uniquely matched reference frames and reject 
   assert.equal(result.deltaMean,5)
   assert.equal(result.deltaP5,10)
   assert.equal(result.matchedInterior,true)
-  assert.equal(matchedFidelityFrameEvidence([short],[frame(.5,3,[2,3,4,2,3,4],[1,2,3,4,5,6])]),undefined)
-  assert.equal(matchedFidelityFrameEvidence([short],[{...long,timestamps:[0,.25,.51,.75,1]}]),undefined)
-  assert.equal(matchedFidelityFrameEvidence([short],[{...long,scores:[]}]),undefined)
+  const detect=(refined,expected)=> {
+    let diagnostic
+    const result=matchedFidelityFrameEvidence([short],[refined],r=>{diagnostic=r})
+    assert.equal(diagnostic.reason,expected)
+    return result
+  }
+  assert.equal(detect(frame(.5,3,[2,3,4,2,3,4],[1,2,3,4,5,6]),'repeated-content-and-relative-timestamps'),undefined)
+  assert.equal(detect({...long,timestamps:[0,.25,.51,.75,1]},'matching-content-timestamp-drift'),undefined)
+  assert.equal(detect({...long,scores:[]},'missing-or-invalid-frames'),undefined)
+  assert.equal(detect({...long,startSeconds:1.25},'parent-outside-child-window'),undefined)
+  assert.equal(detect(frame(.5,2,[6,7,8,9],[1,2,3,4]),'no-matching-decoded-content'),undefined)
+  assert.equal(detect(frame(1,2,[2,3,4,5],[1,2,3,4]),'match-touches-child-boundary').matchedInterior,false)
+  const distinct=frame(.5,3,[1,2,3,4,9,2,3,4,5],[1,2,3,4,5,6,7,8,9])
+  distinct.timestamps[6]+=.05
+  assert.equal(matchedFidelityFrameEvidence([short],[distinct]).matches[0].leadingFrames,1)
 })
 
 test('empty feasible frontier prices fidelity discovery from paired oversized measurements',()=>{
