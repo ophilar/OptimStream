@@ -19,7 +19,7 @@ import { isSourceContentDescriptor, type SourceContentDescriptor } from './Measu
 export type CachedOptimStreamCandidate = Omit<MeasuredCandidate, 'samplePaths'>
 
 export interface ConcurrentBatchCostReceipt {
-  kind: 'probe' | 'refine' | 'qualify' | 'audit'
+  kind: 'probe' | 'refine' | 'qualify' | 'audit' | 'mixed'
   keys: string[]
   deviceIds: (string | null)[]
   elapsedMs: number
@@ -29,7 +29,7 @@ export interface ConcurrentBatchCostReceipt {
 }
 
 function validConcurrentBatchCost(row: ConcurrentBatchCostReceipt): boolean {
-  return Boolean(row && ['probe','refine','qualify','audit'].includes(row.kind) &&
+  return Boolean(row && ['probe','refine','qualify','audit','mixed'].includes(row.kind) &&
     Array.isArray(row.keys) && row.keys.length===2 && row.keys.every(key=>typeof key==='string'&&key.length>0) &&
     new Set(row.keys).size===2 && Array.isArray(row.deviceIds) && row.deviceIds.length===2 &&
     row.deviceIds.every(id=>id===null||(typeof id==='string'&&id.length>0)) && row.deviceIds.some(id=>id!==null) &&

@@ -718,18 +718,18 @@ export function estimateJointFidelityAction(measurements,actions,options){
 }
 
 /** Shortlist by physical lane; evaluate joint value separately. */
-export function nominateConcurrentRefinement(actions,{candidateKey,history,pipelinedPairs,scoreCapacity,remainingSeconds=Infinity}){
+export function nominateConcurrentRefinement(actions,{candidateKey,history,pipelinedPairs,scoreCapacity,remainingSeconds=Infinity,mixedKinds=false}){
   const ranked=actions.filter(a=>Number.isFinite(a.costSeconds)&&a.costSeconds>0&&Number.isFinite(a.gainPerSecond)&&a.gainPerSecond>=0)
     .sort((a,b)=>b.gainPerSecond-a.gainPerSecond)
   const lanes=new Map()
   for(const action of ranked){
-    const lane=action.row.gpuId??null,list=lanes.get(lane)??[]
+    const lane=mixedKinds?JSON.stringify([action.kind,action.row.gpuId??null]):action.row.gpuId??null,list=lanes.get(lane)??[]
     if(list.length<2&&!list.some(row=>candidateKey(row.row)===candidateKey(action.row))){list.push(action);lanes.set(lane,list)}
   }
   const shortlist=[...lanes.values()].flat().sort((a,b)=>b.gainPerSecond-a.gainPerSecond)
   let best
   for(const [i,a] of shortlist.entries())for(const b of shortlist.slice(i+1)){
-    if(candidateKey(a.row)===candidateKey(b.row))continue
+    if(candidateKey(a.row)===candidateKey(b.row)||mixedKinds&&a.kind===b.kind)continue
     const devices=[a.row.gpuId??null,b.row.gpuId??null].sort()
     if(devices.every(d=>d===null)||(!pipelinedPairs&&(devices.includes(null)||devices[0]===devices[1])))continue
     const key=JSON.stringify(devices),cost=estimateConcurrentBatchCost(a.costSeconds,b.costSeconds,(history.get(key)??[]).filter(r=>r.scoreCapacity===scoreCapacity))
@@ -739,6 +739,69 @@ export function nominateConcurrentRefinement(actions,{candidateKey,history,pipel
     if(!best||priority>best.priority)best={actions:[a,b],key,priority,...cost,scoreCapacity,predictedMaxMs:1000*Math.max(a.costSeconds,b.costSeconds)}
   }
   return best
+}
+
+/** The same immutable panel for both refinement and qualification
+ * fantasies. A target must be the actual baseline on that panel; never
+ * apply an audit-prefix residual to a nested refinement observation (or
+ * vice versa). Newer independent audit evidence takes precedence, then
+ * nested fidelity, then the original tuning receipt. */
+export function buildMixedMeasuredActionPanel(measured,fidelityRows,auditRows,candidateKey){
+  const base=new Map(measured.map(row=>[candidateKey(row),row]))
+  if(base.size!==measured.length)throw new Error('Duplicate mixed action coordinate')
+  for(const rows of [fidelityRows,auditRows]){
+    const seen=new Set()
+    for(const row of rows){
+      const key=candidateKey(row)
+      if(!base.has(key)||seen.has(key))throw new Error('Invalid mixed action panel coordinate')
+      seen.add(key);base.set(key,row)
+    }
+  }
+  return [...base.values()]
+}
+
+/** Whole mixed-stage cost census by physical lane. Remove only pairs
+ * sharing the same coordinate or disallowed by resource admission.
+ * Unpriced alternatives remain unresolved; a shortlist never establishes
+ * the absence of a more valuable action. */
+export function summarizeMixedConcurrentDomain(first,second,history,maxCapacity,enabled,pipelinedPairs=false){
+  const result={kind:'concurrent',complete:true,pending:0,priced:0}
+  if(!enabled)return result
+  if(!Array.isArray(first)||!Array.isArray(second)||![1,2].includes(maxCapacity))return {...result,complete:false}
+  function group(rows){
+    const lanes=new Map(),seen=new Set()
+    for(const row of rows){
+      if(typeof row.key!=='string'||seen.has(row.key)||!(typeof row.gpuId==='string'||row.gpuId===null))return undefined
+      seen.add(row.key)
+      if(row.gpuId===null&&!pipelinedPairs)continue
+      const lane=lanes.get(row.gpuId)??{keys:new Set(),priced:0,minimum:Infinity}
+      lane.keys.add(row.key)
+      if(Number.isFinite(row.costSeconds)&&row.costSeconds>0){lane.priced++;lane.minimum=Math.min(lane.minimum,row.costSeconds)}
+      lanes.set(row.gpuId,lane)
+    }
+    return lanes
+  }
+  const left=group(first),right=group(second)
+  if(!left||!right)return {...result,complete:false}
+  let minimumCostSeconds=Infinity
+  const unresolved=[]
+  for(const [a,x] of left)for(const [b,y] of right){
+    if(a===null&&b===null||!pipelinedPairs&&a===b)continue
+    const shared=[...x.keys].filter(key=>y.keys.has(key)).length
+    const count=x.keys.size*y.keys.size-shared
+    if(!count)continue
+    if(!Number.isSafeInteger(result.pending+count*maxCapacity))return {...result,complete:false}
+    const key=JSON.stringify([a,b].sort())
+    for(let scoreCapacity=1;scoreCapacity<=maxCapacity;scoreCapacity++){
+      result.pending+=count
+      const cost=x.priced===x.keys.size&&y.priced===y.keys.size?
+        estimateConcurrentBatchCost(x.minimum,y.minimum,(history.get(key)??[]).filter(r=>r.scoreCapacity===scoreCapacity)):undefined
+      if(!cost?.samples){unresolved.push({devices:[a,b],scoreCapacity,reason:'missing-compatible-mixed-batch-price'});continue}
+      result.priced+=count;minimumCostSeconds=Math.min(minimumCostSeconds,cost.costSeconds)
+    }
+  }
+  return {...result,complete:result.pending===result.priced,
+    ...(Number.isFinite(minimumCostSeconds)?{minimumCostSeconds}:{}),unresolved}
 }
 
 export function combineConcurrentActionDomains(domains){

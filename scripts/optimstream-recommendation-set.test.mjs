@@ -3,7 +3,7 @@ import { validateFrozenSamplingPlan, chooseProgressiveAuditBatch, createIndepend
 import { candidateEncodingKey } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
 import { test } from 'node:test'
 import { calibratedPanelEconomicHeadroom, calibratedFullFileEconomicHeadroom, evaluateFullFileApproval, resolveCalibratedCardinality, applyCalibratedCardinality, captureFullFileReference, createFullFileReferenceObserver, assembleFullFileCalibration, resolveFullFileCalibration, canonicalPriorSourceKeys, assertReferenceTrainingContext, evaluateResearchAuditStop, assembleJointReferenceCalibration, usesIsolatedJointEvidence, createJointReferenceObserver, evaluateLiveJointEpoch, calibrateJointDecisionResolution, replayJointDecision, replayJointCatalogueTrajectory } from './optimstream-adaptive-calibration.mjs'
-import { provisionalRecommendationSet, isFeasibleAnchoredRecommendation, summarizeRecommendationProjection, summarizeMeasuredActionDomain, createMeasuredSubsetRefinement, compatibleRefinedKeys, createNestedFidelityProgression, chooseConcurrentScoreCapacity, summarizeConcurrentActionDomain, accumulatePairedDiscrepancy, widenWithPairedDiscrepancy, evaluateJointActionEconomics, jointEconomicStopReceipt, jointSearchCompletion, preferredProbeAcquisition, measuredAuditPair, estimateConcurrentRecommendationPair, planConcurrentQuadratureRefinement, estimateConcurrentBatchCost, selectRecommendationAction, nominateAuditReplacementPool, measureBatchMarginalUtility, matchedRecommendationPanelEvidence, boundJointRecommendationGap, estimateFidelityAction, estimateJointFidelityAction, nominateConcurrentRefinement, combineConcurrentActionDomains, matchedFidelityFrameEvidence, measuredFidelityPair, recommendationQuality, recommendationVideoRate, recommendationEncodeEffort, measuredRecommendationPoints, selectAnchoredRecommendationSet, measuredRecommendationSet, prepareAnchoredReplacementGain, prepareJointQualityDiscovery, measureMarginalUtility, estimateMarginalUtilityRate, estimateTitleMarginalUtilityRate, estimatedEconomicBound } from '../src/main/services/OptimStreamRecommendationSet.mjs'
+import { provisionalRecommendationSet, isFeasibleAnchoredRecommendation, summarizeRecommendationProjection, summarizeMeasuredActionDomain, createMeasuredSubsetRefinement, compatibleRefinedKeys, createNestedFidelityProgression, chooseConcurrentScoreCapacity, summarizeConcurrentActionDomain, accumulatePairedDiscrepancy, widenWithPairedDiscrepancy, evaluateJointActionEconomics, jointEconomicStopReceipt, jointSearchCompletion, preferredProbeAcquisition, measuredAuditPair, estimateConcurrentRecommendationPair, planConcurrentQuadratureRefinement, estimateConcurrentBatchCost, selectRecommendationAction, nominateAuditReplacementPool, measureBatchMarginalUtility, matchedRecommendationPanelEvidence, boundJointRecommendationGap, estimateFidelityAction, estimateJointFidelityAction, nominateConcurrentRefinement, buildMixedMeasuredActionPanel, summarizeMixedConcurrentDomain, combineConcurrentActionDomains, matchedFidelityFrameEvidence, measuredFidelityPair, recommendationQuality, recommendationVideoRate, recommendationEncodeEffort, measuredRecommendationPoints, selectAnchoredRecommendationSet, measuredRecommendationSet, prepareAnchoredReplacementGain, prepareJointQualityDiscovery, measureMarginalUtility, estimateMarginalUtilityRate, estimateTitleMarginalUtilityRate, estimatedEconomicBound } from '../src/main/services/OptimStreamRecommendationSet.mjs'
 
 const p = (key, mean, p5, savings, effort) => ({ key, mean, p5, savings, effort })
 const sample = [p('quality', .99, .98, .1, 2), p('compact', .9, .89, .8, 1),
@@ -1416,4 +1416,33 @@ test('calibrated cardinality minimizes supported slots against the full three-sl
  assert.deepEqual(panel.set.keys,['a','b','c'])
  assert.throws(()=>applyCalibratedCardinality({...panel,recommendations:panel.recommendations.slice(0,1)},approval,row=>row.key),/unaudited/)
  assert.equal(applyCalibratedCardinality(panel,{status:'insufficient-validation'},row=>row.key),panel)
+})
+
+
+test('mixed refinement and qualification use exact baselines and distinct coordinates',()=>{
+ const rows=[{key:'a'},{key:'b'},{key:'c'}],refined={...rows[0],fidelity:2},audit={...rows[1],audit:1}
+ assert.deepEqual(buildMixedMeasuredActionPanel(rows,[refined],[audit],r=>r.key),[refined,audit,rows[2]])
+ assert.deepEqual(buildMixedMeasuredActionPanel(rows,[refined],[{...rows[0],audit:1}],r=>r.key),[{key:'a',audit:1},rows[1],rows[2]])
+ assert.throws(()=>buildMixedMeasuredActionPanel(rows,[{key:'unknown'}],[],r=>r.key),/Invalid/)
+ const a={row:{key:'a',gpuId:'g'},kind:'refine',costSeconds:2,gainPerSecond:.5}
+ const b={row:{key:'b',gpuId:'g'},kind:'refine',costSeconds:2,gainPerSecond:.4}
+ const c={row:{key:'c',gpuId:'g'},kind:'qualify',costSeconds:2,gainPerSecond:.3}
+ const opts={candidateKey:r=>r.key,history:new Map(),pipelinedPairs:true,scoreCapacity:1,remainingSeconds:5,mixedKinds:true}
+ assert.deepEqual(nominateConcurrentRefinement([a,b,c],opts).actions,[a,c])
+ assert.equal(nominateConcurrentRefinement([a,b],opts),undefined)
+ assert.equal(nominateConcurrentRefinement([a,{...c,row:a.row}],opts),undefined)
+ const left=[{key:'a',gpuId:'g',costSeconds:2},{key:'b',gpuId:'g',costSeconds:2}]
+ const right=[{key:'a',gpuId:'g',costSeconds:2},{key:'c',gpuId:'g',costSeconds:3}]
+ const unpriced=summarizeMixedConcurrentDomain(left,right,new Map(),1,true,true)
+ assert.equal(unpriced.pending,3)
+ assert.equal(unpriced.priced,0)
+ assert.equal(unpriced.complete,false)
+ const history=new Map([['["g","g"]',[{elapsedMs:3000,predictedMaxMs:2000,scoreCapacity:1}]]])
+ const priced=summarizeMixedConcurrentDomain(left,right,history,1,true,true)
+ assert.equal(priced.pending,3)
+ assert.equal(priced.priced,3)
+ assert.equal(priced.complete,true)
+ assert.equal(priced.minimumCostSeconds,3)
+ assert.equal(summarizeMixedConcurrentDomain(left,right,history,1,true,false).pending,0)
+ assert.equal(summarizeMixedConcurrentDomain(left,[{...right[1],costSeconds:undefined}],history,1,true,true).complete,false)
 })
