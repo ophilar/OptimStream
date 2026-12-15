@@ -90,7 +90,10 @@ export function widenWithPairedDiscrepancy<T extends { mean: number; p5: number;
 export function evaluateJointActionEconomics(options: {
   remainingUtility?: number; valuation?: number; domains: readonly { kind: string; complete: boolean; pending?: number;
     priced?: number; minimumCostSeconds?: number }[]
-}): { complete: boolean; adequate: boolean; reason: string; unresolved?: string[]; estimatedOnly?: boolean }
+}): { complete: boolean; adequate: boolean; reason: string; unresolved?: string[]; estimatedOnly?: boolean;
+  remainingUtility?: number; minimumCost?: number }
+export function jointEconomicStopReceipt(economics: ReturnType<typeof evaluateJointActionEconomics> | undefined,
+  sourceBytes: number): { optimisticAdditionalBytes: number; minimumEstimatedProbeCostBytes: number } | undefined
 export function estimateConcurrentRecommendationPair(points: readonly RecommendationPoint[], first: {
   key: string; channels: readonly { mean: number; sd: number }[]
 }, second: { key: string; channels: readonly { mean: number; sd: number }[] }, options: {

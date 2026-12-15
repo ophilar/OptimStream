@@ -3,7 +3,7 @@ import { createIndependentFinalistPanel, auditProgressiveRecommendationSet, capt
 import { candidateEncodingKey } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
 import { test } from 'node:test'
 import { evaluateResearchAuditStop, assembleJointReferenceCalibration, usesIsolatedJointEvidence, createJointReferenceObserver, evaluateLiveJointEpoch, calibrateJointDecisionResolution, replayJointDecision, replayJointCatalogueTrajectory } from './optimstream-adaptive-calibration.mjs'
-import { summarizeMeasuredActionDomain, createMeasuredSubsetRefinement, compatibleRefinedKeys, createNestedFidelityProgression, chooseConcurrentScoreCapacity, accumulatePairedDiscrepancy, widenWithPairedDiscrepancy, evaluateJointActionEconomics, measuredAuditPair, estimateConcurrentRecommendationPair, estimateConcurrentBatchCost, selectRecommendationAction, nominateAuditReplacementPool, measureBatchMarginalUtility, matchedRecommendationPanelEvidence, boundJointRecommendationGap, estimateFidelityAction, matchedFidelityFrameEvidence, measuredFidelityPair, recommendationQuality, selectAnchoredRecommendationSet, measuredRecommendationSet, prepareAnchoredReplacementGain, prepareJointQualityDiscovery, measureMarginalUtility, estimateMarginalUtilityRate, estimateTitleMarginalUtilityRate, estimatedEconomicBound } from '../src/main/services/OptimStreamRecommendationSet.mjs'
+import { summarizeMeasuredActionDomain, createMeasuredSubsetRefinement, compatibleRefinedKeys, createNestedFidelityProgression, chooseConcurrentScoreCapacity, accumulatePairedDiscrepancy, widenWithPairedDiscrepancy, evaluateJointActionEconomics, jointEconomicStopReceipt, measuredAuditPair, estimateConcurrentRecommendationPair, estimateConcurrentBatchCost, selectRecommendationAction, nominateAuditReplacementPool, measureBatchMarginalUtility, matchedRecommendationPanelEvidence, boundJointRecommendationGap, estimateFidelityAction, matchedFidelityFrameEvidence, measuredFidelityPair, recommendationQuality, selectAnchoredRecommendationSet, measuredRecommendationSet, prepareAnchoredReplacementGain, prepareJointQualityDiscovery, measureMarginalUtility, estimateMarginalUtilityRate, estimateTitleMarginalUtilityRate, estimatedEconomicBound } from '../src/main/services/OptimStreamRecommendationSet.mjs'
 
 const p = (key, mean, p5, savings, effort) => ({ key, mean, p5, savings, effort })
 const sample = [p('quality', .99, .98, .1, 2), p('compact', .9, .89, .8, 1),
@@ -892,4 +892,21 @@ test('whole measured action census distinguishes missing prices from exclusions'
  assert.equal(complete.pending,1)
  assert.throws(()=>summarizeMeasuredActionDomain('fidelity',['a','a'],[]),/Duplicate/)
  assert.throws(()=>summarizeMeasuredActionDomain('fidelity',['a'],[actions[0]]),/Invalid/)
+})
+
+test('whole-domain economic receipt is available before a pending probe dispatch, never for incomplete or stale evidence',()=>{
+  const kinds=['probe','fidelity','qualification','concurrent','model-refinement']
+  const domains=kinds.map(kind=>({kind,complete:true,pending:1,priced:1,minimumCostSeconds:2}))
+  const args={remainingUtility:.125,valuation:.125,domains}
+  const result=evaluateJointActionEconomics(args)
+  assert.deepEqual(jointEconomicStopReceipt(result,1024),{
+    optimisticAdditionalBytes:128,minimumEstimatedProbeCostBytes:256
+  })
+  assert.equal(jointEconomicStopReceipt(undefined,1024),undefined)
+  assert.equal(jointEconomicStopReceipt(evaluateJointActionEconomics({...args,remainingUtility:.5}),1024),undefined)
+  assert.equal(jointEconomicStopReceipt(evaluateJointActionEconomics({...args,domains:domains.slice(1)}),1024),undefined)
+  assert.equal(jointEconomicStopReceipt(evaluateJointActionEconomics({...args,domains:domains.map(row=>({...row,pending:0,priced:0}))}),1024),undefined)
+  assert.equal(jointEconomicStopReceipt(result,Infinity),undefined)
+  assert.equal(jointEconomicStopReceipt({...result,minimumCost:result.remainingUtility},1024),undefined)
+  assert.equal(jointEconomicStopReceipt({...result,estimatedOnly:false},1024),undefined)
 })

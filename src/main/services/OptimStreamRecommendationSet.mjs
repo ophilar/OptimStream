@@ -749,6 +749,19 @@ export function evaluateJointActionEconomics({remainingUtility,valuation,domains
     reason:adequate?'estimated-global-economic-bound':'additional-utility-not-excluded',estimatedOnly:true}
 }
 
+/** Translate a whole-domain estimated economic bound into the existing
+ * byte-equivalent stopping receipt. Exhaustion is handled independently. */
+export function jointEconomicStopReceipt(economics, sourceBytes) {
+  if(economics?.complete!==true||economics.adequate!==true||
+    economics.reason!=='estimated-global-economic-bound'||economics.estimatedOnly!==true||
+    !Number.isFinite(sourceBytes)||sourceBytes<=0)return undefined
+  const optimisticAdditionalBytes=economics.remainingUtility*sourceBytes
+  const minimumEstimatedProbeCostBytes=economics.minimumCost*sourceBytes
+  if(!Number.isFinite(optimisticAdditionalBytes)||optimisticAdditionalBytes<0||
+    !Number.isFinite(minimumEstimatedProbeCostBytes)||optimisticAdditionalBytes>=minimumEstimatedProbeCostBytes)return undefined
+  return {optimisticAdditionalBytes,minimumEstimatedProbeCostBytes}
+}
+
 /** Compare priced actions on one frozen recommendation projection.
  * Cold actions are unpriced learning, not infinite expected utility.
  * All estimates remain research estimates, not stopping certificates. */

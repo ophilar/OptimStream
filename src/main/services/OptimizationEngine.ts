@@ -168,7 +168,8 @@ export interface OptimizationEngineRun {
   measure: (point: CandidateEncodingParameters, dispatchStartedAt: number) => Promise<void>
   /** One alternative measurement action before dispatching the proposed new coordinate. */
   refineBeforeProbe?: (decision: Parameters<NonNullable<OptimStreamProbeOptions['onDecision']>>[0] | undefined) => Promise<boolean>
-  jointEconomicAdequacy?: () => boolean
+  /** Whole-action-domain economic receipt from the current decision epoch. */
+  jointEconomicStop?: () => NonNullable<Parameters<NonNullable<OptimStreamProbeOptions['onDecision']>>[0]['economicStop']> | undefined
   onConcurrentBatch?: (receipt: { keys: string[]; elapsedMs: number; predictedMaxMs?: number; scoreCapacity: number; utility?: MarginalUtilityReceipt }) => void
   onConcurrentChoice?: (receipt: { keys: string[]; selected: boolean; estimatedBatchSeconds: number; costEvidence: string;
     costSamples: number; scoreCapacity: number; capacityTrial: boolean; firstGain: number; secondGain: number; pairGain: number; scenarios: number }) => void
@@ -347,15 +348,21 @@ export function createOptimizationEngine(deadline: number | (() => number), solv
               !await options.refineBeforeProbe(latestDecision)) {
             batchDecisions.clear()
             nextScoreCapacity=1
-            const first = proposed[0]
-            if (!first) {
-              if(options.refineBeforeProbe && solver.kind==='anchored-replacement-experimental' && economicStop &&
-                  options.jointEconomicAdequacy?.()!==true){
-                newCoordinateEconomicStop=economicStop
-                economicStop=undefined
+            if (options.refineBeforeProbe && solver.kind === 'anchored-replacement-experimental') {
+              const jointStop = !noProbeFits ? options.jointEconomicStop?.() : undefined
+              if (jointStop) {
+                economicStop = jointStop
+                noSafeProbe = false
+                return []
               }
-              return proposed
+              // A coordinate-only stop is never a whole-action-domain stop.
+              if (economicStop) {
+                newCoordinateEconomicStop = economicStop
+                economicStop = undefined
+              }
             }
+            const first = proposed[0]
+            if (!first) return proposed
             batchDecisions.set(candidateEncodingKey(first), { decision: latestDecision, estimateMs: dispatchEstimateMs, selectionMs: previousSelectionMs })
             const firstAcquisition=latestDecision?.prediction?.recommendationAcquisition
             if (!concurrent || admission.firstProbe || first.gpuId === undefined ||

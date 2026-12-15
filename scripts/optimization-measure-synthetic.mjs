@@ -1,4 +1,4 @@
-import { measuredRecommendationSet, recommendationQuality, measuredFidelityPair, matchedFidelityFrameEvidence, estimateFidelityAction, measuredAuditPair, nominateAuditReplacementPool, selectRecommendationAction, accumulatePairedDiscrepancy, evaluateJointActionEconomics, createNestedFidelityProgression, estimateTitleMarginalUtilityRate, createMeasuredSubsetRefinement, measuredRecommendationPoints, compatibleRefinedKeys, summarizeMeasuredActionDomain } from '../src/main/services/OptimStreamRecommendationSet.mjs'
+import { measuredRecommendationSet, recommendationQuality, measuredFidelityPair, matchedFidelityFrameEvidence, estimateFidelityAction, measuredAuditPair, nominateAuditReplacementPool, selectRecommendationAction, accumulatePairedDiscrepancy, evaluateJointActionEconomics, jointEconomicStopReceipt, createNestedFidelityProgression, estimateTitleMarginalUtilityRate, createMeasuredSubsetRefinement, measuredRecommendationPoints, compatibleRefinedKeys, summarizeMeasuredActionDomain } from '../src/main/services/OptimStreamRecommendationSet.mjs'
 import { independentComparisonPlan, independentValidationPlan, isAbortFrom, createOptimizationTimeBudget, estimateFinalistPanelMs, FINALIST_VALIDATION_POSITIONS, FINALIST_VALIDATION_WINDOW_SECONDS, COMPLETED_OUTPUT_VALIDATION_POSITIONS, createIndependentFinalistPanel, selectIndependentPanelFinalist, auditProgressiveRecommendationSet, captureMatchedCataloguePanels, createProgressiveAuditReceiptCache } from '../src/main/services/OptimizationFinalistValidation.mjs'
 import { link, lstat, mkdir, mkdtemp, open, readFile, readdir, stat, statfs } from 'node:fs/promises'
 import { createOptimStreamScratch, cleanOptimStreamScratch } from '../src/main/services/transcoding/OptimStreamScratch.mjs'
@@ -1776,6 +1776,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       }
     })
     const learnFidelity = async decision => {
+      latestJointEconomics=undefined
       if (decision?.reason === 'objective-no-time-fit' || decision?.acquisitionScope && decision.acquisitionScope.stage !== 'unrestricted') return false
       if (search.solverKind !== 'anchored-replacement-experimental' || capture || reviewDirectory ||
           !auditPlan?.independent || !(maximumOutputBytesPerSecond > 0)) return false
@@ -1803,7 +1804,8 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       // new-coordinate search, or when evaluating convergence.
       const domainRows=measured.filter(policy.isComparableOptimStreamObservation)
       const domainKeys=domainRows.map(policy.candidateEncodingKey)
-      const fullActions=!decision?.point||latestJointDecision?.statisticallyAdequate===true
+      const fullActions=!decision?.point||latestJointDecision?.statisticallyAdequate===true||
+        decision?.recommendationPhase?.economicBound?.stop===true
       const nominatedKeys=new Set(pool?.keys??set.keys)
       const alternatives=domainRows.filter(row=>recommendationQuality(row,qualityBasis)&&
         (fullActions||nominatedKeys.has(policy.candidateEncodingKey(row))))
@@ -1893,7 +1895,9 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
           reason:status==='unresolved'?'incomplete-audit-receipt':price?undefined:'missing-compatible-audit-price'}
       }))
       latestJointEconomics=evaluateJointActionEconomics({remainingUtility,valuation:opportunityRate,domains:[
-        {kind:'probe',complete:pricing!==undefined&&decision?.acquisitionScope?.stage==='unrestricted',
+        {kind:'probe',complete:pricing!==undefined&&decision?.acquisitionScope?.stage==='unrestricted'&&
+          decision?.recommendationPhase?.coverage==='model-covered'&&
+          decision?.resolution?.unresolvedAttempted.length===0,
           pending:pricing?.total,priced:pricing?.priced,minimumCostSeconds:pricing?.minimumCostSeconds},
         fidelityDomain,qualificationDomain,
         {kind:'concurrent',complete:!concurrentProbes,pending:concurrentProbes?undefined:0,priced:concurrentProbes?undefined:0},
@@ -1901,6 +1905,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
           pending:modelSnapshot?.complete===true||numericalGap===0?0:undefined,priced:modelSnapshot?.complete===true||numericalGap===0?0:undefined},
       ]})
       latestJointEconomics.measuredActionDomains={fidelity:fidelityDomain,qualification:qualificationDomain}
+      if(jointEconomicStopReceipt(latestJointEconomics,Number(input.size)))return false
       // Existing cold-start probes are still needed to learn the discrepancy
       // model. Use explicit unpriced learning only before a comparable
       // positive forecast is available, never label it expected improvement.
@@ -2063,7 +2068,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       onDispatchBlocked: (point, reason, remainingMs, dispatchEstimateMs) => trace?.('probe-dispatch-blocked', { reason, point, remainingMs, dispatchEstimateMs }),
       onProbeStart: (point, remainingMs) => trace?.('probe-start', { point, attempt: attempted.size, remainingBudgetMs: Math.floor(remainingMs) }),
       refineBeforeProbe: modules.options.jointPanelCapture ? undefined : learnFidelity,
-      jointEconomicAdequacy:()=>latestJointEconomics?.complete===true&&latestJointEconomics.adequate===true,
+      jointEconomicStop:()=>jointEconomicStopReceipt(latestJointEconomics,Number(input.size)),
       async afterMeasurement() {
         if (modules.options.jointPanelCapture || !audit || searchBudgetMs === undefined || !completeProbeMs.length) return
         // Reserve all objective roles, even if today's provisional winners
