@@ -59,8 +59,17 @@ export function assessOptimizationMetricBasis(frame: MetricFrameEvidence): Optim
   const hasSdrTag = [colorTransfer, colorPrimaries, colorSpace].includes('bt709')
   const hasHdrTag = [colorTransfer, colorPrimaries, colorSpace].some(tag => ['smpte2084', 'arib-std-b67', 'bt2020', 'bt2020nc'].includes(tag ?? ''))
   if (hasSdrTag && hasHdrTag) return unsupported('unverified-colorimetry', 'Contradictory SDR and HDR color metadata is blocked')
+  // The native HDR model is a distinct measurement contract. Require
+  // coherent, explicitly ranged 10-bit PQ evidence; never reinterpret HDR
+  // as SDR, infer missing HDR tags, or admit dynamic metadata.
+  if (colorTransfer === 'smpte2084' && colorPrimaries === 'bt2020' && colorSpace === 'bt2020nc' &&
+      Number.isSafeInteger(width) && Number(width)>0 && Number.isSafeInteger(height) && Number(height)>0 &&
+      pixelFormat === 'yuv420p10le' && ['tv','pc'].includes(colorRange ?? '')) {
+    return {status:'supported',metricBasis:{model:HDR_VMAF_V1_MODEL,domain:'hdr10',vmafMaximum:VMAF_SCORE_MAXIMUM,
+      qualityContract:'uncalibrated',colorEvidence:'embedded',rangeEvidence:'embedded'}}
+  }
   if (colorTransfer === 'smpte2084' || colorTransfer === 'arib-std-b67' || colorPrimaries === 'bt2020' || colorSpace === 'bt2020nc') {
-    return unsupported(colorTransfer === 'arib-std-b67' ? 'unsupported-hlg' : 'unsupported-hdr10-domain', 'HDR video is outside the SDR optimization measurement domain')
+    return unsupported(colorTransfer === 'arib-std-b67' ? 'unsupported-hlg' : 'unsupported-hdr10-domain', 'Unsupported HDR evidence is outside the SDR and native HDR10 optimization measurement domains')
   }
   if (!width || !height || !pixelFormat || (!['tv', 'pc'].includes(colorRange ?? '') && !(pixelFormat === 'yuv420p' &&
       [colorTransfer, colorPrimaries, colorSpace].every(tag => !tag || tag === 'unknown' || tag === 'unspecified')))) {

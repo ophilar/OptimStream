@@ -1162,7 +1162,7 @@ export class MeasuredOptimizationService {
     if (!approved?.plan.independent || !approved.plan.windows.length ||
         approved.measurement.incompleteMeasurement || approved.measurement.qualityRejectedReason ||
         approved.measurement.playbackBlockers?.length ||
-        !approved.measurement.metricBasis || approved.measurement.metricBasis.model !== SDR_VMAF_V1_MODEL ||
+        !approved.measurement.metricBasis || ![SDR_VMAF_V1_MODEL,HDR_VMAF_V1_MODEL].some(model=>model===approved.measurement.metricBasis?.model) ||
         ![approved.measurement.vmafMean, approved.measurement.vmafP5].every(v => Number.isFinite(v) && v >= 0 && v <= 100) ||
         !Number.isFinite(approved.measurement.cambiMean) || approved.measurement.cambiMean < 0) {
       throw new Error('Missing complete independent approved native finalist; refusing output activation')
@@ -1360,7 +1360,7 @@ export class MeasuredOptimizationService {
         // Automatically collect a source-only residual once per exact sample plan.
         // Without a validated classifier, structural evidence is collected for
         // every eligible preserve-mode candidate rather than guessing at grain.
-        const grainSource: GrainSourceEvidence = legacyAudit || metricBasis?.domain !== 'sdr' ||
+        const grainSource: GrainSourceEvidence = legacyAudit || !metricBasis || !['sdr','hdr10'].includes(metricBasis.domain) ||
             !['yuv420p', 'yuv420p10le'].includes(source.pixelFormat ?? '')
           ? { status: 'unavailable', reason: 'unsupported-metric' }
           : request.referenceFilter || request.referenceInputArgs?.length

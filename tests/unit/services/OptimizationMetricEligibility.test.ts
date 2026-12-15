@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
-  assessOptimizationMetricBasis, resolveOptimizationMetricBasis, OptimizationMetricEligibilityError,
+  assessOptimizationMetricBasis, resolveOptimizationMetricBasis, OptimizationMetricEligibilityError, isOptimizationMetricBasis, sameOptimizationMetricContract,
 } from '@main/services/OptimizationMetricBasis'
 
 const sdr = { width: 1920, height: 1080, pixelFormat: 'yuv420p', colorTransfer: 'bt709',
@@ -12,6 +12,7 @@ describe('optimization metric eligibility', () => {
   it.each([
     [sdr, 'sdr', 'vmaf_v1.0.16_3d0h'],
     [{ ...sdr, pixelFormat: 'yuv420p10le' }, 'sdr', 'vmaf_v1.0.16_3d0h'],
+    [hdr, 'hdr10', 'hdr_vmaf_v1.1.8_3d0h'],
   ] as const)('returns the official model route for %o', (frame, domain, model) => {
     const metricBasis = { domain, model, vmafMaximum: 100, qualityContract: 'uncalibrated', colorEvidence: 'embedded', rangeEvidence: 'embedded' }
     expect(assessOptimizationMetricBasis(frame)).toEqual({ status: 'supported', metricBasis })
@@ -57,4 +58,15 @@ it('does not treat metadata-free 1080p SDR as perceptually calibrated', () => {
   expect(resolveOptimizationMetricBasis({ width: 1920, height: 1080, pixelFormat: 'yuv420p' })).toMatchObject({
     domain: 'sdr', colorEvidence: 'inferred', rangeEvidence: 'unknown', qualityContract: 'uncalibrated',
   })
+})
+
+
+it('keeps native HDR evidence separate from SDR and rejects inferred HDR metadata',()=>{
+  const pq=resolveOptimizationMetricBasis(hdr),bt709=resolveOptimizationMetricBasis(sdr)
+  expect(isOptimizationMetricBasis(pq)).toBe(true)
+  expect(sameOptimizationMetricContract(pq,bt709)).toBe(false)
+  expect(isOptimizationMetricBasis({...pq,colorEvidence:'inferred'})).toBe(false)
+  expect(isOptimizationMetricBasis({...pq,rangeEvidence:'unknown'})).toBe(false)
+  expect(assessOptimizationMetricBasis({...hdr,colorSpace:'bt2020c'}).status).toBe('unsupported')
+  expect(assessOptimizationMetricBasis({...hdr,unsupportedHdrMetadata:true}).status).toBe('unsupported')
 })

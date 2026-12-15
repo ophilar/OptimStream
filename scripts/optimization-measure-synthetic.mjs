@@ -1170,6 +1170,17 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
   if (metricBasis && (metricBasis.domain === 'hdr10') !== (['HDR10', 'PQ'].includes(analysis.video.hdrFormat))) {
     throw new Error('Encoded input HDR signaling and the scoring route disagree')
   }
+  // Keep the existing profile-based production route SDR-only. Native
+  // HDR discovery and reference collection use the anchored policy, and
+  // publication requires its independently calibrated selected receipt.
+  if(metricBasis?.domain==='hdr10'&&!anchoredSelection&&modules.options.solverKind!=='anchored-replacement-experimental'){
+    return {evidenceKind:'local-file-samples',decision:'unsupported-scoring-domain',
+      scoringEligibility:{domain:'hdr10',code:'unsupported-hdr10-domain',message:'Native HDR10 requires anchored discovery and calibrated selected execution'},
+      sourceIdentity,qualityAcceptance:{evaluated:false},measurements:[],
+      qualityChoices:policy.summarizeMeasuredOptimizationQualityChoices({candidates:[],complete:false,unavailableReason:'unsupported-scoring-domain'}),
+      ...(output?{encoding:{status:'not-qualified'}}:{})}
+  }
+  const nativeMetric= ['vmaf_v1.0.16_3d0h','hdr_vmaf_v1.1.8_3d0h'].includes(metricBasis?.model)
   const absoluteQualityUnestablished = metricBasis?.qualityContract === 'uncalibrated'
   const targetCodecs = modules.codec.OPTIMIZATION_VIDEO_CODECS.map(codec => codec.value)
     .filter(codec => (!modules.options.targetCodec || codec === modules.options.targetCodec) && !modules.codec.isSameVideoCodec(analysis.video.codec, codec))
@@ -1850,7 +1861,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     }
     let selectedAudit
     if(selection){
-      if(metricBasis?.model!=='vmaf_v1.0.16_3d0h')
+      if(!nativeMetric||metricBasis?.domain==='hdr10'&&!anchoredSelection)
         throw new Error('Selected output verification is not qualified for the current scoring model')
       if(!measurementKey||!auditMeasurementScope||!(maximumOutputBytesPerSecond>0)||measured.length!==1)
         throw new Error('Selected execution requires exact tuning and independent audit observations')
@@ -1863,8 +1874,15 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       if(anchoredSelection&&!await modules.observationStore.hasSelectionApproval(
         optimStreamMeasurementKey(selectionApprovalBinding(selection))))
         throw new Error('Selected anchored configuration has no authoritative local calibrated approval')
-      const admission=evaluateFinalistMeasurement(policy,qualityProfile,maximumOutputBytesPerSecond,{candidates:[selectedAudit]})
-      if(admission.status!=='passed')throw new Error('Selected audit observation no longer passes finalist policy')
+      if(anchoredSelection){
+        const quality=recommendationQuality(selectedAudit,grainPolicy==='remove'?'primary-reference':'symmetric-filtered')
+        if(!quality||!policy.isComparableOptimStreamObservation(selectedAudit)||
+          !(selectedAudit.outputBytes/selectedAudit.sampledDurationSeconds<maximumOutputBytesPerSecond))
+          throw new Error('Selected audit observation no longer passes anchored feasibility')
+      }else{
+        const admission=evaluateFinalistMeasurement(policy,qualityProfile,maximumOutputBytesPerSecond,{candidates:[selectedAudit]})
+        if(admission.status!=='passed')throw new Error('Selected audit observation no longer passes finalist policy')
+      }
       if(!await sourceUnchanged())throw new Error('Source changed before selected execution')
       trace?.('selection-admitted',{candidate:selection.candidateKey,measurementScope,auditMeasurementScope})
     }
@@ -1941,9 +1959,9 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       encoderPolicy,modules.options.targetCodec??null,qualityProfile,modules.options.videoRateCeiling??null])
     let fullFileCalibration,fullFileEvaluation
     if(modules.options.fullFileReferenceCapture){
-      if(sourceIdentity.kind!=='filesystem-v1'||metricBasis?.model!=='vmaf_v1.0.16_3d0h'||grainPolicy!=='preserve'||
+      if(sourceIdentity.kind!=='filesystem-v1'||!nativeMetric||grainPolicy!=='preserve'||
         !auditPlan?.independent||!(maximumOutputBytesPerSecond>0)||retainedStreams.some(stream=>!['audio','subtitle'].includes(stream.codec_type)))
-        throw new Error('Full-file reference capture requires supported SDR, known retention rates and an independent audit plan')
+        throw new Error('Full-file reference capture requires a supported native scoring model, known retention rates and an independent audit plan')
       const referenceSignal=parentSignal
       const content=await hashOptimStreamSourceIdentity(sourcePath,input,referenceSignal)
       const countFrames=async file=>{
@@ -2637,7 +2655,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       recommendationPanel?.set?.keys??[],{
         auditComplete:recommendationPanel?.status==='panel-observed'&&recommendationPanel.prefixes.at(-1)?.blocks===auditPlan?.windows.length,
         outputPlanIndependent:qualifiedOutputPlan?.independent===true}):undefined
-    if(anchoredApproval?.status==='validated'&&(metricBasis?.model!=='vmaf_v1.0.16_3d0h'||!measurementKey||
+    if(anchoredApproval?.status==='validated'&&(!nativeMetric||!measurementKey||
       modules.options.videoRateCeiling!==undefined||retainedStreams.some(s=>!['audio','subtitle'].includes(s.codec_type))))
       anchoredApproval={status:'insufficient-validation',reason:'unsupported-selected-execution-contract',liveQualification:false}
     if(recommendationPanel&&qualificationHistory.length){

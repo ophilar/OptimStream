@@ -14,7 +14,9 @@ export function isOptimizationMetricBasis(value) {
   const m = value
   return m.vmafMaximum === VMAF_SCORE_MAXIMUM && (
     (m.model === LEGACY_VMAF_MODEL && m.domain === 'sdr' && m.qualityContract === 'legacy-audit') ||
-    (m.model === SDR_VMAF_V1_MODEL && m.domain === 'sdr' && ['uncalibrated', 'calibrated'].includes(m.qualityContract))) &&
+    (m.model === SDR_VMAF_V1_MODEL && m.domain === 'sdr' && ['uncalibrated', 'calibrated'].includes(m.qualityContract)) ||
+    (m.model === HDR_VMAF_V1_MODEL && m.domain === 'hdr10' && ['uncalibrated','calibrated'].includes(m.qualityContract) &&
+      m.colorEvidence==='embedded' && m.rangeEvidence==='embedded')) &&
     ['embedded', 'inferred', 'ambiguous'].includes(m.colorEvidence) &&
     ['embedded', 'measured', 'unknown'].includes(m.rangeEvidence)
 }
