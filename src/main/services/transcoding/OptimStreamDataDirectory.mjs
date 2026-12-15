@@ -4,11 +4,20 @@ import { readdirSync, statSync, realpathSync } from 'node:fs'
 
 /** Explicitly bind an existing authoritative store during consumer cutover. */
 export function configuredOptimStreamDataDirectory() {
-  const value = process.env.TOTALITY_OPTIMSTREAM_DATA_DIR
-  if (!value) return undefined
-  if (!path.isAbsolute(value) || /^[/\\\\]{2}/.test(value) || path.resolve(value) === path.parse(path.resolve(value)).root)
-    throw new Error('TOTALITY_OPTIMSTREAM_DATA_DIR must be an absolute local directory, not a volume root')
-  return path.resolve(value)
+  const bindings = ['OPTIMSTREAM_DATA_DIR', 'TOTALITY_OPTIMSTREAM_DATA_DIR'].flatMap(name => {
+    const value = process.env[name]
+    if (!value) return []
+    if (!path.isAbsolute(value) || /^[/\\\\]{2}/.test(value) || path.resolve(value) === path.parse(path.resolve(value)).root)
+      throw new Error(name + ' must be an absolute local directory, not a volume root')
+    const directory = path.resolve(value)
+    let canonical
+    try { canonical = realpathSync(directory) }
+    catch (error) { if (error.code !== 'ENOENT') throw error; canonical = directory }
+    return [canonical]
+  })
+  const keys = new Set(bindings.map(value => process.platform === 'win32' ? value.toLowerCase() : value))
+  if (keys.size > 1) throw new Error('Conflicting OptimStream data directory bindings; choose one authoritative store')
+  return bindings[0]
 }
 
 export function nativeOptimStreamCacheDirectory(platform = process.platform, env = process.env, home = os.homedir()) {

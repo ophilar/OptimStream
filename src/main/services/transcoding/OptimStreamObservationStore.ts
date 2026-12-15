@@ -288,10 +288,10 @@ function decode(value: unknown, identity: string): OptimStreamObservation[] | un
   return observations.length === file.observations.length ? observations : undefined
 }
 
-/** The same resolved knowledge directory owns observations and capability snapshots.
- * Only the existing legacy route imports historical Totality profiles. */
+/** The resolved directory is the sole automatic observation owner.
+ * Explicit historical imports are not part of ordinary store opening. */
 export function createCanonicalOptimStreamObservationStore(storage: OptimStreamStorage) {
-  return createOptimStreamObservationStore(storage.directory, {}, storage.legacyProfileDirectory)
+  return createOptimStreamObservationStore(storage.directory)
 }
 
 export function createOptimStreamObservationStore(directory: string, options: OptimStreamObservationStoreOptions = {},

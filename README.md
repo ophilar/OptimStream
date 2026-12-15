@@ -25,7 +25,7 @@ The JSON request interface uses protocol version 2 and validates against the [pu
 
 To discover capabilities using a specific tool pair, send `{"protocolVersion":2,"operation":"capabilities","ffmpegPath":"ffmpeg","ffprobePath":"ffprobe","refreshCapabilities":true}`. Absolute tool paths are also accepted. The result is a protocol 2 envelope with the capability report; `--capabilities` retains its existing CLI output.
 
-Set `TOTALITY_OPTIMSTREAM_DATA_DIR` to the existing absolute canonical observation directory to reuse existing measurements. With one existing observation store, OptimStream binds that directory directly; multiple distinct stores require explicit reconciliation. Keep the same authoritative directory during migration. The mathematical specification is in [docs/optimstream-mathematical-model.html](docs/optimstream-mathematical-model.html).
+Normally the engine automatically resolves its cache. For an explicit migration binding, set `OPTIMSTREAM_DATA_DIR` to the existing absolute canonical observation directory. `TOTALITY_OPTIMSTREAM_DATA_DIR` remains a compatibility alias; conflicting bindings are rejected. With one existing observation store, OptimStream binds that directory directly; multiple distinct stores require explicit reconciliation. Keep the same authoritative directory during migration. The mathematical specification is in [docs/optimstream-mathematical-model.html](docs/optimstream-mathematical-model.html).
 
 ## Anchored design research
 
