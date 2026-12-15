@@ -74,6 +74,31 @@ export function pairTemporalContextTrial({parent,child,full,kind,cost},{
 }
 
 
+
+/** Strict native framehash parser for research crops. No inferred cadence or
+ * generated timestamps are accepted as evidence. */
+export function parseTemporalContextFrameHashes(text){
+  const timeBase=/^#tb 0:\s*(\d+)\/(\d+)\s*$/m.exec(text)?.slice(1).map(Number)
+  const sequence=text.split(/\r?\n/).filter(line=>line.trim()&&!line.startsWith('#')).map(line=>{
+    const row=/^\s*0,\s*-?\d+,\s*(-?\d+),\s*\d+,\s*\d+,\s*([a-f0-9]{64})\s*$/i.exec(line)
+    return row?[Number(row[1]),row[2].toLowerCase()]:undefined
+  })
+  if(!timeBase?.every(n=>Number.isSafeInteger(n)&&n>0)||sequence.length<2||
+    sequence.some((row,i)=>!row||!Number.isSafeInteger(row[0])||(i>0&&row[0]<=sequence[i-1][0])))
+    throw new Error('Context capture requires complete ordered native framehash evidence')
+  return {timeBase,sequence}
+}
+
+export function sameTemporalContextFrames(a,b,comparePixels=true,matchAbsolutePts=false){
+  return a.sequence.length===b.sequence.length&&a.sequence.every(([pts,hash],i)=>{
+    const [otherPts,otherHash]=b.sequence[i]
+    const elapsed=BigInt(pts)-(matchAbsolutePts?0n:BigInt(a.sequence[0][0]))
+    const otherElapsed=BigInt(otherPts)-(matchAbsolutePts?0n:BigInt(b.sequence[0][0]))
+    return (!comparePixels||hash===otherHash)&&
+      elapsed*BigInt(a.timeBase[0])*BigInt(b.timeBase[1])===otherElapsed*BigInt(b.timeBase[0])*BigInt(a.timeBase[1])
+  })
+}
+
 /** Split-conformal upper order statistic. Insufficient independent titles
  * produce no finite bound, never an extrapolated empirical quantile. */
 export function independentTitleUpperQuantile(values, alpha) {

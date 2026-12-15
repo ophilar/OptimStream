@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { validateFrozenSamplingPlan, chooseProgressiveAuditBatch, createIndependentFinalistPanel, auditProgressiveRecommendationSet, captureMatchedCataloguePanels, createProgressiveAuditReceiptCache, orderIndependentAuditPlan, selectionApprovalBinding, qualifiedObservationBinding } from '../src/main/services/OptimizationFinalistValidation.mjs'
 import { candidateEncodingKey } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
 import { test } from 'node:test'
-import { pairTemporalContextTrial, fullFileCalibrationPolicyScope, boundFullFileQualificationScope, installFullFileCalibration, registerFullFileCalibrationPlan, collectFullFileCalibrationTrajectory, calibratedPanelEconomicHeadroom, calibratedFullFileEconomicHeadroom, evaluateFullFileApproval, evaluateAuditedStagingApproval, resolveCalibratedCardinality, applyCalibratedCardinality, captureFullFileReference, createFullFileReferenceObserver, assembleFullFileCalibration, resolveFullFileCalibration, canonicalPriorSourceKeys, assertReferenceTrainingContext, evaluateResearchAuditStop, assembleJointReferenceCalibration, usesIsolatedJointEvidence, createJointReferenceObserver, evaluateLiveJointEpoch, evaluateJointDecisionEnvelope, calibrateJointDecisionResolution, replayJointDecision, replayJointCatalogueTrajectory } from './optimstream-adaptive-calibration.mjs'
+import { parseTemporalContextFrameHashes, sameTemporalContextFrames, pairTemporalContextTrial, fullFileCalibrationPolicyScope, boundFullFileQualificationScope, installFullFileCalibration, registerFullFileCalibrationPlan, collectFullFileCalibrationTrajectory, calibratedPanelEconomicHeadroom, calibratedFullFileEconomicHeadroom, evaluateFullFileApproval, evaluateAuditedStagingApproval, resolveCalibratedCardinality, applyCalibratedCardinality, captureFullFileReference, createFullFileReferenceObserver, assembleFullFileCalibration, resolveFullFileCalibration, canonicalPriorSourceKeys, assertReferenceTrainingContext, evaluateResearchAuditStop, assembleJointReferenceCalibration, usesIsolatedJointEvidence, createJointReferenceObserver, evaluateLiveJointEpoch, evaluateJointDecisionEnvelope, calibrateJointDecisionResolution, replayJointDecision, replayJointCatalogueTrajectory } from './optimstream-adaptive-calibration.mjs'
 import { matchedOutputContextPairs, provisionalRecommendationSet, isFeasibleAnchoredRecommendation, summarizeRecommendationProjection, summarizeMeasuredActionDomain, createMeasuredSubsetRefinement, compatibleRefinedKeys, createNestedFidelityProgression, chooseConcurrentScoreCapacity, summarizeConcurrentActionDomain, accumulatePairedDiscrepancy, completedOutputDiscrepancies, widenWithPairedDiscrepancy, evaluateJointActionEconomics, jointEconomicStopReceipt, jointSearchCompletion, preferredProbeAcquisition, measuredAuditPair, estimateConcurrentRecommendationPair, planConcurrentQuadratureRefinement, estimateConcurrentBatchCost, selectRecommendationAction, nominateAuditReplacementPool, measureBatchMarginalUtility, matchedRecommendationPanelEvidence, boundJointRecommendationGap, estimateFidelityAction, estimateJointFidelityAction, nominateConcurrentRefinement, buildMixedMeasuredActionPanel, summarizeMixedConcurrentDomain, summarizeProbeMeasuredConcurrentDomain, combineConcurrentActionDomains, matchedFidelityFrameEvidence, measuredFidelityPair, recommendationQuality, recommendationVideoRate, recommendationEncodeEffort, measuredRecommendationPoints, selectAnchoredRecommendationSet, measuredRecommendationSet, prepareAnchoredReplacementGain, prepareJointQualityDiscovery, measureMarginalUtility, estimateMarginalUtilityRate, estimateTitleMarginalUtilityRate, estimatedEconomicBound } from '../src/main/services/OptimStreamRecommendationSet.mjs'
 
 const p = (key, mean, p5, savings, effort) => ({ key, mean, p5, savings, effort })
@@ -1958,4 +1958,67 @@ test('size-censored temporal attempts retain only a lower bound and never become
   assert.equal(result.predictionError,undefined)
   assert.equal(pairTemporalContextTrial({...trial,full:{...full,lowerBoundBytes:99}},split),undefined)
   assert.equal(pairTemporalContextTrial({...trial,full:{...full,denoised:trial.full.denoised}},split),undefined)
+})
+
+test('native context crop evidence compares SHA-256 and exact cadence across rational clocks',()=>{
+  const hashes=(step,base,start=0)=>parseTemporalContextFrameHashes('#tb 0: '+base+
+    '\n0, 0, '+start+', 1, 4, '+'a'.repeat(64)+'\n0, 0, '+(start+step)+', 1, 4, '+'b'.repeat(64))
+  assert.equal(sameTemporalContextFrames(hashes(40,'1/1000'),hashes(3600,'1/90000',4)),true)
+  assert.equal(sameTemporalContextFrames(hashes(40,'1/1000'),hashes(3600,'1/90000',4),true,true),false)
+  assert.equal(sameTemporalContextFrames(hashes(41,'1/1000'),hashes(3600,'1/90000')),false)
+  const altered=hashes(40,'1/1000')
+  altered.sequence[1][1]='c'.repeat(64)
+  assert.equal(sameTemporalContextFrames(hashes(40,'1/1000'),altered),false)
+  assert.equal(sameTemporalContextFrames(hashes(40,'1/1000'),altered,false),true)
+  assert.throws(()=>parseTemporalContextFrameHashes('#tb 0: 1/1000\n0, 0, 0, 1, 4, finite'),/ordered native/)
+})
+
+test('nonpublishing context study clears scratch and keeps censored and interrupted attempts distinct',async()=>{
+  const {mkdtemp,writeFile,readdir,readFile,rm}=await import('node:fs/promises')
+  const {tmpdir}=await import('node:os')
+  const {join}=await import('node:path')
+  const {captureLocalTemporalContext}=await import('./optimization-measure-synthetic.mjs')
+  const dir=await mkdtemp(join(tmpdir(),'optimstream-context-test-'))
+  const sourcePath=join(dir,'source.mkv')
+  try{
+    await writeFile(sourcePath,'immutable source')
+    const trials=[]
+    const window={startSeconds:1,durationSeconds:1}
+    const req={sourcePath,sourceBytes:16,workDirectory:dir,signal:new AbortController().signal,sourceUnchanged:async()=>true,
+      trial:{anchor:{},parentScope:'a'.repeat(64),childScope:'b'.repeat(64),parentWindows:[window],childWindows:[window]},
+      contentSha256:'c'.repeat(64),measureRows:async()=>({frames:[],paths:[]}),
+      matchedFrames:()=>({matchedInterior:true,matches:[{frames:10}]}),
+      async encodeFull(_point,outputPath){await writeFile(outputPath,'scratch');return {completed:false,lowerBoundBytes:18}},
+      checkpoint:{read:async()=>undefined,write:async(_key,receipt)=>{trials.push(receipt);return receipt}},
+      contract:{candidateKey:'candidate',commandFingerprint:'d'.repeat(64),outputExtension:'.mkv',isTerminationError:()=>false}}
+    const outcome=await captureLocalTemporalContext(req)
+    assert.equal(outcome.status,'size-censored')
+    assert.equal(outcome.receipt.fitEligible,false)
+    assert.equal(outcome.receipt.lowerBoundBytes,18)
+    assert.equal(trials.length,1)
+    const completed=await captureLocalTemporalContext({...req,
+      trial:{...req.trial,childWindows:[{startSeconds:0,durationSeconds:3}]},
+      matchedFrames:()=>({matchedInterior:true,matches:[{frames:2,leadingFrames:1}]}),
+      measureRows:async()=>({frames:[],paths:['fixture.mkv']}),
+      async encodeFull(_point,out){await writeFile(out,'candidate');return {completed:true}},
+      measureFrames:async()=>({timeBase:[1,25],sequence:[[0,'e'.repeat(64)],[1,'f'.repeat(64)]]}),
+      cutCenter:async(_file,_start,_offset,_count,cut)=>({file:cut,frames:{timeBase:[1,25],
+        sequence:[[0,'e'.repeat(64)],[1,'f'.repeat(64)]]}}),
+      scoreCenter:async(_source,file)=>({measurementFingerprint:'fixture',metricBasis:'fixture',pooledStructuralVmaf:{
+        frames:2,vmafMean:file.endsWith('score-short.mkv')?95:94,vmafP5:90}}),
+      contract:{...req.contract,reservedAuditWindows:[],sameMetric:(a,b)=>a===b}})
+    assert.equal(completed.status,'observed')
+    assert.equal(completed.receipt.actualOutputBytes,9)
+    assert.equal(completed.receipt.centerOutcome,'center-quality-regression')
+    assert.equal(completed.receipt.wholeFileQualityAccepted,false)
+    assert.equal(completed.receipt.fitEligible,false)
+    assert.deepEqual(completed.receipt.predictionError,{short:{mean:1,p5:0},refined:{mean:0,p5:0}})
+    assert.equal(trials.length,2)
+    assert.deepEqual(await readdir(dir),['source.mkv'])
+    const interrupted=await captureLocalTemporalContext({...req,encodeFull:async()=>{throw new Error('worker failure')}})
+    assert.equal(interrupted.status,'incomplete')
+    assert.equal(trials.length,2)
+    assert.deepEqual(await readdir(dir),['source.mkv'])
+    assert.equal(await readFile(sourcePath,'utf8'),'immutable source')
+  }finally{await rm(dir,{recursive:true,force:true})}
 })
