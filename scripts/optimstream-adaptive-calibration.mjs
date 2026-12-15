@@ -129,22 +129,16 @@ export function planColdTemporalContextPilot({contentSha256,muxFingerprint,sourc
   const identity=roster[0],trial=choices.get(identity)
   const panel={nominationFingerprint:digest(['cold-context-pilot-v1',contentSha256,muxFingerprint,roster]),
     compatibleCoordinates:roster.length,candidateKey:trial.key,lane:trial.lane,ceilingMs}
-  if(trial.timingMode!=='isolated'||!positive(trial.probeWallMs)||!positive(trial.encodeSecondsPerSourceSecond))
-    return unresolved('selected-transition-unpriceable',panel)
-  const parentSeconds=trial.parentWindows.reduce((sum,w)=>sum+w.durationSeconds,0)
-  const childSeconds=trial.childWindows.reduce((sum,w)=>sum+w.durationSeconds,0)
-  const parentProbeMs=trial.probeWallMs
-  const childProbeMs=parentProbeMs*childSeconds/parentSeconds
-  const continuousEncodeMs=trial.encodeSecondsPerSourceSecond*sourceDurationSeconds*1000
-  // The three score arms each inspect one frozen parent center. Their share
-  // of the observed parent probe is a scale proxy, not measured scorer cost.
-  const verificationProxyMs=3*parentProbeMs*trial.parentWindows[0].durationSeconds/parentSeconds
-  const totalMs=parentProbeMs+childProbeMs+continuousEncodeMs+verificationProxyMs
-  const estimate={evidence:'same-command-isolated-sample-linear-projection-not-a-runtime-bound',
-    parentProbeMs,childProbeMs,continuousEncodeMs,verificationProxyMs,totalMs}
-  if(!positive(totalMs))return unresolved('selected-transition-unpriceable',panel)
-  if(totalMs>Math.min(remainingMs,ceilingMs))return unresolved('selected-transition-outside-research-ceiling',{...panel,estimate})
-  return {status:'ready',...panel,estimate,trial}
+  // One blended sample timing cannot price setup, full encoding, and scoring.
+  return unresolved('selected-transition-unpriceable',{
+    ...panel,
+    measuredParentProbeMs:trial.timingMode==='isolated'&&positive(trial.probeWallMs)?trial.probeWallMs:null,
+    requiredCostEvidence:[
+      'same-command isolated parent and child timings at two durations, with setup measured separately',
+      'same-command isolated complete continuous encode timing or measured marginal encode cost at relevant durations',
+      'matched-center verification wall time for the frozen scorer and geometry',
+    ],
+  })
 }
 
 /** Split-conformal upper order statistic. Insufficient independent titles
