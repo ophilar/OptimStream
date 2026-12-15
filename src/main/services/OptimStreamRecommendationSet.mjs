@@ -556,13 +556,17 @@ export function estimateFidelityAction(measurements, target, pairs, options) {
     [p.deltaMean,p.deltaP5,p.logRateRatio,p.refinedWallMs,p.baselineWallMs].every(Number.isFinite) &&
     p.refinedWallMs > 0 && p.baselineWallMs > 0)
   if (new Set(usable.map(p => p.key)).size < 2) return undefined
-  const base = measuredRecommendationPoints(measurements, options)
-  if (!base?.some(p=>p.key===key)) return undefined
+  // A sampled oversized coordinate can become feasible under a paired
+  // refinement. It is not an incumbent, but its information value remains
+  // part of the action domain. Preserve the frozen projection in fantasies.
+  const base = measuredRecommendationPoints(measurements, {...options,includeInfeasible:false})
+  const targetPoint = measuredRecommendationPoints([target], {...options,includeInfeasible:true})?.[0]
+  if (!base?.length || !targetPoint || !measurements.some(row=>options.candidateKey(row)===key)) return undefined
   const selection = selectAnchoredRecommendationSet(base,{effortReference:options.effortReference})
   const reference = selection.effortReference
   if(options.expectedAxes&&JSON.stringify(selection.axes)!==JSON.stringify(options.expectedAxes))return undefined
-  const projection = { ...options, effortReference:reference, includeEffort: reference!==undefined }
-  if (reference !== undefined && usable.some(p=>!Number.isFinite(p.logEffortRatio))) return undefined
+  const projection = { ...options, effortReference:reference, includeEffort: reference!==undefined,includeInfeasible:false }
+  if (reference !== undefined && (targetPoint.effort===undefined || usable.some(p=>!Number.isFinite(p.logEffortRatio)))) return undefined
   const clamp = q=>Math.max(0,Math.min(100,q))
   const scenarios = usable.map(p=>{
     const quality = recommendationQuality(target,basis)

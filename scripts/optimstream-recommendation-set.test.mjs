@@ -950,3 +950,22 @@ test('known opportunity cost still permits necessary cold action learning below 
   assert.equal(selectRecommendationAction({...args,probe:unknown}),unknown)
   assert.equal(selectRecommendationAction({...args,cold:[]}),undefined)
 })
+
+test('prices oversized but scored refinement targets without admitting them as measured incumbents',()=>{
+  const rows=[{key:'a',vmafMean:90,vmafP5:89,sampledDurationSeconds:1,outputBytes:40,encodingDurationMs:100},
+    {key:'b',vmafMean:99,vmafP5:98,sampledDurationSeconds:1,outputBytes:100,encodingDurationMs:200}]
+  const opts={sourceBytes:1000,durationSeconds:10,retainedBytesPerSecond:10,maximumVideoRate:90,
+    candidateKey:r=>r.key,comparable:()=>true,baselineWallMs:100}
+  const good={key:'x',qualityBasis:'primary-reference',deltaMean:0,deltaP5:0,logRateRatio:Math.log(.2),
+    logEffortRatio:0,baselineWallMs:100,refinedWallMs:200}
+  const bad={...good,key:'y',logRateRatio:0}
+  assert.deepEqual(measuredRecommendationSet(rows,opts).keys,['a'])
+  const result=estimateFidelityAction(rows,rows[1],[good,bad],opts)
+  assert.equal(result.scenarios,2)
+  assert.equal(result.costSeconds,.2)
+  assert.ok(Number.isFinite(result.gain)&&result.gain>=0)
+  assert.equal(estimateFidelityAction(rows,{...rows[1],vmafP5:undefined},[good,bad],opts),undefined)
+  assert.equal(estimateFidelityAction(rows,rows[1],[good,bad],{...opts,comparable:r=>r.key!=='b'}),undefined)
+  assert.equal(estimateFidelityAction([rows[0]],rows[1],[good,bad],opts),undefined)
+  assert.equal(estimateFidelityAction(rows,{...rows[1],encodingDurationMs:undefined},[good,bad],{...opts,effortReference:1}),undefined)
+})
