@@ -3,7 +3,7 @@ import { createIndependentFinalistPanel, auditProgressiveRecommendationSet, capt
 import { candidateEncodingKey } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
 import { test } from 'node:test'
 import { calibratedPanelEconomicHeadroom, evaluateResearchAuditStop, assembleJointReferenceCalibration, usesIsolatedJointEvidence, createJointReferenceObserver, evaluateLiveJointEpoch, calibrateJointDecisionResolution, replayJointDecision, replayJointCatalogueTrajectory } from './optimstream-adaptive-calibration.mjs'
-import { summarizeMeasuredActionDomain, createMeasuredSubsetRefinement, compatibleRefinedKeys, createNestedFidelityProgression, chooseConcurrentScoreCapacity, summarizeConcurrentActionDomain, accumulatePairedDiscrepancy, widenWithPairedDiscrepancy, evaluateJointActionEconomics, jointEconomicStopReceipt, jointSearchCompletion, preferredProbeAcquisition, measuredAuditPair, estimateConcurrentRecommendationPair, estimateConcurrentBatchCost, selectRecommendationAction, nominateAuditReplacementPool, measureBatchMarginalUtility, matchedRecommendationPanelEvidence, boundJointRecommendationGap, estimateFidelityAction, matchedFidelityFrameEvidence, measuredFidelityPair, recommendationQuality, selectAnchoredRecommendationSet, measuredRecommendationSet, prepareAnchoredReplacementGain, prepareJointQualityDiscovery, measureMarginalUtility, estimateMarginalUtilityRate, estimateTitleMarginalUtilityRate, estimatedEconomicBound } from '../src/main/services/OptimStreamRecommendationSet.mjs'
+import { summarizeMeasuredActionDomain, createMeasuredSubsetRefinement, compatibleRefinedKeys, createNestedFidelityProgression, chooseConcurrentScoreCapacity, summarizeConcurrentActionDomain, accumulatePairedDiscrepancy, widenWithPairedDiscrepancy, evaluateJointActionEconomics, jointEconomicStopReceipt, jointSearchCompletion, preferredProbeAcquisition, measuredAuditPair, estimateConcurrentRecommendationPair, planConcurrentQuadratureRefinement, estimateConcurrentBatchCost, selectRecommendationAction, nominateAuditReplacementPool, measureBatchMarginalUtility, matchedRecommendationPanelEvidence, boundJointRecommendationGap, estimateFidelityAction, matchedFidelityFrameEvidence, measuredFidelityPair, recommendationQuality, selectAnchoredRecommendationSet, measuredRecommendationSet, prepareAnchoredReplacementGain, prepareJointQualityDiscovery, measureMarginalUtility, estimateMarginalUtilityRate, estimateTitleMarginalUtilityRate, estimatedEconomicBound } from '../src/main/services/OptimStreamRecommendationSet.mjs'
 
 const p = (key, mean, p5, savings, effort) => ({ key, mean, p5, savings, effort })
 const sample = [p('quality', .99, .98, .1, 2), p('compact', .9, .89, .8, 1),
@@ -1047,4 +1047,30 @@ test('only explicitly activated compatible audited-panel adequacy tightens econo
   assert.equal(calibratedPanelEconomicHeadroom({...evaluation,statisticallyAdequate:false},true),undefined)
   assert.equal(calibratedPanelEconomicHeadroom({...evaluation,gapWithNumericalError:NaN},true),undefined)
   assert.equal(calibratedPanelEconomicHeadroom({...evaluation,gapWithNumericalError:1.1},true),undefined)
+})
+
+test('posterior pair precision is cost-adaptive and degenerate outcomes are combined exactly',()=>{
+  const points=[{key:'base',mean:.9,p5:.9,savings:.1}]
+  const action=(key,sd)=>({key,channels:[{mean:.85,sd},{mean:.84,sd},{mean:Math.log(.5),sd}]})
+  const a=action('a',0),b=action('b',0)
+  const coarse=estimateConcurrentRecommendationPair(points,a,b,{savingsScale:1})
+  const fine=estimateConcurrentRecommendationPair(points,a,b,{savingsScale:1,quadratureOrder:3})
+  assert.equal(coarse.evaluations,3)
+  assert.equal(fine.evaluations,3)
+  assert.equal(coarse.pairGain,fine.pairGain)
+  assert.equal(planConcurrentQuadratureRefinement(coarse,a,b,{elapsedSeconds:.01,opportunityRate:.1}),undefined)
+  const c=action('c',.03),d=action('d',.04)
+  const estimate=estimateConcurrentRecommendationPair(points,c,d,{savingsScale:1})
+  const refinement=planConcurrentQuadratureRefinement(estimate,c,d,{elapsedSeconds:.001,opportunityRate:.01})
+  assert.equal(refinement.admitted,true)
+  assert.equal(refinement.quadratureOrder,3)
+  assert.equal(refinement.maximumEvaluations,783)
+  assert.equal(planConcurrentQuadratureRefinement(estimate,c,d,{elapsedSeconds:1,opportunityRate:1}).admitted,false)
+  assert.equal(planConcurrentQuadratureRefinement(estimate,c,d,{elapsedSeconds:.001,opportunityRate:.01,remainingSeconds:.00001}).admitted,false)
+  assert.equal(planConcurrentQuadratureRefinement(estimate,c,d,{elapsedSeconds:.001}),undefined)
+  const refined=estimateConcurrentRecommendationPair(points,c,d,{savingsScale:1,quadratureOrder:3})
+  assert.equal(refined.quadratureOrder,3)
+  assert.ok(Number.isFinite(refined.pairGain))
+  assert.equal(refined.optimalityCertified,false)
+  assert.equal(estimateConcurrentRecommendationPair(points,c,d,{savingsScale:1,quadratureOrder:4}),undefined)
 })

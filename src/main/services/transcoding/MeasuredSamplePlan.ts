@@ -283,9 +283,9 @@ type WeightedPanelSample = {
  * or extrapolation to unrepresented source intervals is implied. */
 export function summarizeStratifiedPanel(samples: readonly WeightedPanelSample[], inclusionProbabilities: readonly number[]) {
   if(!samples.length||samples.length!==inclusionProbabilities.length||
-    inclusionProbabilities.some(p=>!Number.isFinite(p)||p<=0||p>1))return undefined
+    Array.from(inclusionProbabilities).some(p=>!Number.isFinite(p)||p<=0||p>1))return undefined
   const validScores=(values: readonly number[],upper: number)=>values.length>0&&values.every(v=>Number.isFinite(v)&&v>=0&&v<=upper)
-  if(samples.some(row=>!row||row.screeningOnly||!Number.isFinite(row.sampledDurationSeconds)||row.sampledDurationSeconds<=0||
+  if(Array.from(samples).some(row=>!row||row.screeningOnly||!Number.isFinite(row.sampledDurationSeconds)||row.sampledDurationSeconds<=0||
     !Number.isFinite(row.outputBytes)||row.outputBytes<=0||!Number.isFinite(row.encodingDurationMs)||row.encodingDurationMs<=0||
     !validScores(row.vmafScores,100)||row.cambiScores.length!==row.vmafScores.length||!validScores(row.cambiScores,Infinity)))return undefined
   const durations=samples.map((row,i)=>row.sampledDurationSeconds/inclusionProbabilities[i])

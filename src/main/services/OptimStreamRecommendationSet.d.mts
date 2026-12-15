@@ -104,8 +104,14 @@ export function jointEconomicStopReceipt(economics: ReturnType<typeof evaluateJo
 export function estimateConcurrentRecommendationPair(points: readonly RecommendationPoint[], first: {
   key: string; channels: readonly { mean: number; sd: number }[]
 }, second: { key: string; channels: readonly { mean: number; sd: number }[] }, options: {
-  effortReference?: number; savingsScale: number
-}): { firstGain: number; secondGain: number; pairGain: number; scenarios: number; evidence: string; optimalityCertified: false } | undefined
+  effortReference?: number; savingsScale: number; quadratureOrder?: 2 | 3
+}): { firstGain: number; secondGain: number; pairGain: number; scenarios: number; evaluations: number; quadratureOrder: 2 | 3;
+  remainingUtility: number; evidence: string; optimalityCertified: false } | undefined
+export function planConcurrentQuadratureRefinement(coarse: ReturnType<typeof estimateConcurrentRecommendationPair>,
+  first: { channels: readonly { mean: number; sd: number }[] }, second: { channels: readonly { mean: number; sd: number }[] },
+  options: { elapsedSeconds: number; opportunityRate?: number; remainingSeconds?: number }):
+  { admitted: boolean; quadratureOrder: 3; maximumEvaluations: number; estimatedSeconds: number; opportunityCost: number;
+    evidence: string; optimalityCertified: false } | undefined
 export function chooseConcurrentScoreCapacity(firstSeconds: number, secondSeconds: number, history: readonly {
   elapsedMs: number; predictedMaxMs: number; scoreCapacity: number
 }[], maxCapacity?: number): { costSeconds: number; samples: number; scoreCapacity: number; evidence: string; trial: boolean } | undefined

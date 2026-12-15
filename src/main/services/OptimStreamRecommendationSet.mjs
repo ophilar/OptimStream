@@ -616,12 +616,12 @@ export function estimateFidelityAction(measurements, target, pairs, options) {
  * moments, not tail probabilities. Across-device independence is an
  * experimental approximation; this is not a calibrated joint posterior.
  * Evaluate only the shortlisted pair, with no continuation double-count. */
-export function estimateConcurrentRecommendationPair(points, first, second, {effortReference,savingsScale}) {
+export function estimateConcurrentRecommendationPair(points, first, second, {effortReference,savingsScale,quadratureOrder=2}) {
   const dims=effortReference===undefined?3:4
   if(!(Number.isFinite(savingsScale)&&savingsScale>0&&savingsScale<=1)||
-    !first||!second||first.key===second.key||
+    ![2,3].includes(quadratureOrder)||!first||!second||first.key===second.key||
     points.some(p=>p.key===first.key||p.key===second.key)||
-    (dims===4&&points.some(p=>p.effort===undefined)))return undefined
+    (dims===4&&(!(Number.isFinite(effortReference)&&effortReference>0)||points.some(p=>p.effort===undefined))))return undefined
   const valid=a=>a.channels?.length===dims&&a.channels.every(g=>Number.isFinite(g.mean)&&Number.isFinite(g.sd)&&g.sd>=0)
   if(!valid(first)||!valid(second))return undefined
   const project=rows=>dims===3?rows.map(({effort,...row})=>row):rows
@@ -630,21 +630,58 @@ export function estimateConcurrentRecommendationPair(points, first, second, {eff
   if(!base.length)return undefined
   const baseline=utility(base)
   const clip=x=>Math.max(0,Math.min(1,x))
-  const outcome=(action,mask)=>{
-    const v=action.channels.map((g,k)=>g.mean+g.sd*((mask&(1<<k))?1:-1))
-    const savings=savingsScale*(1-Math.exp(v[2]))
-    if(!(savings>0))return []
-    return [{key:action.key,mean:clip(v[0]),p5:clip(v[1]),savings,
-      ...(dims===4?{effort:Math.max(Number.MIN_VALUE,Math.expm1(v[3]))}:{})}]
+  const nodes=quadratureOrder===2?[[-1,.5],[1,.5]]:[[-Math.sqrt(3),1/6],[0,2/3],[Math.sqrt(3),1/6]]
+  // Combine identical projected outcomes, including degenerate Gaussian
+  // axes, clipped qualities and infeasible savings. This reduces decision
+  // work without dropping their probability mass.
+  const outcomes=action=>{
+    const unique=new Map()
+    const visit=(values,weight)=>{
+      if(values.length<dims){
+        const g=action.channels[values.length]
+        for(const [node,w] of g.sd===0?[[0,1]]:nodes)visit([...values,g.mean+g.sd*node],weight*w)
+        return
+      }
+      const savings=savingsScale*(1-Math.exp(values[2]))
+      const rows=savings>0?[{key:action.key,mean:clip(values[0]),p5:clip(values[1]),savings,
+        ...(dims===4?{effort:Math.min(effortReference,Math.max(Number.MIN_VALUE,Math.expm1(values[3])))}:{})}]:[]
+      const key=JSON.stringify(rows)
+      const previous=unique.get(key)
+      if(previous)previous.weight+=weight
+      else unique.set(key,{rows,weight})
+    }
+    visit([],1)
+    return [...unique.values()]
   }
-  const n=2**dims, a=Array.from({length:n},(_,i)=>outcome(first,i)),b=Array.from({length:n},(_,i)=>outcome(second,i))
+  const a=outcomes(first),b=outcomes(second)
   let firstGain=0,secondGain=0,pairGain=0
-  for(let i=0;i<n;i++){
-    firstGain+=(utility([...base,...a[i]])-baseline)/n
-    secondGain+=(utility([...base,...b[i]])-baseline)/n
-    for(let j=0;j<n;j++)pairGain+=(utility([...base,...a[i],...b[j]])-baseline)/(n*n)
-  }
-  return {firstGain,secondGain,pairGain,scenarios:n*n,evidence:'independent-product-two-node-quadrature',optimalityCertified:false}
+  for(const x of a)firstGain+=(utility([...base,...x.rows])-baseline)*x.weight
+  for(const y of b)secondGain+=(utility([...base,...y.rows])-baseline)*y.weight
+  for(const x of a)for(const y of b)pairGain+=(utility([...base,...x.rows,...y.rows])-baseline)*x.weight*y.weight
+  return {firstGain,secondGain,pairGain,scenarios:quadratureOrder**(2*dims),
+    evaluations:a.length+b.length+a.length*b.length,quadratureOrder,remainingUtility:Math.max(0,1-baseline),
+    evidence:quadratureOrder===2?'independent-product-two-node-quadrature':'independent-product-three-node-quadrature',optimalityCertified:false}
+}
+
+/** Estimate the cost of a higher-order posterior decision using the actual
+ * cost of the coarse decision and an upper count of fine outcomes. The
+ * headroom is a ceiling on possible utility, not a quadrature-error bound.
+ * Without a compatible opportunity rate, retain the coarse estimate. */
+export function planConcurrentQuadratureRefinement(coarse,first,second,{elapsedSeconds,opportunityRate,remainingSeconds=Infinity}){
+  if(coarse?.quadratureOrder!==2||!Number.isFinite(coarse.evaluations)||coarse.evaluations<=0||
+    !Number.isFinite(coarse.remainingUtility)||coarse.remainingUtility<0||coarse.remainingUtility>1||
+    !Number.isFinite(elapsedSeconds)||elapsedSeconds<=0||!Number.isFinite(opportunityRate)||opportunityRate<=0||
+    !(remainingSeconds>0)||!first?.channels||!second?.channels)return undefined
+  const count=action=>3**action.channels.filter(row=>row.sd>0).length
+  const a=count(first),b=count(second)
+  if(a===1&&b===1)return undefined
+  const maximumEvaluations=a+b+a*b
+  const estimatedSeconds=elapsedSeconds*maximumEvaluations/coarse.evaluations
+  if(!Number.isFinite(estimatedSeconds)||estimatedSeconds<=0)return undefined
+  const opportunityCost=opportunityRate*estimatedSeconds
+  return {admitted:estimatedSeconds<=remainingSeconds&&opportunityCost<coarse.remainingUtility,
+    quadratureOrder:3,maximumEvaluations,estimatedSeconds,opportunityCost,
+    evidence:'estimated-numerical-cost',optimalityCertified:false}
 }
 
 /** Learn elapsed batch cost from compatible completed batches. The cold

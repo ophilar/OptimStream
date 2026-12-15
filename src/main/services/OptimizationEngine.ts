@@ -1,5 +1,5 @@
 import { activeOptimStreamSearchCatalogue, candidateEncodingKey, resolvedOptimizationCoordinateKeys, isComparableOptimStreamObservation, type CandidateEncodingParameters, type MeasuredCandidate, type OptimStreamProbeOptions, type createOptimStreamControlVerification } from './MeasuredOptimizationPolicy'
-import { measureMarginalUtility, measureBatchMarginalUtility, estimateConcurrentRecommendationPair, chooseConcurrentScoreCapacity, summarizeConcurrentActionDomain, recommendationQuality, type MarginalUtilityReceipt, type RecommendationPoint } from './OptimStreamRecommendationSet.mjs'
+import { measureMarginalUtility, measureBatchMarginalUtility, estimateConcurrentRecommendationPair, planConcurrentQuadratureRefinement, chooseConcurrentScoreCapacity, summarizeConcurrentActionDomain, recommendationQuality, type MarginalUtilityReceipt, type RecommendationPoint } from './OptimStreamRecommendationSet.mjs'
 import { createOptimStreamPosteriorCache, type OptimStreamSizeLowerBound, type OptimStreamForecastResiduals } from './OptimStreamObjective'
 import { runMeasuredSearchRounds, isSampledSavingsImpossible, OptimStreamTerminationError } from './MeasuredOptimizationService'
 import { createOptimizationSolver, type OptimizationSolverContext, type OptimizationSolverKind } from './OptimizationSolver'
@@ -172,7 +172,9 @@ export interface OptimizationEngineRun {
   jointEconomicStop?: () => NonNullable<Parameters<NonNullable<OptimStreamProbeOptions['onDecision']>>[0]['economicStop']> | undefined
   onConcurrentBatch?: (receipt: { keys: string[]; elapsedMs: number; predictedMaxMs?: number; scoreCapacity: number; utility?: MarginalUtilityReceipt }) => void
   onConcurrentChoice?: (receipt: { keys: string[]; selected: boolean; estimatedBatchSeconds: number; costEvidence: string;
-    costSamples: number; scoreCapacity: number; capacityTrial: boolean; firstGain: number; secondGain: number; pairGain: number; scenarios: number }) => void
+    costSamples: number; scoreCapacity: number; capacityTrial: boolean; firstGain: number; secondGain: number; pairGain: number; scenarios: number;
+    inferenceMs?: number; quadratureOrder?: number; evaluations?: number; numericalChange?: number;
+    precision?: ReturnType<typeof planConcurrentQuadratureRefinement> }) => void
   afterMeasurement?: () => Promise<void>
   onExhausted?: () => Promise<void>
 }
@@ -386,23 +388,35 @@ export function createOptimizationEngine(deadline: number | (() => number), solv
               JSON.stringify(firstAcquisition.incumbentKeys)!==JSON.stringify(secondAcquisition.incumbentKeys)||
               !scope||cap===undefined||saved.dispatchEstimateMs===undefined||extraEstimate===undefined)return proposed
             const firstSeconds=saved.dispatchEstimateMs/1000,secondSeconds=extraEstimate/1000
-            const value=estimateConcurrentRecommendationPair(recommendationPoints(measurements),
-              {key:candidateEncodingKey(first),channels:firstAcquisition.channels},
-              {key:candidateEncodingKey(extra),channels:secondAcquisition.channels},
-              {effortReference:firstAcquisition.effortReference,savingsScale:cap/scope.sourceRate})
+            const points=recommendationPoints(measurements)
+            const firstAction={key:candidateEncodingKey(first),channels:firstAcquisition.channels}
+            const secondAction={key:candidateEncodingKey(extra),channels:secondAcquisition.channels}
+            const pairOptions={effortReference:firstAcquisition.effortReference,savingsScale:cap/scope.sourceRate}
+            const pairStarted=performance.now()
+            const coarse=estimateConcurrentRecommendationPair(points,firstAction,secondAction,pairOptions)
+            const valuation=latestDecision?.recommendationPhase?.marginalValuation
+            const precision=planConcurrentQuadratureRefinement(coarse,firstAction,secondAction,{
+              elapsedSeconds:(performance.now()-pairStarted)/1000,
+              opportunityRate:valuation?.phase==='recommendation-search'&&valuation.effortReference===pairOptions.effortReference?valuation.rate:undefined,
+              remainingSeconds:(currentDeadline()-performance.now())/1000})
+            const value=precision?.admitted?
+              estimateConcurrentRecommendationPair(points,firstAction,secondAction,{...pairOptions,quadratureOrder:precision.quadratureOrder})??coarse:coarse
+            const inferenceMs=performance.now()-pairStarted
             const cost=chooseConcurrentScoreCapacity(firstSeconds,secondSeconds,batchCosts.get(devicePair([first,extra]))??[],options.deviceScheduler!.maxScoreCapacity)
             if(!value||!cost)return proposed
-            const batchSeconds=cost.costSeconds+(extraSelection??0)/1000
+            const batchSeconds=cost.costSeconds+((extraSelection??0)+inferenceMs)/1000
             const selected=batchSeconds<=(currentDeadline()-performance.now())/1000&&value.pairGain>0&&
               value.pairGain/batchSeconds>Math.max(0,value.firstGain/firstSeconds,value.secondGain/secondSeconds)
             options.onConcurrentChoice?.({keys:[first,extra].map(candidateEncodingKey),selected,
               estimatedBatchSeconds:batchSeconds,costEvidence:cost.evidence,costSamples:cost.samples,
-              scoreCapacity:cost.scoreCapacity,capacityTrial:cost.trial,...value})
+              scoreCapacity:cost.scoreCapacity,capacityTrial:cost.trial,inferenceMs,precision,
+              ...(coarse&&value.quadratureOrder!==coarse.quadratureOrder?{numericalChange:Math.abs(value.pairGain-coarse.pairGain)}:{}),...value})
             if(!selected)return proposed
             nextScoreCapacity=cost.scoreCapacity
             if(latestDecision) latestDecision={...latestDecision,concurrentProposal:{
               costSeconds:batchSeconds,gainPerSecond:value.pairGain/batchSeconds}}
-            batchDecisions.set(candidateEncodingKey(extra), { decision: secondDecision, estimateMs: extraEstimate, selectionMs: extraSelection })
+            batchDecisions.set(candidateEncodingKey(extra), { decision: secondDecision, estimateMs: extraEstimate,
+              selectionMs: (extraSelection??0)+inferenceMs })
             return [first, extra]
           }
           const dispatchPoints = await nominateConcurrent()
