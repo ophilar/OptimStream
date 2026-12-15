@@ -105,5 +105,5 @@ export function boundJointRecommendationGap(options: {
   selectedKeys: readonly string[]; qualityResolution: readonly number[]
 }): { dimensions: number; covered: boolean; anchored: boolean; lower: number; upper: number; gap: number;
   cardinalityBounds: { k: number; keys: string[]; lower: number; upper: number; gap: number }[];
-  maximumCardinalityGap: number; feasibleMeasured: number; possiblyFeasible: number;
+  maximumCardinalityGap: number; feasibleMeasured: number; possiblyFeasible: number; possibleQualityAnchors: number;
   evidence: 'supplied-simultaneous-intervals'; optimalityCertified: false } | undefined

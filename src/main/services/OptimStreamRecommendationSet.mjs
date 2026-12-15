@@ -641,8 +641,22 @@ export function boundJointRecommendationGap({catalogueKeys, intervals, selectedK
   // A proven-feasible measured coordinate covers itself exactly: its
   // unknown true quality is identical on both sides of that comparison.
   // Distinct coordinates still require simultaneous interval dominance.
-  const covered=possible.every(row=>measured.some(p=>row.key===p.key||
-    (row.upper[0]<=p.lower[0]+qualityResolution[0]&&row.upper[1]<=p.lower[1]+qualityResolution[1])))
+  const feasibleKeys=new Set(measured.map(row=>row.key))
+  const lowerFrontier=paretoEnvelope(measured.map(row=>({x:row.lower[0],y:row.lower[1]})))
+  // The shared skyline is increasing in x and decreasing in y.
+  const coveredByLower=(x,y,strictX=false,strictY=false)=>{
+    let lo=0,hi=lowerFrontier.length
+    while(lo<hi){
+      const mid=Math.floor((lo+hi)/2)
+      const p=lowerFrontier[mid]
+      if(strictX?p.x>x:p.x>=x)hi=mid
+      else lo=mid+1
+    }
+    const p=lowerFrontier[lo]
+    return Boolean(p&&(strictY?p.y>y:p.y>=y))
+  }
+  const covered=possible.every(row=>feasibleKeys.has(row.key)||
+    coveredByLower(row.upper[0]-qualityResolution[0],row.upper[1]-qualityResolution[1]))
   // An admitted lower-bound set must contain an anchor that cannot be
   // dominated beyond the declared joint resolution by any possible point.
   // This is deliberately sufficient, not necessary.
@@ -652,6 +666,12 @@ export function boundJointRecommendationGap({catalogueKeys, intervals, selectedK
   const anchored=anchorKeys.size>0
   const utility=vectors=>vectors.reduce((sum,v,i)=>sum+marginal(v,uncoveredParetoBoxes(vectors.slice(0,i),dims)),0)
   const optimistic=possible.map(row=>row.upper)
+  // Exclude provably dominated anchors, not their savings alternatives.
+  const optimisticAnchors=possible.filter(row=>{
+    const [x,y]=row.upper
+    return !coveredByLower(x,y+qualityResolution[1],false,true)&&
+      !coveredByLower(x+qualityResolution[0],y,true,false)
+  }).map(row=>row.upper)
   // Enumerate only subsets of the <=3 returned coordinates. For each k,
   // the lower utility must have its own supported quality anchor.
   const subsets=[{keys:[],vectors:[],lower:0}]
@@ -663,19 +683,24 @@ export function boundJointRecommendationGap({catalogueKeys, intervals, selectedK
   }
   const top=(values,k)=>values.sort((a,b)=>b-a).slice(0,k).reduce((sum,v)=>sum+v,0)
   const singletonVolumes=optimistic.map(volume)
+  const largest=values=>values.reduce((best,v)=>Math.max(best,v),0)
+  const anchorSingleton=largest(optimisticAnchors.map(volume))
   const cardinalityBounds=[1,2,3].map(k=>{
     const chosen=subsets.filter(s=>s.keys.length<=k).reduce((best,row)=>row.lower>best.lower?row:best)
     const boxes=uncoveredParetoBoxes(chosen.vectors,dims)
-    // Ignoring the optimistic anchor restriction can only enlarge H_k.
-    // Bound every omitted coordinate via submodularity, without
-    // enumerating the entire catalogue's pairs or triples.
+    // At least one slot must be an eligible quality anchor. Reusing
+    // that anchor in unrestricted contributions only enlarges the bound.
+    const residualGains=optimistic.map(v=>marginal(v,boxes))
+    const anchorGain=largest(optimisticAnchors.map(v=>marginal(v,boxes)))
     const upper=Math.max(chosen.lower,Math.min(1,top([...singletonVolumes],k),
-      chosen.lower+top(optimistic.map(v=>marginal(v,boxes)),k)))
+      anchorSingleton+top([...singletonVolumes],k-1),
+      chosen.lower+top([...residualGains],k),
+      chosen.lower+anchorGain+top([...residualGains],k-1)))
     return {k,keys:chosen.keys,lower:chosen.lower,upper,gap:Math.max(0,upper-chosen.lower)}
   })
   const {lower,upper,gap}=cardinalityBounds[2]
   return {dimensions:dims,covered,anchored,lower,upper,gap,cardinalityBounds,
     maximumCardinalityGap:Math.max(...cardinalityBounds.map(row=>row.gap)),
-    feasibleMeasured:measured.length,possiblyFeasible:possible.length,
+    feasibleMeasured:measured.length,possiblyFeasible:possible.length,possibleQualityAnchors:optimisticAnchors.length,
     evidence:'supplied-simultaneous-intervals',optimalityCertified:false}
 }

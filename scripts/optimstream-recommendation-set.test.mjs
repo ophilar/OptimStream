@@ -671,3 +671,37 @@ test('score capacity is selected from separate measured batch cost histories',()
  assert.equal(choose([one,two]).trial,false)
  assert.equal(choose([one],1).scoreCapacity,1)
 })
+
+test('optimistic utility respects feasible quality anchors and bounds exhaustive subsets',()=>{
+ const make=(key,v)=>({key,lower:v,upper:v,measured:true,qualified:true})
+ const intervals=[make('anchor',[.99,.99,.1]),make('savings',[.8,.8,.9]),make('middle',[.9,.9,.4])]
+ const result=boundJointRecommendationGap({catalogueKeys:intervals.map(r=>r.key),intervals,selectedKeys:intervals.map(r=>r.key),qualityResolution:[0,0]})
+ assert.equal(result.possibleQualityAnchors,1)
+ assert.equal(result.cardinalityBounds[0].gap,0)
+ assert.equal(result.cardinalityBounds[2].gap,0)
+ assert.ok(result.maximumCardinalityGap<.1)
+ const wider=intervals.map((r,i)=>i===1?{...r,upper:[.995,.995,.9]}:r)
+ const uncertain=boundJointRecommendationGap({catalogueKeys:wider.map(r=>r.key),intervals:wider,selectedKeys:['anchor'],qualityResolution:[0,0]})
+ assert.equal(uncertain.possibleQualityAnchors,2)
+ assert.equal(uncertain.anchored,false)
+ for(let seed=1;seed<=24;seed++){
+   const rows=Array.from({length:6},(_,i)=>make(String(i),[.5+((seed*17+i*13)%47)/100,.5+((seed*23+i*7)%43)/100,.1+((seed*31+i*19)%83)/100]))
+   const anchors=rows.filter(p=>!rows.some(q=>q.lower[0]>=p.lower[0]&&q.lower[1]>=p.lower[1]&&
+     (q.lower[0]>p.lower[0]||q.lower[1]>p.lower[1])))
+   const selected=[anchors[0],...rows.filter(r=>r!==anchors[0]).slice(0,2)]
+   const bounds=boundJointRecommendationGap({catalogueKeys:rows.map(r=>r.key),intervals:rows,selectedKeys:selected.map(r=>r.key),qualityResolution:[0,0]})
+   const maxima=[0,0,0]
+   for(let mask=1;mask<2**rows.length;mask++){
+     const chosen=rows.filter((_,i)=>mask&(1<<i))
+     if(chosen.length>3||!chosen.some(r=>anchors.includes(r)))continue
+     let utility=0
+     for(let sub=1;sub<2**chosen.length;sub++){
+       const group=chosen.filter((_,i)=>sub&(1<<i))
+       const volume=[0,1,2].reduce((p,k)=>p*Math.min(...group.map(r=>r.lower[k])),1)
+       utility+=(group.length%2?1:-1)*volume
+     }
+     for(let k=chosen.length;k<=3;k++)maxima[k-1]=Math.max(maxima[k-1],utility)
+   }
+   assert.ok(bounds.cardinalityBounds.every((b,i)=>b.upper+1e-12>=maxima[i]&&b.lower<=maxima[i]+1e-12))
+ }
+})
