@@ -32,10 +32,14 @@ export const FINALIST_VALIDATION_WINDOW_SECONDS: number
 export const COMPLETED_OUTPUT_VALIDATION_POSITIONS: readonly number[]
 export function finalistValidationReserveMs(searchBudgetMs: number): number
 export function estimateFinalistPanelMs(options: { completeProbeMs: readonly number[]; coldPreparationMs: number; finalistCount: number; tuningWindowSeconds: number; auditWindowSeconds: number }): number | undefined
-export function createOptimizationTimeBudget(totalMs: number | undefined, options?: { reserveFinalist?: boolean; parentSignal?: AbortSignal; enforceTuning?: boolean }): {
+export function planActionableFinalistReserve(roles: readonly {key:string;probeMs?:number}[],
+  options: { completeProbeMs: readonly number[]; coldPreparationMs: number; tuningWindowSeconds: number; auditWindowSeconds: number }):
+  {status:'no-eligible-finalist'|'unpriced-finalist'|'eligible-finalists';nomineeCount:number;reserveMs?:number}
+export function createOptimizationTimeBudget(totalMs: number | undefined, options?: { reserveFinalist?: boolean; parentSignal?: AbortSignal; enforceTuning?: boolean; evidenceDrivenReserve?: boolean }): {
   reserveMs: number; tuningDeadline: number; totalDeadline: number; tuningTimeout: AbortSignal | undefined;
   searchSignal: AbortSignal | undefined; validationSignal: AbortSignal;
   reserveForFinalists(estimatedMs: number): boolean;
+  reconcileFinalistReserve(estimatedMs: number): boolean;
 }
 export function evaluateFinalistMeasurement(
   policy: Pick<typeof import('./MeasuredOptimizationPolicy'), 'selectMeasuredCandidate' | 'MeasuredQualityError'>,

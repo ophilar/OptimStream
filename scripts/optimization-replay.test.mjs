@@ -1,7 +1,7 @@
 import { sampleProjectionCutoff, buildLocalSearchCatalogue, resolveBenchmarkCapturePoints, packReplayCatalogue, unpackReplayCatalogue, summarizeSolverDomains, withComparisonCheckpoint, compactComparisonReport, matchedMuxArms, canPersistComparisonTuning, readFrozenComparisonEvidence, freezeComparisonEvidence } from './optimization-measure-synthetic.mjs'
 import { candidateDeviceKey, candidateFamilyKey, candidateEncodingKey, optimStreamMeasurementKey, optimStreamMeasurementScope, optimStreamCommandFingerprint, optimStreamObservationMatches, hashOptimStreamSourceIdentity, resolveOptimStreamSourceIdentity, optimStreamSourceKey, sameOptimStreamSourceStat } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
 import { summarizeSoftwareDecodeChecks } from './optimization-measure-synthetic.mjs'
-import { auditRankedFinalists, independentComparisonPlan, independentValidationPlan, finalistValidationReserveMs, createOptimizationTimeBudget, estimateFinalistPanelMs, evaluateFinalistMeasurement, validateSelectionBindings, createIndependentFinalistPanel, selectIndependentPanelFinalist } from '../src/main/services/OptimizationFinalistValidation.mjs'
+import { auditRankedFinalists, independentComparisonPlan, independentValidationPlan, finalistValidationReserveMs, createOptimizationTimeBudget, estimateFinalistPanelMs, planActionableFinalistReserve, evaluateFinalistMeasurement, validateSelectionBindings, createIndependentFinalistPanel, selectIndependentPanelFinalist } from '../src/main/services/OptimizationFinalistValidation.mjs'
 import { optimStreamReportBinding, projectedVideoRateCeiling, projectRetainedPacketBudget, estimateIncrementalMuxOverhead } from './optimization-measure-synthetic.mjs'
 import { spawnSync } from 'node:child_process'
 import { requestErrorEnvelope } from '../src/shared/optimstream-protocol.mjs'
@@ -1906,4 +1906,27 @@ test('matched mux checkpoint rejects post-start seed, mux and order changes', as
       await assert.rejects(withComparisonCheckpoint(bad, assert.fail, contract), /Invalid/)
     }
   } finally { rmSync(dir,{recursive:true,force:true}) }
+})
+
+test('evidence-driven finalist reserve follows real unique roles and releases before expiry', () => {
+  const options={completeProbeMs:[43_000,45_000],coldPreparationMs:1000,tuningWindowSeconds:5,auditWindowSeconds:3}
+  const budget=createOptimizationTimeBudget(190_000,{evidenceDrivenReserve:true})
+  const total=budget.totalDeadline
+  const oversized = planActionableFinalistReserve([],options)
+  assert.deepEqual(oversized,{ status:'no-eligible-finalist',nomineeCount:0,reserveMs:0 })
+  assert.equal(budget.reserveMs,0)
+  const named = planActionableFinalistReserve([{key:'same',probeMs:38_000},{key:'same',probeMs:38_000}],options)
+  assert.deepEqual(named,{ status:'eligible-finalists',nomineeCount:1,reserveMs:39_000 })
+  assert.equal(budget.reconcileFinalistReserve(named.reserveMs),true)
+  assert.equal(budget.tuningDeadline,total-39_000)
+  assert.equal(budget.reconcileFinalistReserve(oversized.reserveMs),true)
+  assert.equal(budget.tuningDeadline,total)
+  assert.equal(budget.searchSignal.aborted,false)
+  const untimed = planActionableFinalistReserve([{key:'real'}],{...options,completeProbeMs:[]})
+  assert.deepEqual(untimed,{ status:'unpriced-finalist',nomineeCount:1 })
+  assert.equal(budget.reconcileFinalistReserve(untimed.reserveMs),false)
+  assert.equal(budget.reserveForFinalists(190_000),true)
+  assert.equal(budget.searchSignal.aborted,true)
+  assert.equal(budget.validationSignal.aborted,false)
+  assert.equal(budget.reconcileFinalistReserve(0),false)
 })

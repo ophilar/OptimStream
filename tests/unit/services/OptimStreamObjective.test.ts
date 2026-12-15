@@ -595,6 +595,18 @@ describe('objective-driven OptimStream proposals', () => {
     expect(result?.point).toBe(b)
     expect(result?.gainPerSecond).toBe(0)
   })
+  it('retains exact oversized rate, quality and probe cost while exploring a smaller coordinate', () => {
+    const low=point('same',16),mid=point('same',23),high=point('same',34)
+    const rows=[{point:measured(low,{outputBytes:170,vmafP5:95}),probeMs:1100},
+      {point:measured(mid,{outputBytes:130,vmafP5:92}),probeMs:850}]
+    const result=solveOptimStreamProbe([low,mid,high],[high],[low,mid],rows,100,
+      undefined,false,undefined,[],{history:[],economics:{sourceDurationSeconds:60}})
+    expect(result?.point).toEqual(high)
+    expect(result?.prediction).toMatchObject({support:'observed-categories',calibration:'unvalidated'})
+    expect(result?.prediction?.outputBytesPerSecond).toBeLessThan(170)
+    expect(result?.prediction?.p5).toBeGreaterThan(0)
+    expect(result?.prediction?.probeWallMs).toBeGreaterThan(0)
+  })
   it('uses a common structural score in the proposal model without changing raw scores', () => {
     const a = point('p', 20), b = point('p', 21)
     const raw = measured(a)

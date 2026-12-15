@@ -1,5 +1,5 @@
 import { measuredRecommendationSet, isFeasibleAnchoredRecommendation, provisionalRecommendationSet, summarizeRecommendationProjection, recommendationQuality, measuredFidelityPair, matchedFidelityFrameEvidence, estimateFidelityAction, estimateJointFidelityAction, nominateConcurrentRefinement, buildMixedMeasuredActionPanel, summarizeMixedConcurrentDomain, summarizeProbeMeasuredConcurrentDomain, combineConcurrentActionDomains, summarizeConcurrentActionDomain, measuredAuditPair, nominateAuditReplacementPool, selectRecommendationAction, accumulatePairedDiscrepancy, completedOutputDiscrepancies, recommendationVideoRate, recommendationEncodeEffort, evaluateJointActionEconomics, jointEconomicStopReceipt, jointSearchCompletion, preferredProbeAcquisition, createNestedFidelityProgression, estimateTitleMarginalUtilityRate, createMeasuredSubsetRefinement, measuredRecommendationPoints, compatibleRefinedKeys, summarizeMeasuredActionDomain } from '../src/main/services/OptimStreamRecommendationSet.mjs'
-import { independentComparisonPlan, independentValidationPlan, validateFrozenSamplingPlan, orderIndependentAuditPlan, isAbortFrom, createOptimizationTimeBudget, estimateFinalistPanelMs, FINALIST_VALIDATION_POSITIONS, FINALIST_VALIDATION_WINDOW_SECONDS, COMPLETED_OUTPUT_VALIDATION_POSITIONS, createIndependentFinalistPanel, selectIndependentPanelFinalist, evaluateFinalistMeasurement, validateSelectionBindings, selectionApprovalBinding, qualifiedObservationBinding, chooseProgressiveAuditBatch, auditProgressiveRecommendationSet, captureMatchedCataloguePanels, createProgressiveAuditReceiptCache } from '../src/main/services/OptimizationFinalistValidation.mjs'
+import { independentComparisonPlan, independentValidationPlan, validateFrozenSamplingPlan, orderIndependentAuditPlan, isAbortFrom, createOptimizationTimeBudget, estimateFinalistPanelMs, planActionableFinalistReserve, FINALIST_VALIDATION_POSITIONS, FINALIST_VALIDATION_WINDOW_SECONDS, COMPLETED_OUTPUT_VALIDATION_POSITIONS, createIndependentFinalistPanel, selectIndependentPanelFinalist, evaluateFinalistMeasurement, validateSelectionBindings, selectionApprovalBinding, qualifiedObservationBinding, chooseProgressiveAuditBatch, auditProgressiveRecommendationSet, captureMatchedCataloguePanels, createProgressiveAuditReceiptCache } from '../src/main/services/OptimizationFinalistValidation.mjs'
 import { link, lstat, mkdir, mkdtemp, open, readFile, readdir, stat, statfs } from 'node:fs/promises'
 import { randomInt, randomUUID } from 'node:crypto'
 import { createOptimStreamScratch, cleanOptimStreamScratch } from '../src/main/services/transcoding/OptimStreamScratch.mjs'
@@ -1983,7 +1983,10 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     else if (measurementKey && !qualification && !calibratedPolicy)
       trace?.('measurement-cache', { ...measurementCache, compatibleWarmStarts: warmStarts.length, transferObservations: transferHistory.length, reusedSizeRejections: sampledSavingsRejections.length })
     else if (experimentalMeasurement) trace?.('measurement-cache', { ...measurementCache, readsSkipped: 'isolated-measurement-experiment' })
-    const budget = captureBudget ?? createOptimizationTimeBudget(searchBudgetMs, { parentSignal })
+    // Keep historical timing contracts unchanged for reference, capture and review.
+    const evidenceDrivenReserve = Boolean(comparisonMux || (!session && !referenceRun && !experimentalMeasurement &&
+      !capture && !reviewDirectory && !qualification && !calibrationPath && !isolatedJointEvidence))
+    const budget = captureBudget ?? createOptimizationTimeBudget(searchBudgetMs, { parentSignal, evidenceDrivenReserve })
     const { searchSignal } = budget
     signal = budget.validationSignal
     const startedAt = performance.now()
@@ -2911,6 +2914,58 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       measuredActionBatches.push(receipt);trace?.('concurrent-measured-action-batch',receipt)
       return results.some(Boolean)
     }
+    const anchoredSolver = search.solverKind === 'anchored-replacement-experimental' && !capture
+    const recommendationOptions = { sourceBytes:Number(input.size),durationSeconds:analysis.durationMs/1000,
+      retainedBytesPerSecond,maximumVideoRate:maximumOutputBytesPerSecond,
+      candidateKey:policy.candidateEncodingKey,comparable:policy.isComparableOptimStreamObservation,
+      qualityBasis:grainPolicy === 'remove' ? 'primary-reference' : 'symmetric-filtered' }
+    const buildTuningRecommendationSet = rows => {
+      const initial = !capture && ['vmaf_v1.0.16_3d0h','hdr_vmaf_v1.1.8_3d0h'].includes(metricBasis?.model)
+        ? measuredRecommendationSet(rows,recommendationOptions) : undefined
+      const points = initial && measuredRecommendationPoints(rows,recommendationOptions)
+      const keys = points && compatibleRefinedKeys(points,recommendationRefinement.current,initial)
+      return keys ? measuredRecommendationSet(rows,{...recommendationOptions,preferredKeysByCardinality:keys}) : initial
+    }
+    let lastFinalistReserve
+    let acquisitionWallMs = 0
+    let completedProbeWallMs = 0
+    const reconcileFinalistReserve = reason => {
+      if (!evidenceDrivenReserve || searchBudgetMs === undefined || searchSignal.aborted) return
+      const rows = anchoredSolver ? fidelityProgress.project(measured) : measured
+      const byKey = new Map(rows.map(row=>[policy.candidateEncodingKey(row),row]))
+      let keys = []
+      if (audit && anchoredSolver) keys = (buildTuningRecommendationSet(rows)?.keys ?? []).filter(key=>{
+        const state=qualificationReceipts.progress(byKey.get(key),progressiveBlocks.length,measurement.poolProgressiveAuditCandidate)
+        return !state.complete&&!state.rejected
+      })
+      if (audit && !anchoredSolver) {
+        const economics = { sourceDurationSeconds:analysis.durationMs/1000,sourceSizeBytes:Number(input.size),
+          bytesPerComputeSecond:policy.configuredOptimStreamComputeValue() }
+        keys = policy.inBudgetOptimStreamChoices(rows,maximumOutputBytesPerSecond,economics)
+          .map(choice=>policy.candidateEncodingKey(choice.candidate))
+        const fallback = policy.rankAlternativeMeasuredFinalists(rows,maximumOutputBytesPerSecond,qualityProfile,economics)[0]
+        if(fallback) keys.push(policy.candidateEncodingKey(fallback))
+      }
+      const roles = [...new Set(keys)].map(key=>{
+        const time = anchoredSolver ? fidelityProgress.read(byKey.get(key),probeWallMsByCandidate.get(key)).wallMs
+          : probeWallMsByCandidate.get(key)
+        return {key,probeMs:time}
+      })
+      const plan = planActionableFinalistReserve(roles,{completeProbeMs,coldPreparationMs,
+        tuningWindowSeconds:searchWindows.reduce((sum,w)=>sum+w.durationSeconds,0),
+        auditWindowSeconds:auditPlan?.windows.reduce((sum,w)=>sum+w.durationSeconds,0)??0})
+      const previousMs = budget.reserveMs
+      // If the only actionable finalist has no measured price, spend the
+      // actual remaining operational budget on its audit, not a fictional
+      // estimated-cost tuning action. This is never economic convergence.
+      const amountMs = plan.status === 'unpriced-finalist' ? Math.max(0,budget.totalDeadline-performance.now()) : plan.reserveMs
+      if (plan.status === 'unpriced-finalist') budget.reserveForFinalists(searchBudgetMs)
+      else budget.reconcileFinalistReserve(amountMs)
+      lastFinalistReserve = {...plan,reason,keys:[...new Set(keys)],previousMs,retainedMs:budget.reserveMs,
+        releasedMs:Math.max(0,previousMs-budget.reserveMs),availableMs:Math.max(0,budget.tuningDeadline-performance.now())}
+      trace?.('finalist-reserve-planned',lastFinalistReserve)
+    }
+    reconcileFinalistReserve('initial-evidence')
     const concurrentBatches = [],concurrentChoices=[]
     if(!selection)await search.run({
       deviceScheduler: modules.deviceScheduler, concurrentProbes, pipelinedPairs:automaticPipeline,
@@ -2939,6 +2994,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
             {onForecast:forecast=>jointForecasts.set(policy.candidateEncodingKey(forecast.point),forecast.jointCenter)}:{}) },
       onOrderedChoice: point => trace?.('search-choice', { reason: point ? 'capture-order' : 'no-eligible-coordinate', point, attempted: attempted.size }),
       onDecision: choice => {
+        acquisitionWallMs += choice.optimizerWallMs ?? 0
         trace?.('search-choice', { ...choice, attempted: attempted.size, remainingMs: Math.max(0, budget.tuningDeadline - performance.now()) })
         if(jointEnvelope||referenceObserver||fullFileCalibration?.status==='available'){
           const eligible=!choice.restrictedNomination&&choice.acquisitionScope?.stage==='unrestricted'
@@ -2958,9 +3014,14 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       },
       onDispatchBlocked: (point, reason, remainingMs, dispatchEstimateMs) => trace?.('probe-dispatch-blocked', { reason, point, remainingMs, dispatchEstimateMs }),
       onProbeStart: (point, remainingMs) => trace?.('probe-start', { point, attempt: attempted.size, remainingBudgetMs: Math.floor(remainingMs) }),
-      refineBeforeProbe: modules.options.jointPanelCapture ? undefined : learnFidelity,
+      refineBeforeProbe: modules.options.jointPanelCapture ? undefined : async decision => {
+        const action = await learnFidelity(decision)
+        if (action === true) reconcileFinalistReserve('measured-fidelity-or-qualification')
+        return action
+      },
       jointEconomicStop:()=>jointEconomicStopReceipt(latestJointEconomics,Number(input.size)),
       async afterMeasurement() {
+        if (evidenceDrivenReserve) { reconcileFinalistReserve('measured-probe'); return }
         if (modules.options.jointPanelCapture || !audit || searchBudgetMs === undefined || !completeProbeMs.length) return
         // Reserve all objective roles, even if today's provisional winners
         // coincide: subsequent tuning may separate them. Use the canonical
@@ -3018,6 +3079,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
               }
             }
           }
+          completedProbeWallMs += dispatchWallMs
           traceScores('tuning', point, result, probeWallMs, dispatchWallMs)
           if (canPersistComparisonTuning(measurementKey,comparisonMux) && result.candidates.length && !await sourceUnchanged()) {
             throw new Error('The input changed before OptimStream could store measurements')
@@ -3071,23 +3133,13 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       bytesPerComputeSecond: policy.configuredOptimStreamComputeValue() }
     // All distinct profile choices share one held-out panel; publication
     // checks reuse the observations rather than encode the same coordinate again.
-    const anchoredSolver = search.solverKind === 'anchored-replacement-experimental' && !capture
-    const recommendationOptions = { sourceBytes: Number(input.size), durationSeconds: analysis.durationMs / 1000,
-      retainedBytesPerSecond, maximumVideoRate: maximumOutputBytesPerSecond,
-      candidateKey: policy.candidateEncodingKey, comparable: policy.isComparableOptimStreamObservation,
-      qualityBasis: grainPolicy === 'remove' ? 'primary-reference' : 'symmetric-filtered' }
     // Paired higher-fidelity observations can nominate a finalist even
     // when the base panel projected oversize. Keep the original tuning
     // receipts for calibrated centers, matched residuals and execution.
     const refinedStates=anchoredSolver?measured.map(row=>fidelityProgress.read(row,
       probeWallMsByCandidate.get(policy.candidateEncodingKey(row)))).filter(state=>state.level>0):[]
     const nominationCandidates=refinedStates.length?fidelityProgress.project(measured):measured
-    const initialTuningSet = !capture && ['vmaf_v1.0.16_3d0h','hdr_vmaf_v1.1.8_3d0h'].includes(metricBasis?.model)
-      ? measuredRecommendationSet(nominationCandidates, recommendationOptions) : undefined
-    const finalPoints=initialTuningSet&&measuredRecommendationPoints(nominationCandidates,recommendationOptions)
-    const finalRefinedKeys=finalPoints&&compatibleRefinedKeys(finalPoints,recommendationRefinement.current,initialTuningSet)
-    const tuningRecommendationSet=finalRefinedKeys?measuredRecommendationSet(nominationCandidates,{...recommendationOptions,
-      preferredKeysByCardinality:finalRefinedKeys}):initialTuningSet
+    const tuningRecommendationSet = buildTuningRecommendationSet(nominationCandidates)
     // Reuse run-local full block receipts; adaptive exposure is disclosed.
     const jointCataloguePanels = modules.options.jointPanelCapture
       ? await captureMatchedCataloguePanels({catalogue,tuning:measured,options:recommendationOptions,
@@ -3654,6 +3706,8 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       ...(search.solverKind === 'anchored-replacement-experimental' ? { marginalUtilityReceipts: search.recommendationMarginalUtility, marginalUtilityHistoryTitles: marginalUtilityHistory.length } : {}),
       toolSource: modules.toolSource, capabilityDiagnostics: [...modules.capabilityDiagnostics],
       sampledSavingsPruning: !selection && !contentSampling?.probabilitySampling && !reviewDirectory && !capture && Number.isFinite(maximumOutputBytesPerSecond) && maximumOutputBytesPerSecond > 0,
+      ...(evidenceDrivenReserve ? { searchTimeline: { tuningElapsedMs, acquisitionWallMs, completedProbeWallMs,
+        validationElapsedMs: Math.max(0,elapsedMs-tuningElapsedMs), finalistReserve: lastFinalistReserve, operationalReason: searchStop } } : {}),
       catalogueCoverage: {
         total: catalogue.length, attempted: attempted.size, resolved: resolvedCount, unsupportedCount: search.unsupportedKeys.size,
         unscoredCount: catalogue.length - resolvedCount,

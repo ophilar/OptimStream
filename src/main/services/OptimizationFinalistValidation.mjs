@@ -25,16 +25,30 @@ export function estimateFinalistPanelMs({ completeProbeMs, coldPreparationMs, fi
   return Math.ceil((coldPreparationMs + finalistCount * Math.max(...completeProbeMs)) * scale)
 }
 
+// A coordinate shared by several roles is one physical validation action.
+// Its best verified cost is preferred; other observed matching probe costs
+// can price a still-untimed role conservatively. No invented cold-start cost.
+export function planActionableFinalistReserve(roles, options) {
+  const unique = [...new Map(roles.map(role => [role.key, role])).values()]
+  const priced = unique.map(role => role.probeMs).filter(ms => Number.isFinite(ms) && ms > 0)
+  const fallback = [...priced, ...options.completeProbeMs].filter(ms => Number.isFinite(ms) && ms > 0)
+  if (!unique.length) return { status: 'no-eligible-finalist', nomineeCount: 0, reserveMs: 0 }
+  if (!fallback.length) return { status: 'unpriced-finalist', nomineeCount: unique.length }
+  const reserveMs = estimateFinalistPanelMs({ ...options, completeProbeMs: priced.length === unique.length ? priced : fallback,
+    finalistCount: unique.length })
+  return { status: reserveMs === undefined ? 'unpriced-finalist' : 'eligible-finalists', nomineeCount: unique.length, reserveMs }
+}
+
 /** An explicit operational deadline splits tuning and held-out validation. Default search is cancellable and unbounded. */
-export function createOptimizationTimeBudget(totalMs, { reserveFinalist = true, parentSignal, enforceTuning = true } = {}) {
+export function createOptimizationTimeBudget(totalMs, { reserveFinalist = true, parentSignal, enforceTuning = true, evidenceDrivenReserve = false } = {}) {
   if (totalMs === undefined) {
     const signal = parentSignal ?? new AbortController().signal
     return { reserveMs: 0, tuningDeadline: Infinity, totalDeadline: Infinity, tuningTimeout: undefined,
-      searchSignal: signal, validationSignal: signal, reserveForFinalists: () => false }
+      searchSignal: signal, validationSignal: signal, reserveForFinalists: () => false, reconcileFinalistReserve: () => false }
   }
   if (!Number.isSafeInteger(totalMs) || totalMs < 1) throw new RangeError('Optimization time budget must be positive integer milliseconds')
   const startedAt = performance.now()
-  let reserveMs = reserveFinalist ? finalistValidationReserveMs(totalMs) : 0
+  let reserveMs = reserveFinalist && !evidenceDrivenReserve ? finalistValidationReserveMs(totalMs) : 0
   const totalTimeout = AbortSignal.timeout(totalMs)
   const combine = timeout => parentSignal && timeout ? AbortSignal.any([parentSignal, timeout]) : timeout ?? parentSignal
   const validationSignal = combine(totalTimeout)
@@ -64,6 +78,15 @@ export function createOptimizationTimeBudget(totalMs, { reserveFinalist = true, 
     get reserveMs() { return reserveMs },
     get tuningDeadline() { return startedAt + totalMs - reserveMs },
     totalDeadline: startedAt + totalMs, tuningTimeout, searchSignal, validationSignal,
+    reconcileFinalistReserve(estimatedMs) {
+      if (!reserveFinalist || !evidenceDrivenReserve || !Number.isFinite(estimatedMs) || estimatedMs < 0 ||
+          searchSignal?.aborted || validationSignal.aborted) return false
+      const next = Math.min(totalMs, Math.ceil(estimatedMs))
+      if (next === reserveMs) return false
+      reserveMs = next
+      arm()
+      return true
+    },
     reserveForFinalists(estimatedMs) {
       if (!reserveFinalist || !Number.isFinite(estimatedMs) || estimatedMs <= reserveMs || searchSignal?.aborted || validationSignal.aborted) return false
       reserveMs = Math.min(totalMs, Math.ceil(estimatedMs))
