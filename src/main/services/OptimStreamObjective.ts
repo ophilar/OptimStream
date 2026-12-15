@@ -118,7 +118,7 @@ export type OptimStreamRecommendationPhase = {
   total: number
   missingMeasuredQuality?: number
   probePricing?: { priced: number; total: number; minimumCostSeconds?: number;
-    devices?: { gpuId: string; pending: number; priced: number; minimumCostSeconds?: number }[] }
+    devices?: { gpuId: string | null; pending: number; priced: number; minimumCostSeconds?: number }[] }
   optimalityCertified: false
   marginalValuation?: { samples: number; rate: number; historicalTitles: number; incompleteTitles: number; currentTitle: boolean; evidence: 'observed-title-prefixes'; effortReference?: number; phase: 'quality-discovery' | 'recommendation-search' }
   /** Estimated headroom in the frozen whole-container utility, independent of probe prices. */
@@ -133,6 +133,7 @@ export type OptimStreamFeasibilityPolicy = {
   recommendationQualityBasis?: RecommendationQualityBasis
   /** Concurrent policy needs its own priced action-set stopping bound. */
   concurrentAcquisition?: boolean
+  pipelinedPairs?: boolean
   /** A coordinator owns the decision across probe, fidelity and audit actions. */
   jointActionAcquisition?: boolean
   recommendationRefinement?: { current?: RecommendationRefinementReceipt }
@@ -642,7 +643,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
   let bestQuality: HierarchicalPrediction | undefined, bestQualityRate = -Infinity
   let qualityForecasts = 0, qualityBlockers = 0, pricedRecommendationForecasts = 0
   let minimumRecommendationProbeSeconds = Infinity
-  const concurrentDevicePrices = new Map<string, { gpuId: string; pending: number; priced: number; minimumCostSeconds?: number }>()
+  const concurrentDevicePrices = new Map<string | null, { gpuId: string | null; pending: number; priced: number; minimumCostSeconds?: number }>()
   let bestReplacement: HierarchicalPrediction | undefined, bestReplacementRate = 0
   const economicValue = economic && (economic.bytesPerComputeSecond ?? observedComputeOpportunity(measured.map(row => row.point), history, cap))
   const utilityScale = economic ? economic.sourceDurationSeconds * cap : 0
@@ -814,11 +815,12 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
       ? widenWithPairedDiscrepancy(modelEconomics?.observedResiduals,
         policy.fidelityDiscrepancies?.get(candidateDeviceKey(candidate)), policy.auditDiscrepancies?.get(candidateDeviceKey(candidate)))
       : modelEconomics?.observedResiduals
-    let devicePrice: { gpuId: string; pending: number; priced: number; minimumCostSeconds?: number } | undefined
-    if (policy.concurrentAcquisition && candidate.gpuId !== undefined) {
-      devicePrice = concurrentDevicePrices.get(candidate.gpuId) ?? { gpuId: candidate.gpuId, pending: 0, priced: 0 }
+    let devicePrice: { gpuId: string | null; pending: number; priced: number; minimumCostSeconds?: number } | undefined
+    if (policy.concurrentAcquisition && (candidate.gpuId !== undefined||policy.pipelinedPairs)) {
+      const gpuId=candidate.gpuId??null
+      devicePrice = concurrentDevicePrices.get(gpuId) ?? { gpuId, pending: 0, priced: 0 }
       devicePrice.pending++
-      concurrentDevicePrices.set(candidate.gpuId, devicePrice)
+      concurrentDevicePrices.set(gpuId, devicePrice)
     }
     if (replacement && cost && sampleSeconds && Number.isFinite(cost.mean) && Number.isFinite(cost.sd) && cost.sd >= 0) {
       const predicted = Math.exp(cost.mean + cost.sd ** 2 / 2) * sampleSeconds

@@ -79,7 +79,7 @@ export function createOptimizationTimeBudget(totalMs, { reserveFinalist = true, 
 export function validateSelectionBindings(receipt, actual) {
   const fields=['sourceKey','measurementScope','auditScope','measurementVersion','searchVersion',
     'capabilityFingerprint','measurementFingerprint','candidateKey','commandFingerprint',
-    'qualityProfile','grainPolicy','outputContainer','encoderPolicy','gpuId','targetCodec','sampleDurationSeconds','qualification','qualificationScope','calibrationFingerprint','qualificationObservationFingerprint','samplingPlanKey']
+    'qualityProfile','grainPolicy','outputContainer','encoderPolicy','gpuId','targetCodec','sampleDurationSeconds','qualification','qualificationScope','calibrationFingerprint','qualificationObservationFingerprint','samplingPlanKey','qualificationTimingMode']
   if(receipt?.version!==1||!['independently-measured-relative-recommendation','calibrated-full-file-recommendation'].includes(receipt.qualification))
     throw new Error('Unsupported selection receipt')
   for(const field of fields)if(receipt[field]!==actual[field])throw new Error('Stale selection binding: '+field)
@@ -111,7 +111,8 @@ export function selectionApprovalBinding(receipt){
     'targetCodec','encoderPolicy','gpuId','sampleDurationSeconds','qualification','qualificationScope','calibrationFingerprint','qualificationObservationFingerprint'].map(k=>receipt[k]??null),
     receipt.samplePositions,receipt.auditPlan.positions,receipt.auditPlan.windows.map(w=>[w.startSeconds,w.durationSeconds]),
     receipt.auditPlan.independent,receipt.auditPlan.overlaps,
-    ...(receipt.samplingPlanKey!==undefined?[receipt.samplingPlanKey]:[])]
+    ...(receipt.samplingPlanKey!==undefined?[receipt.samplingPlanKey]:[]),
+    ...(receipt.qualificationTimingMode!==undefined?[receipt.qualificationTimingMode]:[])]
 }
 
 /** Translate measured evidence using the same acceptance policy as search. */

@@ -121,9 +121,9 @@ export function planConcurrentQuadratureRefinement(coarse: ReturnType<typeof est
 export function chooseConcurrentScoreCapacity(firstSeconds: number, secondSeconds: number, history: readonly {
   elapsedMs: number; predictedMaxMs: number; scoreCapacity: number
 }[], maxCapacity?: number): { costSeconds: number; samples: number; scoreCapacity: number; evidence: string; trial: boolean } | undefined
-export function summarizeConcurrentActionDomain(devices: readonly { gpuId: string; pending: number; priced: number; minimumCostSeconds?: number }[] | undefined,
+export function summarizeConcurrentActionDomain(devices: readonly { gpuId: string | null; pending: number; priced: number; minimumCostSeconds?: number }[] | undefined,
   history: ReadonlyMap<string, readonly { elapsedMs: number; predictedMaxMs: number; scoreCapacity: number }[]>,
-  maxCapacity: number, enabled: boolean): { kind: string; complete: boolean; pending: number; priced: number; minimumCostSeconds?: number }
+  maxCapacity: number, enabled: boolean, pipelinedPairs?: boolean): { kind: string; complete: boolean; pending: number; priced: number; minimumCostSeconds?: number }
 export function estimateConcurrentBatchCost(firstSeconds: number, secondSeconds: number, history: readonly {
   elapsedMs: number; predictedMaxMs: number
 }[]): { costSeconds: number; samples: number; evidence: string } | undefined

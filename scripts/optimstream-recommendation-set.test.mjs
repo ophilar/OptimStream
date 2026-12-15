@@ -1257,3 +1257,17 @@ test('joint calibrated convergence requires current whole-file statistical evide
  assert.equal(status({economics:{...economics,remainingUtility:.015}}),'estimated-convergence')
  assert.equal(selectRecommendationAction({probe:{kind:'probe',costSeconds:10,gainPerSecond:1},remainingSeconds:1}),undefined)
 })
+
+
+test('stage-pipelined acquisition counts same-device and mixed CPU/GPU pairs without counting CPU-only pairs',()=>{
+  const devices=[{gpuId:'g',pending:3,priced:3,minimumCostSeconds:2},{gpuId:null,pending:2,priced:2,minimumCostSeconds:4}]
+  const history=new Map([['["g","g"]',[{elapsedMs:3000,predictedMaxMs:2000,scoreCapacity:1}]],
+    ['["g",null]',[{elapsedMs:6000,predictedMaxMs:4000,scoreCapacity:1}]]])
+  const complete=summarizeConcurrentActionDomain(devices,history,1,true,true)
+  assert.equal(complete.pending,9)
+  assert.equal(complete.priced,9)
+  assert.equal(complete.minimumCostSeconds,3)
+  assert.equal(complete.complete,true)
+  assert.equal(summarizeConcurrentActionDomain(devices,new Map(),1,true,true).complete,false)
+  assert.equal(summarizeConcurrentActionDomain([{...devices[1]}],new Map(),1,true,true).pending,0)
+})

@@ -44,7 +44,7 @@ export interface OptimStreamObservation {
   /** Stage timings retain actual queue/service separation and observed peak overlap. */
   stageTimings?: OptimizationStageTiming[]
   /** Absent for historical isolated observations. Throughput times are not isolated costs. */
-  timingMode?: 'isolated' | 'parallel-devices' | 'parallel-stages-v1' | 'parallel-stages-score2-v1' | 'parallel-source-batch-v1' | 'parallel-source-adaptive-score-v2' | 'desktop-review'
+  timingMode?: 'isolated' | 'parallel-devices' | 'parallel-stages-v1' | 'parallel-stages-score2-v1' | 'parallel-source-batch-v1' | 'parallel-source-adaptive-score-v2' | 'parallel-source-adaptive-pipeline-v1' | 'desktop-review'
   /** Measurement identity of the actual FFmpeg command, independent of the search catalogue. */
   commandFingerprint?: string
   warmSource?: OptimStreamWarmSource
@@ -127,7 +127,7 @@ function validateCensoredSizeReceipt(value: StoredSizeRejection): number {
   if (!value || !value.source || !value.bound ||
       !isString(value.source.sourceSha256) || !isString(value.source.compatibility) ||
       (value.source.content !== undefined && !isSourceContentDescriptor(value.source.content)) ||
-      !['isolated', 'parallel-devices', 'parallel-stages-v1', 'parallel-stages-score2-v1', 'parallel-source-batch-v1', 'parallel-source-adaptive-score-v2', 'desktop-review'].includes(value.timingMode) ||
+      !['isolated', 'parallel-devices', 'parallel-stages-v1', 'parallel-stages-score2-v1', 'parallel-source-batch-v1', 'parallel-source-adaptive-score-v2', 'parallel-source-adaptive-pipeline-v1', 'desktop-review'].includes(value.timingMode) ||
       (value.commandFingerprint !== undefined && !SHA256.test(value.commandFingerprint))) {
     throw new Error('Invalid OptimStream censored size receipt')
   }
@@ -225,7 +225,7 @@ function validateObservation(value: unknown): value is OptimStreamObservation {
   return validateCandidate(observation.candidate) && isFinitePositive(observation.probeWallMs) &&
     (observation.dispatchWallMs === undefined || isFinitePositive(observation.dispatchWallMs) && observation.dispatchWallMs >= observation.probeWallMs) &&
     (observation.stageTimings === undefined || Array.isArray(observation.stageTimings) && observation.stageTimings.every(validateStageTiming)) &&
-    (observation.timingMode === undefined || observation.timingMode === 'isolated' || observation.timingMode === 'parallel-devices' || observation.timingMode === 'parallel-stages-v1' || observation.timingMode === 'parallel-stages-score2-v1' || observation.timingMode === 'parallel-source-batch-v1' || observation.timingMode === 'parallel-source-adaptive-score-v2' || observation.timingMode === 'desktop-review') &&
+    (observation.timingMode === undefined || observation.timingMode === 'isolated' || observation.timingMode === 'parallel-devices' || observation.timingMode === 'parallel-stages-v1' || observation.timingMode === 'parallel-stages-score2-v1' || observation.timingMode === 'parallel-source-batch-v1' || observation.timingMode === 'parallel-source-adaptive-score-v2' || observation.timingMode === 'parallel-source-adaptive-pipeline-v1' || observation.timingMode === 'desktop-review') &&
     (observation.commandFingerprint === undefined || isString(observation.commandFingerprint) && SHA256.test(observation.commandFingerprint))
 }
 

@@ -75,7 +75,7 @@ test('selected execution has a strict producer receipt and rejects incompatible 
   const request={...minimal,operation:'encode-selection',expectedSourceKey:h,outputPath:path.resolve('output.mkv'),selection}
   assert.deepEqual(productionRequest.parse(request),request)
   const calibrated={...selection,qualification:'calibrated-full-file-recommendation',qualificationScope:h,
-    calibrationFingerprint:h,qualificationObservationFingerprint:h,samplingPlanKey:h}
+    calibrationFingerprint:h,qualificationObservationFingerprint:h,samplingPlanKey:h,qualificationTimingMode:'parallel-source-adaptive-pipeline-v1'}
   assert.deepEqual(productionRequest.parse({...request,selection:calibrated}).selection,calibrated)
   assert.equal(productionRequest.safeParse({...request,selection:{...selection,samplingPlanKey:h}}).success,false)
   for(const invalid of [{...request,expectedSourceKey:'b'.repeat(64)},

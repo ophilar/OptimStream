@@ -1158,9 +1158,21 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     // A selected execution can never discover or fall back to another coordinate.
     catalogue=[point]
   }
-  const concurrentProbes = Boolean(modules.options.parallelSearch && new Set(catalogue.flatMap(row => row.gpuId === undefined ? [] : [row.gpuId])).size > 1)
-  if (concurrentProbes) {
-    modules = { ...modules, deviceScheduler: modules.engine.createOptimizationDeviceScheduler(2) }
+  // A standalone anchored search owns its stage scheduler. Folder workers
+  // already share an admission authority; do not create a competing scheduler.
+  const gpuCoordinates=catalogue.filter(row=>row.gpuId!==undefined)
+  const automaticPipeline=Boolean(!selection&&!output&&!reviewRoot&&!capture&&!session&&!modules.deviceScheduler&&
+    sourceIdentity.kind==='filesystem-v1'&&modules.options.solverKind==='anchored-replacement-experimental'&&
+    !modules.options.anchoredSearch&&!modules.options.experiment&&!modules.measurementExperiment&&
+    !modules.options.jointPanelCapture&&!modules.options.jointReference&&!modules.options.jointCalibrationShadow&&
+    !modules.options.qsvDiagnostic&&!process.env.TOTALITY_OPTIMSTREAM_ADAPTIVE_QUALIFICATION&&!process.env.TOTALITY_OPTIMSTREAM_ADAPTIVE_CALIBRATION&&
+    gpuCoordinates.length>0&&catalogue.length>1)
+  const concurrentProbes=automaticPipeline||Boolean(modules.options.parallelSearch&&!modules.deviceScheduler&&
+    new Set(gpuCoordinates.map(row=>row.gpuId)).size>1)
+  if(concurrentProbes){
+    // Automatic operation begins with one host scorer, not an assumption
+    // that available RAM/CPU can support two simultaneous VMAF processes.
+    modules={...modules,deviceScheduler:modules.engine.createOptimizationDeviceScheduler(automaticPipeline?1:2)}
     modules.deviceScheduler.setScoreCapacity(1)
   }
   const qualification = process.env.TOTALITY_OPTIMSTREAM_ADAPTIVE_QUALIFICATION === '1'
@@ -1541,7 +1553,8 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     }
     const measured = []
     const sampledSavingsRejections = []
-    const timingMode = reviewDirectory ? 'desktop-review' : concurrentProbes ? 'parallel-source-adaptive-score-v2' : modules.deviceScheduler ? modules.deviceScheduler.scoreCapacity === 2 ? 'parallel-stages-score2-v1' : 'parallel-stages-v1' : 'isolated'
+    const timingMode = reviewDirectory ? 'desktop-review' : concurrentProbes ? automaticPipeline?'parallel-source-adaptive-pipeline-v1':'parallel-source-adaptive-score-v2' : modules.deviceScheduler ? modules.deviceScheduler.scoreCapacity === 2 ? 'parallel-stages-score2-v1' : 'parallel-stages-v1' : 'isolated'
+    const evidenceTimingMode=selection?.qualificationTimingMode??timingMode
     const measurementCache = { status: 'disabled', reused: 0, reusedWithoutCompatibleTiming: 0, saved: 0 }
     let measurementKey, warmSource, sizeRejectionSource
     let warmStarts = []
@@ -1631,8 +1644,9 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       // substitute for a retained review artifact. Reuse their same-source
       // priors below, and remeasure coordinates that need actual samples.
       const exact = reviewDirectory ? { measurements: [], sizeLowerBounds: [], insufficientEvidence: 0 }
-        : await modules.observationStore.readExact(measurementKey, catalogue, metricBasis, timingMode,
-          weightedSampling ? undefined : maximumOutputBytesPerSecond, commandFor, new Set(), acceptsSeedEvidence).catch(error => {
+        : await modules.observationStore.readExact(measurementKey, catalogue, metricBasis, evidenceTimingMode,
+          weightedSampling ? undefined : maximumOutputBytesPerSecond, commandFor, new Set(), row=>acceptsSeedEvidence(row)&&
+            (!selection||row.sampleResponseFingerprint===selection.tuningResponseFingerprint)).catch(error => {
           throw new Error('Could not read OptimStream observations: ' + error.message, { cause: error })
         })
       if (exact.insufficientEvidence) measurementCache.insufficientEvidence = exact.insufficientEvidence
@@ -1757,7 +1771,8 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       return {version:1,qualification:approval?'calibrated-full-file-recommendation':'independently-measured-relative-recommendation',
         ...(approval?{qualificationScope:approval.scope,calibrationFingerprint:approval.calibrationFingerprint,
           qualificationObservationFingerprint:exactQualificationObservation(candidate,tuning),
-          ...(samplingPlanKey?{samplingPlanKey}:{})}:{}),
+          ...(samplingPlanKey?{samplingPlanKey}:{}),
+          ...(evidenceTimingMode!=='isolated'?{qualificationTimingMode:evidenceTimingMode}:{})}:{}),
         sourceKey,measurementScope,auditScope:auditMeasurementScope,measurementVersion:policy.MEASUREMENT_VERSION,
         searchVersion:policy.OPTIMIZATION_SEARCH_VERSION,capabilityFingerprint:fingerprint,measurementFingerprint,
         candidateKey:policy.candidateEncodingKey(candidate),commandFingerprint:optimStreamCommandFingerprint(commandFor(candidate)),
@@ -1771,7 +1786,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         throw new Error('Selected output verification is not qualified for the current scoring model')
       if(!measurementKey||!auditMeasurementScope||!(maximumOutputBytesPerSecond>0)||measured.length!==1)
         throw new Error('Selected execution requires exact tuning and independent audit observations')
-      const cached=await modules.observationStore.readExact(auditMeasurementScope,catalogue,metricBasis,timingMode,
+      const cached=await modules.observationStore.readExact(auditMeasurementScope,catalogue,metricBasis,evidenceTimingMode,
         maximumOutputBytesPerSecond,commandFor,new Set(),row=>row.sampleResponseFingerprint===selection.auditResponseFingerprint)
       selectedAudit=cached.measurements[0]?.candidate
       if(!selectedAudit)throw new Error('Authoritative selected audit observation is missing; renew qualification')
@@ -2313,7 +2328,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     }
     const concurrentBatches = [],concurrentChoices=[]
     if(!selection)await search.run({
-      deviceScheduler: modules.deviceScheduler, concurrentProbes,
+      deviceScheduler: modules.deviceScheduler, concurrentProbes, pipelinedPairs:automaticPipeline,
       onConcurrentBatch: receipt => { concurrentBatches.push(receipt); trace?.('concurrent-batch', receipt) },
       onConcurrentChoice: receipt => { concurrentChoices.push(receipt); trace?.('concurrent-choice',receipt) },
       catalogue, measurements: measured, attempted, admission: probeAdmission,
@@ -2888,7 +2903,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       ...(referenceObserver?{jointReferenceTrajectory:referenceObserver.finish({
         auditCompleted:recommendationPanel?.status==='panel-observed'&&recommendationPanel.prefixes.at(-1)?.blocks===auditPlan.windows.length,
         interrupted:searchTimedOut||budget.validationSignal.aborted})}:{}),
-      ...(concurrentProbes ? { concurrentAcquisition: { policy:'distinct-device-adaptive-score-pair-v3', choices:concurrentChoices,batches:concurrentBatches, statisticalCoverage:false } } : {}),
+      ...(concurrentProbes ? { concurrentAcquisition: { policy:automaticPipeline?'stage-pipeline-adaptive-pair-v1':'distinct-device-adaptive-score-pair-v3', choices:concurrentChoices,batches:concurrentBatches, statisticalCoverage:false } } : {}),
       ...(anchoredSolver ? { recommendationPanel,
         recommendationSet:provisionalSet?.set??recommendationPanel?.set??tuningRecommendationSet,
         recommendations:(provisionalSet?.recommendations??recommendationPanel?.recommendations??[]).map(candidate=>{

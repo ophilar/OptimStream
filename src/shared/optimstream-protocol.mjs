@@ -120,13 +120,14 @@ export const selectionReceipt = z.strictObject({
   qualification: z.enum(['independently-measured-relative-recommendation','calibrated-full-file-recommendation']),
   qualificationScope: digest.optional(), calibrationFingerprint: digest.optional(), qualificationObservationFingerprint:digest.optional(),
   samplingPlanKey: digest.optional(),
+  qualificationTimingMode: z.enum(['parallel-source-adaptive-score-v2','parallel-source-adaptive-pipeline-v1','parallel-stages-v1','parallel-stages-score2-v1']).optional(),
 }).superRefine((receipt,ctx)=>{
   const calibrated=receipt.qualification==='calibrated-full-file-recommendation'
   if(calibrated!==Boolean(receipt.qualificationScope&&receipt.calibrationFingerprint&&receipt.qualificationObservationFingerprint)||
     (!calibrated&&(receipt.qualificationScope||receipt.calibrationFingerprint||receipt.qualificationObservationFingerprint)))
     ctx.addIssue({code:'custom',message:'Calibrated selections require a complete calibration binding'})
-  if(receipt.samplingPlanKey!==undefined&&!calibrated)
-    ctx.addIssue({code:'custom',message:'Frozen sampling plan requires calibrated selection'})
+  if((receipt.samplingPlanKey!==undefined||receipt.qualificationTimingMode!==undefined)&&!calibrated)
+    ctx.addIssue({code:'custom',message:'Frozen sampling and timing scope require calibrated selection'})
 })
 export const encodeSelectionRequest = z.strictObject({
   protocolVersion: z.literal(protocolVersion), operation: z.literal('encode-selection'),

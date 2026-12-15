@@ -144,6 +144,7 @@ export async function runOptimizationProbeBatch<T>(points: readonly T[], measure
 
 export interface OptimizationEngineRun {
   concurrentProbes?: boolean
+  pipelinedPairs?: boolean
   deviceScheduler?: OptimizationDeviceScheduler
   catalogue: CandidateEncodingParameters[]
   measurements: MeasuredCandidate[]
@@ -299,14 +300,16 @@ export function createOptimizationEngine(deadline: number | (() => number), solv
       const concurrent = options.concurrentProbes === true
       if (concurrent && (calibrated || ordered || !options.deviceScheduler || maximumCandidates !== undefined || solver.kind !== 'anchored-replacement-experimental'))
         throw new Error('Concurrent probes require the unqualified anchored research policy and stage scheduler')
+      const pipelinedPairs=concurrent&&options.pipelinedPairs===true
       const feasibilityPolicy = options.feasibilityPolicy && { ...options.feasibilityPolicy, concurrentAcquisition: concurrent,
+        pipelinedPairs,
         jointActionAcquisition: Boolean(options.refineBeforeProbe) && solver.kind === 'anchored-replacement-experimental' }
       type Decision = Parameters<NonNullable<OptimStreamProbeOptions['onDecision']>>[0]
       let latestDecision: Decision | undefined
       const batchDecisions = new Map<string, { decision: Decision | undefined; estimateMs: number | undefined; selectionMs: number | undefined }>()
       const batchCosts = new Map<string, { elapsedMs: number; predictedMaxMs: number; scoreCapacity: number }[]>()
       let nextScoreCapacity=1
-      const devicePair = (points: readonly CandidateEncodingParameters[]) => JSON.stringify(points.map(p=>p.gpuId).sort())
+      const devicePair = (points: readonly CandidateEncodingParameters[]) => JSON.stringify(points.map(p=>p.gpuId??null).sort())
       const recommendationPoints = (rows: readonly MeasuredCandidate[]): RecommendationPoint[] => {
         const scope=options.feasibilityPolicy?.recommendationSource, cap=maximumOutputBytesPerSecond
         const basis=options.feasibilityPolicy?.recommendationQualityBasis??'symmetric-filtered'
@@ -343,7 +346,7 @@ export function createOptimizationEngine(deadline: number | (() => number), solv
               probeWallMs, warmStarts, sizeLowerBounds: options.sizeLowerBounds, feasibilityPolicy, onDecision: decision => {
                 latestDecision = { ...decision, concurrentPricing: summarizeConcurrentActionDomain(
                   decision.recommendationPhase?.probePricing?.devices, batchCosts,
-                  options.deviceScheduler?.maxScoreCapacity ?? 1, concurrent) }
+                  options.deviceScheduler?.maxScoreCapacity ?? 1, concurrent,pipelinedPairs) }
                 options.onDecision?.(latestDecision)
               },
             },
@@ -357,10 +360,11 @@ export function createOptimizationEngine(deadline: number | (() => number), solv
             if (!first) return proposed
             batchDecisions.set(candidateEncodingKey(first), { decision: latestDecision, estimateMs: dispatchEstimateMs, selectionMs: previousSelectionMs })
             const firstAcquisition=latestDecision?.prediction?.recommendationAcquisition
-            if (!concurrent || admission.firstProbe || first.gpuId === undefined ||
+            if (!concurrent || admission.firstProbe || (!pipelinedPairs&&first.gpuId === undefined) ||
                 latestDecision?.recommendationPhase?.phase!=='recommendation-search' || !firstAcquisition?.channels) return proposed
-            const allowed = new Set(catalogue.filter(p => p.gpuId !== undefined && p.gpuId !== first.gpuId &&
-              !attempted.has(candidateEncodingKey(p))).map(candidateEncodingKey))
+            const allowed = new Set(catalogue.filter(p =>
+              (pipelinedPairs ? p.gpuId!==undefined||first.gpuId!==undefined : p.gpuId!==undefined&&p.gpuId!==first.gpuId) &&
+              candidateEncodingKey(p)!==candidateEncodingKey(first)&&!attempted.has(candidateEncodingKey(p))).map(candidateEncodingKey))
             if (!allowed.size) return proposed
             // Nominate a second lane from the same revealed observations.
             // Restricted nomination is never evidence for global stopping.
@@ -402,8 +406,15 @@ export function createOptimizationEngine(deadline: number | (() => number), solv
             const value=precision?.admitted?
               estimateConcurrentRecommendationPair(points,firstAction,secondAction,{...pairOptions,quadratureOrder:precision.quadratureOrder})??coarse:coarse
             const inferenceMs=performance.now()-pairStarted
-            const cost=chooseConcurrentScoreCapacity(firstSeconds,secondSeconds,batchCosts.get(devicePair([first,extra]))??[],options.deviceScheduler!.maxScoreCapacity)
+            const history=batchCosts.get(devicePair([first,extra]))??[]
+            const cost=chooseConcurrentScoreCapacity(firstSeconds,secondSeconds,history,options.deviceScheduler!.maxScoreCapacity)
             if(!value||!cost)return proposed
+            // CPU encode is deliberately exclusive; on a cold mixed pair
+            // price the sum, not hypothetical independent GPU throughput.
+            if(!history.length&&(first.gpuId===undefined||extra.gpuId===undefined)){
+              cost.costSeconds=firstSeconds+secondSeconds
+              cost.evidence='exclusive-cpu-cold-pair'
+            }
             const batchSeconds=cost.costSeconds+((extraSelection??0)+inferenceMs)/1000
             const selected=batchSeconds<=(currentDeadline()-performance.now())/1000&&value.pairGain>0&&
               value.pairGain/batchSeconds>Math.max(0,value.firstGain/firstSeconds,value.secondGain/secondSeconds)

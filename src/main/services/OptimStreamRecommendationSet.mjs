@@ -784,20 +784,22 @@ export function chooseConcurrentScoreCapacity(firstSeconds,secondSeconds,history
  * The common remaining-utility ceiling covers every pair's gain. Cost
  * prices use only observed compatible batch ratios; cold pairs/capacities
  * remain unresolved. This is estimated coverage, never a runtime bound. */
-export function summarizeConcurrentActionDomain(devices, history, maxCapacity, enabled) {
+export function summarizeConcurrentActionDomain(devices, history, maxCapacity, enabled, pipelinedPairs=false) {
   const result={kind:'concurrent',complete:true,pending:0,priced:0}
   if(!enabled)return result
   if(!Array.isArray(devices)||![1,2].includes(maxCapacity))return {...result,complete:false}
   const seen=new Set()
   for(const d of devices){
-    if(typeof d.gpuId!=='string'||seen.has(d.gpuId)||!Number.isSafeInteger(d.pending)||d.pending<0||
+    if((typeof d.gpuId!=='string'&&!(pipelinedPairs&&d.gpuId===null))||seen.has(d.gpuId)||!Number.isSafeInteger(d.pending)||d.pending<0||
       !Number.isSafeInteger(d.priced)||d.priced<0||d.priced>d.pending)return {...result,complete:false}
     seen.add(d.gpuId)
   }
   let minimumCostSeconds=Infinity
   const unresolved=[]
-  for(let i=0;i<devices.length;i++)for(let j=i+1;j<devices.length;j++){
-    const a=devices[i],b=devices[j],count=a.pending*b.pending
+  for(let i=0;i<devices.length;i++)for(let j=pipelinedPairs?i:i+1;j<devices.length;j++){
+    const a=devices[i],b=devices[j]
+    if(a.gpuId===null&&b.gpuId===null)continue
+    const count=i===j?a.pending*(a.pending-1)/2:a.pending*b.pending
     if(!count)continue
     if(!Number.isSafeInteger(result.pending+count*maxCapacity))return {...result,complete:false}
     const key=JSON.stringify([a.gpuId,b.gpuId].sort())
