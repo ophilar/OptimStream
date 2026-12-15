@@ -1,5 +1,5 @@
 import { measuredRecommendationSet, recommendationQuality, measuredFidelityPair, matchedFidelityFrameEvidence, estimateFidelityAction, measuredAuditPair, nominateAuditReplacementPool, selectRecommendationAction, accumulatePairedDiscrepancy, evaluateJointActionEconomics, jointEconomicStopReceipt, jointSearchCompletion, preferredProbeAcquisition, createNestedFidelityProgression, estimateTitleMarginalUtilityRate, createMeasuredSubsetRefinement, measuredRecommendationPoints, compatibleRefinedKeys, summarizeMeasuredActionDomain } from '../src/main/services/OptimStreamRecommendationSet.mjs'
-import { independentComparisonPlan, independentValidationPlan, orderIndependentAuditPlan, isAbortFrom, createOptimizationTimeBudget, estimateFinalistPanelMs, FINALIST_VALIDATION_POSITIONS, FINALIST_VALIDATION_WINDOW_SECONDS, COMPLETED_OUTPUT_VALIDATION_POSITIONS, createIndependentFinalistPanel, selectIndependentPanelFinalist, evaluateFinalistMeasurement, validateSelectionBindings, selectionApprovalBinding, auditProgressiveRecommendationSet, captureMatchedCataloguePanels, createProgressiveAuditReceiptCache } from '../src/main/services/OptimizationFinalistValidation.mjs'
+import { independentComparisonPlan, independentValidationPlan, orderIndependentAuditPlan, isAbortFrom, createOptimizationTimeBudget, estimateFinalistPanelMs, FINALIST_VALIDATION_POSITIONS, FINALIST_VALIDATION_WINDOW_SECONDS, COMPLETED_OUTPUT_VALIDATION_POSITIONS, createIndependentFinalistPanel, selectIndependentPanelFinalist, evaluateFinalistMeasurement, validateSelectionBindings, selectionApprovalBinding, qualifiedObservationBinding, auditProgressiveRecommendationSet, captureMatchedCataloguePanels, createProgressiveAuditReceiptCache } from '../src/main/services/OptimizationFinalistValidation.mjs'
 import { link, lstat, mkdir, mkdtemp, open, readFile, readdir, stat, statfs } from 'node:fs/promises'
 import { randomInt } from 'node:crypto'
 import { createOptimStreamScratch, cleanOptimStreamScratch } from '../src/main/services/transcoding/OptimStreamScratch.mjs'
@@ -1692,8 +1692,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     const auditMeasurementScope = auditPlan?.independent ? scopeForWindows(auditPlan.windows,
       anchoredAudit?'anchored-qualified-audit-v1':'finalist-audit') : undefined
     const exactQualificationObservation=(candidate,tuning)=>optimStreamMeasurementKey(['qualified-observations-v1',
-      ...[candidate,tuning].map(row=>[row.sampleResponseFingerprint,row.metricBasis,row.outputBytes,row.sampledDurationSeconds,
-        row.encodingDurationMs,row.vmafMean,row.vmafP5,row.cambiMean,row.pooledStructuralVmaf,row.qualityWindows,row.grainDiagnostics])])
+      ...[candidate,tuning].map(qualifiedObservationBinding)])
     const selectionBinding=(candidate,tuning,profile=qualityProfile,approval)=>{
       const {targetCodec}=modules.options
       return {version:1,qualification:approval?'calibrated-full-file-recommendation':'independently-measured-relative-recommendation',
@@ -2654,13 +2653,20 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         if(!await sourceUnchanged())throw new Error('Source changed before persisting qualified audit')
         const saved=await modules.observationStore.upsertMeasured(auditMeasurementScope,candidate,
           {probeWallMs:progress.elapsedMs,timingMode},()=>commandFor(candidate))
-        if(saved)prepared.push(selectionBinding(candidate,tuning,qualityProfile,anchoredApproval))
+        if(saved){
+          const auditRead=await modules.observationStore.readExact(auditMeasurementScope,[candidate],metricBasis,timingMode,
+            maximumOutputBytesPerSecond,commandFor,new Set(),row=>row.sampleResponseFingerprint===candidate.sampleResponseFingerprint)
+          const tuningRead=await modules.observationStore.readExact(measurementScope,[candidate],metricBasis,timingMode,
+            maximumOutputBytesPerSecond,commandFor,new Set(),row=>row.sampleResponseFingerprint===tuning.sampleResponseFingerprint)
+          const storedAudit=auditRead.measurements[0]?.candidate,storedTuning=tuningRead.measurements[0]?.candidate
+          if(storedAudit&&storedTuning&&exactQualificationObservation(storedAudit,storedTuning)===exactQualificationObservation(candidate,tuning))
+            prepared.push(selectionBinding(storedAudit,storedTuning,qualityProfile,anchoredApproval))
+        }
       }
       if(prepared.length===anchoredApproval.keys.length){
-        for(const receipt of prepared){
-          await modules.observationStore.recordSelectionApproval(optimStreamMeasurementKey(selectionApprovalBinding(receipt)))
-          selectionReceipts.push(receipt)
-        }
+        if(!await sourceUnchanged())throw new Error('Source changed before recording calibrated approvals')
+        await modules.observationStore.recordSelectionApprovals(prepared.map(receipt=>optimStreamMeasurementKey(selectionApprovalBinding(receipt))))
+        selectionReceipts.push(...prepared)
       }else{
         anchoredApproval={status:'insufficient-validation',reason:'qualified-selection-receipt-unavailable',liveQualification:false}
         validation={status:'insufficient-validation',reason:anchoredApproval.reason,observations:recommendationPanel.observations}

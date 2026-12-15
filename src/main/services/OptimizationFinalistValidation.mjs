@@ -95,6 +95,14 @@ export function validateSelectionBindings(receipt, actual) {
 
 /** Canonical ordering is independent of JSON property insertion order.
  * The local producer stores the digest, not a duplicate measurement. */
+/** Match the durable observation's stable decision and verification fields,
+ * excluding run-local source-grain diagnostics compacted by the store. */
+export function qualifiedObservationBinding(row){
+  return [row.sampleResponseFingerprint,row.metricBasis,row.outputBytes,row.sampledDurationSeconds,
+    row.encodingDurationMs,row.vmafMean,row.vmafP5,row.cambiMean,row.pooledStructuralVmaf,row.qualityWindows,
+    row.grainDiagnostics?.map(w=>[w.sampleIndex,w.source.status,w.structural,w.source.sourceRemoved,w.source.signalledFrames])]
+}
+
 export function selectionApprovalBinding(receipt){
   return ['optimstream-selected-approval-v1',...['version','sourceKey','measurementScope','auditScope',
     'measurementVersion','searchVersion','capabilityFingerprint','measurementFingerprint','commandFingerprint',

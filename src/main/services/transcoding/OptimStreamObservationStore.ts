@@ -708,13 +708,17 @@ export function createOptimStreamObservationStore(directory: string, options: Op
   const archivedObservationCount = () => withDatabase(db => db.prepare<[], { count: number }>(
     'SELECT count(*) AS count FROM archived_observations').get()!.count)
 
-  const recordSelectionApproval = async (identity: string) => {
-    assertIdentity(identity)
-    await withDatabase(db=>{db.prepare('INSERT OR IGNORE INTO selected_approvals VALUES (?)').run(identity)})
+  const recordSelectionApprovals = async (identities: readonly string[]) => {
+    if(!identities.length)throw new Error('Missing selected approvals')
+    identities.forEach(assertIdentity)
+    await withDatabase(db=>db.transaction(()=>{
+      const insert=db.prepare('INSERT OR IGNORE INTO selected_approvals VALUES (?)')
+      for(const identity of identities)insert.run(identity)
+    }).immediate())
   }
   const hasSelectionApproval = async (identity: string): Promise<boolean> => {
     assertIdentity(identity)
     return withDatabase(db=>Boolean(db.prepare('SELECT identity FROM selected_approvals WHERE identity=?').get(identity)))
   }
-  return { recordSelectionApproval, hasSelectionApproval, read, readExact, upsert, upsertMany, upsertMeasured, readWarmStarts, readSameSourceWarmStarts, readTransferObservations, upsertSizeRejection, readSizeRejections, archivedObservationCount, upsertMarginalUtilityTrajectory, readMarginalUtilityHistory }
+  return { recordSelectionApprovals, hasSelectionApproval, read, readExact, upsert, upsertMany, upsertMeasured, readWarmStarts, readSameSourceWarmStarts, readTransferObservations, upsertSizeRejection, readSizeRejections, archivedObservationCount, upsertMarginalUtilityTrajectory, readMarginalUtilityHistory }
 }

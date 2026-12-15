@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { createIndependentFinalistPanel, auditProgressiveRecommendationSet, captureMatchedCataloguePanels, createProgressiveAuditReceiptCache, orderIndependentAuditPlan, selectionApprovalBinding } from '../src/main/services/OptimizationFinalistValidation.mjs'
+import { createIndependentFinalistPanel, auditProgressiveRecommendationSet, captureMatchedCataloguePanels, createProgressiveAuditReceiptCache, orderIndependentAuditPlan, selectionApprovalBinding, qualifiedObservationBinding } from '../src/main/services/OptimizationFinalistValidation.mjs'
 import { candidateEncodingKey } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
 import { test } from 'node:test'
 import { calibratedPanelEconomicHeadroom, evaluateFullFileApproval, evaluateResearchAuditStop, assembleJointReferenceCalibration, usesIsolatedJointEvidence, createJointReferenceObserver, evaluateLiveJointEpoch, calibrateJointDecisionResolution, replayJointDecision, replayJointCatalogueTrajectory } from './optimstream-adaptive-calibration.mjs'
@@ -1137,4 +1137,14 @@ test('full-file approval requires simultaneous audited feasibility and independe
  assert.deepEqual(selectionApprovalBinding(receipt),selectionApprovalBinding({...receipt}))
  assert.ok(JSON.stringify(selectionApprovalBinding(receipt))!==JSON.stringify(selectionApprovalBinding({...receipt,calibrationFingerprint:'b'.repeat(64)})))
  assert.ok(JSON.stringify(selectionApprovalBinding(receipt))!==JSON.stringify(selectionApprovalBinding({...receipt,qualification:'independently-measured-relative-recommendation'})))
+})
+
+test('qualification observation binding survives diagnostic compaction but detects structural or timing changes',()=>{
+ const row={sampleResponseFingerprint:'a',outputBytes:100,sampledDurationSeconds:1,encodingDurationMs:20,
+   vmafMean:97,vmafP5:94,cambiMean:1,pooledStructuralVmaf:{frames:20,vmafMean:96,vmafP5:93},
+   grainDiagnostics:[{sampleIndex:0,source:{status:'measured',sourceRemoved:{frames:20},extra:'scratch'},structural:{frames:20,vmafMean:96,vmafP5:93}}]}
+ const compact={...row,grainDiagnostics:[{...row.grainDiagnostics[0],source:{status:'measured',sourceRemoved:{frames:20}}}]}
+ assert.deepEqual(qualifiedObservationBinding(row),qualifiedObservationBinding(compact))
+ assert.ok(JSON.stringify(qualifiedObservationBinding(row))!==JSON.stringify(qualifiedObservationBinding({...compact,encodingDurationMs:21})))
+ assert.ok(JSON.stringify(qualifiedObservationBinding(row))!==JSON.stringify(qualifiedObservationBinding({...compact,pooledStructuralVmaf:{...row.pooledStructuralVmaf,vmafP5:92}})))
 })
