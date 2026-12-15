@@ -297,20 +297,40 @@ export function createProgressiveAuditReceiptCache(measureBlock) {
   return {
     async measure(candidate,index,signal){
       const key=JSON.stringify([candidateEncodingKey(candidate),index])
-      if(receipts.has(key))return {...await receipts.get(key),reused:true}
+      if(receipts.has(key))return {...await receipts.get(key).pending,reused:true}
       const pending=(async()=>{
         const started=performance.now()
         const result=await measureBlock(candidate,index,signal)
         return {result,elapsedMs:performance.now()-started,reused:false}
       })()
-      receipts.set(key,pending)
+      const entry={pending}
+      receipts.set(key,entry)
       try{
         const receipt=await pending
         const row=receipt.result?.candidate
         if(!row||(!receipt.result.sample&&!row.qualityRejectedReason&&!row.playbackBlockers?.length))
           receipts.delete(key)
+        else entry.receipt=receipt
         return receipt
       }catch(error){receipts.delete(key);throw error}
+    },
+    /** The cache owns frame receipts and derives only contiguous pooled
+     * prefixes. A missing block cannot be replaced by a later block. */
+    progress(candidate,blockCount,poolBlocks){
+      if(!Number.isSafeInteger(blockCount)||blockCount<0)throw new Error('Invalid audit block count')
+      const blocks=[]
+      let elapsedMs=0,rejected=false
+      for(let index=0;index<blockCount;index++){
+        const receipt=receipts.get(JSON.stringify([candidateEncodingKey(candidate),index]))?.receipt
+        if(!receipt)break
+        const row=receipt.result.candidate
+        if(row.qualityRejectedReason||row.playbackBlockers?.length){rejected=true;break}
+        blocks.push(receipt.result)
+        elapsedMs+=receipt.elapsedMs
+      }
+      const pooled=blocks.length?poolBlocks(blocks):undefined
+      return {nextBlock:blocks.length,pooled,elapsedMs,rejected,complete:!rejected&&blocks.length===blockCount,
+        usable:blocks.length===0||Boolean(pooled)}
     },
   }
 }

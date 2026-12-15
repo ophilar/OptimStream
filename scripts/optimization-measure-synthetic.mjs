@@ -1715,7 +1715,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         samplePositions,sampleDurationSeconds,adaptiveCatalogueDigest(catalogue)])
       marginalUtilityHistory = await modules.observationStore.readMarginalUtilityHistory(marginalUtilityScope,sourceKey)
     }
-    const jointDecisionScope = optimStreamMeasurementKey(['joint-decision-shadow-v5',policy.MEASUREMENT_VERSION,
+    const jointDecisionScope = optimStreamMeasurementKey(['joint-decision-shadow-v6',policy.MEASUREMENT_VERSION,
       policy.OPTIMIZATION_SEARCH_VERSION,fingerprint,measurementFingerprint,metricBasis,outputExtension,grainPolicy,
       timingMode,adaptiveCatalogueDigest(catalogue),samplePositions,sampleDurationSeconds])
     const jointInput=modules.options.jointCalibrationShadow
@@ -1782,16 +1782,30 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       // Price the first reserved qualification block on the same projection.
       // It remains separate evidence, not a fresh independent test after
       // adaptive use. Subsequent matched blocks are owned by the final audit.
-      const qualificationCandidates=progressiveBlocks.length?alternatives.filter(row=>!qualificationAttempted.has(policy.candidateEncodingKey(row))):[]
-      const auditPairs=row=>qualificationHistory.filter(entry=>entry.pair&&entry.lane===lane(row)).map(entry=>entry.pair)
-      const qualificationEstimates=comparablePhase&&projectionMatches?qualificationCandidates.flatMap(row=>{
-        const estimate=estimateFidelityAction(measured,row,auditPairs(row),{...options,effortReference:projection.effortReference,
-          expectedAxes:projection.axes,baselineWallMs:probeWallMsByCandidate.get(policy.candidateEncodingKey(row))})
-        return estimate?[{...estimate,kind:'qualify',row}]:[]
+      const auditProgress=new Map(alternatives.map(row=>[policy.candidateEncodingKey(row),
+        qualificationReceipts.progress(row,progressiveBlocks.length,measurement.poolProgressiveAuditCandidate)]))
+      const qualificationCandidates=progressiveBlocks.length?alternatives.flatMap(row=>{
+        const key=policy.candidateEncodingKey(row),progress=auditProgress.get(key),block=progress.nextBlock
+        if(progress.rejected||progress.complete||!progress.usable||
+          qualificationAttempted.has(JSON.stringify([key,block])))return []
+        const baseline=progress.pooled??row
+        const baselineWallMs=block?progress.elapsedMs:probeWallMsByCandidate.get(key)
+        return [{row,block,baseline,baselineWallMs}]
       }):[]
-      const qualificationCold=qualificationCandidates.filter(row=>set.keys.includes(policy.candidateEncodingKey(row))&&auditPairs(row).length<2)
-        .map(row=>({kind:'qualify',row,costSeconds:probeWallMsByCandidate.get(policy.candidateEncodingKey(row))/1000*
-          progressiveBlocks[0].windows[0].durationSeconds/row.sampledDurationSeconds,evidence:'cold-start-audit-learning'}))
+      // A priced continuation uses the actually revealed pooled prefix.
+      // This mixed-fidelity panel is model evidence only, not qualification.
+      const qualificationModelRows=measured.map(row=>auditProgress.get(policy.candidateEncodingKey(row))?.pooled??row)
+      const auditPairs=({row,block})=>qualificationHistory.filter(entry=>entry.pair&&entry.block===block&&entry.lane===lane(row)).map(entry=>entry.pair)
+      const qualificationEstimates=comparablePhase&&projectionMatches?qualificationCandidates.flatMap(candidate=>{
+        const {row,block,baseline,baselineWallMs}=candidate
+        const estimate=estimateFidelityAction(qualificationModelRows,baseline,auditPairs(candidate),{...options,
+          effortReference:projection.effortReference,expectedAxes:projection.axes,baselineWallMs})
+        return estimate?[{...estimate,kind:'qualify',row,block}]:[]
+      }):[]
+      const qualificationCold=qualificationCandidates.filter(candidate=>set.keys.includes(policy.candidateEncodingKey(candidate.row))&&
+        new Set(auditPairs(candidate).map(pair=>pair.key)).size<2)
+        .map(({row,block,baseline,baselineWallMs})=>({kind:'qualify',row,block,costSeconds:baselineWallMs/1000*
+          progressiveBlocks[block].windows[0].durationSeconds/baseline.sampledDurationSeconds,evidence:'cold-start-audit-learning'}))
       const coldActions=[...cold,...qualificationCold].sort((a,b)=>a.costSeconds-b.costSeconds)
       const pricing=decision?.recommendationPhase?.probePricing
       const remainingUtility=latestJointDecision?.replayComplete?latestJointDecision.gapWithNumericalError:
@@ -1812,19 +1826,27 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       const choice=selectRecommendationAction({probe,refinements:estimates,qualification:qualificationEstimates,
         cold:coldActions,remainingSeconds,opportunityRate})
       if(choice?.kind==='qualify'){
-        const candidate=choice.row,key=policy.candidateEncodingKey(candidate)
-        qualificationAttempted.add(key)
+        const candidate=choice.row,key=policy.candidateEncodingKey(candidate),block=choice.block
+        const previous=qualificationCandidates.find(row=>policy.candidateEncodingKey(row.row)===key&&row.block===block)
+        if(!previous)throw new Error('Qualification action lost its frozen prefix')
+        qualificationAttempted.add(JSON.stringify([key,block]))
         const {row:unusedRow,kind:unusedKind,...action}=choice
-        const receipt=await qualificationReceipts.measure(candidate,0,searchSignal)
-        const audited=receipt.result?.candidate
-        const pair=audited&&measuredAuditPair(candidate,audited,{candidateKey:policy.candidateEncodingKey,
-          comparable:policy.isComparableOptimStreamObservation,sameMetricContract:policy.sameOptimizationMetricContract,
-          qualityBasis,baselineScope:measurementScope,refinedScope:progressiveBlocks[0].scope,
-          baselineWallMs:probeWallMsByCandidate.get(key),refinedWallMs:receipt.elapsedMs})
-        const evidence={key,lane:lane(candidate),block:0,action,pair,status:pair?'paired':'unresolved',
+        const receipt=await qualificationReceipts.measure(candidate,block,searchSignal)
+        const progress=qualificationReceipts.progress(candidate,progressiveBlocks.length,measurement.poolProgressiveAuditCandidate)
+        const audited=progress.nextBlock===block+1?progress.pooled:undefined
+        const prefixScope=count=>scopeForWindows(auditPlan.windows.slice(0,count),'finalist-audit-prefix')
+        const pairOptions={candidateKey:policy.candidateEncodingKey,
+          comparable:policy.isComparableOptimStreamObservation,sameMetricContract:policy.sameOptimizationMetricContract,qualityBasis}
+        const pair=audited&&measuredAuditPair(previous.baseline,audited,{...pairOptions,
+          baselineScope:block?prefixScope(block):measurementScope,refinedScope:prefixScope(block+1),
+          baselineWallMs:previous.baselineWallMs,refinedWallMs:receipt.elapsedMs})
+        const fromTuning=audited&&measuredAuditPair(candidate,audited,{...pairOptions,
+          baselineScope:measurementScope,refinedScope:prefixScope(block+1),
+          baselineWallMs:probeWallMsByCandidate.get(key),refinedWallMs:progress.elapsedMs})
+        const evidence={key,lane:lane(candidate),block,action,pair,fromTuning,status:pair?'paired':progress.rejected?'rejected':'unresolved',
           elapsedMs:receipt.elapsedMs,adaptiveExposure:true}
         qualificationHistory.push(evidence)
-        if(pair)auditDiscrepancies.set(lane(candidate),accumulatePairedDiscrepancy(auditDiscrepancies.get(lane(candidate)),pair))
+        if(fromTuning)auditDiscrepancies.set(lane(candidate),accumulatePairedDiscrepancy(auditDiscrepancies.get(lane(candidate)),fromTuning))
         trace?.('qualification-action',evidence)
         return true
       }
