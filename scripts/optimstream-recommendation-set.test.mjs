@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { validateFrozenSamplingPlan, createIndependentFinalistPanel, auditProgressiveRecommendationSet, captureMatchedCataloguePanels, createProgressiveAuditReceiptCache, orderIndependentAuditPlan, selectionApprovalBinding, qualifiedObservationBinding } from '../src/main/services/OptimizationFinalistValidation.mjs'
 import { candidateEncodingKey } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
 import { test } from 'node:test'
-import { calibratedPanelEconomicHeadroom, calibratedFullFileEconomicHeadroom, evaluateFullFileApproval, captureFullFileReference, evaluateResearchAuditStop, assembleJointReferenceCalibration, usesIsolatedJointEvidence, createJointReferenceObserver, evaluateLiveJointEpoch, calibrateJointDecisionResolution, replayJointDecision, replayJointCatalogueTrajectory } from './optimstream-adaptive-calibration.mjs'
+import { calibratedPanelEconomicHeadroom, calibratedFullFileEconomicHeadroom, evaluateFullFileApproval, captureFullFileReference, createFullFileReferenceObserver, assembleFullFileCalibration, evaluateResearchAuditStop, assembleJointReferenceCalibration, usesIsolatedJointEvidence, createJointReferenceObserver, evaluateLiveJointEpoch, calibrateJointDecisionResolution, replayJointDecision, replayJointCatalogueTrajectory } from './optimstream-adaptive-calibration.mjs'
 import { provisionalRecommendationSet, summarizeRecommendationProjection, summarizeMeasuredActionDomain, createMeasuredSubsetRefinement, compatibleRefinedKeys, createNestedFidelityProgression, chooseConcurrentScoreCapacity, summarizeConcurrentActionDomain, accumulatePairedDiscrepancy, widenWithPairedDiscrepancy, evaluateJointActionEconomics, jointEconomicStopReceipt, jointSearchCompletion, preferredProbeAcquisition, measuredAuditPair, estimateConcurrentRecommendationPair, planConcurrentQuadratureRefinement, estimateConcurrentBatchCost, selectRecommendationAction, nominateAuditReplacementPool, measureBatchMarginalUtility, matchedRecommendationPanelEvidence, boundJointRecommendationGap, estimateFidelityAction, matchedFidelityFrameEvidence, measuredFidelityPair, recommendationQuality, recommendationVideoRate, recommendationEncodeEffort, measuredRecommendationPoints, selectAnchoredRecommendationSet, measuredRecommendationSet, prepareAnchoredReplacementGain, prepareJointQualityDiscovery, measureMarginalUtility, estimateMarginalUtilityRate, estimateTitleMarginalUtilityRate, estimatedEconomicBound } from '../src/main/services/OptimStreamRecommendationSet.mjs'
 
 const p = (key, mean, p5, savings, effort) => ({ key, mean, p5, savings, effort })
@@ -1270,4 +1270,31 @@ test('stage-pipelined acquisition counts same-device and mixed CPU/GPU pairs wit
   assert.equal(complete.complete,true)
   assert.equal(summarizeConcurrentActionDomain(devices,new Map(),1,true,true).complete,false)
   assert.equal(summarizeConcurrentActionDomain([{...devices[1]}],new Map(),1,true,true).pending,0)
+})
+
+
+test('whole-file assembly preserves explicit title splits and rejects panel-only trajectories',()=>{
+  const scope='a'.repeat(64),axes=['mean','p5','savings']
+  const title=i=>{
+    const key=i.toString(16).padStart(64,'0')
+    return {sourceIdentity:{kind:'filesystem-v1',key},fullFileQualificationScope:scope,jointReferenceTrajectory:{
+      evidenceKind:'live-joint-reference-trajectory',target:'complete-encoded-file',liveQualification:false,statisticalCoverage:false,
+      scope,sourceSha256:key,titles:[{sourceSha256:key,scope,axes,complete:true,epochs:3,missingEpochs:0,auditEpochs:1,
+        counts:{panel:1,forecast:1,audit:1,utility:1},panelDifferences:[[.01,.01,.01]],residuals:[[.02,.02,.02]],
+        auditPrefixResiduals:[[.01,.01,.01]],utilityDifferences:[[.01,.01,.01]],fullFileEvidence:{
+          target:'complete-encoded-file',coverage:'all-aligned-frames',rateBasis:'actual-container-bytes',
+          effortBasis:'actual-full-encode-wall-time',catalogueComplete:true,coordinateCount:3,
+          contentSha256:(i+100).toString(16).padStart(64,'0'),referenceFingerprint:'b'.repeat(64)}}]}}
+  }
+  const input={training:[title(1),title(2)],calibration:Array.from({length:4},(_,i)=>title(i+3)),
+    validation:[title(8)],axes,alpha:.25,numericalError:.001}
+  const receipt=assembleFullFileCalibration(input)
+  assert.equal(receipt.qualificationStatus,'available')
+  assert.equal(receipt.calibration.scope,scope)
+  assert.equal(receipt.validation[0].sourceSha256,title(8).sourceIdentity.key)
+  assert.throws(()=>assembleFullFileCalibration({...input,validation:[title(1)]}),/overlapping/)
+  const panel=title(8);panel.jointReferenceTrajectory.target='terminal-reserved-panel'
+  assert.throws(()=>assembleFullFileCalibration({...input,validation:[panel]}),/whole-file trajectory/)
+  const miss=title(8);miss.jointReferenceTrajectory.titles[0].residuals=[[.5,.5,.5]]
+  assert.equal(assembleFullFileCalibration({...input,validation:[miss]}).qualificationStatus,'insufficient-calibration')
 })

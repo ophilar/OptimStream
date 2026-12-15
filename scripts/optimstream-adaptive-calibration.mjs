@@ -387,6 +387,11 @@ export function createJointReferenceObserver(report,{scope,sourceSha256,catalogu
     !options.comparable(truth.get(k))||!options.comparable(baseline.get(k))||
     !sameMetricContract(truth.get(k).metricBasis,baseline.get(k).metricBasis)))
     throw new Error('Incomplete or incompatible joint reference coordinates')
+  return createReferenceTrajectory({scope,sourceSha256,keys,truth,options,truthOptions:options,sameMetricContract})
+}
+
+function createReferenceTrajectory({scope,sourceSha256,keys,truth,options,truthOptions,sameMetricContract,fullFileEvidence}){
+  const domain=new Set(keys)
   const groups=new Map()
   let skipped=0
   const maximum=(target,row)=>row.forEach((v,i)=>{target[i]=Math.max(target[i],v)})
@@ -408,7 +413,7 @@ export function createJointReferenceObserver(report,{scope,sourceSha256,catalogu
       for(const k of keys){
         const row=audited.get(k)??actual.get(k), target=truth.get(k)
         const center=jointCoordinateCenter(row,forecasts?.get(k),projection)
-        const expected=jointCoordinateCenter(target,undefined,projection)
+        const expected=jointCoordinateCenter(target,undefined,{...truthOptions,includeEffort:dims===4,effortReference:set.effortReference})
         if(!center||!expected||(row&&(!options.comparable(row)||!sameMetricContract(row.metricBasis,target.metricBasis)))){
           missing=true;continue
         }
@@ -420,16 +425,28 @@ export function createJointReferenceObserver(report,{scope,sourceSha256,catalogu
       // frozen reference. The complete-domain panel residual is captured
       // separately and may not be substituted for missing trajectory epochs.
       const panelRows=[...actual.values()].map(row=>audited.get(candidateEncodingKey(row))??row)
-      const panel=matchedRecommendationPanelEvidence(panelRows,panelRows.map(row=>truth.get(candidateEncodingKey(row))),projection)
-      if(!panel)missing=true
-      else {maximum(group.utility,panel.utilityDifferenceUpperEstimates);group.counts.utility++}
+      const truthRows=panelRows.map(row=>truth.get(candidateEncodingKey(row)))
+      let differences
+      if(fullFileEvidence){
+        const a=measuredRecommendationSet(panelRows,projection)
+        const b=measuredRecommendationSet(truthRows,{...truthOptions,includeEffort:dims===4,effortReference:set.effortReference})
+        if(a&&b&&[a,b].every(s=>!s.keys.length||s.axes.length===dims)){
+          const bound=(s,k)=>s.bounds.find(row=>row.k===k)??{lower:0,upper:0}
+          differences=[1,2,3].map(k=>{
+            const x=bound(a,k),y=bound(b,k)
+            return Math.max(Math.abs(x.lower-y.upper),Math.abs(x.upper-y.lower))
+          })
+        }
+      }else differences=matchedRecommendationPanelEvidence(panelRows,truthRows,projection)?.utilityDifferenceUpperEstimates
+      if(!differences)missing=true
+      else {maximum(group.utility,differences);group.counts.utility++}
       if(missing)group.missingEpochs++
     },
     finish({auditCompleted,interrupted}){
       return {evidenceKind:'live-joint-reference-trajectory',scope,sourceSha256,
-        target:'terminal-reserved-panel',skipped,liveQualification:false,statisticalCoverage:false,
+        target:fullFileEvidence?'complete-encoded-file':'terminal-reserved-panel',skipped,liveQualification:false,statisticalCoverage:false,
         titles:[...groups.values()].map(g=>({
-          sourceSha256,scope,axes:g.axes,complete:!interrupted&&auditCompleted===true&&g.missingEpochs===0&&
+          sourceSha256,scope,axes:g.axes,...(fullFileEvidence?{fullFileEvidence}:{}),complete:!interrupted&&auditCompleted===true&&g.missingEpochs===0&&
             g.auditEpochs>0&&Object.values(g.counts).every(n=>n>0),
           panelDifferences:[g.panel],residuals:[g.forecast],auditPrefixResiduals:[g.audit],utilityDifferences:[g.utility],
           epochs:g.epochs,missingEpochs:g.missingEpochs,auditEpochs:g.auditEpochs,counts:g.counts
@@ -511,6 +528,79 @@ export async function captureFullFileReference({catalogue,sourceFrames,scope,sou
     fullFileEvidence:{target:'complete-encoded-file',coverage:'all-aligned-frames',rateBasis:'actual-container-bytes',
       effortBasis:'actual-full-encode-wall-time',catalogueComplete:true,coordinateCount:rows.length,contentSha256,referenceFingerprint},
     publicationQualified:false}
+}
+
+/** Whole-file references are hidden truth, not reusable sample observations.
+ * Their actual container bytes and full-encode elapsed time are normalized
+ * independently of the sample's retained-stream estimate. */
+export function createFullFileReferenceObserver(report,{scope,sourceKey,contentSha256,catalogue,tuningWindows,auditWindows,
+  options,sameMetricContract,metricBasis,commandFingerprint}){
+  const r=report?.reference,p=r?.fullFileEvidence,keys=catalogue.map(candidateEncodingKey)
+  const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b)
+  if(!validHash(scope)||!validHash(sourceKey)||!validHash(contentSha256)||report?.sourceIdentity?.kind!=='filesystem-v1'||
+    report.sourceIdentity.key!==sourceKey||report.fullFileQualificationScope!==scope||
+    r?.status!=='catalogue-full-files-observed'||r.scope!==scope||r.sourceKey!==sourceKey||
+    p?.target!=='complete-encoded-file'||p.coverage!=='all-aligned-frames'||p.rateBasis!=='actual-container-bytes'||
+    p.effortBasis!=='actual-full-encode-wall-time'||p.catalogueComplete!==true||p.coordinateCount!==keys.length||
+    p.contentSha256!==contentSha256||!same(r.keys,keys)||!keys.length||new Set(keys).size!==keys.length||
+    !Number.isSafeInteger(r.sourceFrames)||r.sourceFrames<1||!Array.isArray(r.rows)||r.rows.length!==keys.length||
+    !same(report.tuningWindows,tuningWindows)||!same(report.auditWindows,auditWindows)||
+    !['sourceBytes','durationSeconds','retainedBytesPerSecond','maximumVideoRate'].every(k=>report[k]===options[k])||
+    p.referenceFingerprint!==digest(['optimstream-full-file-reference-v1',scope,sourceKey,contentSha256,r.sourceFrames,keys,r.rows]))
+    throw new Error('Incompatible whole-file reference trajectory')
+  const truth=new Map()
+  for(const [index,row] of r.rows.entries()){
+    const q=row.pooledStructuralVmaf
+    if(candidateEncodingKey(row)!==keys[index]||!Number.isSafeInteger(row.actualOutputBytes)||row.actualOutputBytes<=0||
+      !positive(row.actualEncodeWallMs)||row.frameCount!==r.sourceFrames||row.outputFrameCount!==r.sourceFrames||
+      q?.frames!==r.sourceFrames||row.streamsVerified!==true||
+      ![row.vmafMean,row.vmafP5,q?.vmafMean,q?.vmafP5].every(v=>Number.isFinite(v)&&v>=0&&v<=100)||
+      !Number.isFinite(row.cambiMean)||row.cambiMean<0||!sameMetricContract(metricBasis,row.metricBasis)||
+      row.commandFingerprint!==commandFingerprint(catalogue[index]))
+      throw new Error('Incomplete or incompatible whole-file reference coordinate')
+    truth.set(keys[index],{...row,outputBytes:row.actualOutputBytes,sampledDurationSeconds:options.durationSeconds,
+      encodingDurationMs:row.actualEncodeWallMs})
+  }
+  const truthOptions={...options,retainedBytesPerSecond:0,maximumVideoRate:options.sourceBytes/options.durationSeconds}
+  return createReferenceTrajectory({scope,sourceSha256:sourceKey,keys,truth,options,truthOptions,sameMetricContract,fullFileEvidence:p})
+}
+
+/** Fit once from explicitly assigned training/calibration titles, then check
+ * the frozen envelope against independent validation titles. No automatic
+ * selection of favorable residuals or promotion of a panel-only receipt. */
+export function assembleFullFileCalibration({training,calibration,validation,axes,alpha,numericalError}){
+  if(!Array.isArray(training)||training.length<2||!Array.isArray(calibration)||!Array.isArray(validation)||!validation.length||
+    !Array.isArray(axes)||!Number.isFinite(numericalError)||numericalError<0)
+    throw new Error('Require separate full-file training, calibration, validation and numerical error evidence')
+  let scope
+  const extract=report=>{
+    const trajectory=report?.jointReferenceTrajectory
+    if(trajectory?.evidenceKind!=='live-joint-reference-trajectory'||trajectory.target!=='complete-encoded-file'||
+      trajectory.liveQualification!==false||trajectory.statisticalCoverage!==false||
+      report.sourceIdentity?.kind!=='filesystem-v1'||report.sourceIdentity.key!==trajectory.sourceSha256||
+      report.fullFileQualificationScope!==trajectory.scope||!validHash(trajectory.scope)||!Array.isArray(trajectory.titles))
+      throw new Error('Require source-bound whole-file trajectory')
+    scope??=trajectory.scope
+    const matches=trajectory.titles.filter(t=>JSON.stringify(t.axes)===JSON.stringify(axes))
+    if(scope!==trajectory.scope||matches.length!==1||matches[0].sourceSha256!==trajectory.sourceSha256||
+      matches[0].scope!==scope||!['panel','forecast','audit','utility'].every(k=>Number.isSafeInteger(matches[0].counts?.[k])&&matches[0].counts[k]>0))
+      throw new Error('Incompatible or incomplete whole-file projection')
+    return matches[0]
+  }
+  const input={scope:undefined,axes,alpha,training:training.map(extract),calibration:calibration.map(extract)}
+  const validationTitles=validation.map(extract)
+  input.scope=scope
+  const receipt={evidenceKind:'full-file-joint-calibration-v1',target:'complete-encoded-file',
+    identityContract:'local-filesystem-source-v1',numericalErrorEvidence:'supplied-bound',numericalError,
+    calibration:input,validation:validationTitles}
+  // Use a synthetic *exclusion-check key*, never a data row or source
+  // observation. This key is only needed to invoke the shared validator.
+  const reserved=new Set([...input.training,...input.calibration,...validationTitles].map(t=>t.sourceSha256))
+  let key=digest(['full-file-calibration-assembly',scope])
+  while(reserved.has(key))key=digest([key])
+  const qualification=prepareFullFileQualification(receipt,{scope,sourceKey:key})
+  return {...receipt,qualificationStatus:qualification.status,qualificationReason:qualification.reason,
+    calibrationFingerprint:qualification.fingerprint}
 }
 
 /** Validate a full-file-targeted calibration assembled from separate

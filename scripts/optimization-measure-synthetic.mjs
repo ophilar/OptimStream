@@ -96,7 +96,7 @@ function compactComparisonCheckpointReport(report, catalogue) {
   return compact
 }
 
-import { adaptiveCalibrationScope, adaptiveCatalogueDigest, prepareAdaptiveCalibration, calibrateJointDecisionResolution, evaluateLiveJointEpoch, createJointReferenceObserver, usesIsolatedJointEvidence, calibratedPanelEconomicHeadroom, calibratedFullFileEconomicHeadroom, prepareFullFileQualification, evaluateFullFileApproval, captureFullFileReference, evaluateResearchAuditStop } from './optimstream-adaptive-calibration.mjs'
+import { adaptiveCalibrationScope, adaptiveCatalogueDigest, prepareAdaptiveCalibration, calibrateJointDecisionResolution, evaluateLiveJointEpoch, createJointReferenceObserver, usesIsolatedJointEvidence, calibratedPanelEconomicHeadroom, calibratedFullFileEconomicHeadroom, prepareFullFileQualification, evaluateFullFileApproval, captureFullFileReference, createFullFileReferenceObserver, evaluateResearchAuditStop } from './optimstream-adaptive-calibration.mjs'
 
 const supportedFileExtensions = new Set(['.mkv', '.mp4', '.webm'])
 
@@ -1711,6 +1711,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       // substitute for a retained review artifact. Reuse their same-source
       // priors below, and remeasure coordinates that need actual samples.
       const exact = reviewDirectory ? { measurements: [], sizeLowerBounds: [], insufficientEvidence: 0 }
+        : modules.options.fullFileReference?{measurements:[],sizeLowerBounds:[],insufficientEvidence:0}
         : await modules.observationStore.readExact(measurementKey, catalogue, metricBasis, evidenceTimingMode,
           weightedSampling ? undefined : maximumOutputBytesPerSecond, commandFor, new Set(), row=>acceptsSeedEvidence(row)&&
             (!selection||row.sampleResponseFingerprint===selection.tuningResponseFingerprint)).catch(error => {
@@ -1729,7 +1730,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         sampledSavingsRejections.push(bound)
         attempted.add(policy.candidateEncodingKey(bound))
       }
-      if (maximumOutputBytesPerSecond > 0) {
+      if (maximumOutputBytesPerSecond > 0&&!modules.options.fullFileReference) {
         warmStarts = await modules.observationStore.readSameSourceWarmStarts(sourceKey,
           maximumOutputBytesPerSecond)
       }
@@ -2013,7 +2014,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         publicationQualified:false}
     }
     const calibrationFile=process.env.OPTIMSTREAM_FULL_FILE_CALIBRATION
-    if(calibrationFile&&anchoredAudit&&!selection&&!modules.options.anchoredSearch&&!modules.options.jointPanelCapture&&
+    if(calibrationFile&&anchoredAudit&&!selection&&!modules.options.fullFileReference&&!modules.options.anchoredSearch&&!modules.options.jointPanelCapture&&
       !modules.options.jointReference&&!experimentalMeasurement&&!session&&!capture&&sourceIdentity.kind==='filesystem-v1'){
       if(!path.isAbsolute(calibrationFile))throw new Error('OPTIMSTREAM_FULL_FILE_CALIBRATION requires an absolute local path')
       const info=await lstat(calibrationFile)
@@ -2035,7 +2036,15 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       if(jointEnvelope.scope!==jointDecisionScope||jointExcludedSources.includes(sourceKey)||sourceIdentity.sha256!==sourceKey)
         throw new Error('Joint shadow calibration is incompatible with this source or measurement policy')
     }
-    const referenceObserver=modules.options.jointReference?createJointReferenceObserver(modules.options.jointReference,{
+    const referenceOptions={sourceBytes:Number(input.size),durationSeconds:analysis.durationMs/1000,retainedBytesPerSecond,
+      maximumVideoRate:maximumOutputBytesPerSecond,candidateKey:policy.candidateEncodingKey,
+      comparable:policy.isComparableOptimStreamObservation,qualityBasis:'symmetric-filtered'}
+    const referenceObserver=modules.options.fullFileReference?createFullFileReferenceObserver(modules.options.fullFileReference,{
+      scope:fullFileQualificationScope,sourceKey,contentSha256:(await hashOptimStreamSourceIdentity(sourcePath,input,parentSignal)).sha256,
+      catalogue,tuningWindows:searchWindows,auditWindows:auditPlan?.windows,options:referenceOptions,
+      sameMetricContract:policy.sameOptimizationMetricContract,metricBasis,
+      commandFingerprint:point=>optimStreamCommandFingerprint(commandFor(point))}):
+      modules.options.jointReference?createJointReferenceObserver(modules.options.jointReference,{
       scope:jointDecisionScope,sourceSha256:sourceKey,catalogue,tuningWindows:searchWindows,auditWindows:auditPlan?.windows,
       options:{sourceBytes:Number(input.size),durationSeconds:analysis.durationMs/1000,retainedBytesPerSecond,
         maximumVideoRate:maximumOutputBytesPerSecond,candidateKey:policy.candidateEncodingKey,
