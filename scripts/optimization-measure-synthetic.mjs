@@ -897,6 +897,7 @@ export async function withComparisonCheckpoint(file, work, contract) {
       if (start.event !== 'comparison-start' || start.sourceIdentity?.sha256 !== contract.sourceIdentity.sha256 ||
           start.sourceIdentity?.bytes !== contract.sourceIdentity.bytes ||
           JSON.stringify(start.plannedArms) !== JSON.stringify(contract.plannedArms) ||
+          start.fullSampleEvidence !== contract.fullSampleEvidence ||
           (start.searchBudgetMs !== undefined && (start.searchBudgetMs !== contract.searchBudgetMs ||
             start.searchVersion !== contract.searchVersion || start.measurementVersion !== contract.measurementVersion)))
         throw new Error('Incompatible comparison checkpoint')
@@ -956,6 +957,7 @@ export async function compareLocalSolvers(policy, measurement, modules, sourcePa
     ...(solverKinds.includes('anchored-replacement-experimental') ? [{solverKind:'anchored-replacement-experimental',sampling:'content-aware'}] : [])]
   const checkpointFile = modules.options.comparisonCheckpoint
   const contract = { sourceIdentity: identity, plannedArms: arms, searchBudgetMs: modules.options.timeoutSeconds * 1000,
+    ...(session.requirePooledSeed ? { fullSampleEvidence: true } : {}),
     searchVersion: policy.OPTIMIZATION_SEARCH_VERSION, measurementVersion: policy.MEASUREMENT_VERSION }
   return withComparisonCheckpoint(checkpointFile, async (checkpoint, results = []) => {
     const resumedArms = results.length
@@ -1073,6 +1075,13 @@ export function buildLocalSearchCatalogue(policy, modules, { targetCodecs, snaps
   return catalogue
 }
 
+/** A censored sample rate is a bound on that panel, not on whole-file
+ * savings. Anchored discovery needs complete scored evidence even above
+ * the sampled cap. Matched comparisons use the same admission policy. */
+export function sampleProjectionCutoff(maximumRate, { solverKind, sharedAnchoredComparison } = {}) {
+  return solverKind === 'anchored-replacement-experimental' || sharedAnchoredComparison ? undefined : maximumRate
+}
+
 export async function measureLocalVideo(policy, measurement, modules, sourcePath) {
   const parentSignal = modules.options.signal
   if (modules.options.measurementVersion !== undefined && modules.options.measurementVersion !== policy.MEASUREMENT_VERSION)
@@ -1119,6 +1128,8 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
   trace?.('preflight', { stage: 'source-identity' })
   const identityStartedAt = performance.now()
   const session = modules.comparisonSession
+  const sampleCutoff = rate => sampleProjectionCutoff(rate, { solverKind: modules.options.solverKind,
+    sharedAnchoredComparison: session?.requirePooledSeed })
   if (session && (session.sourcePath !== sourcePath || !sameOptimStreamSourceStat(session.input, input)))
     throw new Error('Source changed between solver arms')
   // Production always uses local stat identity. Preserve exact content
@@ -1683,7 +1694,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
               ...(grainDiagnostic?.structural ? { structural: grainDiagnostic.structural } : {}) })
           } : undefined,
           samplePositions: positions, sampleDurationSeconds: durationSeconds, sampleWindows: windows, qualityProfile, retainSamples: retainReview,
-          maximumSampleOutputBytesPerSecond: retainReview || weightedPanel ? undefined : maximumSampleRate,
+          maximumSampleOutputBytesPerSecond: retainReview || weightedPanel ? undefined : sampleCutoff(maximumSampleRate),
           candidates: rows.map(row => ({ ...row, ffmpegArgs: commandFor(row) })),
           onSampleSoftwareDecode: ({ sampleIndex, status, wallMs }) => {
             const window = windows[sampleIndex]
@@ -1744,7 +1755,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     const weightedSampling = contentSampling?.probabilitySampling === true
     const measurementScope = weightedSampling ? optimStreamMeasurementKey([nativeMeasurementScope,
       'stratified-tuning-v1',contentSampling.candidateWindows,contentSampling.strata]) : nativeMeasurementScope
-    const jointDecisionScope = optimStreamMeasurementKey(['joint-decision-shadow-v18-three-set-convergence',policy.MEASUREMENT_VERSION,
+    const jointDecisionScope = optimStreamMeasurementKey(['joint-decision-shadow-v19-complete-sample-evidence',policy.MEASUREMENT_VERSION,
       policy.OPTIMIZATION_SEARCH_VERSION,fingerprint,measurementFingerprint,metricBasis,outputExtension,grainPolicy,
       timingMode,adaptiveCatalogueDigest(catalogue),samplePositions,sampleDurationSeconds,
       ...(weightedSampling?[samplingPlanKey?'frozen-stratified-content-panel-v1':'research-stratified-content-panel-v1']:[])])
@@ -1854,7 +1865,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       const exact = reviewDirectory ? { measurements: [], sizeLowerBounds: [], insufficientEvidence: 0 }
         : freshReference?{measurements:[],sizeLowerBounds:[],insufficientEvidence:0}
         : await modules.observationStore.readExact(measurementKey, catalogue, metricBasis, evidenceTimingMode,
-          weightedSampling ? undefined : maximumOutputBytesPerSecond, commandFor, new Set(), row=>acceptsSeedEvidence(row)&&
+          weightedSampling ? undefined : sampleCutoff(maximumOutputBytesPerSecond), commandFor, new Set(), row=>acceptsSeedEvidence(row)&&
             (!selection||row.sampleResponseFingerprint===selection.tuningResponseFingerprint)).catch(error => {
           throw new Error('Could not read OptimStream observations: ' + error.message, { cause: error })
         })
@@ -2096,7 +2107,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       // Production metadata keys and research content digests never share
       // title trajectories. A stat identity is not a content identity.
       const identityContract=sourceIdentity.sha256===sourceKey?'content-title':'local-filesystem-source'
-      marginalUtilityScope = optimStreamMeasurementKey(['marginal-utility-title-prefix-v4',identityContract,warmSource.compatibility,
+      marginalUtilityScope = optimStreamMeasurementKey(['marginal-utility-title-prefix-v5-complete-sample-evidence',identityContract,warmSource.compatibility,
         policy.OPTIMIZATION_SEARCH_VERSION, timingMode, samplingPlanKey?'frozen-stratified-content-panel-v1':modules.options.experiment?.sampling ?? 'native',
         samplePositions,sampleDurationSeconds,adaptiveCatalogueDigest(catalogue)])
       marginalUtilityHistory = await modules.observationStore.readMarginalUtilityHistory(marginalUtilityScope,sourceKey,trainingSources)
@@ -2644,7 +2655,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       if (measurementKey && !session && !isolatedJointEvidence&&!freshReference&&
         !(fullFileCalibration?.status==='available'&&referenceSeedPolicy==='cold')) {
         const cached = await modules.observationStore.readExact(refinedScope, [anchor], metricBasis, timingMode,
-          maximumOutputBytesPerSecond, commandFor, new Set(), row => Boolean(recommendationQuality(row, qualityBasis)))
+          sampleCutoff(maximumOutputBytesPerSecond), commandFor, new Set(), row => Boolean(recommendationQuality(row, qualityBasis)))
         refined = cached.measurements[0]?.candidate
         refinedWallMs = cached.measurements[0]?.dispatchWallMs
         reused = Boolean(refined)

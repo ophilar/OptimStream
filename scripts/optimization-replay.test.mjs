@@ -1,4 +1,4 @@
-import { buildLocalSearchCatalogue, resolveBenchmarkCapturePoints, packReplayCatalogue, unpackReplayCatalogue, summarizeSolverDomains, withComparisonCheckpoint, compactComparisonReport } from './optimization-measure-synthetic.mjs'
+import { sampleProjectionCutoff, buildLocalSearchCatalogue, resolveBenchmarkCapturePoints, packReplayCatalogue, unpackReplayCatalogue, summarizeSolverDomains, withComparisonCheckpoint, compactComparisonReport } from './optimization-measure-synthetic.mjs'
 import { candidateDeviceKey, candidateFamilyKey, candidateEncodingKey, optimStreamMeasurementKey, optimStreamMeasurementScope, optimStreamCommandFingerprint, optimStreamObservationMatches, hashOptimStreamSourceIdentity, resolveOptimStreamSourceIdentity, optimStreamSourceKey, sameOptimStreamSourceStat } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
 import { summarizeSoftwareDecodeChecks } from './optimization-measure-synthetic.mjs'
 import { auditRankedFinalists, independentComparisonPlan, independentValidationPlan, finalistValidationReserveMs, createOptimizationTimeBudget, estimateFinalistPanelMs, evaluateFinalistMeasurement, validateSelectionBindings, createIndependentFinalistPanel, selectIndependentPanelFinalist } from '../src/main/services/OptimizationFinalistValidation.mjs'
@@ -236,6 +236,15 @@ test('resume preserves the completed prefix and rejects mixed budgets, duplicate
     writeFileSync(changed, changedRecords.map(record => JSON.stringify(record) + '\n').join(''))
     await assert.rejects(withComparisonCheckpoint(changed, assert.fail, contract), /Invalid/)
   } finally { rmSync(dir, { recursive: true, force: true }) }
+})
+
+test('anchored discovery retains oversized scored panels and does not admit sample-only size cutoffs', () => {
+  const cap = 100
+  assert.equal(sampleProjectionCutoff(cap, { solverKind: 'anchored-replacement-experimental' }), undefined)
+  assert.equal(sampleProjectionCutoff(cap, { solverKind: 'current-adaptive', sharedAnchoredComparison: true }), undefined)
+  assert.equal(sampleProjectionCutoff(cap, { solverKind: 'current-adaptive' }), cap)
+  assert.equal(sampleProjectionCutoff(cap), cap)
+  assert.equal(sampleProjectionCutoff(undefined, { solverKind: 'anchored-replacement-experimental' }), undefined)
 })
 
 test('grouped solver domains retain measured, censored, unsupported and unscored coordinates', () => {
