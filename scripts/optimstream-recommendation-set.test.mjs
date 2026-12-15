@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { validateFrozenSamplingPlan, chooseProgressiveAuditBatch, createIndependentFinalistPanel, auditProgressiveRecommendationSet, captureMatchedCataloguePanels, createProgressiveAuditReceiptCache, orderIndependentAuditPlan, selectionApprovalBinding, qualifiedObservationBinding } from '../src/main/services/OptimizationFinalistValidation.mjs'
 import { candidateEncodingKey } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
 import { test } from 'node:test'
-import { parseTemporalContextFrameHashes, sameTemporalContextFrames, pairTemporalContextTrial, fullFileCalibrationPolicyScope, boundFullFileQualificationScope, installFullFileCalibration, registerFullFileCalibrationPlan, collectFullFileCalibrationTrajectory, calibratedPanelEconomicHeadroom, calibratedFullFileEconomicHeadroom, evaluateFullFileApproval, evaluateAuditedStagingApproval, resolveCalibratedCardinality, applyCalibratedCardinality, captureFullFileReference, createFullFileReferenceObserver, assembleFullFileCalibration, resolveFullFileCalibration, canonicalPriorSourceKeys, assertReferenceTrainingContext, evaluateResearchAuditStop, assembleJointReferenceCalibration, usesIsolatedJointEvidence, createJointReferenceObserver, evaluateLiveJointEpoch, evaluateJointDecisionEnvelope, calibrateJointDecisionResolution, replayJointDecision, replayJointCatalogueTrajectory } from './optimstream-adaptive-calibration.mjs'
+import { planColdTemporalContextPilot, parseTemporalContextFrameHashes, sameTemporalContextFrames, pairTemporalContextTrial, fullFileCalibrationPolicyScope, boundFullFileQualificationScope, installFullFileCalibration, registerFullFileCalibrationPlan, collectFullFileCalibrationTrajectory, calibratedPanelEconomicHeadroom, calibratedFullFileEconomicHeadroom, evaluateFullFileApproval, evaluateAuditedStagingApproval, resolveCalibratedCardinality, applyCalibratedCardinality, captureFullFileReference, createFullFileReferenceObserver, assembleFullFileCalibration, resolveFullFileCalibration, canonicalPriorSourceKeys, assertReferenceTrainingContext, evaluateResearchAuditStop, assembleJointReferenceCalibration, usesIsolatedJointEvidence, createJointReferenceObserver, evaluateLiveJointEpoch, evaluateJointDecisionEnvelope, calibrateJointDecisionResolution, replayJointDecision, replayJointCatalogueTrajectory } from './optimstream-adaptive-calibration.mjs'
 import { matchedOutputContextPairs, provisionalRecommendationSet, isFeasibleAnchoredRecommendation, summarizeRecommendationProjection, summarizeMeasuredActionDomain, createMeasuredSubsetRefinement, compatibleRefinedKeys, createNestedFidelityProgression, chooseConcurrentScoreCapacity, summarizeConcurrentActionDomain, accumulatePairedDiscrepancy, completedOutputDiscrepancies, widenWithPairedDiscrepancy, evaluateJointActionEconomics, jointEconomicStopReceipt, jointSearchCompletion, preferredProbeAcquisition, measuredAuditPair, estimateConcurrentRecommendationPair, planConcurrentQuadratureRefinement, estimateConcurrentBatchCost, selectRecommendationAction, nominateAuditReplacementPool, measureBatchMarginalUtility, matchedRecommendationPanelEvidence, boundJointRecommendationGap, estimateFidelityAction, estimateJointFidelityAction, nominateConcurrentRefinement, buildMixedMeasuredActionPanel, summarizeMixedConcurrentDomain, summarizeProbeMeasuredConcurrentDomain, combineConcurrentActionDomains, matchedFidelityFrameEvidence, measuredFidelityPair, recommendationQuality, recommendationVideoRate, recommendationEncodeEffort, measuredRecommendationPoints, selectAnchoredRecommendationSet, measuredRecommendationSet, prepareAnchoredReplacementGain, prepareJointQualityDiscovery, measureMarginalUtility, estimateMarginalUtilityRate, estimateTitleMarginalUtilityRate, estimatedEconomicBound } from '../src/main/services/OptimStreamRecommendationSet.mjs'
 
 const p = (key, mean, p5, savings, effort) => ({ key, mean, p5, savings, effort })
@@ -2021,4 +2021,30 @@ test('nonpublishing context study clears scratch and keeps censored and interrup
     assert.deepEqual(await readdir(dir),['source.mkv'])
     assert.equal(await readFile(sourcePath,'utf8'),'immutable source')
   }finally{await rm(dir,{recursive:true,force:true})}
+})
+
+test('cold context pilots freeze before outcomes and preserve unpriceable nominal selections',()=>{
+  const h=x=>x.repeat(64)
+  const a={key:'a',lane:'exact hardware lane',kind:'context-extension',commandFingerprint:h('c'),
+    parentScope:h('a'),childScope:h('b'),parentWindows:[{startSeconds:2,durationSeconds:1}],
+    childWindows:[{startSeconds:1.5,durationSeconds:2}],probeWallMs:100,
+    encodeSecondsPerSourceSecond:0.5,timingMode:'isolated',quality:99}
+  const b={...a,key:'b',commandFingerprint:h('d'),quality:0}
+  const scope={contentSha256:h('1'),muxFingerprint:h('2'),sourceDurationSeconds:10,ceilingMs:7000,remainingMs:7000}
+  const first=planColdTemporalContextPilot({...scope,candidates:[a,b]})
+  assert.equal(first.status,'ready')
+  const second=planColdTemporalContextPilot({...scope,candidates:[{...b,quality:100},{...a,quality:0}]})
+  assert.equal(first.candidateKey,second.candidateKey)
+  assert.equal(first.nominationFingerprint,second.nominationFingerprint)
+  assert.deepEqual(first.estimate,{evidence:'same-command-isolated-sample-linear-projection-not-a-runtime-bound',
+    parentProbeMs:100,childProbeMs:200,continuousEncodeMs:5000,verificationProxyMs:300,totalMs:5600})
+  const rows=[a,b].map(row=>row.key===first.candidateKey?{...row,timingMode:'parallel'}:row)
+  const unpriced=planColdTemporalContextPilot({...scope,candidates:rows})
+  assert.equal(unpriced.reason,'selected-transition-unpriceable')
+  assert.equal(unpriced.nominationFingerprint,first.nominationFingerprint)
+  assert.equal(unpriced.candidateKey,first.candidateKey)
+  const costly=planColdTemporalContextPilot({...scope,candidates:[a,b],remainingMs:5599})
+  assert.equal(costly.reason,'selected-transition-outside-research-ceiling')
+  assert.equal(costly.nominationFingerprint,first.nominationFingerprint)
+  assert.equal(planColdTemporalContextPilot({...scope,candidates:[a,b],ceilingMs:undefined}).reason,'missing-explicit-research-ceiling')
 })

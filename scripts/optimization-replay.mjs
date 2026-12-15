@@ -729,6 +729,8 @@ async function main() {
     if(options.captureContextEvidence&&(!options.anchoredSearch||options.parallelSearch||options.jointPanelCapture||
       options.fullFileReference||options.jointReference||options.jointCalibrationShadow||options.grainPolicy==='remove'))
       throw new Error('--capture-context-evidence requires isolated ordinary --anchored-search with preserved grain')
+    if(options.captureContextEvidence&&!Number.isSafeInteger(options.timeoutSeconds))
+      throw new Error('--capture-context-evidence requires an explicit --timeout-seconds research ceiling')
     if (options.parallelScoring && !options.parallelDevices) throw new Error('--parallel-scoring requires --parallel-devices')
     if(options.jointReference&&(!options.anchoredSearch||options.jointPanelCapture||options.parallelSearch||
       options.grainPolicy==='remove'||options.timeoutSeconds!==undefined||options.jointCalibrationShadow))
@@ -832,6 +834,7 @@ export function boundedConsumerQualityChoices(choices) {
 }
 
 export function optimizationResultExitCode(result) {
+  if(result.evidenceKind==='bounded-context-study')return result.partial?2:0
   if (result.evidenceKind === 'matched-recorded-search-comparison') return result.comparisonComplete ? 0 : 2
   if (typeof result.replayComplete === 'boolean') return result.replayComplete ? 0 : 2
   if (result.encoding?.status === 'verified-output') return 0

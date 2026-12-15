@@ -155,7 +155,7 @@ function compactComparisonCheckpointReport(report, catalogue) {
   return compact
 }
 
-import { pairTemporalContextTrial, parseTemporalContextFrameHashes, sameTemporalContextFrames, fullFileCalibrationPolicyScope, boundFullFileQualificationScope, adaptiveCalibrationScope, adaptiveCatalogueDigest, prepareAdaptiveCalibration, calibrateJointDecisionResolution, evaluateLiveJointEpoch, createJointReferenceObserver, usesIsolatedJointEvidence, calibratedPanelEconomicHeadroom, calibratedFullFileEconomicHeadroom, resolveFullFileCalibration, evaluateFullFileApproval, evaluateAuditedStagingApproval, applyCalibratedCardinality, captureFullFileReference, createFullFileReferenceObserver, canonicalPriorSourceKeys, assertReferenceTrainingContext, evaluateResearchAuditStop, collectFullFileCalibrationTrajectory } from './optimstream-adaptive-calibration.mjs'
+import { planColdTemporalContextPilot, pairTemporalContextTrial, parseTemporalContextFrameHashes, sameTemporalContextFrames, fullFileCalibrationPolicyScope, boundFullFileQualificationScope, adaptiveCalibrationScope, adaptiveCatalogueDigest, prepareAdaptiveCalibration, calibrateJointDecisionResolution, evaluateLiveJointEpoch, createJointReferenceObserver, usesIsolatedJointEvidence, calibratedPanelEconomicHeadroom, calibratedFullFileEconomicHeadroom, resolveFullFileCalibration, evaluateFullFileApproval, evaluateAuditedStagingApproval, applyCalibratedCardinality, captureFullFileReference, createFullFileReferenceObserver, canonicalPriorSourceKeys, assertReferenceTrainingContext, evaluateResearchAuditStop, collectFullFileCalibrationTrajectory } from './optimstream-adaptive-calibration.mjs'
 
 const supportedFileExtensions = new Set(['.mkv', '.mp4', '.webm'])
 
@@ -943,7 +943,7 @@ export async function captureLocalTemporalContext({trial,sourcePath,sourceBytes,
         const receipt=await checkpoint.write(key,{evidenceKind:'matched-context-size-censor-v1',trialRole:'research-smoke',
           contentSha256,candidateKey:contract.candidateKey,commandFingerprint:contract.commandFingerprint,
           parentScope:trial.parentScope,childScope:trial.childScope,sourceBytes,lowerBoundBytes:encoded.lowerBoundBytes,
-          incrementalProbeWallMs,actualEncodeWallMs,byteStatus:'size-censored',outcome:'rejected',
+          incrementalProbeWallMs,actualEncodeWallMs,nominationFingerprint:contract.nominationFingerprint,byteStatus:'size-censored',outcome:'rejected',
           observedMeasure:'full-container-lower-bound',fitEligible:false,publicationQualified:false})
         return researchStatus('size-censored',{receipt})
       }
@@ -991,7 +991,7 @@ export async function captureLocalTemporalContext({trial,sourcePath,sourceBytes,
     await checkSource()
     const recorded=await checkpoint.write(key,{...receipt,fitEligible:false,trialRole:'research-smoke',
       centerOutcome:qualityRegressed?'center-quality-regression':'no-center-quality-regression',
-      wholeFileQualityAccepted:false,observedMeasure:'full-container-actual-bytes',actualEncodeWallMs,addedVerificationWallMs})
+      wholeFileQualityAccepted:false,observedMeasure:'full-container-actual-bytes',nominationFingerprint:contract.nominationFingerprint,actualEncodeWallMs,addedVerificationWallMs})
     return researchStatus('observed',{reused:false,receipt:recorded})
   }catch(error){
     terminationUnconfirmed=contract.isTerminationError(error)
@@ -3109,6 +3109,112 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       trace?.('finalist-reserve-planned',lastFinalistReserve)
     }
     reconcileFinalistReserve('initial-evidence')
+    const runTemporalContextStudy=async(trial,nominationFingerprint)=>{
+      const contextSignal=budget.validationSignal
+      if(!trial||!nativeMetric||!sourceIdentity.sha256||!auditPlan?.independent||grainPolicy!=='preserve'||
+        referenceFilter||timingMode!=='isolated')
+        return {status:'unavailable',reason:'requires-fresh-native-isolated-matched-extension',publicationQualified:false}
+      else {
+        const identityPrefix=['-v','error','-xerror','-noauto_conversion_filters']
+        const cropArgs=(file,start,offset,n,keepPts=false)=>[...identityPrefix,...(keepPts?['-copyts']:[]),'-ss',String(start),'-i',file,
+          '-map','0:v:0','-vf','trim=start_frame='+offset+':end_frame='+(offset+n)+(keepPts?'':',setpts=PTS-STARTPTS'),
+          '-fps_mode','passthrough','-frames:v',String(n),'-an','-sn','-dn']
+        const measureFrames=async(file,start,offset,n,keepPts=false)=>parseTemporalContextFrameHashes(await runner.run(modules.ffmpeg,
+          [...cropArgs(file,start,offset,n,keepPts),'-c:v','rawvideo','-threads','1','-enc_time_base','demux',
+            '-f','framehash','-hash','sha256','-'],contextSignal))
+        const tags=async file=>{
+          const info=await readProbeMetadata(measurement,modules.ffprobe,['-v','error','-select_streams','v:0',
+            '-show_entries','stream=width,height,pix_fmt,color_range,color_space,color_transfer,color_primaries','-of','json',file],contextSignal)
+          const stream=info.streams?.[0]
+          if(!stream?.pix_fmt||!(stream.width>0)||!(stream.height>0))throw new Error('Missing native crop video properties')
+          return ['width','height','pix_fmt','color_range','color_space','color_transfer','color_primaries'].map(key=>stream[key])
+        }
+        const cutCenter=async(file,start,offset,n,cut)=>{
+          const expected=await measureFrames(file,start,offset,n)
+          if(expected.sequence.length!==n)throw new Error('Short native crop source')
+          await runner.run(modules.ffmpeg,[...cropArgs(file,start,offset,n),'-n','-c:v','ffv1','-threads','1','-enc_time_base','demux',cut],contextSignal)
+          const [frames,before,after]=await Promise.all([measureFrames(cut,0,0,n),tags(file),tags(cut)])
+          if(JSON.stringify(before)!==JSON.stringify(after)||!sameTemporalContextFrames(expected,frames))
+            throw new Error('Native lossless crop changed pixels, color metadata or frame cadence')
+          return {file:cut,frames}
+        }
+        return captureLocalTemporalContext({
+          trial,sourcePath,sourceBytes:Number(input.size),workDirectory:directory,signal:contextSignal,sourceUnchanged,
+          contentSha256:sourceIdentity.sha256,measureFrames,matchedFrames:matchedFidelityFrameEvidence,cutCenter,
+          async measureRows(anchor,windows,contextDirectory){
+            const frames=[]
+            const measured=await measureRows([anchor],{positions:windows.map(w=>(w.startSeconds+w.durationSeconds/2)*1000/analysis.durationMs),
+              durationSeconds:windows[0].durationSeconds,preparation:{samples:[]},requestSignal:contextSignal,
+              phase:'context-study',sampleWindows:windows,contextDirectory,onFidelityFrames:(i,row)=>{frames[i]=row}})
+            const candidate=measured.candidates[0],paths=candidate?.samplePaths
+            if(!candidate||candidate.incompleteMeasurement||candidate.qualityRejectedReason||
+                !paths||paths.length!==windows.length||frames.length!==windows.length)throw new Error('Incomplete context study probes')
+            return {frames,paths}
+          },
+          async encodeFull(point,outputPath,maxOutputBytes,signal){
+            let lowerBoundBytes
+            try{
+              const completed=await modules.fullFileEncoder.encode({binary:modules.ffmpeg,inputPath:sourcePath,outputPath,
+                template:commandFor(point),outputMode:'new',inputArgs:localInput,durationMs:analysis.durationMs,maxOutputBytes,signal,
+                onOutputSizeLimit:bytes=>{lowerBoundBytes=bytes}})
+              return {completed,lowerBoundBytes}
+            }catch(error){
+              if(!signal.aborted&&!(error instanceof measurement.OptimStreamTerminationError)&&lowerBoundBytes>maxOutputBytes&&
+                error?.message==='FFmpeg output exceeded the configured maximum of '+maxOutputBytes+' bytes')
+                return {completed:false,lowerBoundBytes}
+              throw error
+            }
+          },
+          async scoreCenter(sourcePath,outputPath,durationMs,frames){
+            const result=await service.assessOutputQuality({sourcePath,outputPath,outputDirectory:path.dirname(outputPath),
+              durationMs,samplePositions:[.5],qualityProfile,signal:contextSignal},durationMs/1000,true)
+            if(result.frameCount!==frames)throw new Error('Context scorer clipped or repeated input frames')
+            return result
+          },
+          checkpoint:{read:key=>modules.observationStore.readFullFileReferenceCoordinate(key),
+            write:(key,row)=>modules.observationStore.recordFullFileReferenceCoordinate(key,row)},
+          contract:{candidateKey:policy.candidateEncodingKey(trial.anchor),commandFingerprint:optimStreamCommandFingerprint(commandFor(trial.anchor)),
+            measurementFingerprint,timingMode,nominationFingerprint,muxEvidence:contextMuxEvidence?.fingerprint??null,reservedAuditWindows:auditPlan.windows,
+            outputExtension,sameMetric:policy.sameOptimizationMetricContract,
+            isTerminationError:error=>error instanceof measurement.OptimStreamTerminationError},
+        })
+      }
+    }
+
+
+    // Cold rehearsal consumes already observed, exact tuning receipts before
+    // this invocation starts acquisition or opens any reserved audit result.
+    if(modules.options.captureContextEvidence&&measured.length){
+      const scopedCandidates=[]
+      try{
+        for(const anchor of measured){
+          if(!policy.isComparableOptimStreamObservation(anchor)||!recommendationQuality(anchor,'symmetric-filtered'))continue
+          const key=policy.candidateEncodingKey(anchor)
+          const state=fidelityProgress.read(anchor,probeWallMsByCandidate.get(key))
+          for(const plan of await fidelityProgress.alternatives(state)){
+            if(plan.kind!=='context-extension')continue
+            scopedCandidates.push({anchor,key,kind:plan.kind,lane:policy.candidateDeviceKey(anchor),
+              parentScope:state.scope,childScope:plan.scope,parentWindows:state.windows,childWindows:plan.windows,
+              commandFingerprint:optimStreamCommandFingerprint(commandFor(anchor)),timingMode,
+              probeWallMs:state.wallMs,encodeSecondsPerSourceSecond:recommendationEncodeEffort(anchor)})
+          }
+        }
+      }catch(error){
+        if(!budget.validationSignal.aborted&&!searchSignal.aborted)throw error
+      }
+      if(scopedCandidates.length||budget.validationSignal.aborted||!(maximumOutputBytesPerSecond>0)){
+        const {trial,...nomination}=planColdTemporalContextPilot({contentSha256:sourceIdentity.sha256,
+          muxFingerprint:maximumOutputBytesPerSecond>0?contextMuxEvidence?.fingerprint:undefined,sourceDurationSeconds:analysis.durationMs/1000,
+          ceilingMs:searchBudgetMs,remainingMs:budget.totalDeadline-performance.now(),candidates:scopedCandidates})
+        const temporalContextStudy=trial&&!budget.validationSignal.aborted
+          ?await runTemporalContextStudy(trial,nomination.nominationFingerprint)
+          :{status:'unavailable',reason:nomination.reason??'research-deadline',publicationQualified:false}
+        return {evidenceKind:'bounded-context-study',sourceIdentity,sourceBytes:Number(input.size),
+          temporalContextStudy,nomination,contextMuxEvidence,measurementCache,
+          partial:!['observed','size-censored'].includes(temporalContextStudy.status),publicationQualified:false}
+      }
+    }
+
     const concurrentBatches = [],concurrentChoices=[]
     if(!selection)await search.run({
       deviceScheduler: modules.deviceScheduler, concurrentProbes, pipelinedPairs:automaticPipeline,
@@ -3756,78 +3862,8 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         sourceIdentity,fullFilePolicyScope,fullFileQualificationScope,...referenceTrainingContext,jointReferenceTrajectory
       },modules.observationStore)
     }
-    let temporalContextStudy
-    if(modules.options.captureContextEvidence){
-      const contextSignal=budget.validationSignal
-      if(!contextTrial||!nativeMetric||!sourceIdentity.sha256||!auditPlan?.independent||grainPolicy!=='preserve'||
-        referenceFilter||timingMode!=='isolated')
-        temporalContextStudy={status:'unavailable',reason:'requires-fresh-native-isolated-matched-extension',publicationQualified:false}
-      else {
-        const identityPrefix=['-v','error','-xerror','-noauto_conversion_filters']
-        const cropArgs=(file,start,offset,n,keepPts=false)=>[...identityPrefix,...(keepPts?['-copyts']:[]),'-ss',String(start),'-i',file,
-          '-map','0:v:0','-vf','trim=start_frame='+offset+':end_frame='+(offset+n)+(keepPts?'':',setpts=PTS-STARTPTS'),
-          '-fps_mode','passthrough','-frames:v',String(n),'-an','-sn','-dn']
-        const measureFrames=async(file,start,offset,n,keepPts=false)=>parseTemporalContextFrameHashes(await runner.run(modules.ffmpeg,
-          [...cropArgs(file,start,offset,n,keepPts),'-c:v','rawvideo','-threads','1','-enc_time_base','demux',
-            '-f','framehash','-hash','sha256','-'],contextSignal))
-        const tags=async file=>{
-          const info=await readProbeMetadata(measurement,modules.ffprobe,['-v','error','-select_streams','v:0',
-            '-show_entries','stream=width,height,pix_fmt,color_range,color_space,color_transfer,color_primaries','-of','json',file],contextSignal)
-          const stream=info.streams?.[0]
-          if(!stream?.pix_fmt||!(stream.width>0)||!(stream.height>0))throw new Error('Missing native crop video properties')
-          return ['width','height','pix_fmt','color_range','color_space','color_transfer','color_primaries'].map(key=>stream[key])
-        }
-        const cutCenter=async(file,start,offset,n,cut)=>{
-          const expected=await measureFrames(file,start,offset,n)
-          if(expected.sequence.length!==n)throw new Error('Short native crop source')
-          await runner.run(modules.ffmpeg,[...cropArgs(file,start,offset,n),'-n','-c:v','ffv1','-threads','1','-enc_time_base','demux',cut],contextSignal)
-          const [frames,before,after]=await Promise.all([measureFrames(cut,0,0,n),tags(file),tags(cut)])
-          if(JSON.stringify(before)!==JSON.stringify(after)||!sameTemporalContextFrames(expected,frames))
-            throw new Error('Native lossless crop changed pixels, color metadata or frame cadence')
-          return {file:cut,frames}
-        }
-        temporalContextStudy=await captureLocalTemporalContext({
-          trial:contextTrial,sourcePath,sourceBytes:Number(input.size),workDirectory:directory,signal:contextSignal,sourceUnchanged,
-          contentSha256:sourceIdentity.sha256,measureFrames,matchedFrames:matchedFidelityFrameEvidence,cutCenter,
-          async measureRows(anchor,windows,contextDirectory){
-            const frames=[]
-            const measured=await measureRows([anchor],{positions:windows.map(w=>(w.startSeconds+w.durationSeconds/2)*1000/analysis.durationMs),
-              durationSeconds:windows[0].durationSeconds,preparation:{samples:[]},requestSignal:contextSignal,
-              phase:'context-study',sampleWindows:windows,contextDirectory,onFidelityFrames:(i,row)=>{frames[i]=row}})
-            const candidate=measured.candidates[0],paths=candidate?.samplePaths
-            if(!candidate||candidate.incompleteMeasurement||candidate.qualityRejectedReason||
-                !paths||paths.length!==windows.length||frames.length!==windows.length)throw new Error('Incomplete context study probes')
-            return {frames,paths}
-          },
-          async encodeFull(point,outputPath,maxOutputBytes,signal){
-            let lowerBoundBytes
-            try{
-              const completed=await modules.fullFileEncoder.encode({binary:modules.ffmpeg,inputPath:sourcePath,outputPath,
-                template:commandFor(point),outputMode:'new',inputArgs:localInput,durationMs:analysis.durationMs,maxOutputBytes,signal,
-                onOutputSizeLimit:bytes=>{lowerBoundBytes=bytes}})
-              return {completed,lowerBoundBytes}
-            }catch(error){
-              if(!signal.aborted&&!(error instanceof measurement.OptimStreamTerminationError)&&lowerBoundBytes>maxOutputBytes&&
-                error?.message==='FFmpeg output exceeded the configured maximum of '+maxOutputBytes+' bytes')
-                return {completed:false,lowerBoundBytes}
-              throw error
-            }
-          },
-          async scoreCenter(sourcePath,outputPath,durationMs,frames){
-            const result=await service.assessOutputQuality({sourcePath,outputPath,outputDirectory:path.dirname(outputPath),
-              durationMs,samplePositions:[.5],qualityProfile,signal:contextSignal},durationMs/1000,true)
-            if(result.frameCount!==frames)throw new Error('Context scorer clipped or repeated input frames')
-            return result
-          },
-          checkpoint:{read:key=>modules.observationStore.readFullFileReferenceCoordinate(key),
-            write:(key,row)=>modules.observationStore.recordFullFileReferenceCoordinate(key,row)},
-          contract:{candidateKey:policy.candidateEncodingKey(contextTrial.anchor),commandFingerprint:optimStreamCommandFingerprint(commandFor(contextTrial.anchor)),
-            measurementFingerprint,timingMode,muxEvidence:contextMuxEvidence?.fingerprint??null,reservedAuditWindows:auditPlan.windows,
-            outputExtension,sameMetric:policy.sameOptimizationMetricContract,
-            isTerminationError:error=>error instanceof measurement.OptimStreamTerminationError},
-        })
-      }
-    }
+    const temporalContextStudy=modules.options.captureContextEvidence
+      ?await runTemporalContextStudy(contextTrial):undefined
 
     return {
       evidenceKind: 'local-file-sample', runtimeMeasured: true, hardwareMeasured: measured.some(row => row.gpuId !== undefined),

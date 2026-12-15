@@ -99,6 +99,54 @@ export function sameTemporalContextFrames(a,b,comparePixels=true,matchAbsolutePt
   })
 }
 
+
+/** Freeze one nonpublishing cold pilot before any audit outcomes. Selection
+ * depends on content, measured-command identities and transition geometries,
+ * not on candidate scores, savings, or cost. Price only after freezing. */
+export function planColdTemporalContextPilot({contentSha256,muxFingerprint,sourceDurationSeconds,ceilingMs,remainingMs,candidates}){
+  const unresolved=(reason,panel={})=>({status:'unresolved',reason,...panel})
+  if(!validHash(contentSha256)||!validHash(muxFingerprint)||!positive(sourceDurationSeconds))
+    return unresolved('missing-source-or-mux-binding')
+  if(!Number.isSafeInteger(ceilingMs)||ceilingMs<=0||!Number.isFinite(remainingMs))
+    return unresolved('missing-explicit-research-ceiling')
+  const geometry=windows=>Array.isArray(windows)&&windows.length&&windows.every(w=>
+    Number.isFinite(w.startSeconds)&&w.startSeconds>=0&&positive(w.durationSeconds))
+    ?windows.map(w=>[w.startSeconds,w.durationSeconds]):undefined
+  const choices=new Map()
+  for(const trial of candidates){
+    const a=geometry(trial.parentWindows),b=geometry(trial.childWindows)
+    if(trial.kind!=='context-extension'||typeof trial.key!=='string'||!trial.key||typeof trial.lane!=='string'||!trial.lane||
+      ![trial.parentScope,trial.childScope,trial.commandFingerprint].every(validHash)||trial.parentScope===trial.childScope||
+      !a||!b||a.length!==b.length||!a.every(([start,duration],i)=>
+        b[i][0]<=start&&b[i][1]>duration&&b[i][0]+b[i][1]>=start+duration))continue
+    const identity=digest(['cold-context-coordinate-v1',contentSha256,muxFingerprint,trial.key,trial.lane,
+      trial.commandFingerprint,trial.parentScope,trial.childScope,a,b])
+    if(choices.has(identity))throw new Error('Duplicate cold context coordinate')
+    choices.set(identity,trial)
+  }
+  if(!choices.size)return {status:'empty',reason:'no-compatible-measured-context-transition'}
+  const roster=[...choices.keys()].sort()
+  const identity=roster[0],trial=choices.get(identity)
+  const panel={nominationFingerprint:digest(['cold-context-pilot-v1',contentSha256,muxFingerprint,roster]),
+    compatibleCoordinates:roster.length,candidateKey:trial.key,lane:trial.lane,ceilingMs}
+  if(trial.timingMode!=='isolated'||!positive(trial.probeWallMs)||!positive(trial.encodeSecondsPerSourceSecond))
+    return unresolved('selected-transition-unpriceable',panel)
+  const parentSeconds=trial.parentWindows.reduce((sum,w)=>sum+w.durationSeconds,0)
+  const childSeconds=trial.childWindows.reduce((sum,w)=>sum+w.durationSeconds,0)
+  const parentProbeMs=trial.probeWallMs
+  const childProbeMs=parentProbeMs*childSeconds/parentSeconds
+  const continuousEncodeMs=trial.encodeSecondsPerSourceSecond*sourceDurationSeconds*1000
+  // The three score arms each inspect one frozen parent center. Their share
+  // of the observed parent probe is a scale proxy, not measured scorer cost.
+  const verificationProxyMs=3*parentProbeMs*trial.parentWindows[0].durationSeconds/parentSeconds
+  const totalMs=parentProbeMs+childProbeMs+continuousEncodeMs+verificationProxyMs
+  const estimate={evidence:'same-command-isolated-sample-linear-projection-not-a-runtime-bound',
+    parentProbeMs,childProbeMs,continuousEncodeMs,verificationProxyMs,totalMs}
+  if(!positive(totalMs))return unresolved('selected-transition-unpriceable',panel)
+  if(totalMs>Math.min(remainingMs,ceilingMs))return unresolved('selected-transition-outside-research-ceiling',{...panel,estimate})
+  return {status:'ready',...panel,estimate,trial}
+}
+
 /** Split-conformal upper order statistic. Insufficient independent titles
  * produce no finite bound, never an extrapolated empirical quantile. */
 export function independentTitleUpperQuantile(values, alpha) {
