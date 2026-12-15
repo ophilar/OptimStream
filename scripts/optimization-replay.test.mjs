@@ -5,6 +5,7 @@ import { auditRankedFinalists, independentComparisonPlan, independentValidationP
 import { optimStreamReportBinding, projectedVideoRateCeiling } from './optimization-measure-synthetic.mjs'
 import { spawnSync } from 'node:child_process'
 import { requestErrorEnvelope } from '../src/shared/optimstream-protocol.mjs'
+import { nativeOptimStreamCacheDirectory, resolveOptimStreamStorage } from '../src/main/services/transcoding/OptimStreamDataDirectory.mjs'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, rmdirSync, writeFileSync, statSync, symlinkSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -953,7 +954,7 @@ test('public file CLI scans and samples its explicit input without writing media
     writeFileSync(skipFile, 'ignored')
     mkdirSync(nested)
     const timeout = 90_000
-    const isolatedHome = directory => ({ APPDATA: directory, HOME: directory, XDG_CONFIG_HOME: directory })
+    const isolatedHome = directory => ({ APPDATA: directory, LOCALAPPDATA: directory, HOME: directory, XDG_CONFIG_HOME: directory, XDG_CACHE_HOME: directory, TOTALITY_OPTIMSTREAM_DATA_DIR: '' })
     const env = { ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(temp|tmp|tmpdir|appdata|home|xdg_config_home)$/i.test(key))),
       ...isolatedHome(nested), TEMP: temp, TMP: temp, TMPDIR: temp, TOTALITY_USER_DATA_DIR: nested }
     const expected = await resolveOptimStreamSourceIdentity(fixture)
@@ -1069,7 +1070,7 @@ test('public file CLI scans and samples its explicit input without writing media
     const withoutCache = runStandalone(['--measure-file', fixture, '--timeout-seconds', '3'],
       { env: { ...env, ...isolatedHome(bad) }, timeout })
     assert.equal(withoutCache.status, 1)
-    assert.match(withoutCache.stderr, /Could not read OptimStream observations/)
+    assert.match(withoutCache.stderr, /ENOTDIR|Could not read OptimStream observations/)
     assert.equal(withoutCache.stdout.trim(), '')
     assert.deepEqual(readFileSync(fixture), original)
     assert.deepEqual(readdirSync(temp).sort(), ['a sample.mkv', 'b clip.mkv', 'nested', 'readme.txt', 'z unreadable.mkv'])
@@ -1751,4 +1752,37 @@ test('supervised choice summaries retain selected evidence without duplicating a
     {profile:'balanced',status:'available',candidate:{quality:25},selectionReceipt:{version:1}},choices[1]])
   assert.equal(choices[0].alternatives.length,1)
   assert.equal(boundedConsumerQualityChoices(undefined),undefined)
+})
+
+
+test('native cache paths use the platform conventions and absolute XDG roots', () => {
+  assert.equal(nativeOptimStreamCacheDirectory('win32', { LOCALAPPDATA: 'C:\\local' }, 'C:\\home'), 'C:\\local\\OptimStream\\Cache')
+  assert.equal(nativeOptimStreamCacheDirectory('darwin', {}, '/Users/test'), '/Users/test/Library/Caches/OptimStream')
+  assert.equal(nativeOptimStreamCacheDirectory('linux', { XDG_CACHE_HOME: '/cache' }, '/home/test'), '/cache/optimstream')
+  assert.equal(nativeOptimStreamCacheDirectory('linux', { XDG_CACHE_HOME: 'relative' }, '/home/test'), '/home/test/.cache/optimstream')
+})
+
+test('one cache root is resolved without losing legacy observations or silently splitting knowledge', () => {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'optimstream-cache-root-'))
+  const legacy = path.join(root, 'totality'), profile = path.join(root, 'totality-dev'), native = path.join(root, 'optimstream')
+  const database = 'optimstream-observations.sqlite3'
+  const previous = process.env.TOTALITY_OPTIMSTREAM_DATA_DIR
+  try {
+    delete process.env.TOTALITY_OPTIMSTREAM_DATA_DIR
+    assert.deepEqual(resolveOptimStreamStorage(legacy, profile, native), { directory: native, ownership: 'native' })
+    mkdirSync(profile)
+    writeFileSync(path.join(profile, database), 'existing')
+    assert.deepEqual(resolveOptimStreamStorage(legacy, profile, native), { directory: legacy, ownership: 'legacy', legacyProfileDirectory: profile })
+    mkdirSync(native)
+    writeFileSync(path.join(native, database), 'other')
+    assert.throws(() => resolveOptimStreamStorage(legacy, profile, native), /cache conflict/)
+    process.env.TOTALITY_OPTIMSTREAM_DATA_DIR = profile
+    assert.deepEqual(resolveOptimStreamStorage(legacy, profile, native), { directory: profile, ownership: 'explicit' })
+    assert.equal(readFileSync(path.join(profile, database), 'utf8'), 'existing')
+    assert.equal(readFileSync(path.join(native, database), 'utf8'), 'other')
+  } finally {
+    if (previous === undefined) delete process.env.TOTALITY_OPTIMSTREAM_DATA_DIR
+    else process.env.TOTALITY_OPTIMSTREAM_DATA_DIR = previous
+    rmSync(root, { recursive: true, force: true })
+  }
 })

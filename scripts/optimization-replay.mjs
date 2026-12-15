@@ -14,6 +14,7 @@ import { benchmarkPrefixScoring } from './optimization-screening-benchmark.mjs'
 import { compareExternalOutputs } from './optimstream-external-comparison.mjs'
 import { buildAliases } from '../buildAliases.mts'
 import { codec, protocolVersion, productionRequest, requestErrorEnvelope } from '../src/shared/optimstream-protocol.mjs'
+import { resolveOptimStreamStorage } from '../src/main/services/transcoding/OptimStreamDataDirectory.mjs'
 
 const root = path.resolve(import.meta.dirname, '..')
 async function verifyRequestedOutput(policy, measurement, modules, request, signal) {
@@ -92,8 +93,10 @@ export async function withPolicy(run, measure = false, localFile = null, replayE
     const capability = localFile ? await vite.ssrLoadModule('/src/main/services/transcoding/EncoderCapabilityService.ts') : null
     const store = localFile ? await vite.ssrLoadModule('/src/main/services/transcoding/EncoderCapabilitySnapshotStore.ts') : null
     const evidence = localFile ? await vite.ssrLoadModule('/src/main/services/transcoding/OptimStreamObservationStore.ts') : null
-    const profileDirectory = store?.standaloneTotalityDataDirectory()
-    const snapshots = store && !localFile.software && !localFile.experiment ? store.createEncoderCapabilitySnapshotStore(profileDirectory) : null
+    const storage = store ? resolveOptimStreamStorage(store.canonicalTotalityDataDirectory(), store.standaloneTotalityDataDirectory()) : null
+    if (storage?.ownership === 'legacy')
+      process.stderr.write('OptimStream: retaining existing legacy observation store until coordinated cache migration.\n')
+    const snapshots = store && !localFile.software && !localFile.experiment ? store.createEncoderCapabilitySnapshotStore(storage.directory) : null
     const capabilityDiagnostics = []
     const ffmpeg = localFile?.ffmpegPath ?? 'ffmpeg'
     const ffprobe = localFile?.ffprobePath ?? 'ffprobe'
@@ -145,7 +148,7 @@ export async function withPolicy(run, measure = false, localFile = null, replayE
         measurementExperiment,
         equalGapPlanner: localFile.compareSolvers ? new (await vite.ssrLoadModule('/src/main/services/transcoding/MeasuredSamplePlan.ts')).EqualGapTuningWindowPlanner() : undefined,
         toolSource: localFile.ffmpegPath ? 'explicit' : 'path', capabilityDiagnostics,
-        observationStore: evidence.createCanonicalOptimStreamObservationStore(profileDirectory),
+        observationStore: evidence.createCanonicalOptimStreamObservationStore(storage),
         optimStreamWarmSource: evidence.optimStreamWarmSource,
         recheckCapabilities: async () => {
           capabilityRechecks++

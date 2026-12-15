@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import { access as fsAccess, mkdir, readFile, readdir } from 'node:fs/promises'
 import Database from 'better-sqlite3'
-import { configuredOptimStreamDataDirectory } from './OptimStreamDataDirectory.mjs'
+import type { OptimStreamStorage } from './OptimStreamDataDirectory.mjs'
 import path from 'node:path'
 
 import { candidateEncodingKey, type CandidateEncodingParameters, type MeasuredCandidate } from '../MeasuredOptimizationPolicy'
@@ -13,7 +13,6 @@ import { parseMeasuredEncoderControl } from './OptimizationEncoderPolicy'
 import { hasValidMeasuredCandidateMetrics, isOptimizationMetricBasis, sameOptimizationMetricContract, type OptimizationMetricBasis, VMAF_SCORE_MAXIMUM } from '../OptimizationMetricBasis'
 import { optimStreamCommandFingerprint, optimStreamObservationMatches } from './OptimStreamSourceIdentity.mjs'
 import { isSourceContentDescriptor, type SourceContentDescriptor } from './MeasuredSamplePlan'
-import { canonicalTotalityDataDirectory } from './EncoderCapabilitySnapshotStore'
 
 /** The durable observation deliberately has no source/sample path.  Paths are
  * run-local implementation details and must never become a cache identity. */
@@ -252,14 +251,10 @@ function decode(value: unknown, identity: string): OptimStreamObservation[] | un
   return observations.length === file.observations.length ? observations : undefined
 }
 
-/** Use the normal OS application-data directory for all production profiles.
- * The explicit directory constructor remains useful for isolated unit tests. */
-export function createCanonicalOptimStreamObservationStore(profileDirectory: string) {
-  const directory = configuredOptimStreamDataDirectory()
-  // Moving an explicit root is a verified local operation, not an automatic
-  // import from unrelated sibling profiles.
-  return directory ? createOptimStreamObservationStore(directory)
-    : createOptimStreamObservationStore(canonicalTotalityDataDirectory(), {}, profileDirectory)
+/** The same resolved knowledge directory owns observations and capability snapshots.
+ * Only the existing legacy route imports historical Totality profiles. */
+export function createCanonicalOptimStreamObservationStore(storage: OptimStreamStorage) {
+  return createOptimStreamObservationStore(storage.directory, {}, storage.legacyProfileDirectory)
 }
 
 export function createOptimStreamObservationStore(directory: string, options: OptimStreamObservationStoreOptions = {},
