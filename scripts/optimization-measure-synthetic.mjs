@@ -1755,7 +1755,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     const weightedSampling = contentSampling?.probabilitySampling === true
     const measurementScope = weightedSampling ? optimStreamMeasurementKey([nativeMeasurementScope,
       'stratified-tuning-v1',contentSampling.candidateWindows,contentSampling.strata]) : nativeMeasurementScope
-    const jointDecisionScope = optimStreamMeasurementKey(['joint-decision-shadow-v22-cold-utility-accounting',policy.MEASUREMENT_VERSION,
+    const jointDecisionScope = optimStreamMeasurementKey(['joint-decision-shadow-v23-cold-fidelity-acquisition',policy.MEASUREMENT_VERSION,
       policy.OPTIMIZATION_SEARCH_VERSION,fingerprint,measurementFingerprint,metricBasis,outputExtension,grainPolicy,
       timingMode,adaptiveCatalogueDigest(catalogue),samplePositions,sampleDurationSeconds,
       ...(weightedSampling?[samplingPlanKey?'frozen-stratified-content-panel-v1':'research-stratified-content-panel-v1']:[])])
@@ -2107,7 +2107,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       // Production metadata keys and research content digests never share
       // title trajectories. A stat identity is not a content identity.
       const identityContract=sourceIdentity.sha256===sourceKey?'content-title':'local-filesystem-source'
-      marginalUtilityScope = optimStreamMeasurementKey(['marginal-utility-title-prefix-v7-cold-utility-accounting',identityContract,warmSource.compatibility,
+      marginalUtilityScope = optimStreamMeasurementKey(['marginal-utility-title-prefix-v8-cold-fidelity-acquisition',identityContract,warmSource.compatibility,
         policy.OPTIMIZATION_SEARCH_VERSION, timingMode, samplingPlanKey?'frozen-stratified-content-panel-v1':modules.options.experiment?.sampling ?? 'native',
         samplePositions,sampleDurationSeconds,adaptiveCatalogueDigest(catalogue)])
       marginalUtilityHistory = await modules.observationStore.readMarginalUtilityHistory(marginalUtilityScope,sourceKey,trainingSources)
@@ -2295,7 +2295,8 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       const modelStarted=performance.now()
       const points=measuredRecommendationPoints(measured,options)
       const initialSet=measuredRecommendationSet(measured, options)
-      if(!initialSet?.keys.length||!points)return false
+      if(!initialSet||!points||!measured.length)return false
+      const coldQualityDiscovery=initialSet.keys.length===0
       const signature=JSON.stringify(points)
       if(subsetSignature!==signature){
         subsetSignature=signature
@@ -2305,7 +2306,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       const preferredKeys=compatibleRefinedKeys(points,recommendationRefinement.current,initialSet)
       const set=preferredKeys?measuredRecommendationSet(measured,{...options,preferredKeysByCardinality:preferredKeys}):initialSet
       const selectorSeconds=(performance.now()-modelStarted)/1000
-      const pool=nominateAuditReplacementPool(measured,set,options)
+      const pool=coldQualityDiscovery?undefined:nominateAuditReplacementPool(measured,set,options)
       // Include oversized but scored coordinates: their sampled size is
       // not a proof of whole-file infeasibility. Missing quality remains
       // unresolved. Expand beyond the replacement shortlist at the end of
@@ -2344,7 +2345,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         }
       }
       const calibratedPanel=liveFullFileHeadroom??calibratedPanelEconomicHeadroom(latestJointPanelDecision,modules.options.jointAuditStop===true)
-      const fullActions=!decision?.point||latestJointDecision?.statisticallyAdequate===true||calibratedPanel!==undefined||
+      const fullActions=coldQualityDiscovery||!decision?.point||latestJointDecision?.statisticallyAdequate===true||calibratedPanel!==undefined||
         decision?.recommendationPhase?.economicBound?.stop===true
       const nominatedKeys=new Set(pool?.keys??set.keys)
       const alternatives=domainRows.filter(row=>recommendationQuality(row,qualityBasis)&&
@@ -2374,7 +2375,8 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       const projection=prediction??(comparablePhase?{axes:set.axes,effortReference:set.effortReference}:undefined)
       const projectionMatches=projection&&JSON.stringify(projection.axes)===JSON.stringify(set.axes)&&projection.effortReference===set.effortReference
       const probe=decision?.point?{kind:'probe',costSeconds:(decision.prediction?.probeWallMs??decision.expectedProbeMs)/1000,
-        gainPerSecond:comparablePhase&&projectionMatches&&prediction?prediction.gainPerSecond:undefined}:undefined
+        gainPerSecond:coldQualityDiscovery&&phase==='quality-discovery'&&decision.reason==='objective-improvement'?decision.priority:
+          comparablePhase&&projectionMatches&&prediction?prediction.gainPerSecond:undefined}:undefined
       const proposedAcquisition=preferredProbeAcquisition(probe,
         comparablePhase&&projectionMatches?decision?.concurrentProposal:undefined)
       const cold=candidates.filter(state=>new Set(compatiblePairs(state).map(pair=>pair.key)).size<2&&
@@ -2383,9 +2385,10 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
           costSeconds:state.wallMs/1000*nextPlans.get(state.level).windows.reduce((sum,w)=>sum+w.durationSeconds,0)/
             state.windows.reduce((sum,w)=>sum+w.durationSeconds,0),
           evidence:'cold-start-paired-learning'}))
-      const estimates=comparablePhase&&projectionMatches?candidates.flatMap(state=>{
-        const estimate=estimateFidelityAction(fidelityModelRows,state.row,compatiblePairs(state),{...options,effortReference:projection.effortReference,
-          expectedAxes:projection.axes,baselineWallMs:state.wallMs})
+      const estimates=(coldQualityDiscovery||comparablePhase&&projectionMatches)?candidates.flatMap(state=>{
+        const estimate=estimateFidelityAction(fidelityModelRows,state.row,compatiblePairs(state),{...options,
+          ...(coldQualityDiscovery?{coldQualityDiscovery:true}:{effortReference:projection.effortReference,expectedAxes:projection.axes}),
+          baselineWallMs:state.wallMs})
         return estimate?[{...estimate,kind:'refine',row:state.origin,level:state.level}]:[]
       }):[]
       const opportunityRate=valuation?.phase==='recommendation-search'&&projectionMatches&&
@@ -2393,7 +2396,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       // Price the next reserved qualification block on the same projection.
       // It remains separate evidence, not a fresh independent test after
       // adaptive use. Subsequent matched blocks are owned by the final audit.
-      const qualificationCandidates=progressiveBlocks.length?alternatives.flatMap(row=>{
+      const qualificationCandidates=!coldQualityDiscovery&&progressiveBlocks.length?alternatives.flatMap(row=>{
         const key=policy.candidateEncodingKey(row),progress=auditProgress.get(key),block=progress.nextBlock
         if(progress.rejected||progress.complete||!progress.usable||
           qualificationAttempted.has(JSON.stringify([key,block])))return []
@@ -2416,7 +2419,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         .map(({row,block,baseline,baselineWallMs})=>({kind:'qualify',row,block,costSeconds:baselineWallMs/1000*
           progressiveBlocks[block].windows[0].durationSeconds/baseline.sampledDurationSeconds,evidence:'cold-start-audit-learning'}))
       const modelSnapshot=subsetState?.snapshot()
-      const numericalGap=Math.max(...(modelSnapshot?.bounds??set.bounds).map(b=>b.gap))
+      const numericalGap=Math.max(0,...(modelSnapshot?.bounds??set.bounds).map(b=>b.gap))
       const modelCost=subsetCostSeconds??selectorSeconds
       const previousModel=modelRefinementHistory.filter(row=>row.signature===signature)
       const modelGain=previousModel.length?previousModel.reduce((sum,row)=>sum+row.gain,0)/previousModel.length:undefined

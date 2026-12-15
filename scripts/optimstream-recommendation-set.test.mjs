@@ -240,6 +240,28 @@ test('fidelity diagnostics isolate uniquely matched reference frames and reject 
   assert.equal(matchedFidelityFrameEvidence([short],[{...long,scores:[]}]),undefined)
 })
 
+test('empty feasible frontier prices fidelity discovery from paired oversized measurements',()=>{
+ const row={key:'a',vmafMean:90,vmafP5:80,sampledDurationSeconds:1,outputBytes:100,encodingDurationMs:100}
+ const options={sourceBytes:1000,durationSeconds:10,retainedBytesPerSecond:10,maximumVideoRate:90,
+   candidateKey:r=>r.key,comparable:()=>true,baselineWallMs:100,coldQualityDiscovery:true}
+ const a={key:'first',qualityBasis:'primary-reference',deltaMean:0,deltaP5:0,
+   logRateRatio:Math.log(.8),baselineWallMs:100,refinedWallMs:200}
+ const b={...a,key:'second',logRateRatio:0}
+ const result=estimateFidelityAction([row],row,[a,b],options)
+ assert.ok(Math.abs(result.gain-.36)<1e-12)
+ assert.ok(Math.abs(result.gainPerSecond-1.8)<1e-12)
+ assert.deepEqual(result.axes,['mean','p5'])
+ assert.equal(result.costSeconds,.2)
+ assert.equal(result.statisticalCoverage,false)
+ assert.equal(estimateFidelityAction([row],row,[a],options),undefined)
+ assert.equal(estimateFidelityAction([row],row,[a,b],{...options,coldQualityDiscovery:false}),undefined)
+ assert.equal(estimateFidelityAction([{...row,outputBytes:80}],{...row,outputBytes:80},[a,b],options),undefined)
+ assert.equal(selectRecommendationAction({probe:{kind:'probe',costSeconds:1,gainPerSecond:.5},
+   refinements:[{...result,kind:'refine'}]}).kind,'refine')
+ assert.equal(selectRecommendationAction({probe:{kind:'probe',costSeconds:1,gainPerSecond:2},
+   refinements:[{...result,kind:'refine'}]}).kind,'probe')
+})
+
 test('empirical refinement value requires distinct outcomes and prices information rather than score change', () => {
   const rows = Array.from({length:4},(_,i)=>({key:String(i),vmafMean:99-i*5,vmafP5:98-i*5,
     sampledDurationSeconds:1,outputBytes:80-i*15,encodingDurationMs:100}))

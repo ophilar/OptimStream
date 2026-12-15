@@ -629,7 +629,7 @@ export function matchedFidelityFrameEvidence(baseline, refined) {
  * Never treat a singleton scenario as evidence of zero uncertainty. */
 export function estimateFidelityAction(measurements,target,pairs,options){
   const result=estimateJointFidelityAction(measurements,[{target,pairs,baselineWallMs:options.baselineWallMs}],options)
-  return result&&{...result,key:options.candidateKey(target),evidence:'restricted-empirical-information-value'}
+  return result&&{...result,key:options.candidateKey(target),evidence:options.coldQualityDiscovery?result.evidence:'restricted-empirical-information-value'}
 }
 
 /** Joint empirical information value on one frozen utility projection.
@@ -641,7 +641,8 @@ export function estimateJointFidelityAction(measurements,actions,options){
   const basis=options.qualityBasis??'primary-reference',canContinue=options.canContinue??(()=>true)
   const base=measuredRecommendationPoints(measurements,{...options,includeInfeasible:false,
     includeEffort:options.expectedAxes?.length!==3})
-  if(!base?.length)return undefined
+  const coldQuality=options.coldQualityDiscovery===true
+  if(!base||(!base.length&&!coldQuality)||coldQuality&&(base.length||probe||actions.length!==1))return undefined
   const selection=selectAnchoredRecommendationSet(base,{effortReference:options.effortReference}),reference=selection.effortReference
   if(options.expectedAxes&&JSON.stringify(selection.axes)!==JSON.stringify(options.expectedAxes))return undefined
   const projection={...options,effortReference:reference,includeEffort:reference!==undefined,includeInfeasible:false}
@@ -680,6 +681,21 @@ export function estimateJointFidelityAction(measurements,actions,options){
       outcomes.push(updated)
     }
     models.push({key,costSeconds,outcomes})
+  }
+  if(coldQuality){
+    // Same empty quality frontier as a new probe. Estimate the expected
+    // feasible joint-quality area from paired fidelity outcomes. These are
+    // model scenarios, not measurements or full-file approval.
+    const model=models[0]
+    const gains=model.outcomes.map(row=>{
+      const points=measuredRecommendationPoints([row],projection)
+      return points&&prepareJointQualityDiscovery(points).baseline
+    })
+    if(gains.some(g=>!Number.isFinite(g)))return undefined
+    const gain=gains.reduce((sum,g)=>sum+g,0)/gains.length
+    return {keys:[model.key],gain,costSeconds:model.costSeconds,gainPerSecond:gain/model.costSeconds,
+      scenarios:gains.length,axes:['mean','p5'],evidence:'empty-frontier-paired-quality-discovery',
+      statisticalCoverage:false,optimalityCertified:false}
   }
   const probeOutcomes=probe?gaussianRecommendationOutcomes(probe,{effortReference:reference,
     savingsScale:options.maximumVideoRate*options.durationSeconds/options.sourceBytes}):[{rows:[],weight:1}]
