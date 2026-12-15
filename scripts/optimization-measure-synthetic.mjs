@@ -49,6 +49,40 @@ export function projectRetainedPacketBudget({sourceBytes,durationMs,videoIndex,r
     statisticalCoverage:false}
 }
 
+/** Measured incremental target-container overhead for the declared sample
+ * panel. The video-only encoded sample already includes its own overhead;
+ * charge only the extra residual observed with copied retained streams.
+ * Repeated clip headers and source-codec packetization make this a point
+ * forecast, not a bound or an actual completed-file size. */
+export function estimateIncrementalMuxOverhead(pairs,durationSeconds){
+  if(!Array.isArray(pairs)||!pairs.length||!Number.isFinite(durationSeconds)||durationSeconds<=0)return undefined
+  let weightedBytes=0,weightedSeconds=0
+  const summarize=clip=>{
+    if(!clip||!Number.isSafeInteger(clip.bytes)||clip.bytes<=0||!clip.streamBytes||
+      !Array.isArray(clip.incompleteStreamIndexes)||clip.incompleteStreamIndexes.length||
+      !Number.isSafeInteger(clip.streamBytes[0])||clip.streamBytes[0]<=0)return undefined
+    const payload=Object.values(clip.streamBytes)
+    if(payload.some(n=>!Number.isSafeInteger(n)||n<0))return undefined
+    const total=payload.reduce((sum,n)=>sum+n,0)
+    if(!Number.isSafeInteger(total)||total>clip.bytes)return undefined
+    return {video:clip.streamBytes[0],residual:clip.bytes-total}
+  }
+  for(const pair of pairs){
+    const a=summarize(pair.videoOnly),b=summarize(pair.withRetained)
+    if(!a||!b||Object.keys(pair.videoOnly.streamBytes).length!==1||a.video!==b.video||
+      !Number.isSafeInteger(pair.videoOnly.videoDurationTicks)||pair.videoOnly.videoDurationTicks<=0||
+      pair.videoOnly.videoDurationTicks!==pair.withRetained.videoDurationTicks||
+      !Number.isFinite(pair.durationSeconds)||pair.durationSeconds<=0||
+      !Number.isFinite(pair.inclusionProbability)||pair.inclusionProbability<=0||pair.inclusionProbability>1)return undefined
+    weightedBytes+=Math.max(0,b.residual-a.residual)/pair.inclusionProbability
+    weightedSeconds+=pair.durationSeconds/pair.inclusionProbability
+  }
+  const additionalMuxAllowanceBytes=Math.ceil(weightedBytes/weightedSeconds*durationSeconds)
+  if(!Number.isSafeInteger(additionalMuxAllowanceBytes)||additionalMuxAllowanceBytes<0)return undefined
+  return {additionalMuxAllowanceBytes,muxEvidence:'matched-target-mux-packet-sample',samplePairs:pairs.length,
+    weightedSampleSeconds:weightedSeconds,statisticalCoverage:false}
+}
+
 export function optimStreamReportBinding(report, trace) {
   const complete = record => /^[a-f0-9]{64}$/.test(optimStreamSourceKey(record?.sourceIdentity) ?? '') &&
     /^[1-9]\d*$/.test(record?.sourceIdentity?.bytes ?? '') &&
@@ -1398,7 +1432,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         const pool=outputIndependent&&audit.independent&&independentComparisonPlan(measurement,analysis.durationMs,
           positions,searchWindows[0].durationSeconds,[...outputExclusions,...audit.windows.map(w=>({...w,label:'reserved-audit'}))])
         if(pool?.independent&&pool.windows.every(w=>w.durationSeconds===searchWindows[0].durationSeconds)){
-          const result=await service.planContentTuningWindows({...planningRequest,signal:parentSignal},pool.windows)
+          const result=await service.planContentTuningWindows(planningRequest,pool.windows)
           const {windows,sourceContent:descriptor,...evidence}=result
           if(windows&&evidence.strata&&descriptor){
             const candidate={version:1,windows,auditPlan:orderIndependentAuditPlan(audit,size=>randomInt(size)),
@@ -1451,6 +1485,63 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       if (session&&!contentSampling?.probabilitySampling) session.sourceContent = sourceContent
     }
     const samplingPlanWallMs = performance.now() - planningStarted
+    if(sourceSizeProjection?.muxEvidence==='target-mux-overhead-unmeasured'){
+      // Reuse the canonical stream mapping builder: two target-container
+      // packet-copy artifacts, with identical video scope, differ only in
+      // the retained stream plan. No candidate encoding is duplicated.
+      const probabilities=contentSampling?.probabilitySampling?contentSampling.strata.map(s=>s.inclusionProbability):searchWindows.map(()=>1)
+      const remuxTemplate=analysis=>modules.command.TranscodeCommandFactory.buildCommandTemplate(undefined,
+        {optimizationMode:'remux_only'},analysis,outputExtension)
+      const templates=[remuxTemplate({...analysis,audioTracks:[],subtitleTracks:[]}),remuxTemplate(analysis)]
+      const key=optimStreamMeasurementKey(['target-mux-paired-projection-v1',sourceKey,measurementFingerprint,modules.ffprobe,
+        outputExtension,templates,searchWindows,probabilities])
+      const started=performance.now()
+      let pairs=await modules.observationStore.readMuxProjection(key)
+      const reused=pairs!==undefined
+      if(!reused){
+        pairs=[]
+        let muxScratch,failed
+        try{
+          muxScratch=await mkdtemp(path.join(directory,'mux-accounting-'))
+          for(const [index,window] of searchWindows.entries()){
+            const clips=[]
+            for(const [arm,template] of templates.entries()){
+              const file=path.join(muxScratch,'clip-'+index+'-'+arm+outputExtension)
+              const args=template.map(arg=>arg==='<input>'?sourcePath:arg==='<output>'?file:arg)
+              args.splice(args.indexOf('-i'),0,'-ss',String(window.startSeconds))
+              args.splice(args.length-1,0,'-t',String(window.durationSeconds))
+              await runner.run(modules.ffmpeg,args,signal)
+              const metrics=await modules.packetScanner.scanFFprobePacketMetrics(modules.ffprobe,file,{signal,inputArgs:localInput})
+              clips.push({bytes:Number((await stat(file,{bigint:true})).size),streamBytes:metrics.streamBytes,
+                incompleteStreamIndexes:metrics.incompleteStreamIndexes??[],videoDurationTicks:metrics.streamDurationTicks?.[0]})
+            }
+            pairs.push({durationSeconds:window.durationSeconds,inclusionProbability:probabilities[index],videoOnly:clips[0],withRetained:clips[1]})
+          }
+        }catch(error){
+          terminationUnconfirmed ||= error instanceof measurement.OptimStreamTerminationError
+          if(terminationUnconfirmed||signal.aborted||!(error instanceof measurement.MediaProcessExitError)||error.code===null||
+            /no space left|disk quota|permission denied|input\/output error|failed to allocate|out of memory/i.test(error.stderr)||
+            !/codec.*not (?:currently )?supported|could not find tag for codec|tag .* incompatible|unsupported codec|subtitle codec.*not supported/i.test(error.stderr))throw error
+          failed='target-mux-incompatible-stream'
+        }finally{if(muxScratch&&!terminationUnconfirmed)await cleanMeasurementDirectory(muxScratch)}
+        if(failed){
+          pairs=undefined
+          sourceSizeProjection={...sourceSizeProjection,muxProjectionReason:failed}
+        }else if(estimateIncrementalMuxOverhead(pairs,analysis.durationMs/1000)){
+          if(!await sourceUnchanged())throw new Error('Source changed during target mux measurement')
+          pairs=await modules.observationStore.recordMuxProjection(key,pairs)
+        }
+      }
+      const projection=estimateIncrementalMuxOverhead(pairs,analysis.durationMs/1000)
+      if(reused&&!projection)throw new Error('Invalid stored target mux projection')
+      if(projection){
+        retainedBytesPerSecond=(sourceSizeProjection.retainedPayloadBytes+projection.additionalMuxAllowanceBytes)*1000/analysis.durationMs
+        sourceSizeProjection={...sourceSizeProjection,...projection,effectiveRetainedBytesPerSecond:retainedBytesPerSecond}
+        maximumOutputBytesPerSecond=projectedVideoRateCeiling(Number(input.size),analysis.durationMs,retainedBytesPerSecond,modules.options.videoRateCeiling)
+      }else if(!sourceSizeProjection.muxProjectionReason)
+        sourceSizeProjection={...sourceSizeProjection,muxProjectionReason:'unmatched-packet-sample'}
+      trace?.('target-mux-projection',{...sourceSizeProjection,reused,wallMs:performance.now()-started})
+    }
     const controlWindow = searchWindows[0]
     const smokeControl = (point, requestSignal) => {
       const options = optionsFor(point)

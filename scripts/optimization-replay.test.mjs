@@ -2,7 +2,7 @@ import { buildLocalSearchCatalogue, resolveBenchmarkCapturePoints, packReplayCat
 import { candidateDeviceKey, candidateFamilyKey, candidateEncodingKey, optimStreamMeasurementKey, optimStreamMeasurementScope, optimStreamCommandFingerprint, optimStreamObservationMatches, hashOptimStreamSourceIdentity, resolveOptimStreamSourceIdentity, optimStreamSourceKey, sameOptimStreamSourceStat } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
 import { summarizeSoftwareDecodeChecks } from './optimization-measure-synthetic.mjs'
 import { auditRankedFinalists, independentComparisonPlan, independentValidationPlan, finalistValidationReserveMs, createOptimizationTimeBudget, estimateFinalistPanelMs, evaluateFinalistMeasurement, validateSelectionBindings, createIndependentFinalistPanel, selectIndependentPanelFinalist } from '../src/main/services/OptimizationFinalistValidation.mjs'
-import { optimStreamReportBinding, projectedVideoRateCeiling, projectRetainedPacketBudget } from './optimization-measure-synthetic.mjs'
+import { optimStreamReportBinding, projectedVideoRateCeiling, projectRetainedPacketBudget, estimateIncrementalMuxOverhead } from './optimization-measure-synthetic.mjs'
 import { spawnSync } from 'node:child_process'
 import { requestErrorEnvelope } from '../src/shared/optimstream-protocol.mjs'
 import { nativeOptimStreamCacheDirectory, resolveOptimStreamStorage } from '../src/main/services/transcoding/OptimStreamDataDirectory.mjs'
@@ -1802,4 +1802,18 @@ test('complete packet accounting resolves missing retained metadata and distingu
   assert.equal(projectRetainedPacketBudget({...args,incompleteStreamIndexes:[2]}).status,'insufficient-packet-bytes')
   assert.equal(projectRetainedPacketBudget({...args,streamBytes:{0:900,1:200}}).status,'incompatible-container-byte-accounting')
   assert.equal(projectRetainedPacketBudget({...args,streamBytes:{0:700,1:200,3:1}}).status,'incompatible-packet-stream-domain')
+})
+
+
+test('matched target mux overhead charges only the additional packet-container residual',()=>{
+  const videoOnly={bytes:110,streamBytes:{0:100},incompleteStreamIndexes:[],videoDurationTicks:1000}
+  const withRetained={bytes:145,streamBytes:{0:100,1:20},incompleteStreamIndexes:[],videoDurationTicks:1000}
+  const pair={durationSeconds:1,inclusionProbability:1,videoOnly,withRetained}
+  assert.equal(estimateIncrementalMuxOverhead([pair],10).additionalMuxAllowanceBytes,150)
+  const second={...pair,inclusionProbability:.5,withRetained:{...withRetained,bytes:130}}
+  assert.equal(estimateIncrementalMuxOverhead([pair,second],10).additionalMuxAllowanceBytes,50)
+  assert.equal(estimateIncrementalMuxOverhead([{...pair,withRetained:{...withRetained,videoDurationTicks:999}}],10),undefined)
+  assert.equal(estimateIncrementalMuxOverhead([{...pair,withRetained:{...withRetained,streamBytes:{0:99,1:20}}}],10),undefined)
+  assert.equal(estimateIncrementalMuxOverhead([{...pair,withRetained:{...withRetained,incompleteStreamIndexes:[1]}}],10),undefined)
+  assert.equal(estimateIncrementalMuxOverhead([{...pair,withRetained:{...withRetained,bytes:119}}],10),undefined)
 })

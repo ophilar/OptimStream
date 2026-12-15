@@ -532,3 +532,15 @@ test('retains source packet accounting under one exact identity',async()=>{
     await expect(store.recordSourcePacketMetrics(identity,{streamBytes:{0:-1}})).rejects.toThrow('Invalid')
   }finally{await rm(directory,{recursive:true,force:true})}
 })
+
+
+it('keeps one frozen target mux evidence receipt in the canonical store',async()=>{
+  const directory=await mkdtemp(path.join(os.tmpdir(),'optimstream-mux-projection-'))
+  try{
+    const a=createOptimStreamObservationStore(directory),b=createOptimStreamObservationStore(directory)
+    expect(await a.readMuxProjection(identity)).toBeUndefined()
+    const receipts=await Promise.all([a.recordMuxProjection(identity,[{draw:1}]),b.recordMuxProjection(identity,[{draw:2}])])
+    expect(receipts[0]).toEqual(receipts[1])
+    expect(await b.readMuxProjection(identity)).toEqual(receipts[0])
+  }finally{await rm(directory,{recursive:true,force:true})}
+})

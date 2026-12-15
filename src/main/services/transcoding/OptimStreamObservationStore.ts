@@ -364,6 +364,7 @@ export function createOptimStreamObservationStore(directory: string, options: Op
       CREATE TABLE IF NOT EXISTS selected_approvals (identity TEXT PRIMARY KEY);
       CREATE TABLE IF NOT EXISTS sampling_plans (identity TEXT PRIMARY KEY, payload TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS source_packet_metrics (identity TEXT PRIMARY KEY, payload TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS mux_projections (identity TEXT PRIMARY KEY, payload TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS marginal_utility_trajectories (
         scope TEXT NOT NULL, source_key TEXT NOT NULL, complete INTEGER NOT NULL,
         receipt_count INTEGER NOT NULL, payload TEXT NOT NULL, PRIMARY KEY(scope, source_key)
@@ -788,5 +789,24 @@ export function createOptimStreamObservationStore(directory: string, options: Op
     })
   }
 
-  return { readSourcePacketMetrics, recordSourcePacketMetrics, readSamplingPlan, recordSamplingPlan, recordSelectionApprovals, hasSelectionApproval, read, readExact, upsert, upsertMany, upsertMeasured, readWarmStarts, readSameSourceWarmStarts, readTransferObservations, upsertSizeRejection, readSizeRejections, archivedObservationCount, upsertMarginalUtilityTrajectory, readMarginalUtilityHistory }
+  // Keep raw paired packet evidence; the projection is recomputed by the
+  // same pure estimator on both producer and selected-execution paths.
+  const readMuxProjection = async (identity: string): Promise<unknown | undefined> => {
+    assertIdentity(identity)
+    return withDatabase(db=>{
+      const row=db.prepare<[string],{payload:string}>('SELECT payload FROM mux_projections WHERE identity=?').get(identity)
+      return row?JSON.parse(row.payload):undefined
+    })
+  }
+  const recordMuxProjection = async (identity: string, pairs: unknown): Promise<unknown> => {
+    assertIdentity(identity)
+    if(!Array.isArray(pairs)||!pairs.length)throw new Error('Missing matched mux packet evidence')
+    const payload=JSON.stringify(pairs)
+    return withDatabase(db=>db.transaction(()=>{
+      db.prepare('INSERT OR IGNORE INTO mux_projections VALUES (?,?)').run(identity,payload)
+      return JSON.parse(db.prepare<[string],{payload:string}>('SELECT payload FROM mux_projections WHERE identity=?').get(identity)!.payload)
+    }).immediate())
+  }
+
+  return { readMuxProjection, recordMuxProjection, readSourcePacketMetrics, recordSourcePacketMetrics, readSamplingPlan, recordSamplingPlan, recordSelectionApprovals, hasSelectionApproval, read, readExact, upsert, upsertMany, upsertMeasured, readWarmStarts, readSameSourceWarmStarts, readTransferObservations, upsertSizeRejection, readSizeRejections, archivedObservationCount, upsertMarginalUtilityTrajectory, readMarginalUtilityHistory }
 }
