@@ -3,7 +3,7 @@ import { validateFrozenSamplingPlan, chooseProgressiveAuditBatch, createIndepend
 import { candidateEncodingKey } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
 import { test } from 'node:test'
 import { calibratedPanelEconomicHeadroom, calibratedFullFileEconomicHeadroom, evaluateFullFileApproval, captureFullFileReference, createFullFileReferenceObserver, assembleFullFileCalibration, resolveFullFileCalibration, evaluateResearchAuditStop, assembleJointReferenceCalibration, usesIsolatedJointEvidence, createJointReferenceObserver, evaluateLiveJointEpoch, calibrateJointDecisionResolution, replayJointDecision, replayJointCatalogueTrajectory } from './optimstream-adaptive-calibration.mjs'
-import { provisionalRecommendationSet, summarizeRecommendationProjection, summarizeMeasuredActionDomain, createMeasuredSubsetRefinement, compatibleRefinedKeys, createNestedFidelityProgression, chooseConcurrentScoreCapacity, summarizeConcurrentActionDomain, accumulatePairedDiscrepancy, widenWithPairedDiscrepancy, evaluateJointActionEconomics, jointEconomicStopReceipt, jointSearchCompletion, preferredProbeAcquisition, measuredAuditPair, estimateConcurrentRecommendationPair, planConcurrentQuadratureRefinement, estimateConcurrentBatchCost, selectRecommendationAction, nominateAuditReplacementPool, measureBatchMarginalUtility, matchedRecommendationPanelEvidence, boundJointRecommendationGap, estimateFidelityAction, matchedFidelityFrameEvidence, measuredFidelityPair, recommendationQuality, recommendationVideoRate, recommendationEncodeEffort, measuredRecommendationPoints, selectAnchoredRecommendationSet, measuredRecommendationSet, prepareAnchoredReplacementGain, prepareJointQualityDiscovery, measureMarginalUtility, estimateMarginalUtilityRate, estimateTitleMarginalUtilityRate, estimatedEconomicBound } from '../src/main/services/OptimStreamRecommendationSet.mjs'
+import { provisionalRecommendationSet, summarizeRecommendationProjection, summarizeMeasuredActionDomain, createMeasuredSubsetRefinement, compatibleRefinedKeys, createNestedFidelityProgression, chooseConcurrentScoreCapacity, summarizeConcurrentActionDomain, accumulatePairedDiscrepancy, widenWithPairedDiscrepancy, evaluateJointActionEconomics, jointEconomicStopReceipt, jointSearchCompletion, preferredProbeAcquisition, measuredAuditPair, estimateConcurrentRecommendationPair, planConcurrentQuadratureRefinement, estimateConcurrentBatchCost, selectRecommendationAction, nominateAuditReplacementPool, measureBatchMarginalUtility, matchedRecommendationPanelEvidence, boundJointRecommendationGap, estimateFidelityAction, estimateJointFidelityAction, nominateConcurrentRefinement, combineConcurrentActionDomains, matchedFidelityFrameEvidence, measuredFidelityPair, recommendationQuality, recommendationVideoRate, recommendationEncodeEffort, measuredRecommendationPoints, selectAnchoredRecommendationSet, measuredRecommendationSet, prepareAnchoredReplacementGain, prepareJointQualityDiscovery, measureMarginalUtility, estimateMarginalUtilityRate, estimateTitleMarginalUtilityRate, estimatedEconomicBound } from '../src/main/services/OptimStreamRecommendationSet.mjs'
 
 const p = (key, mean, p5, savings, effort) => ({ key, mean, p5, savings, effort })
 const sample = [p('quality', .99, .98, .1, 2), p('compact', .9, .89, .8, 1),
@@ -1319,4 +1319,37 @@ test('matched audit batches respect prices, exclusive CPU and operational budget
 test('configured calibration with a different scope remains explicitly unavailable',()=>{
   const receipt={evidenceKind:'full-file-joint-calibration-v1',target:'complete-encoded-file',calibration:{scope:'a'.repeat(64)}}
   assert.equal(resolveFullFileCalibration(receipt,{scope:'b'.repeat(64),sourceKey:'c'.repeat(64)}).reason,'incompatible-full-file-calibration-scope')
+})
+
+
+test('joint empirical refinement uses one frozen utility and distinct outcome products',()=>{
+  const rows=Array.from({length:4},(_,i)=>({key:String(i),vmafMean:99-i*5,vmafP5:98-i*5,
+    sampledDurationSeconds:1,outputBytes:80-i*15,encodingDurationMs:100}))
+  const options={sourceBytes:1000,durationSeconds:10,retainedBytesPerSecond:10,maximumVideoRate:90,
+    candidateKey:r=>r.key,comparable:()=>true,baselineWallMs:100}
+  const a={key:'a',qualityBasis:'primary-reference',deltaMean:0,deltaP5:0,logRateRatio:0,baselineWallMs:100,refinedWallMs:200}
+  const b={...a,key:'b',deltaMean:-60,deltaP5:-60,logRateRatio:Math.log(2)}
+  const actions=rows.slice(0,2).map(target=>({target,pairs:[a,b],baselineWallMs:100}))
+  const joint=estimateJointFidelityAction(rows,actions,{...options,batchCostSeconds:.25})
+  assert.equal(joint.scenarios,4)
+  assert.equal(joint.costSeconds,.25)
+  assert.ok(joint.gain>0)
+  assert.equal(joint.statisticalCoverage,false)
+  assert.equal(estimateJointFidelityAction(rows,[actions[0],actions[0]],options),undefined)
+  assert.equal(estimateJointFidelityAction(rows,actions,{...options,canContinue:()=>false}),undefined)
+  assert.equal(estimateJointFidelityAction(rows,actions.map(action=>({...action,pairs:[a,{...a,key:'b'}]})),options).gain,0)
+})
+test('concurrent refinement nomination honours cold budgets and unpriced lanes',()=>{
+  const a={row:{key:'a',gpuId:'g'},costSeconds:2,gainPerSecond:.5}
+  const b={row:{key:'b',gpuId:'g'},costSeconds:2,gainPerSecond:.4}
+  const cpu={row:{key:'c'},costSeconds:2,gainPerSecond:.3}
+  const options={candidateKey:r=>r.key,history:new Map(),pipelinedPairs:true,scoreCapacity:1,remainingSeconds:5}
+  assert.deepEqual(nominateConcurrentRefinement([a,b,cpu],options).actions,[a,b])
+  assert.equal(nominateConcurrentRefinement([a,b],{...options,remainingSeconds:3}),undefined)
+  assert.equal(nominateConcurrentRefinement([a,cpu],options),undefined)
+  assert.equal(nominateConcurrentRefinement([a,b],{...options,pipelinedPairs:false}),undefined)
+  const out=combineConcurrentActionDomains([{complete:true,pending:2,priced:2,minimumCostSeconds:3},{complete:false,pending:1,priced:0}])
+  assert.equal(out.complete,false)
+  assert.equal(out.pending,3)
+  assert.equal(out.priced,2)
 })

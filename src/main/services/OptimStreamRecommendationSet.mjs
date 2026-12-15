@@ -616,26 +616,40 @@ export function matchedFidelityFrameEvidence(baseline, refined) {
  * the value of revealing one coordinate's longer-panel outcome, not a
  * confidence bound, or the value of upgrading an entire common panel.
  * Never treat a singleton scenario as evidence of zero uncertainty. */
-export function estimateFidelityAction(measurements, target, pairs, options) {
-  const key = options.candidateKey(target)
-  const basis = options.qualityBasis ?? 'primary-reference'
-  const usable = pairs.filter(p => p.qualityBasis === basis &&
-    [p.deltaMean,p.deltaP5,p.logRateRatio,p.refinedWallMs,p.baselineWallMs].every(Number.isFinite) &&
-    p.refinedWallMs > 0 && p.baselineWallMs > 0)
-  if (new Set(usable.map(p => p.key)).size < 2) return undefined
-  // A sampled oversized coordinate can become feasible under a paired
-  // refinement. It is not an incumbent, but its information value remains
-  // part of the action domain. Preserve the frozen projection in fantasies.
-  const base = measuredRecommendationPoints(measurements, {...options,includeInfeasible:false})
-  const targetPoint = measuredRecommendationPoints([target], {...options,includeInfeasible:true})?.[0]
-  if (!base?.length || !targetPoint || !measurements.some(row=>options.candidateKey(row)===key)) return undefined
-  const selection = selectAnchoredRecommendationSet(base,{effortReference:options.effortReference})
-  const reference = selection.effortReference
+export function estimateFidelityAction(measurements,target,pairs,options){
+  const result=estimateJointFidelityAction(measurements,[{target,pairs,baselineWallMs:options.baselineWallMs}],options)
+  return result&&{...result,key:options.candidateKey(target),evidence:'restricted-empirical-information-value'}
+}
+
+/** Joint empirical information value on one frozen utility projection.
+ * Independent product resampling is a model assumption, not calibration.
+ * Stop numerical evaluation when its caller's economic work budget expires. */
+export function estimateJointFidelityAction(measurements,actions,options){
+  if(!Array.isArray(actions)||!actions.length||actions.length>2)return undefined
+  const basis=options.qualityBasis??'primary-reference',canContinue=options.canContinue??(()=>true)
+  const base=measuredRecommendationPoints(measurements,{...options,includeInfeasible:false})
+  if(!base?.length)return undefined
+  const selection=selectAnchoredRecommendationSet(base,{effortReference:options.effortReference}),reference=selection.effortReference
   if(options.expectedAxes&&JSON.stringify(selection.axes)!==JSON.stringify(options.expectedAxes))return undefined
-  const projection = { ...options, effortReference:reference, includeEffort: reference!==undefined,includeInfeasible:false }
-  if (reference !== undefined && (targetPoint.effort===undefined || usable.some(p=>!Number.isFinite(p.logEffortRatio)))) return undefined
-  const clamp = q=>Math.max(0,Math.min(100,q))
-  const scenarios = usable.map(p=>{
+  const projection={...options,effortReference:reference,includeEffort:reference!==undefined,includeInfeasible:false}
+  const keys=new Set(),models=[]
+  const clamp=q=>Math.max(0,Math.min(100,q))
+  for(const {target,pairs,baselineWallMs} of actions){
+    const key=options.candidateKey(target)
+    if(keys.has(key)||!measurements.some(row=>options.candidateKey(row)===key)||!Array.isArray(pairs)||
+      !Number.isFinite(baselineWallMs)||baselineWallMs<=0)return undefined
+    const targetPoint=measuredRecommendationPoints([target],{...options,includeInfeasible:true})?.[0]
+    const usable=pairs.filter(p=>p.qualityBasis===basis&&
+      [p.deltaMean,p.deltaP5,p.logRateRatio,p.refinedWallMs,p.baselineWallMs].every(Number.isFinite)&&
+      p.refinedWallMs>0&&p.baselineWallMs>0)
+    if(!targetPoint||new Set(usable.map(p=>p.key)).size<2||
+      (reference!==undefined&&(targetPoint.effort===undefined||usable.some(p=>!Number.isFinite(p.logEffortRatio)))))return undefined
+    keys.add(key)
+    const costSeconds=baselineWallMs*usable.reduce((sum,p)=>sum+p.refinedWallMs/p.baselineWallMs,0)/usable.length/1000
+    if(!Number.isFinite(costSeconds)||costSeconds<=0)return undefined
+    const outcomes=[]
+    for(const p of usable){
+      if(!canContinue())return undefined
     const quality = recommendationQuality(target,basis)
     const updated = {...target, outputBytes:target.outputBytes*Math.exp(p.logRateRatio),
       ...(reference===undefined ? {} : {encodingDurationMs:target.encodingDurationMs*Math.exp(p.logEffortRatio)})}
@@ -650,33 +664,81 @@ export function estimateFidelityAction(measurements, target, pairs, options) {
         ...(basis==='symmetric-filtered'?{structural:{...panel.structural,...q}}:q)}
     }else if (basis==='symmetric-filtered') updated.pooledStructuralVmaf={...target.pooledStructuralVmaf,...q}
     else Object.assign(updated,q)
-    const rows=measuredRecommendationPoints(measurements.map(row=>options.candidateKey(row)===key?updated:row),projection)
-    const set=selectAnchoredRecommendationSet(rows,{effortReference:reference})
-    return {rows,set}
-  })
-  // Include the incumbent and every scenario's measured-domain proposal.
-  // Fixed decisions must retain an admissible quality anchor in the outcome.
-  const decisions=new Map([selection,...scenarios.map(s=>s.set)].map(set=>[JSON.stringify([...set.keys].sort()),set.keys]))
-  decisions.set('[]',[])
-  const utility = (keys,{rows,set})=>{
-    const selected=rows.filter(row=>keys.includes(row.key))
-    if (!selected.some(row=>set.qualityAnchorKeys.includes(row.key))) return 0
-    const values=selected.map(row=>[row.mean,row.p5,row.savings,
-      ...(reference===undefined?[]:[Math.max(0,1-row.effort/reference)])])
-    return values.reduce((sum,row,i)=>sum+marginal(row,uncoveredParetoBoxes(values.slice(0,i),reference===undefined?3:4)),0)
+      outcomes.push(updated)
+    }
+    models.push({key,costSeconds,outcomes})
   }
-  const payoffs=scenarios.map(s=>[...decisions.values()].map(keys=>utility(keys,s)))
-  const informed=payoffs.reduce((sum,row)=>sum+Math.max(...row),0)/payoffs.length
-  const fixed=Math.max(...[...decisions.values()].map((_,i)=>payoffs.reduce((sum,row)=>sum+row[i],0)/payoffs.length))
-  const baselineWallMs=options.baselineWallMs
-  if (!(Number.isFinite(baselineWallMs)&&baselineWallMs>0)) return undefined
-  const costSeconds=baselineWallMs*usable.reduce((sum,p)=>sum+p.refinedWallMs/p.baselineWallMs,0)/usable.length/1000
-  if (!(Number.isFinite(costSeconds)&&costSeconds>0)) return undefined
-  const gain=Math.max(0,informed-fixed)
-  return {key,gain,costSeconds,gainPerSecond:gain/costSeconds,scenarios:usable.length,axes:selection.axes,effortReference:reference,
-    evidence:'restricted-empirical-information-value',optimalityCertified:false}
+  const scenarios=[],decisions=new Map([[JSON.stringify([...selection.keys].sort()),selection.keys],['[]',[]]])
+  const replacements=new Map()
+  function visit(index){
+    if(!canContinue())return false
+    if(index<models.length){
+      const model=models[index]
+      for(const row of model.outcomes){replacements.set(model.key,row);if(!visit(index+1))return false}
+      replacements.delete(model.key);return true
+    }
+    const rows=measuredRecommendationPoints(measurements.map(row=>replacements.get(options.candidateKey(row))??row),projection)
+    if(!rows)return false
+    const set=selectAnchoredRecommendationSet(rows,{effortReference:reference})
+    if(set.keys.length&&JSON.stringify(set.axes)!==JSON.stringify(selection.axes))return false
+    scenarios.push({rows,set});decisions.set(JSON.stringify([...set.keys].sort()),set.keys)
+    return true
+  }
+  if(!visit(0))return undefined
+  const choices=[...decisions.values()],totals=Array(choices.length).fill(0)
+  let informed=0
+  for(const {rows,set} of scenarios){
+    if(!canContinue())return undefined
+    let best=0
+    for(const [i,choice] of choices.entries()){
+      if(!canContinue())return undefined
+      // Same policy as singleton information value: abstain from
+      // infeasible coordinates, retaining a feasible quality anchor.
+      const selected=rows.filter(row=>choice.includes(row.key))
+      if(!selected.some(row=>set.qualityAnchorKeys.includes(row.key)))continue
+      const values=selected.map(row=>[row.mean,row.p5,row.savings,...(reference===undefined?[]:[Math.max(0,1-row.effort/reference)])])
+      const utility=values.reduce((sum,row,j)=>sum+marginal(row,uncoveredParetoBoxes(values.slice(0,j),reference===undefined?3:4)),0)
+      totals[i]+=utility;best=Math.max(best,utility)
+    }
+    informed+=best
+  }
+  const gain=Math.max(0,informed/scenarios.length-Math.max(...totals)/scenarios.length)
+  const costSeconds=options.batchCostSeconds??models.reduce((sum,row)=>sum+row.costSeconds,0)
+  if(!Number.isFinite(costSeconds)||costSeconds<=0)return undefined
+  return {keys:[...keys],gain,costSeconds,gainPerSecond:gain/costSeconds,scenarios:scenarios.length,axes:selection.axes,
+    effortReference:reference,evidence:'restricted-empirical-product-information-value',statisticalCoverage:false,optimalityCertified:false}
 }
 
+/** Shortlist by physical lane; evaluate joint value separately. */
+export function nominateConcurrentRefinement(actions,{candidateKey,history,pipelinedPairs,scoreCapacity,remainingSeconds=Infinity}){
+  const ranked=actions.filter(a=>Number.isFinite(a.costSeconds)&&a.costSeconds>0&&Number.isFinite(a.gainPerSecond)&&a.gainPerSecond>=0)
+    .sort((a,b)=>b.gainPerSecond-a.gainPerSecond)
+  const lanes=new Map()
+  for(const action of ranked){
+    const lane=action.row.gpuId??null,list=lanes.get(lane)??[]
+    if(list.length<2&&!list.some(row=>candidateKey(row.row)===candidateKey(action.row))){list.push(action);lanes.set(lane,list)}
+  }
+  const shortlist=[...lanes.values()].flat().sort((a,b)=>b.gainPerSecond-a.gainPerSecond)
+  let best
+  for(const [i,a] of shortlist.entries())for(const b of shortlist.slice(i+1)){
+    if(candidateKey(a.row)===candidateKey(b.row))continue
+    const devices=[a.row.gpuId??null,b.row.gpuId??null].sort()
+    if(devices.every(d=>d===null)||(!pipelinedPairs&&(devices.includes(null)||devices[0]===devices[1])))continue
+    const key=JSON.stringify(devices),cost=estimateConcurrentBatchCost(a.costSeconds,b.costSeconds,(history.get(key)??[]).filter(r=>r.scoreCapacity===scoreCapacity))
+    if(!cost||(!cost.samples&&(devices.includes(null)||a.costSeconds+b.costSeconds>remainingSeconds))||
+      cost.costSeconds>=a.costSeconds+b.costSeconds||cost.costSeconds>=remainingSeconds)continue
+    const priority=(a.gainPerSecond*a.costSeconds+b.gainPerSecond*b.costSeconds)/cost.costSeconds
+    if(!best||priority>best.priority)best={actions:[a,b],key,priority,...cost,scoreCapacity,predictedMaxMs:1000*Math.max(a.costSeconds,b.costSeconds)}
+  }
+  return best
+}
+
+export function combineConcurrentActionDomains(domains){
+  const pending=domains.reduce((sum,row)=>sum+(row?.pending??0),0),priced=domains.reduce((sum,row)=>sum+(row?.priced??0),0)
+  const minimumCostSeconds=Math.min(...domains.filter(row=>row?.pending>0&&row?.minimumCostSeconds>0).map(row=>row.minimumCostSeconds))
+  return {kind:'concurrent',pending,priced,complete:domains.every(row=>row?.complete===true)&&pending===priced,
+    ...(Number.isFinite(minimumCostSeconds)?{minimumCostSeconds}:{}),components:domains}
+}
 
 
 /** One frozen recommendation utility for singleton and pair fantasies.
