@@ -294,8 +294,23 @@ export function evaluateJointDecisionEnvelope(envelope, decision, excludedSource
       upper:row.center.map((v,i)=>Math.min(1,v+widths[i]))}
   })
   const qualityResolution=envelope.qualityResolution.map(v=>Math.min(1,v))
-  const bounds=boundJointRecommendationGap({catalogueKeys,intervals,selectedKeys,qualityResolution})
+  // Keep uncertain nominees in the optimistic catalogue, but exclude them
+  // from the feasible lower-bound set. A supported audited subset can
+  // qualify if its loss against the full three-slot upper bound is small.
+  const byKey=new Map(intervals.map(row=>[row.key,row]))
+  if(selectedKeys.length>3||new Set(selectedKeys).size!==selectedKeys.length||
+    selectedKeys.some(key=>!byKey.get(key)?.qualified))
+    return incomplete('incomplete-catalogue-or-independent-selected-set')
+  const feasibleSelectedKeys=selectedKeys.filter(key=>byKey.get(key).lower[2]>0)
+  const bounds=boundJointRecommendationGap({catalogueKeys,intervals,selectedKeys:feasibleSelectedKeys,qualityResolution})
   if(!bounds)return incomplete('incomplete-catalogue-or-independent-selected-set')
+  const feasibility={feasible:0,uncertain:0,infeasible:0,selected:[]}
+  for(const row of intervals){
+    const status=row.lower[2]>0?'feasible':row.upper[2]<=0?'infeasible':'uncertain'
+    feasibility[status]++
+    if(selectedKeys.includes(row.key))feasibility.selected.push({key:row.key,status,
+      lowerSavings:row.lower[2],upperSavings:row.upper[2]})
+  }
   // Discovery converges on the at-most-three-set utility (G3). Bounds
   // for smaller cardinalities remain available for the separate redundancy
   // decision; an unresolved two-slot optimum must not block a valid G3.
@@ -305,7 +320,7 @@ export function evaluateJointDecisionEnvelope(envelope, decision, excludedSource
   return {evidenceKind:'joint-decision-replay',status:statisticallyAdequate?'statistical-criteria-met':'statistical-criteria-unresolved',
     envelope,bounds,gapWithNumericalError,numericalError,statisticallyAdequate,
     liveQualification:false,economicStoppingEvaluated:false,replayComplete:true,
-    provisional,selectedKeys:[...selectedKeys],shadowOnly:true}
+    provisional,selectedKeys:[...selectedKeys],feasibleSelectedKeys,feasibility,shadowOnly:true}
 }
 
 
@@ -824,6 +839,9 @@ export function evaluateFullFileApproval(calibration,evaluation,selectedKeys,{au
     !Array.isArray(evaluation.selectedKeys)||JSON.stringify(evaluation.selectedKeys)!==JSON.stringify(selectedKeys))
     return incomplete('incompatible-audited-selection')
   const cardinalityDecision=resolveCalibratedCardinality(evaluation,calibration.envelope.utilityResolution)
+  if(evaluation.feasibleSelectedKeys&&
+    (cardinalityDecision?.keys??selectedKeys).some(key=>!evaluation.feasibleSelectedKeys.includes(key)))
+    return incomplete('unsupported-selected-feasibility')
   return {status:'validated',qualification:'calibrated-full-file-recommendation',
     target:calibration.target,scope:calibration.envelope.scope,calibrationFingerprint:calibration.fingerprint,
     alpha:calibration.envelope.alpha,keys:cardinalityDecision?.keys??[...selectedKeys],bounds:evaluation.bounds,

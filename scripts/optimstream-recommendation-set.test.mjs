@@ -1149,6 +1149,36 @@ test('audit order is drawn once and replays only the exact reserved panel',()=>{
   assert.equal(orderIndependentAuditPlan(unavailable,()=>0),unavailable)
 })
 
+test('calibrated feasibility can qualify a supported subset without approving uncertain nominees',()=>{
+ const scope='a'.repeat(64),sourceSha256='b'.repeat(64)
+ const catalogueKeys=['anchor','uncertain','equal']
+ const envelope={scope,axes:['mean','p5','savings'],widths:[0,0,.02],panelWidths:[0,0,.02],
+   auditWidths:[0,0,.02],qualityResolution:[0,0],utilityResolution:.05}
+ const decision={scope,sourceSha256,catalogueKeys,selectedKeys:catalogueKeys.slice(0,2),
+   coordinates:[[.99,.99,.8],[.8,.8,.01],[.7,.7,-.02]].map((center,i)=>({
+     key:catalogueKeys[i],center,measured:true,independentlyObserved:true,auditPrefix:true})),numericalError:.0001}
+ const evaluation=evaluateJointDecisionEnvelope(envelope,decision,[])
+ assert.equal(evaluation.statisticallyAdequate,true)
+ assert.deepEqual(evaluation.feasibleSelectedKeys,['anchor'])
+ assert.equal(evaluation.feasibility.feasible,1)
+ assert.equal(evaluation.feasibility.uncertain,1)
+ assert.equal(evaluation.feasibility.infeasible,1)
+ assert.equal(evaluation.feasibility.selected[1].status,'uncertain')
+ const calibration={status:'available',target:'complete-encoded-file',fingerprint:scope,envelope}
+ const opts={auditComplete:true,outputPlanIndependent:true}
+ const approval=evaluateFullFileApproval(calibration,evaluation,decision.selectedKeys,opts)
+ assert.equal(approval.status,'validated')
+ assert.deepEqual(approval.keys,['anchor'])
+ const uncertain=evaluateJointDecisionEnvelope(envelope,{...decision,selectedKeys:['uncertain']},[])
+ assert.equal(uncertain.statisticallyAdequate,false)
+ assert.equal(evaluateFullFileApproval(calibration,uncertain,['uncertain'],opts).status,'insufficient-validation')
+ const unqualified=evaluateJointDecisionEnvelope(envelope,{...decision,coordinates:decision.coordinates.map((row,i)=>
+   i===1?{...row,independentlyObserved:false}:row)},[])
+ assert.equal(unqualified.replayComplete,false)
+ const missingBounds={...evaluation,bounds:{...evaluation.bounds,cardinalityBounds:undefined}}
+ assert.equal(evaluateFullFileApproval(calibration,missingBounds,decision.selectedKeys,opts).status,'insufficient-validation')
+})
+
 test('full-file approval requires simultaneous audited feasibility and independent output geometry',()=>{
  const h='a'.repeat(64),c={status:'available',target:'complete-encoded-file',fingerprint:h,
    envelope:{scope:h,alpha:.05,utilityResolution:.02}}
