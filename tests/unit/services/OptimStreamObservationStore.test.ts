@@ -659,6 +659,7 @@ it('versions calibration cohorts without replacing holdouts or activating stale 
    await expect(b.registerFullFileCalibrationPlan(identity,plan(3))).rejects.toThrow('reuses')
    const second=await b.registerFullFileCalibrationPlan(identity,plan(5))
    expect(second).not.toBe(first)
+   await expect(a.activateFullFileCalibration(identity,key(20),{version:1},null,second)).rejects.toThrow('Incomplete')
    await expect(a.recordFullFileCalibrationTrajectory(identity,key(1),report(1),first)).rejects.toThrow('Stale')
    await expect(a.recordFullFileCalibrationTrajectory(identity,key(5),report(5,1),second)).rejects.toThrow('previous cohort content')
    for(let i=5;i<=8;i++)await a.recordFullFileCalibrationTrajectory(identity,key(i),report(i),second)
@@ -667,5 +668,26 @@ it('versions calibration cohorts without replacing holdouts or activating stale 
    expect(await b.readFullFileCalibrationPlan(identity)).toMatchObject({planId:second,state:'installed'})
    const third=await b.registerFullFileCalibrationPlan(identity,plan(9))
    expect(await a.readFullFileCalibrationPlan(identity)).toMatchObject({planId:third,expectedActiveFingerprint:key(20)})
+ }finally{await rm(directory,{recursive:true,force:true})}
+})
+
+it('migrates existing frozen calibration plans and trajectory payloads in place',async()=>{
+ const directory=await mkdtemp(path.join(os.tmpdir(),'optimstream-calibration-migration-'))
+ try{
+   const db=new Database(path.join(directory,'optimstream-observations.sqlite3'))
+   const sourceKey='b'.repeat(64),plan={training:[sourceKey],calibration:['c'.repeat(64)],validation:['d'.repeat(64)]}
+   const report={sourceIdentity:{key:sourceKey},jointReferenceTrajectory:{titles:[{fullFileEvidence:{contentSha256:'e'.repeat(64)}}]}}
+   try{
+     db.exec(`CREATE TABLE full_file_calibration_plans (policy_scope TEXT PRIMARY KEY, payload TEXT NOT NULL, expected_active TEXT);
+       CREATE TABLE full_file_calibration_trajectories (policy_scope TEXT NOT NULL, source_key TEXT NOT NULL, payload TEXT NOT NULL, PRIMARY KEY(policy_scope,source_key));`)
+     db.prepare('INSERT INTO full_file_calibration_plans VALUES (?,?,?)').run(identity,JSON.stringify(plan),null)
+     db.prepare('INSERT INTO full_file_calibration_trajectories VALUES (?,?,?)').run(identity,sourceKey,JSON.stringify(report))
+   }finally{db.close()}
+   const store=createOptimStreamObservationStore(directory)
+   const registration=await store.readFullFileCalibrationPlan(identity)
+   expect(registration).toMatchObject({plan,state:'collecting',expectedActiveFingerprint:null})
+   const retained=await store.recordFullFileCalibrationTrajectory(identity,sourceKey,{...report,changed:true},registration!.planId)
+   expect(retained).toEqual([report])
+   expect(await store.registerFullFileCalibrationPlan(identity,plan)).toBe(registration!.planId)
  }finally{await rm(directory,{recursive:true,force:true})}
 })

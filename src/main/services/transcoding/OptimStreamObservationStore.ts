@@ -1003,9 +1003,11 @@ export function createOptimStreamObservationStore(directory: string, options: Op
     const payload=JSON.stringify(receipt)
     await withDatabase(db=>db.transaction(()=>{
       if(planId!==undefined){
-        const latest=db.prepare<[string],{plan_id:number;state:string;expected_active:string|null}>('SELECT plan_id,state,expected_active FROM full_file_calibration_plans WHERE policy_scope=? ORDER BY plan_id DESC LIMIT 1').get(policyScope)
+        const latest=latestCalibrationPlan(db,policyScope)
         if(latest?.plan_id!==planId||latest.state==='rejected'||latest.expected_active!==expectedActiveFingerprint)
           throw new Error('Stale or rejected full-file calibration plan')
+        const count=db.prepare<[number],{count:number}>('SELECT count(*) AS count FROM full_file_calibration_trajectories WHERE plan_id=?').get(planId)!.count
+        if(count!==planTitleKeys(JSON.parse(latest.payload)).length)throw new Error('Incomplete full-file calibration cohort')
       }
       if(expectedActiveFingerprint!==undefined){
         const active=db.prepare<[string],{fingerprint:string}>('SELECT fingerprint FROM full_file_calibrations WHERE policy_scope=? AND active=1').get(policyScope)?.fingerprint??null
