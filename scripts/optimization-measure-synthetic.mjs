@@ -3897,7 +3897,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       },modules.observationStore)
     }
     const temporalContextStudy=modules.options.captureContextEvidence
-      ?await runTemporalContextStudy(contextTrial):undefined
+      ?await runTemporalContextStudy(contextTrial,undefined,true):undefined
 
     return {
       evidenceKind: 'local-file-sample', runtimeMeasured: true, hardwareMeasured: measured.some(row => row.gpuId !== undefined),
