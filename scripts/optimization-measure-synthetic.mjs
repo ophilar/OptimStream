@@ -1677,14 +1677,14 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     const currentFrontier = () => policy.getNonDominatedMeasuredCandidates(qualityProfile, measured, maximumOutputBytesPerSecond)
     const auditPreparation = { samples: [] }
     const auditMeasurementScope = auditPlan?.independent ? scopeForWindows(auditPlan.windows, 'finalist-audit') : undefined
-    const selectionBinding=(candidate,tuning)=>{
+    const selectionBinding=(candidate,tuning,profile=qualityProfile)=>{
       const {targetCodec}=modules.options
       return {version:1,qualification:'independently-measured-relative-recommendation',
         sourceKey,measurementScope,auditScope:auditMeasurementScope,measurementVersion:policy.MEASUREMENT_VERSION,
         searchVersion:policy.OPTIMIZATION_SEARCH_VERSION,capabilityFingerprint:fingerprint,measurementFingerprint,
         candidateKey:policy.candidateEncodingKey(candidate),commandFingerprint:optimStreamCommandFingerprint(commandFor(candidate)),
         tuningResponseFingerprint:tuning?.sampleResponseFingerprint,auditResponseFingerprint:candidate.sampleResponseFingerprint,
-        qualityProfile,grainPolicy,outputContainer:outputExtension.slice(1),targetCodec,encoderPolicy,
+        qualityProfile:profile,grainPolicy,outputContainer:outputExtension.slice(1),targetCodec,encoderPolicy,
         ...(encoderPolicy==='hardware'?{gpuId:selectedGpuId}:{}),samplePositions:[...samplePositions],sampleDurationSeconds,auditPlan}
     }
     let selectedAudit
@@ -2579,13 +2579,28 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     // Only producer-observed, independently admitted results may issue a
     // portable receipt. The local store remains the authority at execution.
     const selectionReceipts=[]
+    const choiceOptions={candidates:measured,complete:!partialSearch,sourceSize:Number(input.size),
+      sourceDurationSeconds:analysis.durationMs/1000,nonVideoBytesPerSecond:retainedBytesPerSecond,
+      maximumVideoBytesPerSecond:maximumOutputBytesPerSecond,...(selection?{searchedProfile:qualityProfile}:{})}
+    let qualityChoices=policy.summarizeMeasuredOptimizationQualityChoices(choiceOptions)
+    // Each profile winner must come from the existing shared independent
+    // panel. Do not run three independent searches or present its tuning
+    // winner as an approved configuration when the held-out winner differs.
     if(!selection&&!output&&!reviewDirectory&&!capture&&!experimentalMeasurement&&!anchoredSolver&&
-      sourceIdentity.kind==='filesystem-v1'&&measurementKey&&auditPlan?.independent&&
-      validation?.status==='validated'&&modules.options.videoRateCeiling===undefined){
-      const candidate=validation.winner
-      const tuning=measured.find(row=>policy.candidateEncodingKey(row)===policy.candidateEncodingKey(candidate))
-      if(tuning?.sampleResponseFingerprint&&candidate.sampleResponseFingerprint)
-        selectionReceipts.push(selectionBinding(candidate,tuning))
+      sourceIdentity.kind==='filesystem-v1'&&measurementKey&&auditPlan?.independent&&modules.options.videoRateCeiling===undefined){
+      qualityChoices=qualityChoices.map(choice=>{
+        const outcome=choice.profile===qualityProfile&&validation?.status==='validated'?validation:
+          profileValidation?selectIndependentPanelFinalist(policy,choice.profile,maximumOutputBytesPerSecond,economics,profileValidation):undefined
+        if(outcome?.status!=='validated')return choice
+        const candidate=outcome.winner,tuning=measured.find(row=>policy.candidateEncodingKey(row)===policy.candidateEncodingKey(candidate))
+        if(!tuning?.sampleResponseFingerprint||!candidate.sampleResponseFingerprint)return choice
+        const projected=policy.summarizeMeasuredOptimizationQualityChoices({...choiceOptions,candidates:[candidate],complete:true,
+          searchedProfile:choice.profile}).find(row=>row.profile===choice.profile)
+        if(projected?.status!=='available')return choice
+        const receipt=selectionBinding(candidate,tuning,choice.profile)
+        selectionReceipts.push(receipt)
+        return {...projected,qualification:receipt.qualification,selectionReceipt:receipt}
+      })
     }
     trace?.('file-result', { decision, qualityAcceptanceEvaluated: !absoluteQualityUnestablished,
       finalistStatus: validation?.status, encodingStatus: encoding?.status, searchComplete: !partialSearch, stopping })
@@ -2602,17 +2617,13 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       ...(selectionReceipts.length?{selectionReceipts}:{}),
       ...(reviewDirectory ? { reviewArtifacts: { directory: reviewDirectory, sampleCount: reviewSampleCount,
         playbackScope: 'software decode and target codec only; application playback qualification required' } } : {}),
-      searchCompleteness: jointCompletion?.status??(partialSearch ? 'incomplete' : stopping.optimalityCertified ? 'calibrated' : 'catalogue-exhausted'),
+      searchCompleteness: selection?'not-run-selected-execution':jointCompletion?.status??(partialSearch ? 'incomplete' : stopping.optimalityCertified ? 'calibrated' : 'catalogue-exhausted'),
       ...(jointCompletion?{jointSearchCompletion:jointCompletion}:{}),
       ...(outputRejections.length ? { outputRejections } : {}),
-      qualityChoices: policy.summarizeMeasuredOptimizationQualityChoices({
-        candidates: measured, complete: !partialSearch, sourceSize: Number(input.size),
-        sourceDurationSeconds: analysis.durationMs / 1000, nonVideoBytesPerSecond: retainedBytesPerSecond,
-        maximumVideoBytesPerSecond: maximumOutputBytesPerSecond,
-      }).map(choice => choice.candidate ? { ...choice, outputContainer: outputExtension.slice(1),
-        ffmpegArgs: commandFor(choice.candidate), projectionBasis: 'sample video rate plus retained stream metadata; final mux not measured',
-        ...(selectionReceipts.find(row=>row.qualityProfile===choice.profile&&row.candidateKey===policy.candidateEncodingKey(choice.candidate))?
-          {selectionReceipt:selectionReceipts.find(row=>row.qualityProfile===choice.profile&&row.candidateKey===policy.candidateEncodingKey(choice.candidate))}:{}) } : choice),
+      qualityChoices: qualityChoices.map(choice=>choice.candidate?{...choice,outputContainer:outputExtension.slice(1),
+        ffmpegArgs:commandFor(choice.candidate),projectionBasis:choice.selectionReceipt?
+          'independent sample video rate plus retained stream metadata; final mux not measured':
+          'sample video rate plus retained stream metadata; final mux not measured'}:choice),
       ...(capture ? { benchmarkCapture: catalogue, benchmarkCaptureMetric: capture.metric } : {}),
       ...(adaptiveQualification ? { adaptiveQualification: { ...adaptiveQualification, catalogue } } : {}),
       ...(jointCataloguePanels ? { jointCataloguePanels: { ...jointCataloguePanels, catalogue, tuningWindows:searchWindows,
@@ -2655,7 +2666,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       ...(capture ? {} : { solverKind: search.solverKind }),
       ...(search.solverKind === 'anchored-replacement-experimental' ? { marginalUtilityReceipts: search.recommendationMarginalUtility, marginalUtilityHistoryTitles: marginalUtilityHistory.length } : {}),
       toolSource: modules.toolSource, capabilityDiagnostics: [...modules.capabilityDiagnostics],
-      sampledSavingsPruning: !reviewDirectory && !capture && Number.isFinite(maximumOutputBytesPerSecond) && maximumOutputBytesPerSecond > 0,
+      sampledSavingsPruning: !selection && !contentSampling?.probabilitySampling && !reviewDirectory && !capture && Number.isFinite(maximumOutputBytesPerSecond) && maximumOutputBytesPerSecond > 0,
       catalogueCoverage: {
         total: catalogue.length, attempted: attempted.size, resolved: resolvedCount, unsupportedCount: search.unsupportedKeys.size,
         unscoredCount: catalogue.length - resolvedCount,
@@ -2663,7 +2674,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         stop: searchStop,
         stopping,
       },
-      searchScope: 'observed feasible sample frontier only; not an exhaustive or full-file optimum',
+      searchScope: selection?'single previously selected coordinate; no discovery repeated':'observed feasible sample frontier only; not an exhaustive or full-file optimum',
       scoringEvidence: metricBasis ?? { model: measurement.VMAF_MODEL_VERSION, domain: '8-bit SDR 4:2:0', qualityContract: 'legacy-audit' },
       ...(absoluteQualityUnestablished ? {
         observationChart: measured.map(row => ({ candidate: policy.candidateEncodingKey(row), model: metricBasis.model,

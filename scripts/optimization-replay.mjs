@@ -530,13 +530,13 @@ async function main() {
         // the terminal IPC payload bounded to the final decision and binding.
         const { sourceIdentity, measurementScope, measurementVersion, searchVersion, measurementFingerprint,
           hardwareSnapshotFingerprint, maximumOutputBytesPerSecond, reviewArtifacts, partial, catalogueCoverage,
-          grainRankingBasis, decision, finalistValidation, validatedWinner, probeFailures } = report
+          grainRankingBasis, decision, finalistValidation, validatedWinner, probeFailures, qualityChoices } = report
         console.log(JSON.stringify({ protocolVersion: version, operation: 'review', report: {
           sourceIdentity, measurementScope, measurementVersion, searchVersion, measurementFingerprint,
           hardwareSnapshotFingerprint, maximumOutputBytesPerSecond, reviewArtifacts, partial, catalogueCoverage,
           grainRankingBasis, decision, finalistValidation: finalistValidation && {
             plan: finalistValidation.plan, status: finalistValidation.status,
-          }, validatedWinner, probeFailureCount: probeFailures?.length ?? 0,
+          }, validatedWinner, qualityChoices: boundedConsumerQualityChoices(qualityChoices), probeFailureCount: probeFailures?.length ?? 0,
         } }))
       } else console.log(JSON.stringify({ protocolVersion: version, ...(selection?{operation:'encode-selection'}:{}), report }))
       process.exitCode = optimizationResultExitCode(report)
@@ -748,6 +748,12 @@ async function main() {
 }
 
 /** A complete keep-original verdict is successful; incomplete evidence is not. */
+/** Supervised callers have already acknowledged detailed candidate receipts.
+ * Return each stable choice without duplicating its potentially large frontier. */
+export function boundedConsumerQualityChoices(choices) {
+  return Array.isArray(choices)?choices.map(({alternatives,...choice})=>choice):undefined
+}
+
 export function optimizationResultExitCode(result) {
   if (result.evidenceKind === 'matched-recorded-search-comparison') return result.comparisonComplete ? 0 : 2
   if (typeof result.replayComplete === 'boolean') return result.replayComplete ? 0 : 2

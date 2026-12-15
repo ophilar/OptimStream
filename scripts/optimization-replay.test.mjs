@@ -9,7 +9,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { withPolicy, replayOptimizationEvidence, replayOptimizationFixture, replayOptimStreamBenchmark, replayOptimStreamCapture, replaySingleFamilyBenchmark, replayOptimStreamStopping, replayOptimStreamSeed, compareOptimStreamSeedPolicies, optimizationResultExitCode } from './optimization-replay.mjs'
+import { withPolicy, replayOptimizationEvidence, replayOptimizationFixture, replayOptimStreamBenchmark, replayOptimStreamCapture, replaySingleFamilyBenchmark, replayOptimStreamStopping, replayOptimStreamSeed, compareOptimStreamSeedPolicies, boundedConsumerQualityChoices, optimizationResultExitCode } from './optimization-replay.mjs'
 
 test('projected video-rate ceiling includes retained streams in discovery and encoding', () => {
   assert.equal(projectedVideoRateCeiling(1000, 10000, 20), 80)
@@ -1733,4 +1733,13 @@ test('selected execution binds source, exact stored outcomes, tools and independ
   assert.throws(()=>validateSelectionBindings(receipt,{...receipt,samplePositions:[.2]}),/sampling/)
   assert.throws(()=>validateSelectionBindings({...receipt,qualification:'provisional'},receipt),/Unsupported/)
   assert.throws(()=>validateSelectionBindings(receipt,{...receipt,auditResponseFingerprint:undefined}),/authoritative/)
+})
+
+test('supervised choice summaries retain selected evidence without duplicating alternatives',()=>{
+  const choices=[{profile:'balanced',status:'available',candidate:{quality:25},selectionReceipt:{version:1},alternatives:[{quality:24}]},
+    {profile:'transparent',status:'measurement_incomplete',reason:'insufficient-profile-measurements'}]
+  assert.deepEqual(boundedConsumerQualityChoices(choices),[
+    {profile:'balanced',status:'available',candidate:{quality:25},selectionReceipt:{version:1}},choices[1]])
+  assert.equal(choices[0].alternatives.length,1)
+  assert.equal(boundedConsumerQualityChoices(undefined),undefined)
 })
