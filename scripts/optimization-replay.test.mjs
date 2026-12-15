@@ -4,6 +4,7 @@ import { summarizeSoftwareDecodeChecks } from './optimization-measure-synthetic.
 import { auditRankedFinalists, independentComparisonPlan, independentValidationPlan, finalistValidationReserveMs, createOptimizationTimeBudget, estimateFinalistPanelMs, evaluateFinalistMeasurement, validateSelectionBindings, createIndependentFinalistPanel, selectIndependentPanelFinalist } from '../src/main/services/OptimizationFinalistValidation.mjs'
 import { optimStreamReportBinding, projectedVideoRateCeiling } from './optimization-measure-synthetic.mjs'
 import { spawnSync } from 'node:child_process'
+import { requestErrorEnvelope } from '../src/shared/optimstream-protocol.mjs'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, rmdirSync, writeFileSync, statSync, symlinkSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -708,9 +709,12 @@ test('versioned OptimStream requests reject incompatible contracts before runnin
   ]) {
     const result = runStandalone(['--request', '-'], { input: JSON.stringify(bad) })
     assert.equal(result.status, 1, result.stderr)
-    assert.equal(result.stdout, '')
+    assert.equal(requestErrorEnvelope.parse(JSON.parse(result.stdout)).error.kind, 'invalid-request')
     assert.ok(result.stderr.trim())
   }
+  const malformed = runStandalone(['--request', '-'], { input: '{bad' })
+  assert.equal(malformed.status, 1, malformed.stderr)
+  assert.equal(requestErrorEnvelope.parse(JSON.parse(malformed.stdout)).error.kind, 'invalid-request')
 })
 
 test('supervised request cancels when its caller closes stdin', () => {
@@ -724,7 +728,7 @@ test('supervised request cancels when its caller closes stdin', () => {
     writeFileSync(requestPath, JSON.stringify({ protocolVersion: 2, sourcePath }))
     const result = runStandalone(['--request', requestPath, '--supervised'], { input: '' })
     assert.equal(result.status, 1, result.stderr)
-    assert.equal(result.stdout, '')
+    assert.equal(requestErrorEnvelope.parse(JSON.parse(result.stdout)).error.kind, 'cancelled')
     assert.match(result.stderr, /OptimStream caller disconnected/)
     assert.deepEqual(readFileSync(sourcePath), bytes)
   } finally { rmSync(directory, { recursive: true, force: true }) }
@@ -744,7 +748,7 @@ test('retained review requests require source-bound explicit review constraints 
     ]) {
       const result = runStandalone(['--request', '-'], { input: JSON.stringify(bad) })
       assert.equal(result.status, 1, result.stderr)
-      assert.equal(result.stdout, '')
+      assert.equal(requestErrorEnvelope.parse(JSON.parse(result.stdout)).error.kind, 'invalid-request')
       assert.match(result.stderr, /Review samples require/)
     }
     // A valid-shaped request still has to match its local source identity before it
@@ -753,6 +757,9 @@ test('retained review requests require source-bound explicit review constraints 
     const stale = runStandalone(['--request', '-'], { input: JSON.stringify(request) })
     assert.equal(stale.status, 1, stale.stderr)
     assert.match(stale.stderr, /Source filesystem identity mismatch/)
+    const receipt = requestErrorEnvelope.parse(JSON.parse(stale.stdout))
+    assert.equal(receipt.operation, 'review')
+    assert.equal(receipt.error.kind, 'request-failed')
     assert.deepEqual(readdirSync(directory), ['source.mkv'])
   } finally { rmSync(directory, { recursive: true, force: true }) }
 })
@@ -773,7 +780,7 @@ test('verification requests fail closed on missing, overlapping or stale finalis
   ]) {
     const result = runStandalone(['--request', '-'], { input: JSON.stringify(bad) })
     assert.equal(result.status, 1, result.stderr)
-    assert.equal(result.stdout, '')
+    assert.equal(requestErrorEnvelope.parse(JSON.parse(result.stdout)).error.kind, 'invalid-request')
   }
   const stale = runStandalone(['--request', '-'], { input: JSON.stringify(request) })
   assert.equal(stale.status, 1, stale.stderr)
@@ -1693,7 +1700,9 @@ test('public identity request uses the canonical resolver without media probing'
     writeFileSync(sourcePath, 'changed file size')
     const stale = runStandalone(['--request', '-'], { input: JSON.stringify(bound) })
     assert.equal(stale.status, 1, stale.stderr)
-    assert.equal(stale.stdout, '')
+    const receipt = requestErrorEnvelope.parse(JSON.parse(stale.stdout))
+    assert.equal(receipt.operation, 'identify-source')
+    assert.equal(receipt.error.kind, 'request-failed')
     assert.match(stale.stderr, /Source filesystem identity mismatch/)
     assert.deepEqual(readdirSync(directory), ['not-a-video.bin'])
   } finally { rmSync(directory, { recursive: true, force: true }) }

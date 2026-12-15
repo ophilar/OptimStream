@@ -153,3 +153,14 @@ export const capabilitiesRequest = z.strictObject({
 })
 export const productionRequest = z.union([optimizeRequest, verifyOutputRequest, identifySourceRequest, encodeSelectionRequest, capabilitiesRequest])
 
+
+/** Stable terminal errors. Operation identifies the failed request; malformed inputs
+ * use "request" because their claimed operation is not authoritative. */
+export const requestErrorEnvelope = z.strictObject({
+  protocolVersion: z.literal(protocolVersion),
+  operation: z.enum(['request', 'identify-source', 'capabilities', 'discover', 'review', 'encode', 'encode-selection', 'verify-output']),
+  error: z.strictObject({
+    kind: z.enum(['invalid-request', 'request-failed', 'verification-failed', 'review-failed', 'quality-regression', 'cancelled', 'termination-unconfirmed']),
+    message: z.string().min(1),
+  }),
+})

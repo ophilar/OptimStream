@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import path from 'node:path'
-import { protocolVersion, productionRequest } from '../src/shared/optimstream-protocol.mjs'
+import { protocolVersion, productionRequest, requestErrorEnvelope } from '../src/shared/optimstream-protocol.mjs'
 
 const minimal = { protocolVersion, sourcePath: path.resolve('input.mkv') }
 
@@ -99,4 +99,17 @@ test('capability requests accept a paired tool override without source or public
     { ...request, outputPath: path.resolve('output.mkv') },
     { ...request, protocolVersion: protocolVersion + 1 },
   ]) assert.equal(productionRequest.safeParse(invalid).success, false)
+})
+
+
+test('terminal error envelopes reject unknown operations and kinds', () => {
+  const receipt = { protocolVersion, operation: 'request', error: { kind: 'invalid-request', message: 'Invalid request' } }
+  assert.deepEqual(requestErrorEnvelope.parse(receipt), receipt)
+  for (const invalid of [
+    { ...receipt, protocolVersion: 1 },
+    { ...receipt, operation: 'arbitrary' },
+    { ...receipt, error: { ...receipt.error, kind: 'arbitrary' } },
+    { ...receipt, error: { ...receipt.error, message: '' } },
+    { ...receipt, report: {} },
+  ]) assert.equal(requestErrorEnvelope.safeParse(invalid).success, false)
 })

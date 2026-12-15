@@ -13,7 +13,7 @@ import { replayJointDecision, replayJointCatalogueTrajectory, assembleJointRefer
 import { benchmarkPrefixScoring } from './optimization-screening-benchmark.mjs'
 import { compareExternalOutputs } from './optimstream-external-comparison.mjs'
 import { buildAliases } from '../buildAliases.mts'
-import { codec, protocolVersion, productionRequest } from '../src/shared/optimstream-protocol.mjs'
+import { codec, protocolVersion, productionRequest, requestErrorEnvelope } from '../src/shared/optimstream-protocol.mjs'
 
 const root = path.resolve(import.meta.dirname, '..')
 async function verifyRequestedOutput(policy, measurement, modules, request, signal) {
@@ -453,114 +453,132 @@ async function main() {
     return
   }
   if (args[0] === '--request' && (args.length === 2 || args.length === 3 && args[2] === '--supervised' && args[1] !== '-')) {
-    const request = productionRequest.parse(await readEvidence(args[1], args[2] === '--supervised' ? 32 * 1024 * 1024 : undefined))
-    if (request.operation === 'capabilities') {
-      if (args[2] === '--supervised') throw new Error('Capability requests do not use supervised media execution')
-      const { refreshCapabilities, ffmpegPath, ffprobePath } = request
-      const report = await discoverCapabilities({ refreshCapabilities, ffmpegPath, ffprobePath })
-      console.log(JSON.stringify({ protocolVersion, operation: 'capabilities', report }))
-      return
-    }
-    if (request.operation === 'identify-source') {
-      if (args[2] === '--supervised') throw new Error('Source identity requests do not use supervised media execution')
-      const sourceIdentity = await resolveOptimStreamSourceIdentity(request.sourcePath, { expectedSourceKey: request.expectedSourceKey })
-      console.log(JSON.stringify({ protocolVersion, operation: 'identify-source', sourceIdentity }))
-      return
-    }
-    if (request.reviewResume && args[2] !== '--supervised') throw new Error('Review resume requires supervised application playback validation')
-    if (args[2] === '--supervised' && request.reviewDirectory && (request.measurementVersion === undefined || request.searchVersion === undefined ||
-        !request.expectedCapabilityFingerprint || !request.expectedMeasurementFingerprint || !request.samplePositions || request.sampleDurationSeconds === undefined))
-      throw new Error('Supervised review requires explicit search, measurement, capability and sample-plan contracts')
-    if (process.env.TOTALITY_OPTIMSTREAM_ADAPTIVE_QUALIFICATION === '1' || process.env.TOTALITY_OPTIMSTREAM_ADAPTIVE_CALIBRATION)
-      throw new Error('Production requests cannot run in experimental calibration mode')
-    // A supervised caller keeps stdin open for the lifetime of the job.
-    // Closing it requests cancellation without killing FFmpeg's supervisor.
-    const supervisor = args[2] === '--supervised' ? new AbortController() : undefined
-    const cancel = () => supervisor?.abort(new DOMException('OptimStream caller disconnected', 'AbortError'))
-    const reviewAcknowledgements = supervisor && request.reviewDirectory ? createInterface({ input: process.stdin, crlfDelay: Infinity }) : undefined
-    const acknowledgements = reviewAcknowledgements?.[Symbol.asyncIterator]()
-    let reviewSequence = 0
-    if (supervisor) {
-      process.stdin.once('end', cancel)
-      process.stdin.once('error', cancel)
-      process.stdin.resume()
-    }
+    let request, supervisor
+    let kind = 'invalid-request'
     try {
-      if (request.operation === 'verify-output') {
-        const result = await withPolicy((policy, measurement, _, modules) =>
-          verifyRequestedOutput(policy, measurement, modules, request, supervisor?.signal),
-          true, { ffmpegPath: request.ffmpegPath, ffprobePath: request.ffprobePath })
-        console.log(JSON.stringify(result))
-        process.exitCode = result.error ? 1 : 0
+      request = productionRequest.parse(await readEvidence(args[1], args[2] === '--supervised' ? 32 * 1024 * 1024 : undefined))
+      kind = 'request-failed'
+      if (request.operation === 'capabilities') {
+        if (args[2] === '--supervised') throw new Error('Capability requests do not use supervised media execution')
+        const { refreshCapabilities, ffmpegPath, ffprobePath } = request
+        const report = await discoverCapabilities({ refreshCapabilities, ffmpegPath, ffprobePath })
+        console.log(JSON.stringify({ protocolVersion, operation: 'capabilities', report }))
         return
       }
-      const { sourcePath, outputPath, protocolVersion: version, ...requestOptions } = request
-      const selection = request.operation==='encode-selection'?request.selection:undefined
-      const options = selection ? {
-        expectedSourceKey:request.expectedSourceKey, ffmpegPath:request.ffmpegPath, ffprobePath:request.ffprobePath,
-        measurementVersion:selection.measurementVersion, searchVersion:selection.searchVersion,
-        expectedCapabilityFingerprint:selection.capabilityFingerprint, expectedMeasurementFingerprint:selection.measurementFingerprint,
-        targetCodec:selection.targetCodec, encoderPolicy:selection.encoderPolicy, gpuId:selection.gpuId,
-        grainPolicy:selection.grainPolicy, outputContainer:selection.outputContainer, qualityProfile:selection.qualityProfile,
-        samplePositions:selection.samplePositions, sampleDurationSeconds:selection.sampleDurationSeconds,
-        selectedExecution:selection,
-      } : requestOptions
-      const reviewEvent = options.reviewDirectory ? async event => {
-        supervisor?.signal.throwIfAborted()
-        const sequence = ++reviewSequence
-        await new Promise((resolve, reject) => process.stderr.write(JSON.stringify({ ...event, sequence }) + '\n', error => error ? reject(error) : resolve()))
-        if (!acknowledgements) return
-        const response = await acknowledgements.next()
-        supervisor.signal.throwIfAborted()
-        if (response.done) throw new Error('Review acknowledgement stream closed')
-        const ack = z.strictObject({
-          sequence: z.literal(sequence),
-          blockers: z.array(z.string()).optional(),
-          error: z.string().min(1).optional(),
-        }).parse(JSON.parse(response.value))
-        if (ack.error) throw new Error('Application rejected review checkpoint: ' + ack.error)
-        if (event.event === 'review-validate-sample' && ack.blockers === undefined)
-          throw new Error('Review sample acknowledgement requires playback findings')
-        if (event.event !== 'review-validate-sample' && ack.blockers !== undefined)
-          throw new Error('Unexpected playback findings for review checkpoint')
-        return ack.blockers
-      } : undefined
-      let report
-      try {
-        report = await withPolicy((policy, measurement, _, modules) => measureLocalVideo(policy, measurement, modules, sourcePath),
-          true, { ...options, encodeTo: outputPath, signal: supervisor?.signal, reviewEvent })
-      } catch (error) {
-        if (!acknowledgements) throw error
-        const kind = error?.name === 'OptimStreamTerminationError' ? 'termination-unconfirmed'
-          : supervisor.signal.aborted ? 'cancelled' : 'review-failed'
-        console.log(JSON.stringify({ protocolVersion: version, operation: 'review', error: {
-          kind, message: error instanceof Error ? error.message : String(error),
-        } }))
-        process.exitCode = 1
+      if (request.operation === 'identify-source') {
+        if (args[2] === '--supervised') throw new Error('Source identity requests do not use supervised media execution')
+        const sourceIdentity = await resolveOptimStreamSourceIdentity(request.sourcePath, { expectedSourceKey: request.expectedSourceKey })
+        console.log(JSON.stringify({ protocolVersion, operation: 'identify-source', sourceIdentity }))
         return
       }
-      if (acknowledgements) {
-        // Detailed tuning receipts have already been acknowledged. Keep
-        // the terminal IPC payload bounded to the final decision and binding.
-        const { sourceIdentity, measurementScope, measurementVersion, searchVersion, measurementFingerprint,
-          hardwareSnapshotFingerprint, maximumOutputBytesPerSecond, reviewArtifacts, partial, catalogueCoverage,
-          grainRankingBasis, decision, finalistValidation, validatedWinner, probeFailures, qualityChoices } = report
-        console.log(JSON.stringify({ protocolVersion: version, operation: 'review', report: {
-          sourceIdentity, measurementScope, measurementVersion, searchVersion, measurementFingerprint,
-          hardwareSnapshotFingerprint, maximumOutputBytesPerSecond, reviewArtifacts, partial, catalogueCoverage,
-          grainRankingBasis, decision, finalistValidation: finalistValidation && {
-            plan: finalistValidation.plan, status: finalistValidation.status,
-          }, validatedWinner, qualityChoices: boundedConsumerQualityChoices(qualityChoices), probeFailureCount: probeFailures?.length ?? 0,
-        } }))
-      } else console.log(JSON.stringify({ protocolVersion: version, ...(selection?{operation:'encode-selection'}:{}), report }))
-      process.exitCode = optimizationResultExitCode(report)
-    } finally {
-      reviewAcknowledgements?.close()
+      if (request.reviewResume && args[2] !== '--supervised') throw new Error('Review resume requires supervised application playback validation')
+      if (args[2] === '--supervised' && request.reviewDirectory && (request.measurementVersion === undefined || request.searchVersion === undefined ||
+          !request.expectedCapabilityFingerprint || !request.expectedMeasurementFingerprint || !request.samplePositions || request.sampleDurationSeconds === undefined))
+        throw new Error('Supervised review requires explicit search, measurement, capability and sample-plan contracts')
+      if (process.env.TOTALITY_OPTIMSTREAM_ADAPTIVE_QUALIFICATION === '1' || process.env.TOTALITY_OPTIMSTREAM_ADAPTIVE_CALIBRATION)
+        throw new Error('Production requests cannot run in experimental calibration mode')
+      // A supervised caller keeps stdin open for the lifetime of the job.
+      // Closing it requests cancellation without killing FFmpeg's supervisor.
+      supervisor = args[2] === '--supervised' ? new AbortController() : undefined
+      const cancel = () => supervisor?.abort(new DOMException('OptimStream caller disconnected', 'AbortError'))
+      const reviewAcknowledgements = supervisor && request.reviewDirectory ? createInterface({ input: process.stdin, crlfDelay: Infinity }) : undefined
+      const acknowledgements = reviewAcknowledgements?.[Symbol.asyncIterator]()
+      let reviewSequence = 0
       if (supervisor) {
-        process.stdin.off('end', cancel)
-        process.stdin.off('error', cancel)
-        process.stdin.destroy()
+        process.stdin.once('end', cancel)
+        process.stdin.once('error', cancel)
+        process.stdin.resume()
       }
+      try {
+        if (request.operation === 'verify-output') {
+          const result = await withPolicy((policy, measurement, _, modules) =>
+            verifyRequestedOutput(policy, measurement, modules, request, supervisor?.signal),
+            true, { ffmpegPath: request.ffmpegPath, ffprobePath: request.ffprobePath })
+          console.log(JSON.stringify(result))
+          process.exitCode = result.error ? 1 : 0
+          return
+        }
+        const { sourcePath, outputPath, protocolVersion: version, ...requestOptions } = request
+        const selection = request.operation==='encode-selection'?request.selection:undefined
+        const options = selection ? {
+          expectedSourceKey:request.expectedSourceKey, ffmpegPath:request.ffmpegPath, ffprobePath:request.ffprobePath,
+          measurementVersion:selection.measurementVersion, searchVersion:selection.searchVersion,
+          expectedCapabilityFingerprint:selection.capabilityFingerprint, expectedMeasurementFingerprint:selection.measurementFingerprint,
+          targetCodec:selection.targetCodec, encoderPolicy:selection.encoderPolicy, gpuId:selection.gpuId,
+          grainPolicy:selection.grainPolicy, outputContainer:selection.outputContainer, qualityProfile:selection.qualityProfile,
+          samplePositions:selection.samplePositions, sampleDurationSeconds:selection.sampleDurationSeconds,
+          selectedExecution:selection,
+        } : requestOptions
+        const reviewEvent = options.reviewDirectory ? async event => {
+          supervisor?.signal.throwIfAborted()
+          const sequence = ++reviewSequence
+          await new Promise((resolve, reject) => process.stderr.write(JSON.stringify({ ...event, sequence }) + '\n', error => error ? reject(error) : resolve()))
+          if (!acknowledgements) return
+          const response = await acknowledgements.next()
+          supervisor.signal.throwIfAborted()
+          if (response.done) throw new Error('Review acknowledgement stream closed')
+          const ack = z.strictObject({
+            sequence: z.literal(sequence),
+            blockers: z.array(z.string()).optional(),
+            error: z.string().min(1).optional(),
+          }).parse(JSON.parse(response.value))
+          if (ack.error) throw new Error('Application rejected review checkpoint: ' + ack.error)
+          if (event.event === 'review-validate-sample' && ack.blockers === undefined)
+            throw new Error('Review sample acknowledgement requires playback findings')
+          if (event.event !== 'review-validate-sample' && ack.blockers !== undefined)
+            throw new Error('Unexpected playback findings for review checkpoint')
+          return ack.blockers
+        } : undefined
+        let report
+        try {
+          report = await withPolicy((policy, measurement, _, modules) => measureLocalVideo(policy, measurement, modules, sourcePath),
+            true, { ...options, encodeTo: outputPath, signal: supervisor?.signal, reviewEvent })
+        } catch (error) {
+          if (!acknowledgements) throw error
+          const kind = error?.name === 'OptimStreamTerminationError' ? 'termination-unconfirmed'
+            : supervisor.signal.aborted ? 'cancelled' : 'review-failed'
+          console.log(JSON.stringify({ protocolVersion: version, operation: 'review', error: {
+            kind, message: error instanceof Error ? error.message : String(error),
+          } }))
+          process.exitCode = 1
+          return
+        }
+        if (acknowledgements) {
+          // Detailed tuning receipts have already been acknowledged. Keep
+          // the terminal IPC payload bounded to the final decision and binding.
+          const { sourceIdentity, measurementScope, measurementVersion, searchVersion, measurementFingerprint,
+            hardwareSnapshotFingerprint, maximumOutputBytesPerSecond, reviewArtifacts, partial, catalogueCoverage,
+            grainRankingBasis, decision, finalistValidation, validatedWinner, probeFailures, qualityChoices } = report
+          console.log(JSON.stringify({ protocolVersion: version, operation: 'review', report: {
+            sourceIdentity, measurementScope, measurementVersion, searchVersion, measurementFingerprint,
+            hardwareSnapshotFingerprint, maximumOutputBytesPerSecond, reviewArtifacts, partial, catalogueCoverage,
+            grainRankingBasis, decision, finalistValidation: finalistValidation && {
+              plan: finalistValidation.plan, status: finalistValidation.status,
+            }, validatedWinner, qualityChoices: boundedConsumerQualityChoices(qualityChoices), probeFailureCount: probeFailures?.length ?? 0,
+          } }))
+        } else console.log(JSON.stringify({ protocolVersion: version, ...(selection?{operation:'encode-selection'}:{}), report }))
+        process.exitCode = optimizationResultExitCode(report)
+      } finally {
+        reviewAcknowledgements?.close()
+        if (supervisor) {
+          process.stdin.off('end', cancel)
+          process.stdin.off('error', cancel)
+          process.stdin.destroy()
+        }
+      }
+      return
+    } catch (error) {
+      const operation = request?.operation ?? (request?.reviewDirectory ? 'review'
+        : request?.outputPath ? 'encode' : request ? 'discover' : 'request')
+      const failure = error?.name === 'OptimStreamTerminationError' ? 'termination-unconfirmed'
+        : supervisor?.signal.aborted ? 'cancelled' : kind
+      const message = error instanceof Error ? error.message : String(error)
+      const receipt = requestErrorEnvelope.parse({ protocolVersion, operation, error: {
+        kind: failure, message: message || failure,
+      } })
+      console.log(JSON.stringify(receipt))
+      console.error(receipt.error.message)
+      process.exitCode = 1
     }
     return
   }
