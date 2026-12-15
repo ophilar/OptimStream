@@ -1833,10 +1833,11 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       return record({ status: pair ? 'paired' : 'insufficient-evidence', windows, reused, pair, matchedFrames,
         matchedFrameStatus: matchedFrames ? 'observed' : 'unavailable-or-ambiguous', baselineScope: measurementScope, refinedScope })
     }
-    const concurrentBatches = []
+    const concurrentBatches = [],concurrentChoices=[]
     await search.run({
       deviceScheduler: modules.deviceScheduler, concurrentProbes,
       onConcurrentBatch: receipt => { concurrentBatches.push(receipt); trace?.('concurrent-batch', receipt) },
+      onConcurrentChoice: receipt => { concurrentChoices.push(receipt); trace?.('concurrent-choice',receipt) },
       catalogue, measurements: measured, attempted, admission: probeAdmission,
       profile: qualityProfile, maximumOutputBytesPerSecond, nativeBitDepth,
       signal: searchSignal, ordered: Boolean(capture) || qualification || Boolean(modules.options.jointPanelCapture), enforceBudget: searchBudgetMs !== undefined,
@@ -2264,7 +2265,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       diagnosticChoices,
       ...(tuningRecommendationSet ? { experimentalRecommendationSet: tuningRecommendationSet,jointDecisionScope } : {}),
       ...(jointInput?{jointCalibrationShadow:latestJointDecision??{status:'not-evaluated',shadowOnly:true}}:{}),
-      ...(concurrentProbes ? { concurrentAcquisition: { policy:'distinct-device-frozen-pair-v1', batches:concurrentBatches, statisticalCoverage:false } } : {}),
+      ...(concurrentProbes ? { concurrentAcquisition: { policy:'distinct-device-joint-utility-pair-v2', choices:concurrentChoices,batches:concurrentBatches, statisticalCoverage:false } } : {}),
       ...(anchoredSolver ? { recommendationPanel, recommendations: recommendationPanel?.recommendations ?? [],
         recommendationQualification: 'calibrated-qualification-pending',
         fidelityLearning: fidelityLearning ?? { status: 'not-dispatched' }, fidelityHistory } : {}),

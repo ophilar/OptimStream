@@ -3,7 +3,7 @@ import { createIndependentFinalistPanel, auditProgressiveRecommendationSet, capt
 import { candidateEncodingKey } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
 import { test } from 'node:test'
 import { evaluateLiveJointEpoch, calibrateJointDecisionResolution, replayJointDecision, replayJointCatalogueTrajectory } from './optimstream-adaptive-calibration.mjs'
-import { selectRecommendationAction, nominateAuditReplacementPool, measureBatchMarginalUtility, matchedRecommendationPanelEvidence, boundJointRecommendationGap, estimateFidelityAction, matchedFidelityFrameEvidence, measuredFidelityPair, recommendationQuality, selectAnchoredRecommendationSet, measuredRecommendationSet, prepareAnchoredReplacementGain, prepareJointQualityDiscovery, measureMarginalUtility, estimateMarginalUtilityRate, estimateTitleMarginalUtilityRate, estimatedEconomicBound } from '../src/main/services/OptimStreamRecommendationSet.mjs'
+import { estimateConcurrentRecommendationPair, estimateConcurrentBatchCost, selectRecommendationAction, nominateAuditReplacementPool, measureBatchMarginalUtility, matchedRecommendationPanelEvidence, boundJointRecommendationGap, estimateFidelityAction, matchedFidelityFrameEvidence, measuredFidelityPair, recommendationQuality, selectAnchoredRecommendationSet, measuredRecommendationSet, prepareAnchoredReplacementGain, prepareJointQualityDiscovery, measureMarginalUtility, estimateMarginalUtilityRate, estimateTitleMarginalUtilityRate, estimatedEconomicBound } from '../src/main/services/OptimStreamRecommendationSet.mjs'
 
 const p = (key, mean, p5, savings, effort) => ({ key, mean, p5, savings, effort })
 const sample = [p('quality', .99, .98, .1, 2), p('compact', .9, .89, .8, 1),
@@ -513,4 +513,26 @@ test('audit feedback replaces rejected finalists using equal-prefix measurements
    candidate.quality===40?undefined:args.measureBlock(candidate,index)})
  assert.equal(incomplete.status,'panel-incomplete')
  assert.deepEqual(incomplete.recommendations,[])
+})
+
+test('joint pair value removes redundant utility and learns batch cost',()=>{
+ const points=[{key:'base',mean:.9,p5:.9,savings:.1}]
+ const action=(key,mean,p5,rate,sd=0)=>({key,channels:[{mean,sd},{mean:p5,sd},{mean:Math.log(rate),sd}]})
+ const a=action('a',.8,.8,.4),b=action('b',.8,.8,.4)
+ const same=estimateConcurrentRecommendationPair(points,a,b,{savingsScale:1})
+ assert.ok(same.firstGain>0)
+ assert.ok(Math.abs(same.pairGain-same.firstGain)<1e-12)
+ const c=action('c',.7,.7,.1)
+ const complement=estimateConcurrentRecommendationPair(points,a,c,{savingsScale:1})
+ assert.ok(complement.pairGain>Math.max(complement.firstGain,complement.secondGain))
+ assert.equal(complement.scenarios,64)
+ assert.equal(complement.optimalityCertified,false)
+ assert.equal(estimateConcurrentRecommendationPair(points,a,a,{savingsScale:1}),undefined)
+ assert.equal(estimateConcurrentRecommendationPair(points,a,c,{savingsScale:1,effortReference:2}),undefined)
+ assert.equal(estimateConcurrentBatchCost(2,3,[]).costSeconds,3)
+ assert.equal(estimateConcurrentBatchCost(2,3,[]).evidence,'hypothetical-full-overlap')
+ const learned=estimateConcurrentBatchCost(2,3,[{elapsedMs:4000,predictedMaxMs:2000},{elapsedMs:6000,predictedMaxMs:3000}])
+ assert.equal(learned.costSeconds,6)
+ assert.equal(learned.samples,2)
+ assert.equal(estimateConcurrentBatchCost(0,3,[]),undefined)
 })

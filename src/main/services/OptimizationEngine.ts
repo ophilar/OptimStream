@@ -1,5 +1,5 @@
 import { activeOptimStreamSearchCatalogue, candidateEncodingKey, resolvedOptimizationCoordinateKeys, isComparableOptimStreamObservation, type CandidateEncodingParameters, type MeasuredCandidate, type OptimStreamProbeOptions, type createOptimStreamControlVerification } from './MeasuredOptimizationPolicy'
-import { measureMarginalUtility, measureBatchMarginalUtility, recommendationQuality, type MarginalUtilityReceipt, type RecommendationPoint } from './OptimStreamRecommendationSet.mjs'
+import { measureMarginalUtility, measureBatchMarginalUtility, estimateConcurrentRecommendationPair, estimateConcurrentBatchCost, recommendationQuality, type MarginalUtilityReceipt, type RecommendationPoint } from './OptimStreamRecommendationSet.mjs'
 import { createOptimStreamPosteriorCache, type OptimStreamSizeLowerBound, type OptimStreamForecastResiduals } from './OptimStreamObjective'
 import { runMeasuredSearchRounds, isSampledSavingsImpossible } from './MeasuredOptimizationService'
 import { createOptimizationSolver, type OptimizationSolverContext, type OptimizationSolverKind } from './OptimizationSolver'
@@ -115,7 +115,9 @@ export interface OptimizationEngineRun {
   measure: (point: CandidateEncodingParameters, dispatchStartedAt: number) => Promise<void>
   /** One alternative measurement action before dispatching the proposed new coordinate. */
   refineBeforeProbe?: (decision: Parameters<NonNullable<OptimStreamProbeOptions['onDecision']>>[0] | undefined) => Promise<boolean>
-  onConcurrentBatch?: (receipt: { keys: string[]; elapsedMs: number; utility?: MarginalUtilityReceipt }) => void
+  onConcurrentBatch?: (receipt: { keys: string[]; elapsedMs: number; predictedMaxMs?: number; utility?: MarginalUtilityReceipt }) => void
+  onConcurrentChoice?: (receipt: { keys: string[]; selected: boolean; estimatedBatchSeconds: number; costEvidence: string;
+    costSamples: number; firstGain: number; secondGain: number; pairGain: number; scenarios: number }) => void
   afterMeasurement?: () => Promise<void>
   onExhausted?: () => Promise<void>
 }
@@ -242,6 +244,21 @@ export function createOptimizationEngine(deadline: number | (() => number), solv
       type Decision = Parameters<NonNullable<OptimStreamProbeOptions['onDecision']>>[0]
       let latestDecision: Decision | undefined
       const batchDecisions = new Map<string, { decision: Decision | undefined; estimateMs: number | undefined; selectionMs: number | undefined }>()
+      const batchCosts = new Map<string, { elapsedMs: number; predictedMaxMs: number }[]>()
+      const devicePair = (points: readonly CandidateEncodingParameters[]) => JSON.stringify(points.map(p=>p.gpuId).sort())
+      const recommendationPoints = (rows: readonly MeasuredCandidate[]): RecommendationPoint[] => {
+        const scope=options.feasibilityPolicy?.recommendationSource, cap=maximumOutputBytesPerSecond
+        const basis=options.feasibilityPolicy?.recommendationQualityBasis??'symmetric-filtered'
+        if(!scope||!Number.isFinite(scope.sourceRate)||scope.sourceRate<=0||scope.retainedRate===undefined||
+          cap===undefined||cap<=0||scope.sourceRate-scope.retainedRate!==cap)return []
+        return rows.flatMap(row=>{
+          const rate=row.outputBytes/row.sampledDurationSeconds, quality=recommendationQuality(row,basis)
+          const effort=(row.encodingDurationMs??NaN)/1000/row.sampledDurationSeconds
+          return quality&&isComparableOptimStreamObservation(row)&&rate>0&&rate<cap?
+            [{key:candidateEncodingKey(row),mean:quality.mean/100,p5:quality.p5/100,savings:(cap-rate)/scope.sourceRate,
+              effort:Number.isFinite(effort)&&effort>0?effort:undefined}]:[]
+        })
+      }
       await runMeasuredSearchRounds({
         signal,
         async nextRound() {
@@ -274,7 +291,9 @@ export function createOptimizationEngine(deadline: number | (() => number), solv
             const first = proposed[0]
             if (!first) return proposed
             batchDecisions.set(candidateEncodingKey(first), { decision: latestDecision, estimateMs: dispatchEstimateMs, selectionMs: previousSelectionMs })
-            if (!concurrent || admission.firstProbe || first.gpuId === undefined) return proposed
+            const firstAcquisition=latestDecision?.prediction?.recommendationAcquisition
+            if (!concurrent || admission.firstProbe || first.gpuId === undefined ||
+                latestDecision?.recommendationPhase?.phase!=='recommendation-search' || !firstAcquisition?.channels) return proposed
             const allowed = new Set(catalogue.filter(p => p.gpuId !== undefined && p.gpuId !== first.gpuId &&
               !attempted.has(candidateEncodingKey(p))).map(candidateEncodingKey))
             if (!allowed.size) return proposed
@@ -293,6 +312,26 @@ export function createOptimizationEngine(deadline: number | (() => number), solv
             ;({ noProbeFits, noSafeProbe, economicStop, calibratedOptimalityGapUpperBound,
               optimalityGapTolerance, dispatchEstimateMs, lastPrediction, lastRecommendationPhase, previousSelectionMs } = saved)
             if (!extra || !allowed.has(candidateEncodingKey(extra))) return proposed
+            const secondAcquisition=secondDecision?.prediction?.recommendationAcquisition
+            const scope=options.feasibilityPolicy?.recommendationSource,cap=maximumOutputBytesPerSecond
+            if(!secondAcquisition?.channels||secondDecision?.recommendationPhase?.phase!=='recommendation-search'||
+              firstAcquisition.effortReference!==secondAcquisition.effortReference||
+              JSON.stringify(firstAcquisition.axes)!==JSON.stringify(secondAcquisition.axes)||
+              JSON.stringify(firstAcquisition.incumbentKeys)!==JSON.stringify(secondAcquisition.incumbentKeys)||
+              !scope||cap===undefined||saved.dispatchEstimateMs===undefined||extraEstimate===undefined)return proposed
+            const firstSeconds=saved.dispatchEstimateMs/1000,secondSeconds=extraEstimate/1000
+            const value=estimateConcurrentRecommendationPair(recommendationPoints(measurements),
+              {key:candidateEncodingKey(first),channels:firstAcquisition.channels},
+              {key:candidateEncodingKey(extra),channels:secondAcquisition.channels},
+              {effortReference:firstAcquisition.effortReference,savingsScale:cap/scope.sourceRate})
+            const cost=estimateConcurrentBatchCost(firstSeconds,secondSeconds,batchCosts.get(devicePair([first,extra]))??[])
+            if(!value||!cost)return proposed
+            const batchSeconds=cost.costSeconds+(extraSelection??0)/1000
+            const selected=batchSeconds<=(currentDeadline()-performance.now())/1000&&value.pairGain>0&&
+              value.pairGain/batchSeconds>Math.max(0,value.firstGain/firstSeconds,value.secondGain/secondSeconds)
+            options.onConcurrentChoice?.({keys:[first,extra].map(candidateEncodingKey),selected,
+              estimatedBatchSeconds:batchSeconds,costEvidence:cost.evidence,costSamples:cost.samples,...value})
+            if(!selected)return proposed
             batchDecisions.set(candidateEncodingKey(extra), { decision: secondDecision, estimateMs: extraEstimate, selectionMs: extraSelection })
             return [first, extra]
           }
@@ -434,7 +473,14 @@ export function createOptimizationEngine(deadline: number | (() => number), solv
               utility = measureBatchMarginalUtility(toPoints(beforeBatch), toPoints(measurements), actions, elapsedMs)
               if (utility) marginalUtilityReceipts.push(utility)
             }
-            options.onConcurrentBatch?.({ keys: points.map(candidateEncodingKey), elapsedMs, utility })
+            const estimates=points.map(point=>batchDecisions.get(candidateEncodingKey(point))?.estimateMs)
+            const predictedMaxMs=estimates.every(ms=>ms!==undefined&&Number.isFinite(ms)&&ms>0)?Math.max(...estimates as number[]):undefined
+            if(utility&&predictedMaxMs!==undefined){
+              const key=devicePair(points),history=batchCosts.get(key)??[]
+              history.push({elapsedMs,predictedMaxMs})
+              batchCosts.set(key,history)
+            }
+            options.onConcurrentBatch?.({ keys: points.map(candidateEncodingKey), elapsedMs, predictedMaxMs, utility })
           }
           if (completed) await options.afterMeasurement?.()
         },

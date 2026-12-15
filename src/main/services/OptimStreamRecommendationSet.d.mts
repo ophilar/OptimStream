@@ -74,6 +74,14 @@ export function measuredFidelityPair<T extends { metricBasis?: unknown; sampledD
   evidence: 'paired-panel-aggregate'; matchedInterior: false; optimalityCertified: false
 } | undefined
 
+export function estimateConcurrentRecommendationPair(points: readonly RecommendationPoint[], first: {
+  key: string; channels: readonly { mean: number; sd: number }[]
+}, second: { key: string; channels: readonly { mean: number; sd: number }[] }, options: {
+  effortReference?: number; savingsScale: number
+}): { firstGain: number; secondGain: number; pairGain: number; scenarios: number; evidence: string; optimalityCertified: false } | undefined
+export function estimateConcurrentBatchCost(firstSeconds: number, secondSeconds: number, history: readonly {
+  elapsedMs: number; predictedMaxMs: number
+}[]): { costSeconds: number; samples: number; evidence: string } | undefined
 export function boundJointRecommendationGap(options: {
   catalogueKeys: readonly string[];
   intervals: readonly { key: string; lower: readonly number[]; upper: readonly number[]; measured?: boolean; qualified?: boolean }[];

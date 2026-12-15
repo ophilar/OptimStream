@@ -164,7 +164,8 @@ export type OptimStreamProbePrediction = {
   meanUpper?: number
   cambiLower?: number
   encodeEffortLower?: number
-  recommendationAcquisition?: { axes: readonly string[]; effortReference?: number; incumbentKeys: readonly string[]; expectedGainLower: number; gainPerSecond: number }
+  recommendationAcquisition?: { axes: readonly string[]; effortReference?: number; incumbentKeys: readonly string[]; expectedGainLower: number; gainPerSecond: number;
+    channels?: readonly GaussianUtilityAxis[] }
   transferGuard?: Partial<Record<keyof HierarchicalChannels, { weight: number; scored: number }>>
   selectionMode?: 'conservative' | 'feasibility-discovery'
 }
@@ -917,18 +918,20 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
         const residual = modelEconomics?.observedResiduals
         const widen = (g: Gaussian, miss: number | undefined, transform: GaussianUtilityAxis['transform']): GaussianUtilityAxis =>
           ({ mean: g.mean, sd: g.sd + (miss ?? 0) / z, transform })
-        const gain = replacement.expectedGain([
+        const acquisitionChannels = [
           widen(mean, residual?.mean, 'identity'), widen(q, residual?.p5, 'identity'),
           widen(rate, residual?.logRate, 'survival'),
           ...(replacement.effortReference === undefined ? [] : [widen(encode!, residual?.logEncodeEffort, 'survival')]),
-        ]) * cap / scope.sourceRate
+        ]
+        const gain = replacement.expectedGain(acquisitionChannels) * cap / scope.sourceRate
         const perSecond = gain * Math.exp(logFinish) / probeSeconds
         if (perSecond > bestReplacementRate) {
           const choice = proposal()
           bestReplacementRate = perSecond
           bestReplacement = { ...choice, gainPerSecond: perSecond, prediction: choice.prediction && {
             ...choice.prediction, recommendationAcquisition: { axes: replacement.axes, effortReference: replacement.effortReference,
-              incumbentKeys: replacement.keys, expectedGainLower: gain, gainPerSecond: perSecond },
+              incumbentKeys: replacement.keys, expectedGainLower: gain, gainPerSecond: perSecond,
+              ...(policy.concurrentAcquisition ? { channels: acquisitionChannels } : {}) },
           } }
         }
       }

@@ -467,6 +467,54 @@ export function estimateFidelityAction(measurements, target, pairs, options) {
 }
 
 
+
+/** One frozen recommendation utility for singleton and pair fantasies.
+ * Product two-node Gaussian quadrature matches marginal first and second
+ * moments, not tail probabilities. Across-device independence is an
+ * experimental approximation; this is not a calibrated joint posterior.
+ * Evaluate only the shortlisted pair, with no continuation double-count. */
+export function estimateConcurrentRecommendationPair(points, first, second, {effortReference,savingsScale}) {
+  const dims=effortReference===undefined?3:4
+  if(!(Number.isFinite(savingsScale)&&savingsScale>0&&savingsScale<=1)||
+    !first||!second||first.key===second.key||
+    points.some(p=>p.key===first.key||p.key===second.key)||
+    (dims===4&&points.some(p=>p.effort===undefined)))return undefined
+  const valid=a=>a.channels?.length===dims&&a.channels.every(g=>Number.isFinite(g.mean)&&Number.isFinite(g.sd)&&g.sd>=0)
+  if(!valid(first)||!valid(second))return undefined
+  const project=rows=>dims===3?rows.map(({effort,...row})=>row):rows
+  const base=project(points)
+  const utility=rows=>selectAnchoredRecommendationSet(rows,{effortReference}).bounds.at(-1)?.lower??0
+  if(!base.length)return undefined
+  const baseline=utility(base)
+  const clip=x=>Math.max(0,Math.min(1,x))
+  const outcome=(action,mask)=>{
+    const v=action.channels.map((g,k)=>g.mean+g.sd*((mask&(1<<k))?1:-1))
+    const savings=savingsScale*(1-Math.exp(v[2]))
+    if(!(savings>0))return []
+    return [{key:action.key,mean:clip(v[0]),p5:clip(v[1]),savings,
+      ...(dims===4?{effort:Math.max(Number.MIN_VALUE,Math.expm1(v[3]))}:{})}]
+  }
+  const n=2**dims, a=Array.from({length:n},(_,i)=>outcome(first,i)),b=Array.from({length:n},(_,i)=>outcome(second,i))
+  let firstGain=0,secondGain=0,pairGain=0
+  for(let i=0;i<n;i++){
+    firstGain+=(utility([...base,...a[i]])-baseline)/n
+    secondGain+=(utility([...base,...b[i]])-baseline)/n
+    for(let j=0;j<n;j++)pairGain+=(utility([...base,...a[i],...b[j]])-baseline)/(n*n)
+  }
+  return {firstGain,secondGain,pairGain,scenarios:n*n,evidence:'independent-product-two-node-quadrature',optimalityCertified:false}
+}
+
+/** Learn elapsed batch cost from compatible completed batches. The cold
+ * overlap estimate is explicitly hypothetical and cannot certify speedup. */
+export function estimateConcurrentBatchCost(firstSeconds,secondSeconds,history) {
+  if(![firstSeconds,secondSeconds].every(v=>Number.isFinite(v)&&v>0))return undefined
+  const ratios=history.flatMap(row=>Number.isFinite(row.elapsedMs)&&row.elapsedMs>0&&
+    Number.isFinite(row.predictedMaxMs)&&row.predictedMaxMs>0?[row.elapsedMs/row.predictedMaxMs]:[]).sort((a,b)=>a-b)
+  const factor=ratios.length?ratios[Math.floor((ratios.length-1)/2)]/2+ratios[Math.floor(ratios.length/2)]/2:1
+  return {costSeconds:Math.max(firstSeconds,secondSeconds)*factor,samples:ratios.length,
+    evidence:ratios.length?'observed-batch-cost-ratio':'hypothetical-full-overlap'}
+}
+
 /** Compare priced actions on one frozen recommendation projection.
  * Cold actions are unpriced learning, not infinite expected utility.
  * All estimates remain research estimates, not stopping certificates. */
