@@ -1207,3 +1207,15 @@ test('cardinality-aware recommendation projections match the selected whole-file
   assert.equal(measuredRecommendationPoints([rounded],options).length,0)
   assert.throws(()=>summarizeRecommendationProjection(rounded,options),/feasible comparable projection/)
 })
+
+
+test('weighted quality survives timing-context invalidation without reusing encode effort',()=>{
+  const row={outputBytes:100,sampledDurationSeconds:1,encodingDurationMs:100,
+    stratifiedPanelEvidence:{target:'declared-finite-panel',statisticalCoverage:false,estimatedPopulationSeconds:3,
+      videoBytesPerSecond:80,encodeSecondsPerSampleSecond:.2,vmafMean:98,vmafP5:96}}
+  assert.equal(recommendationEncodeEffort(row),.2)
+  const incompatible={...row,encodingDurationMs:undefined}
+  assert.equal(recommendationVideoRate(incompatible),80)
+  assert.deepEqual(recommendationQuality(incompatible),{mean:98,p5:96})
+  assert.ok(Number.isNaN(recommendationEncodeEffort(incompatible)))
+})

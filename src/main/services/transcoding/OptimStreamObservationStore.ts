@@ -6,7 +6,7 @@ import path from 'node:path'
 
 import { candidateEncodingKey, type CandidateEncodingParameters, type MeasuredCandidate } from '../MeasuredOptimizationPolicy'
 import type { OptimizationStageTiming } from '../OptimizationEngine'
-import type { MarginalUtilityTrajectory } from '../OptimStreamRecommendationSet.mjs'
+import { recommendationQuality, recommendationVideoRate, recommendationEncodeEffort, type MarginalUtilityTrajectory } from '../OptimStreamRecommendationSet.mjs'
 import type { OptimStreamSizeLowerBound, OptimStreamTransferObservation } from '../OptimStreamObjective'
 import type { FileAnalysisResult } from '../MediaFileAnalyzer'
 import { parseMeasuredEncoderControl } from './OptimizationEncoderPolicy'
@@ -168,6 +168,21 @@ function validateCandidate(value: unknown): value is CachedOptimStreamCandidate 
     if (!score || !Number.isSafeInteger(score.frames) || Number(score.frames) <= 0 ||
         !isFiniteNonnegative(score.vmafMean) || score.vmafMean > VMAF_SCORE_MAXIMUM ||
         !isFiniteNonnegative(score.vmafP5) || score.vmafP5 > VMAF_SCORE_MAXIMUM) return false
+  }
+  // A null weighted receipt explicitly represents an unresolved panel.
+  // Complete weighted receipts must carry valid, scope-specific estimates.
+  if (candidate.stratifiedPanelEvidence !== undefined && candidate.stratifiedPanelEvidence !== null) {
+    const panel = candidate.stratifiedPanelEvidence as Record<string, unknown>
+    const quality = (value: unknown) => {
+      if (!value || typeof value !== 'object') return false
+      const q = value as Record<string, unknown>
+      return isFiniteNonnegative(q.vmafMean) && q.vmafMean <= VMAF_SCORE_MAXIMUM &&
+        isFiniteNonnegative(q.vmafP5) && q.vmafP5 <= VMAF_SCORE_MAXIMUM
+    }
+    if (panel.target !== 'declared-finite-panel' || panel.statisticalCoverage !== false ||
+        !isFinitePositive(panel.estimatedPopulationSeconds) || !isFinitePositive(panel.videoBytesPerSecond) ||
+        !isFinitePositive(panel.encodeSecondsPerSampleSecond) || !isFiniteNonnegative(panel.cambiMean) ||
+        !quality(panel) || (panel.structural !== undefined && !quality(panel.structural))) return false
   }
   if (candidate.sourceSelfVmaf !== undefined && (!isFiniteNonnegative(candidate.sourceSelfVmaf) || candidate.sourceSelfVmaf > VMAF_SCORE_MAXIMUM)) return false
   if (candidate.sourceCambiMean !== undefined && !isFiniteNonnegative(candidate.sourceCambiMean)) return false
@@ -635,16 +650,22 @@ export function createOptimStreamObservationStore(directory: string, options: Op
       const value: unknown = JSON.parse(payload)
       if (!validateObservation(value) || !value.warmSource) throw new Error('Invalid stored OptimStream transfer evidence')
       const { candidate, warmSource, dispatchWallMs } = value
-      const encodeEffort = (candidate.encodingDurationMs ?? NaN) / 1000 / candidate.sampledDurationSeconds
+      const encodeEffort = recommendationEncodeEffort(candidate)
+      const rate = recommendationVideoRate(candidate)
+      const quality = recommendationQuality(candidate)
+      const structural = recommendationQuality(candidate, 'symmetric-filtered')
+      // Incomplete weighted projections may be retained as evidence, but
+      // must never enter the posterior as ordinary unweighted estimates.
+      if (!isFinitePositive(rate) || !quality) return []
       const key = JSON.stringify([warmSource.sourceSha256, candidateEncodingKey(candidate)])
       if (seen.has(key)) return []
       seen.add(key)
       return [{ point: candidate, sourceSha256: warmSource.sourceSha256,
-        rateRatio: candidate.outputBytes / candidate.sampledDurationSeconds / warmSource.maximumVideoRate,
+        rateRatio: rate / warmSource.maximumVideoRate,
         sourceRateRatio: warmSource.maximumVideoRate / currentVideoCap,
         ...(warmSource.content ? { sourceContent: warmSource.content } : {}),
-        ...(candidate.pooledStructuralVmaf ? { structuralMean: candidate.pooledStructuralVmaf.vmafMean, structuralP5: candidate.pooledStructuralVmaf.vmafP5 } : {}),
-        p5: candidate.vmafP5, mean: candidate.vmafMean, cambi: candidate.cambiMean,
+        ...(structural ? { structuralMean: structural.mean, structuralP5: structural.p5 } : {}),
+        p5: quality.p5, mean: quality.mean, cambi: candidate.stratifiedPanelEvidence?.cambiMean ?? candidate.cambiMean,
         ...(isFinitePositive(encodeEffort) ? { encodeSecondsPerSampleSecond: encodeEffort } : {}),
         ...(dispatchWallMs === undefined ? {} : { probeSecondsPerSampleSecond: dispatchWallMs / 1000 / candidate.sampledDurationSeconds }) }]
     })

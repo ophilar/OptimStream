@@ -171,6 +171,9 @@ export function recommendationVideoRate(row) {
   return row.stratifiedPanelEvidence===undefined?row.outputBytes/row.sampledDurationSeconds:weightedPanel(row)?.videoBytesPerSecond??NaN
 }
 export function recommendationEncodeEffort(row) {
+  // readExact removes raw encode timing when resource contexts differ.
+  // Retain weighted quality/rate, but do not resurrect incompatible effort.
+  if(row.encodingDurationMs===undefined)return NaN
   return row.stratifiedPanelEvidence===undefined?row.encodingDurationMs/1000/row.sampledDurationSeconds:weightedPanel(row)?.encodeSecondsPerSampleSecond??NaN
 }
 export function recommendationQuality(row, basis = 'primary-reference') {

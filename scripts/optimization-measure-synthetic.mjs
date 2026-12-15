@@ -1469,7 +1469,11 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         }
         const weightedEvidence=weightedPanel&&result.candidates.length===1&&panelSamples.length===windows.length
           ?measurement.summarizeStratifiedPanel(panelSamples,contentSampling.strata.map(row=>row.inclusionProbability)):undefined
-        return {...result,stageTimings,...(weightedPanel?{stratifiedPanelEvidence:weightedEvidence??null}:{})}
+        // Use one observation representation for live decisions, traces and
+        // durable receipts. Never persist an unweighted substitute.
+        return {...result,stageTimings,candidates:weightedPanel?result.candidates.map(row=>({
+          ...row,stratifiedPanelEvidence:weightedEvidence??null
+        })):result.candidates}
       } catch(error) {
         if(error instanceof measurement.OptimStreamTerminationError){
           preserveProbeDirectory=true
@@ -1498,7 +1502,10 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       capabilityFingerprint: fingerprint, measurementFingerprint, metricBasis, windows,
       outputExtension, grainPolicy, referenceFilter, purpose,
     })
-    const measurementScope = scopeForWindows(searchWindows,modules.options.jointPanelCapture?'joint-panel-tuning':'tuning')
+    const nativeMeasurementScope = scopeForWindows(searchWindows,modules.options.jointPanelCapture?'joint-panel-tuning':'tuning')
+    const weightedSampling = contentSampling?.probabilitySampling === true
+    const measurementScope = weightedSampling ? optimStreamMeasurementKey([nativeMeasurementScope,
+      'stratified-tuning-v1',contentSampling.candidateWindows,contentSampling.strata]) : nativeMeasurementScope
     const reviewEvent = (event, details) => modules.options.reviewEvent({
       protocolVersion, event, sourceIdentity, measurementScope, measurementVersion: policy.MEASUREMENT_VERSION,
       searchVersion: policy.OPTIMIZATION_SEARCH_VERSION, directory: reviewDirectory, ...details,
@@ -1525,7 +1532,8 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         // Denoised size proofs have their own scope and are not preserve-grain priors.
         sizeRejectionSource = modules.optimStreamWarmSource(sourceKey, analysis.video,
           [policy.MEASUREMENT_VERSION, fingerprint, measurementFingerprint, metricBasis, outputExtension,
-            ...(grainPolicy === 'remove' ? [grainPolicy, referenceFilter] : [])],
+            ...(grainPolicy === 'remove' ? [grainPolicy, referenceFilter] : []),
+            ...(weightedSampling ? ['stratified-content-panel-v1'] : [])],
           Number(input.size) * 1000 / analysis.durationMs, sourceContent)
         warmSource = grainPolicy === 'preserve' && !modules.options.jointPanelCapture ? sizeRejectionSource : undefined
         measurementKey = measurementScope
@@ -1555,7 +1563,8 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     const isolatedJointEvidence=usesIsolatedJointEvidence(modules.options)
     const requirePooledSeed = grainPolicy !== 'remove' && (session?.requirePooledSeed ||
       modules.options.solverKind === 'anchored-replacement-experimental')
-    const acceptsSeedEvidence = row => !requirePooledSeed || Boolean(recommendationQuality(row, 'symmetric-filtered'))
+    const acceptsSeedEvidence = row => (!weightedSampling || Boolean(row.stratifiedPanelEvidence)) &&
+      (!requirePooledSeed || Boolean(recommendationQuality(row, 'symmetric-filtered')))
     if (nativeComparison && session.seed) {
       const seed = structuredClone(session.seed)
       if (seed.measured.some(row => !acceptsSeedEvidence(row)))
@@ -1573,7 +1582,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       // priors below, and remeasure coordinates that need actual samples.
       const exact = reviewDirectory ? { measurements: [], sizeLowerBounds: [], insufficientEvidence: 0 }
         : await modules.observationStore.readExact(measurementKey, catalogue, metricBasis, timingMode,
-          maximumOutputBytesPerSecond, commandFor, new Set(), acceptsSeedEvidence).catch(error => {
+          weightedSampling ? undefined : maximumOutputBytesPerSecond, commandFor, new Set(), acceptsSeedEvidence).catch(error => {
           throw new Error('Could not read OptimStream observations: ' + error.message, { cause: error })
         })
       if (exact.insufficientEvidence) measurementCache.insufficientEvidence = exact.insufficientEvidence
@@ -2328,8 +2337,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
             completeProbeMs.push(probeWallMs)
           }
           probeWallMsByCandidate.set(policy.candidateEncodingKey(point), dispatchWallMs)
-          measured.push(...result.candidates.map(row => capture ? { ...row, probeWallMs } :
-            contentSampling?.probabilitySampling===true ? {...row,stratifiedPanelEvidence:result.stratifiedPanelEvidence??null}:row))
+          measured.push(...result.candidates.map(row => capture ? { ...row, probeWallMs } : row))
           if (collectFidelityFrames) rememberFrames(policy.candidateEncodingKey(point),frames)
           sampledSavingsRejections.push(...result.sampledSavingsRejections ?? [])
           if (measurementKey && sizeRejectionSource && result.sampledSavingsRejections?.length) {

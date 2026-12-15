@@ -483,3 +483,27 @@ it('transfers encode effort separately from probe wall time only in the compatib
     expect(await store.readTransferObservations(current,'parallel-devices')).toEqual([])
   } finally {await rm(directory,{recursive:true,force:true})}
 })
+
+
+it('preserves weighted tuning receipts and transfers only their actual projection', async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), 'optimstream-weighted-'))
+  try {
+    const store = createOptimStreamObservationStore(directory)
+    const panel = { target: 'declared-finite-panel' as const, statisticalCoverage: false as const,
+      estimatedPopulationSeconds: 9, videoBytesPerSecond: 300, encodeSecondsPerSampleSecond: .4,
+      vmafMean: 95, vmafP5: 91, cambiMean: 1, structural: {vmafMean: 98, vmafP5: 96} }
+    const weighted = {...candidate, stratifiedPanelEvidence:panel}
+    const warmSource = {sourceSha256:'b'.repeat(64),compatibility:'f'.repeat(64),maximumVideoRate:500}
+    const command = () => ['-c:v','hevc_nvenc']
+    await store.upsertMeasured(identity, weighted, {probeWallMs:42,timingMode:'isolated',warmSource},command)
+    await store.upsertMeasured(identity, {...candidate,quality:19,stratifiedPanelEvidence:null},
+      {probeWallMs:42,timingMode:'isolated',warmSource},command)
+    const exact = await store.readExact(identity,[weighted],candidate.metricBasis,'isolated',500,command)
+    expect(exact.measurements[0].candidate.stratifiedPanelEvidence).toEqual(panel)
+    const transfer = await store.readTransferObservations({...warmSource,sourceSha256:'c'.repeat(64)})
+    expect(transfer).toHaveLength(1)
+    expect(transfer[0]).toMatchObject({rateRatio:.6,mean:95,p5:91,structuralMean:98,structuralP5:96,encodeSecondsPerSampleSecond:.4})
+    await expect(store.upsertMeasured(identity,{...weighted,stratifiedPanelEvidence:{...panel,videoBytesPerSecond:-1}},
+      {probeWallMs:42},command)).rejects.toThrow('Invalid')
+  } finally { await rm(directory,{recursive:true,force:true}) }
+})
