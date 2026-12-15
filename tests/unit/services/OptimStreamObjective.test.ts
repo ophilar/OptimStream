@@ -941,3 +941,28 @@ it('keeps joint-action pricing available after the new-coordinate catalogue is e
   expect(failed.recommendationPhase?.remainingUtility).toBeUndefined()
   expect(failed.economicStop).toBeUndefined()
 })
+
+
+it('reuses the exact previously fitted transfer experts for the next reveal without changing the posterior',()=>{
+  const a=point('a',20),b=point('a',21),c=point('a',22),domain=[a,b,c]
+  const cache=createOptimStreamPosteriorCache()
+  const history=[{point:a,sourceSha256:'a'.repeat(64),rateRatio:.8,sourceRateRatio:1,
+    p5:91,mean:97,probeSecondsPerSampleSecond:1,encodeSecondsPerSampleSecond:2}]
+  const run=(rows:MeasuredCandidate[],posteriorCache:ReturnType<typeof createOptimStreamPosteriorCache>)=>{
+    const forecasts=vi.fn()
+    const seen=rows.map(row=>({point:row,probeMs:1000}))
+    const keys=new Set(rows.map(candidateEncodingKey))
+    const result=solveOptimStreamProbe(domain,domain.filter(row=>!keys.has(candidateEncodingKey(row))),rows,seen,100,undefined,false,
+      posteriorCache,[],{history,recommendationAcquisition:true,metricModel:'vmaf_v1.0.16_3d0h',
+        recommendationQualityBasis:'primary-reference',recommendationSource:{sourceRate:100,retainedRate:0},
+        economics:{sourceDurationSeconds:10},liveObservationOrder:new Map(rows.map((row,index)=>[candidateEncodingKey(row),index])),
+        onForecast:forecasts})
+    return {result,forecasts:forecasts.mock.calls}
+  }
+  const rows=[measured(a),measured(b,{outputBytes:70,vmafP5:89,encodingDurationMs:2500})]
+  run(rows.slice(0,1),cache)
+  const reused=run(rows,cache),fresh=run(rows,createOptimStreamPosteriorCache())
+  expect(reused.forecasts).toEqual(fresh.forecasts)
+  expect(reused.result).toEqual(fresh.result)
+  expect([...cache.transferScores.values()].some(row=>row.fitReuses>0)).toBe(true)
+})

@@ -212,7 +212,9 @@ export function createOptimStreamPosteriorCache() {
     full: factor(),
     quality: factor(),
     transferKernels: new Map<string, TransferKernel>(),
-    transferScores: new Map<string, { prefix: string[]; logOdds: number; scored: number }>(),
+    transferScores: new Map<string, { prefix: string[]; logOdds: number; scored: number;
+      fitted?: { prefixLength: number; targetFit: RawHierarchicalFit; transferFit: RawHierarchicalFit };
+      fitBuilds: number; fitReuses: number }>(),
     hierarchical: new Map<string, HierarchicalLaneCache>(),
   }
 }
@@ -401,7 +403,25 @@ function* guardedHierarchicalChannel(rows: HierarchicalRow[], channel: Parameter
   const signature=live.map(transferRowSignature)
   let receipt=cache.transferScores.get(key)
   if (!receipt || receipt.prefix.length>signature.length || receipt.prefix.some((v,i)=>v!==signature[i]))
-    receipt={prefix:[],logOdds:0,scored:0}
+    receipt={prefix:[],logOdds:0,scored:0,fitBuilds:0,fitReuses:0}
+  const scoreReceipt=receipt
+  // The final pair of experts at epoch n is exactly the pair required to
+  // score the next revealed observation. Reuse the immutable fitted prefix
+  // rather than factorizing it again. A changed signature resets the pair.
+  const fitPair = function* (prefixLength: number) {
+    if(scoreReceipt.fitted?.prefixLength===prefixLength){
+      scoreReceipt.fitReuses++
+      return scoreReceipt.fitted
+    }
+    const prefix=[...baseline,...live.slice(0,prefixLength)]
+    const targetFit=yield* fitHierarchicalChannel(prefix,channel,independent,prior)
+    const transferFit=yield* fitHierarchicalChannel([...historical,...prefix],channel,parameters,prior)
+    const fitted={prefixLength,targetFit,transferFit}
+    scoreReceipt.fitted=fitted
+    scoreReceipt.fitBuilds++
+    cache.transferScores.set(key,scoreReceipt)
+    return fitted
+  }
   // Score only genuinely revealed live outcomes, including censored probes,
   // against predictions conditioned on earlier evidence. Unknown chronology
   // (e.g. imported cache rows) remains conditioning-only evidence.
@@ -414,9 +434,7 @@ function* guardedHierarchicalChannel(rows: HierarchicalRow[], channel: Parameter
     if(live[i-1]?.revealedAt===next.revealedAt||live[i+1]?.revealedAt===next.revealedAt){
       receipt.prefix.push(signature[i]);cache.transferScores.set(key,receipt);continue
     }
-    const prefix=[...baseline,...live.slice(0,i)]
-    const targetFit=yield* fitHierarchicalChannel(prefix,channel,independent,prior)
-    const transferFit=yield* fitHierarchicalChannel([...historical,...prefix],channel,parameters,prior)
+    const {targetFit,transferFit}=yield* fitPair(i)
     const a=transferPredictiveLogScore(targetFit.predict(next),next.value,targetFit.noiseVariance,next.censored)
     const b=transferPredictiveLogScore(transferFit.predict(next),next.value,transferFit.noiseVariance,next.censored)
     if(a!==undefined&&b!==undefined&&Number.isFinite(receipt.logOdds+b-a)){
@@ -427,8 +445,7 @@ function* guardedHierarchicalChannel(rows: HierarchicalRow[], channel: Parameter
     cache.transferScores.set(key,receipt)
   }
   const weight=transferModelWeight(receipt.logOdds)
-  const targetFit=yield* fitHierarchicalChannel([...baseline,...live],channel,independent,prior)
-  const transferFit=yield* fitHierarchicalChannel([...historical,...baseline,...live],channel,parameters,prior)
+  const {targetFit,transferFit}=yield* fitPair(live.length)
   return {
     transferGuard:{weight,scored:receipt.scored},
     predict(point){return mixTransferPrediction(targetFit.predict(point),transferFit.predict(point),weight)},
