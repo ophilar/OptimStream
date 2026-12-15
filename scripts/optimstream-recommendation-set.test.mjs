@@ -483,8 +483,12 @@ test('compares priced probe and refinement actions without imputed cold gain',()
  assert.equal(choose({refinements:[]}),probe)
  assert.equal(choose({remainingSeconds:1,probe:undefined}),cold)
  assert.equal(choose({remainingSeconds:1,probe:undefined,cold:[]}),undefined)
- assert.equal(choose({opportunityRate:.4}),undefined)
- assert.equal(choose({probe:undefined,refinements:[],opportunityRate:0}),undefined)
+ // A known opportunity rate does not establish the value of a still
+ // unpriced cold action. The whole-domain stopping gate owns abstention.
+ assert.equal(choose({opportunityRate:.4}),cold)
+ assert.equal(choose({opportunityRate:.4,cold:[]}),undefined)
+ assert.equal(choose({probe:undefined,refinements:[],opportunityRate:0}),cold)
+ assert.equal(choose({probe:undefined,refinements:[],opportunityRate:0,cold:[]}),undefined)
  assert.equal(choose({probe:{kind:'probe'},refinements:[]}).kind,'probe')
 })
 
