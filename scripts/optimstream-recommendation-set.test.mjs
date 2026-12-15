@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { validateFrozenSamplingPlan, chooseProgressiveAuditBatch, createIndependentFinalistPanel, auditProgressiveRecommendationSet, captureMatchedCataloguePanels, createProgressiveAuditReceiptCache, orderIndependentAuditPlan, selectionApprovalBinding, qualifiedObservationBinding } from '../src/main/services/OptimizationFinalistValidation.mjs'
 import { candidateEncodingKey } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
 import { test } from 'node:test'
-import { calibratedPanelEconomicHeadroom, calibratedFullFileEconomicHeadroom, evaluateFullFileApproval, captureFullFileReference, createFullFileReferenceObserver, assembleFullFileCalibration, resolveFullFileCalibration, canonicalPriorSourceKeys, assertReferenceTrainingContext, evaluateResearchAuditStop, assembleJointReferenceCalibration, usesIsolatedJointEvidence, createJointReferenceObserver, evaluateLiveJointEpoch, calibrateJointDecisionResolution, replayJointDecision, replayJointCatalogueTrajectory } from './optimstream-adaptive-calibration.mjs'
+import { calibratedPanelEconomicHeadroom, calibratedFullFileEconomicHeadroom, evaluateFullFileApproval, resolveCalibratedCardinality, applyCalibratedCardinality, captureFullFileReference, createFullFileReferenceObserver, assembleFullFileCalibration, resolveFullFileCalibration, canonicalPriorSourceKeys, assertReferenceTrainingContext, evaluateResearchAuditStop, assembleJointReferenceCalibration, usesIsolatedJointEvidence, createJointReferenceObserver, evaluateLiveJointEpoch, calibrateJointDecisionResolution, replayJointDecision, replayJointCatalogueTrajectory } from './optimstream-adaptive-calibration.mjs'
 import { provisionalRecommendationSet, isFeasibleAnchoredRecommendation, summarizeRecommendationProjection, summarizeMeasuredActionDomain, createMeasuredSubsetRefinement, compatibleRefinedKeys, createNestedFidelityProgression, chooseConcurrentScoreCapacity, summarizeConcurrentActionDomain, accumulatePairedDiscrepancy, widenWithPairedDiscrepancy, evaluateJointActionEconomics, jointEconomicStopReceipt, jointSearchCompletion, preferredProbeAcquisition, measuredAuditPair, estimateConcurrentRecommendationPair, planConcurrentQuadratureRefinement, estimateConcurrentBatchCost, selectRecommendationAction, nominateAuditReplacementPool, measureBatchMarginalUtility, matchedRecommendationPanelEvidence, boundJointRecommendationGap, estimateFidelityAction, estimateJointFidelityAction, nominateConcurrentRefinement, combineConcurrentActionDomains, matchedFidelityFrameEvidence, measuredFidelityPair, recommendationQuality, recommendationVideoRate, recommendationEncodeEffort, measuredRecommendationPoints, selectAnchoredRecommendationSet, measuredRecommendationSet, prepareAnchoredReplacementGain, prepareJointQualityDiscovery, measureMarginalUtility, estimateMarginalUtilityRate, estimateTitleMarginalUtilityRate, estimatedEconomicBound } from '../src/main/services/OptimStreamRecommendationSet.mjs'
 
 const p = (key, mean, p5, savings, effort) => ({ key, mean, p5, savings, effort })
@@ -1383,4 +1383,37 @@ test('full-file reference replay requires identical frozen corpus and initial ca
   assert.throws(()=>assertReferenceTrainingContext(context,{...context,referenceSeedPolicy:'cold'}),/changed/)
   assert.throws(()=>assertReferenceTrainingContext(context,{...context,referenceInitialEvidenceFingerprint:a}),/changed/)
   assert.throws(()=>assertReferenceTrainingContext(context,{...context,referencePriorEvidence:{...referencePriorEvidence,fingerprint:b}}),/changed/)
+})
+
+
+test('calibrated cardinality minimizes supported slots against the full three-slot bound',()=>{
+ const h='a'.repeat(64),calibration={status:'available',target:'complete-encoded-file',fingerprint:h,
+   envelope:{scope:h,alpha:.05,utilityResolution:.031}}
+ const bounds={covered:true,anchored:true,cardinalityBounds:[
+   {k:1,keys:['a'],lower:.61,upper:.62},
+   {k:2,keys:['a','b'],lower:.68,upper:.70},
+   {k:3,keys:['a','b','c'],lower:.69,upper:.70}]}
+ const evaluation={replayComplete:true,provisional:false,statisticallyAdequate:true,bounds,
+   selectedKeys:['a','b','c'],gapWithNumericalError:.025,numericalError:.005}
+ const decision=resolveCalibratedCardinality(evaluation,.031)
+ assert.deepEqual(decision.keys,['a','b'])
+ assert.equal(decision.cardinality,2)
+ assert.ok(Math.abs(decision.lossUpper-.025)<1e-12)
+ assert.deepEqual(resolveCalibratedCardinality(evaluation,.016).keys,['a','b','c'])
+ assert.equal(resolveCalibratedCardinality(evaluation,.014),undefined)
+ assert.equal(resolveCalibratedCardinality({...evaluation,numericalError:undefined},.031),undefined)
+ assert.equal(resolveCalibratedCardinality({...evaluation,provisional:true},.031),undefined)
+ assert.equal(resolveCalibratedCardinality({...evaluation,bounds:{...bounds,anchored:false}},.031),undefined)
+ const approval=evaluateFullFileApproval(calibration,evaluation,evaluation.selectedKeys,{auditComplete:true,outputPlanIndependent:true})
+ assert.equal(approval.status,'validated')
+ assert.deepEqual(approval.keys,['a','b'])
+ const panel={set:{keys:['a','b','c'],bounds:bounds.cardinalityBounds},recommendations:['a','b','c'].map(key=>({key}))}
+ const reduced=applyCalibratedCardinality(panel,approval,row=>row.key)
+ assert.deepEqual(reduced.set.keys,['a','b'])
+ assert.deepEqual(reduced.recommendations,[panel.recommendations[0],panel.recommendations[1]])
+ assert.equal(reduced.set.bounds,panel.set.bounds)
+ assert.deepEqual(reduced.preReductionKeys,panel.set.keys)
+ assert.deepEqual(panel.set.keys,['a','b','c'])
+ assert.throws(()=>applyCalibratedCardinality({...panel,recommendations:panel.recommendations.slice(0,1)},approval,row=>row.key),/unaudited/)
+ assert.equal(applyCalibratedCardinality(panel,{status:'insufficient-validation'},row=>row.key),panel)
 })

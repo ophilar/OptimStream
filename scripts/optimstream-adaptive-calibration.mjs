@@ -300,7 +300,7 @@ export function evaluateJointDecisionEnvelope(envelope, decision, excludedSource
   const statisticallyAdequate=selectedKeys.length>0&&bounds.covered&&bounds.anchored&&
     gapWithNumericalError<=envelope.utilityResolution
   return {evidenceKind:'joint-decision-replay',status:statisticallyAdequate?'statistical-criteria-met':'statistical-criteria-unresolved',
-    envelope,bounds,gapWithNumericalError,statisticallyAdequate,
+    envelope,bounds,gapWithNumericalError,numericalError,statisticallyAdequate,
     liveQualification:false,economicStoppingEvaluated:false,replayComplete:true,
     provisional,selectedKeys:[...selectedKeys],shadowOnly:true}
 }
@@ -696,6 +696,51 @@ export function resolveFullFileCalibration(receipt,{scope,sourceKey}){
 /** Qualification is a different gate from estimated economic stopping.
  * Require actual audited selected rows and simultaneous full-file bounds,
  * including positive savings for every selected member. */
+/** Select the smallest supported cardinality, not merely the cardinality
+ * with the largest measured point estimate. The interval upper bound on
+ * H3 minus the anchored subset's lower bound on Hk bounds the utility
+ * lost by returning that subset. Include the declared numerical error.
+ * This is conditional on the simultaneous calibration, not a deterministic
+ * proof or proof that all smaller cardinalities are inadequate. */
+export function resolveCalibratedCardinality(evaluation,utilityResolution){
+  if(evaluation?.replayComplete!==true||evaluation.provisional!==false||
+    evaluation.statisticallyAdequate!==true||evaluation.bounds?.covered!==true||evaluation.bounds?.anchored!==true||
+    !Number.isFinite(utilityResolution)||utilityResolution<0)return undefined
+  const bounds=evaluation.bounds.cardinalityBounds,selected=evaluation.selectedKeys
+  if(!Array.isArray(bounds)||bounds.length!==3||!Array.isArray(selected)||!selected.length||selected.length>3||
+    new Set(selected).size!==selected.length||bounds.some((b,i)=>b.k!==i+1||!Array.isArray(b.keys)||
+      b.keys.length>b.k||new Set(b.keys).size!==b.keys.length||b.keys.some(key=>!selected.includes(key))||
+      ![b.lower,b.upper].every(Number.isFinite)||b.lower<0||b.upper<b.lower||b.upper>1))return undefined
+  const numericalError=evaluation.numericalError
+  if(!Number.isFinite(numericalError)||numericalError<0)return undefined
+  // A smaller bound cannot stand in for the full three-slot upper bound.
+  const upper=bounds[2].upper
+  const alternatives=bounds.map(b=>({k:b.k,keys:b.keys,lower:b.lower,
+    lossUpper:Math.max(0,upper-b.lower)+numericalError}))
+  const chosen=alternatives.find(b=>b.keys.length&&b.lossUpper<=utilityResolution)
+  if(!chosen)return undefined
+  return {keys:[...chosen.keys],cardinality:chosen.keys.length,slotLimit:chosen.k,
+    threeSlotUpper:upper,lower:chosen.lower,lossUpper:chosen.lossUpper,
+    utilityResolution,numericalError,considered:alternatives,
+    evidence:'simultaneous-calibrated-cardinality-bound',deterministicCertificate:false}
+}
+
+/** Reduce only a fully qualified panel, using the original audited rows.
+ * Keep its full measured-domain bounds and record the smaller returned set
+ * separately; no unmeasured point or new audit can enter the selection. */
+export function applyCalibratedCardinality(panel,approval,candidateKey){
+  const choice=approval?.cardinalityDecision
+  if(approval?.status!=='validated'||!choice)return panel
+  if(!panel?.set||!Array.isArray(panel.recommendations)||
+    JSON.stringify(approval.keys)!==JSON.stringify(choice.keys))
+    throw new Error('Calibrated cardinality lost its audited panel')
+  const byKey=new Map(panel.recommendations.map(row=>[candidateKey(row),row]))
+  if(choice.keys.some(key=>!byKey.has(key)))throw new Error('Calibrated cardinality includes an unaudited coordinate')
+  return {...panel,set:{...panel.set,keys:[...choice.keys]},
+    recommendations:choice.keys.map(key=>byKey.get(key)),
+    cardinalityDecision:choice,preReductionKeys:[...panel.set.keys]}
+}
+
 export function evaluateFullFileApproval(calibration,evaluation,selectedKeys,{auditComplete,outputPlanIndependent}={}){
   const incomplete=reason=>({status:'insufficient-validation',reason,liveQualification:false})
   if(calibration?.status!=='available'||calibration.target!=='complete-encoded-file')
@@ -709,9 +754,11 @@ export function evaluateFullFileApproval(calibration,evaluation,selectedKeys,{au
   if(!Array.isArray(selectedKeys)||!selectedKeys.length||selectedKeys.length>3||new Set(selectedKeys).size!==selectedKeys.length||
     !Array.isArray(evaluation.selectedKeys)||JSON.stringify(evaluation.selectedKeys)!==JSON.stringify(selectedKeys))
     return incomplete('incompatible-audited-selection')
+  const cardinalityDecision=resolveCalibratedCardinality(evaluation,calibration.envelope.utilityResolution)
   return {status:'validated',qualification:'calibrated-full-file-recommendation',
     target:calibration.target,scope:calibration.envelope.scope,calibrationFingerprint:calibration.fingerprint,
-    alpha:calibration.envelope.alpha,keys:[...selectedKeys],bounds:evaluation.bounds,
+    alpha:calibration.envelope.alpha,keys:cardinalityDecision?.keys??[...selectedKeys],bounds:evaluation.bounds,
+    ...(cardinalityDecision?{cardinalityDecision}:{}),
     gapWithNumericalError:evaluation.gapWithNumericalError,liveQualification:true}
 }
 
