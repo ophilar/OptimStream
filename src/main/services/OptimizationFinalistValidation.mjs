@@ -314,6 +314,14 @@ export function createProgressiveAuditReceiptCache(measureBlock) {
         return receipt
       }catch(error){receipts.delete(key);throw error}
     },
+    completedTimings(){
+      return [...receipts.entries()].flatMap(([key,entry])=>{
+        const receipt=entry.receipt,row=receipt?.result?.candidate
+        if(!receipt?.result?.sample||!row||row.qualityRejectedReason||row.playbackBlockers?.length||row.incompleteMeasurement||
+          !Number.isFinite(receipt.elapsedMs)||receipt.elapsedMs<=0)return []
+        return [{candidate:row,block:JSON.parse(key)[1],elapsedMs:receipt.elapsedMs}]
+      })
+    },
     /** The cache owns frame receipts and derives only contiguous pooled
      * prefixes. A missing block cannot be replaced by a later block. */
     progress(candidate,blockCount,poolBlocks){
@@ -336,7 +344,7 @@ export function createProgressiveAuditReceiptCache(measureBlock) {
 }
 
 export async function auditProgressiveRecommendationSet({tuningCandidates,tuningSet,options,
-  windows,signal,measureBlock,poolBlocks,includeReplacements=false,onPrefix}) {
+  windows,signal,measureBlock,poolBlocks,includeReplacements=false,onPrefix,allowAdaptiveStop=false}) {
   const observations=[],prefixes=[],replacementEvents=[]
   let replacementPool
   const incomplete=(reason,status='panel-incomplete')=>({status,reason,observations,prefixes,
@@ -434,6 +442,10 @@ export async function auditProgressiveRecommendationSet({tuningCandidates,tuning
       status:'provisional',statisticalCoverage:false}
     if(onPrefix)prefix.calibratedDecision=await onPrefix({blocks:index+1,rows,set,rejectedKeys:frozen.filter(e=>e.rejected).map(e=>e.key)})
     prefixes.push(prefix)
+    if(allowAdaptiveStop&&index+1<windows.length&&set.keys.length&&prefix.calibratedDecision?.auditStop?.stop===true){
+      return {status:'panel-prefix-observed',observations,prefixes,...last,replacementPool,replacementEvents,
+        qualification:'research-prefix-adequate',auditStop:prefix.calibratedDecision.auditStop,statisticalCoverage:false}
+    }
     break
     }
     if(frozen.every(e=>e.rejected))break

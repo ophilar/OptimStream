@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { createIndependentFinalistPanel, auditProgressiveRecommendationSet, captureMatchedCataloguePanels, createProgressiveAuditReceiptCache } from '../src/main/services/OptimizationFinalistValidation.mjs'
 import { candidateEncodingKey } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
 import { test } from 'node:test'
-import { assembleJointReferenceCalibration, usesIsolatedJointEvidence, createJointReferenceObserver, evaluateLiveJointEpoch, calibrateJointDecisionResolution, replayJointDecision, replayJointCatalogueTrajectory } from './optimstream-adaptive-calibration.mjs'
+import { evaluateResearchAuditStop, assembleJointReferenceCalibration, usesIsolatedJointEvidence, createJointReferenceObserver, evaluateLiveJointEpoch, calibrateJointDecisionResolution, replayJointDecision, replayJointCatalogueTrajectory } from './optimstream-adaptive-calibration.mjs'
 import { createNestedFidelityProgression, chooseConcurrentScoreCapacity, accumulatePairedDiscrepancy, widenWithPairedDiscrepancy, evaluateJointActionEconomics, measuredAuditPair, estimateConcurrentRecommendationPair, estimateConcurrentBatchCost, selectRecommendationAction, nominateAuditReplacementPool, measureBatchMarginalUtility, matchedRecommendationPanelEvidence, boundJointRecommendationGap, estimateFidelityAction, matchedFidelityFrameEvidence, measuredFidelityPair, recommendationQuality, selectAnchoredRecommendationSet, measuredRecommendationSet, prepareAnchoredReplacementGain, prepareJointQualityDiscovery, measureMarginalUtility, estimateMarginalUtilityRate, estimateTitleMarginalUtilityRate, estimatedEconomicBound } from '../src/main/services/OptimStreamRecommendationSet.mjs'
 
 const p = (key, mean, p5, savings, effort) => ({ key, mean, p5, savings, effort })
@@ -810,4 +810,34 @@ test('nested fidelity progresses across multiple levels without replacing baseli
  assert.equal(progress.read(b,200).row.sampledDurationSeconds,1)
  const probe={kind:'probe',costSeconds:4},cold={kind:'refine',costSeconds:1}
  assert.equal(selectRecommendationAction({probe,cold:[cold]}),cold)
+})
+
+test('research audit early exit requires statistical and economic evidence and explicit activation',async()=>{
+ const evaluation={replayComplete:true,provisional:false,statisticallyAdequate:true,gapWithNumericalError:.01}
+ const args={evaluation,valuation:.1,pendingCosts:[1,2]}
+ assert.equal(evaluateResearchAuditStop(args).stop,true)
+ assert.equal(evaluateResearchAuditStop(args).liveQualification,false)
+ assert.equal(evaluateResearchAuditStop({...args,pendingCosts:[1,undefined]}).reason,'unpriced-audit-action')
+ assert.equal(evaluateResearchAuditStop({...args,pendingCosts:[]}).stop,false)
+ assert.equal(evaluateResearchAuditStop({...args,evaluation:{...evaluation,provisional:true}}).stop,false)
+ assert.equal(evaluateResearchAuditStop({...args,valuation:undefined}).stop,false)
+ assert.equal(evaluateResearchAuditStop({...args,evaluation:{...evaluation,gapWithNumericalError:.1}}).stop,false)
+ const metricBasis={model:'vmaf_v1.0.16_3d0h',domain:'sdr',vmafMaximum:100,qualityContract:'uncalibrated',colorEvidence:'embedded',rangeEvidence:'embedded'}
+ const a={encoder:'x265',preset:'medium',quality:20,metricBasis,vmafMean:95,vmafP5:90,outputBytes:40,sampledDurationSeconds:1,encodingDurationMs:100}
+ const options={sourceBytes:1000,durationSeconds:10,retainedBytesPerSecond:10,maximumVideoRate:90,candidateKey:candidateEncodingKey,comparable:()=>true}
+ let calls=0
+ const auditArgs={tuningCandidates:[a],tuningSet:measuredRecommendationSet([a],options),options,
+   windows:[{startSeconds:1,durationSeconds:1},{startSeconds:4,durationSeconds:1}],signal:new AbortController().signal,
+   measureBlock:async row=>{calls++;return {candidate:row,sample:{}}},poolBlocks:blocks=>blocks[0].candidate,
+   onPrefix:()=>({auditStop:evaluateResearchAuditStop(args)})}
+ const shadow=await auditProgressiveRecommendationSet(auditArgs)
+ assert.equal(shadow.status,'panel-observed')
+ assert.equal(calls,2)
+ calls=0
+ const active=await auditProgressiveRecommendationSet({...auditArgs,allowAdaptiveStop:true})
+ assert.equal(active.status,'panel-prefix-observed')
+ assert.equal(calls,1)
+ assert.equal(active.qualification,'research-prefix-adequate')
+ assert.equal(active.statisticalCoverage,false)
+ assert.equal(active.recommendations.length,1)
 })

@@ -449,7 +449,8 @@ export function usesIsolatedJointEvidence(options) {
 /** Assemble a shadow-only calibration receipt from explicitly assigned,
  * source-disjoint live trajectory reports. No automatic reassignment,
  * selection of favorable residuals, or fabricated missing evidence. */
-export function assembleJointReferenceCalibration({training,calibration,axes,alpha}) {
+export function assembleJointReferenceCalibration({training,calibration,axes,alpha,numericalError}) {
+  if(numericalError!==undefined&&(!Number.isFinite(numericalError)||numericalError<0))throw new Error('Invalid supplied numerical error bound')
   if(!Array.isArray(training)||!Array.isArray(calibration)||
     !Array.isArray(axes)||training.length<2)throw new Error('Require explicit training and calibration reports')
   let scope
@@ -478,7 +479,27 @@ export function assembleJointReferenceCalibration({training,calibration,axes,alp
   const input={scope,axes,alpha,training:trainingTitles,calibration:calibrationTitles}
   const envelope=calibrateJointDecisionResolution(input)
   return {evidenceKind:'joint-reference-calibration',target:'terminal-reserved-panel',
-    calibration:input,envelope,shadowOnly:true,liveQualification:false}
+    calibration:input,envelope,...(numericalError!==undefined?{numericalError,numericalErrorEvidence:'supplied-bound'}:{}),shadowOnly:true,liveQualification:false}
+}
+
+
+/** Final audit-phase decision only. The empirical cost estimate is not a
+ * guaranteed time lower bound; adequate finite-panel uncertainty never
+ * proves whole-file feasibility or global acquisition convergence. */
+export function evaluateResearchAuditStop({evaluation,valuation,pendingCosts}){
+  const unresolved=reason=>({stop:false,reason,estimatedOnly:true,liveQualification:false})
+  if(evaluation?.replayComplete!==true||evaluation.provisional!==false||
+    evaluation.statisticallyAdequate!==true||!Number.isFinite(evaluation.gapWithNumericalError)||
+    evaluation.gapWithNumericalError<0)return unresolved('unresolved-statistical-prefix')
+  if(!Array.isArray(pendingCosts)||pendingCosts.some(v=>!positive(v)))return unresolved('unpriced-audit-action')
+  if(!pendingCosts.length)return unresolved('audit-domain-exhausted')
+  if(!positive(valuation))return unresolved('unknown-opportunity-rate')
+  const minimumSeconds=pendingCosts.reduce((min,v)=>Math.min(min,v),Infinity)
+  const minimumCost=valuation*minimumSeconds,gap=evaluation.gapWithNumericalError
+  if(!positive(minimumCost))return unresolved('unrepresentable-audit-cost')
+  const stop=gap+Number.EPSILON*16*(gap+minimumCost)<minimumCost
+  return {stop,reason:stop?'estimated-audit-prefix-adequacy':'additional-audit-value-not-excluded',
+    pendingActions:pendingCosts.length,minimumSeconds,minimumCost,gap,valuation,estimatedOnly:true,liveQualification:false}
 }
 
 /** Replay new-coordinate decisions against hidden audit measurements.
