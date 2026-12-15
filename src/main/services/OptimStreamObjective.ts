@@ -128,6 +128,8 @@ export type OptimStreamFeasibilityPolicy = {
   recommendationQualityBasis?: RecommendationQualityBasis
   /** Concurrent policy needs its own priced action-set stopping bound. */
   concurrentAcquisition?: boolean
+  /** A coordinator owns the decision across probe, fidelity and audit actions. */
+  jointActionAcquisition?: boolean
   fidelityDiscrepancies?: ReadonlyMap<string, PairedDiscrepancy>
   auditDiscrepancies?: ReadonlyMap<string, PairedDiscrepancy>
   marginalUtilityReceipts?: readonly MarginalUtilityReceipt[]
@@ -1325,14 +1327,14 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
       ...(bound ? { economicBound: { ...bound, stop, pricedForecasts: pricedRecommendationForecasts,
         minimumProbeSeconds: minimumRecommendationProbeSeconds } } : {}),
       ...(valuation ? { marginalValuation: { ...valuation, effortReference: valuationReference, phase: valuationPhase } } : {}),
-      phase: stop ? 'estimated-economic-stop' : qualityChoice ? 'quality-discovery' : recommendationChoice ? 'recommendation-search' : 'fallback',
+      phase: stop && !policy.jointActionAcquisition ? 'estimated-economic-stop' : qualityChoice ? 'quality-discovery' : recommendationChoice ? 'recommendation-search' : 'fallback',
       coverage: !jointQuality ? 'unavailable' : !full ? 'incomplete' : covered ? 'model-covered' : 'model-uncovered',
       forecasts: qualityForecasts, blocking: qualityBlockers, total: forecastPoints.length, missingMeasuredQuality,
       probePricing: { priced: pricedRecommendationForecasts, total: forecastPoints.length,
         ...(Number.isFinite(minimumRecommendationProbeSeconds)?{minimumCostSeconds:minimumRecommendationProbeSeconds}:{}) },
       optimalityCertified: false,
     })
-    if (stop && bound && scale !== undefined) {
+    if (stop && bound && scale !== undefined && !policy.jointActionAcquisition) {
       // Existing stopping adapter's byte-equivalent fields represent scaled
       // utility and scaled opportunity cost, not physical bytes saved.
       policy.onEconomicStop?.({ optimisticAdditionalBytes: bound.remainingUtility * scale,

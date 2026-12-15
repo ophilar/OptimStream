@@ -287,7 +287,8 @@ export function createOptimizationEngine(deadline: number | (() => number), solv
       const concurrent = options.concurrentProbes === true
       if (concurrent && (calibrated || ordered || !options.deviceScheduler || maximumCandidates !== undefined || solver.kind !== 'anchored-replacement-experimental'))
         throw new Error('Concurrent probes require the unqualified anchored research policy and stage scheduler')
-      const feasibilityPolicy = options.feasibilityPolicy && { ...options.feasibilityPolicy, concurrentAcquisition: concurrent }
+      const feasibilityPolicy = options.feasibilityPolicy && { ...options.feasibilityPolicy, concurrentAcquisition: concurrent,
+        jointActionAcquisition: Boolean(options.refineBeforeProbe) && solver.kind === 'anchored-replacement-experimental' }
       type Decision = Parameters<NonNullable<OptimStreamProbeOptions['onDecision']>>[0]
       let latestDecision: Decision | undefined
       const batchDecisions = new Map<string, { decision: Decision | undefined; estimateMs: number | undefined; selectionMs: number | undefined }>()
