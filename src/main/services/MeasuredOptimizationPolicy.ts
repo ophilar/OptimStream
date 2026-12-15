@@ -833,6 +833,7 @@ type OptimStreamProbeDecision = {
   economicStop?: OptimStreamEconomicStop
   economicAssessment?: OptimStreamEconomicAssessment
   recommendationPhase?: OptimStreamRecommendationPhase
+  concurrentPricing?: ReturnType<typeof import('./OptimStreamRecommendationSet.mjs').summarizeConcurrentActionDomain>
   resolution?: { unsupportedCount: number; unresolvedAttempted: Array<{ key: string; reason: string }> }
   selectionTiming?: { preparationMs: number; objectiveMs: number; totalMs: number; cooperativeYields: number; predictedNoFit: number }
   lexicographicAllocation?: { eligibleFamilies: number; attemptedFamilies: number; earnedContrastFamilies: number;

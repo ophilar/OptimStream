@@ -1877,8 +1877,9 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       const modelCold=modelAction&&modelAction.gainPerSecond===undefined?[modelAction]:[]
       const coldActions=[...cold,...qualificationCold,...modelCold].sort((a,b)=>a.costSeconds-b.costSeconds)
       const pricing=decision?.recommendationPhase?.probePricing
-      const remainingUtility=latestJointDecision?.replayComplete?latestJointDecision.gapWithNumericalError:
-        decision?.recommendationPhase?.economicBound?.remainingUtility
+      // The shadow calibration epoch can precede a fidelity or audit reveal.
+      // Economic stopping uses only the current frozen projection.
+      const remainingUtility=projectionMatches?decision?.recommendationPhase?.economicBound?.remainingUtility:undefined
       const fidelityPrices=new Map(estimates.map(row=>[policy.candidateEncodingKey(row.row),row]))
       const qualificationPrices=new Map(qualificationEstimates.map(row=>[policy.candidateEncodingKey(row.row),row]))
       const fidelityDomain=summarizeMeasuredActionDomain('fidelity',domainKeys,domainStates.map(state=>{
@@ -1900,9 +1901,13 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
           decision?.resolution?.unresolvedAttempted.length===0,
           pending:pricing?.total,priced:pricing?.priced,minimumCostSeconds:pricing?.minimumCostSeconds},
         fidelityDomain,qualificationDomain,
-        {kind:'concurrent',complete:!concurrentProbes,pending:concurrentProbes?undefined:0,priced:concurrentProbes?undefined:0},
-        {kind:'model-refinement',complete:modelSnapshot?.complete===true||numericalGap===0,
-          pending:modelSnapshot?.complete===true||numericalGap===0?0:undefined,priced:modelSnapshot?.complete===true||numericalGap===0?0:undefined},
+        decision?.concurrentPricing??{kind:'concurrent',complete:!concurrentProbes,
+          pending:concurrentProbes?undefined:0,priced:concurrentProbes?undefined:0},
+        {kind:'model-refinement',
+          complete:modelSnapshot?.complete===true||numericalGap===0||modelPriced.length===1,
+          pending:modelSnapshot?.complete===true||numericalGap===0?0:1,
+          priced:modelSnapshot?.complete===true||numericalGap===0?0:modelPriced.length,
+          minimumCostSeconds:modelPriced[0]?.costSeconds},
       ]})
       latestJointEconomics.measuredActionDomains={fidelity:fidelityDomain,qualification:qualificationDomain}
       if(jointEconomicStopReceipt(latestJointEconomics,Number(input.size)))return false

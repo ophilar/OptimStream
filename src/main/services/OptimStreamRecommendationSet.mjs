@@ -667,6 +667,45 @@ export function chooseConcurrentScoreCapacity(firstSeconds,secondSeconds,history
   return {...incumbent,trial:false}
 }
 
+/** Cover all admissible distinct-device pairs and score capacities by
+ * grouping coordinates by device, rather than enumerating O(n^2) pairs.
+ * The common remaining-utility ceiling covers every pair's gain. Cost
+ * prices use only observed compatible batch ratios; cold pairs/capacities
+ * remain unresolved. This is estimated coverage, never a runtime bound. */
+export function summarizeConcurrentActionDomain(devices, history, maxCapacity, enabled) {
+  const result={kind:'concurrent',complete:true,pending:0,priced:0}
+  if(!enabled)return result
+  if(!Array.isArray(devices)||![1,2].includes(maxCapacity))return {...result,complete:false}
+  const seen=new Set()
+  for(const d of devices){
+    if(typeof d.gpuId!=='string'||seen.has(d.gpuId)||!Number.isSafeInteger(d.pending)||d.pending<0||
+      !Number.isSafeInteger(d.priced)||d.priced<0||d.priced>d.pending)return {...result,complete:false}
+    seen.add(d.gpuId)
+  }
+  let minimumCostSeconds=Infinity
+  const unresolved=[]
+  for(let i=0;i<devices.length;i++)for(let j=i+1;j<devices.length;j++){
+    const a=devices[i],b=devices[j],count=a.pending*b.pending
+    if(!count)continue
+    if(!Number.isSafeInteger(result.pending+count*maxCapacity))return {...result,complete:false}
+    const key=JSON.stringify([a.gpuId,b.gpuId].sort())
+    for(let capacity=1;capacity<=maxCapacity;capacity++){
+      result.pending+=count
+      const cost=a.priced===a.pending&&b.priced===b.pending?
+        estimateConcurrentBatchCost(a.minimumCostSeconds,b.minimumCostSeconds,
+          (history.get(key)??[]).filter(row=>row.scoreCapacity===capacity)):undefined
+      if(!cost?.samples){
+        unresolved.push({devices:[a.gpuId,b.gpuId],scoreCapacity:capacity,reason:'missing-compatible-batch-price'})
+        continue
+      }
+      result.priced+=count
+      minimumCostSeconds=Math.min(minimumCostSeconds,cost.costSeconds)
+    }
+  }
+  return {...result,complete:result.pending===result.priced,
+    ...(Number.isFinite(minimumCostSeconds)?{minimumCostSeconds}:{}),unresolved}
+}
+
 /** Empirical paired discrepancies in the predictor's units. Distinct
  * measurement scopes remain separate; these maxima are observations, not
  * independently calibrated uncertainty bounds. */

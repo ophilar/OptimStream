@@ -1,5 +1,5 @@
 import { activeOptimStreamSearchCatalogue, candidateEncodingKey, resolvedOptimizationCoordinateKeys, isComparableOptimStreamObservation, type CandidateEncodingParameters, type MeasuredCandidate, type OptimStreamProbeOptions, type createOptimStreamControlVerification } from './MeasuredOptimizationPolicy'
-import { measureMarginalUtility, measureBatchMarginalUtility, estimateConcurrentRecommendationPair, chooseConcurrentScoreCapacity, recommendationQuality, type MarginalUtilityReceipt, type RecommendationPoint } from './OptimStreamRecommendationSet.mjs'
+import { measureMarginalUtility, measureBatchMarginalUtility, estimateConcurrentRecommendationPair, chooseConcurrentScoreCapacity, summarizeConcurrentActionDomain, recommendationQuality, type MarginalUtilityReceipt, type RecommendationPoint } from './OptimStreamRecommendationSet.mjs'
 import { createOptimStreamPosteriorCache, type OptimStreamSizeLowerBound, type OptimStreamForecastResiduals } from './OptimStreamObjective'
 import { runMeasuredSearchRounds, isSampledSavingsImpossible, OptimStreamTerminationError } from './MeasuredOptimizationService'
 import { createOptimizationSolver, type OptimizationSolverContext, type OptimizationSolverKind } from './OptimizationSolver'
@@ -339,8 +339,10 @@ export function createOptimizationEngine(deadline: number | (() => number), solv
               reserveSoftwareProbe: !calibrated && maximumCandidates !== undefined &&
                 !admission.hasMeasurementSlot(maximumCandidates - 1),
               probeWallMs, warmStarts, sizeLowerBounds: options.sizeLowerBounds, feasibilityPolicy, onDecision: decision => {
-                latestDecision = decision
-                options.onDecision?.(decision)
+                latestDecision = { ...decision, concurrentPricing: summarizeConcurrentActionDomain(
+                  decision.recommendationPhase?.probePricing?.devices, batchCosts,
+                  options.deviceScheduler?.maxScoreCapacity ?? 1, concurrent) }
+                options.onDecision?.(latestDecision)
               },
             },
           })

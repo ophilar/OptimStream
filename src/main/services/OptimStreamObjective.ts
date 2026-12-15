@@ -115,7 +115,8 @@ export type OptimStreamRecommendationPhase = {
   blocking: number
   total: number
   missingMeasuredQuality?: number
-  probePricing?: { priced: number; total: number; minimumCostSeconds?: number }
+  probePricing?: { priced: number; total: number; minimumCostSeconds?: number;
+    devices?: { gpuId: string; pending: number; priced: number; minimumCostSeconds?: number }[] }
   optimalityCertified: false
   marginalValuation?: { samples: number; rate: number; historicalTitles: number; incompleteTitles: number; currentTitle: boolean; evidence: 'observed-title-prefixes'; effortReference?: number; phase: 'quality-discovery' | 'recommendation-search' }
   economicBound?: { remainingUtility: number; minimumCost: number; stop: boolean; pricedForecasts: number; minimumProbeSeconds: number }
@@ -586,6 +587,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
   let bestQuality: HierarchicalPrediction | undefined, bestQualityRate = -Infinity
   let qualityForecasts = 0, qualityBlockers = 0, pricedRecommendationForecasts = 0
   let minimumRecommendationProbeSeconds = Infinity
+  const concurrentDevicePrices = new Map<string, { gpuId: string; pending: number; priced: number; minimumCostSeconds?: number }>()
   let bestReplacement: HierarchicalPrediction | undefined, bestReplacementRate = 0
   const economicValue = economic && (economic.bytesPerComputeSecond ?? observedComputeOpportunity(measured.map(row => row.point), history, cap))
   const utilityScale = economic ? economic.sourceDurationSeconds * cap : 0
@@ -757,11 +759,21 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
       ? widenWithPairedDiscrepancy(modelEconomics?.observedResiduals,
         policy.fidelityDiscrepancies?.get(candidateDeviceKey(candidate)), policy.auditDiscrepancies?.get(candidateDeviceKey(candidate)))
       : modelEconomics?.observedResiduals
+    let devicePrice: { gpuId: string; pending: number; priced: number; minimumCostSeconds?: number } | undefined
+    if (policy.concurrentAcquisition && candidate.gpuId !== undefined) {
+      devicePrice = concurrentDevicePrices.get(candidate.gpuId) ?? { gpuId: candidate.gpuId, pending: 0, priced: 0 }
+      devicePrice.pending++
+      concurrentDevicePrices.set(candidate.gpuId, devicePrice)
+    }
     if (replacement && cost && sampleSeconds && Number.isFinite(cost.mean) && Number.isFinite(cost.sd) && cost.sd >= 0) {
       const predicted = Math.exp(cost.mean + cost.sd ** 2 / 2) * sampleSeconds
       if (Number.isFinite(predicted) && predicted > 0) {
         pricedRecommendationForecasts++
         minimumRecommendationProbeSeconds = Math.min(minimumRecommendationProbeSeconds, predicted)
+        if (devicePrice) {
+          devicePrice.priced++
+          devicePrice.minimumCostSeconds = Math.min(devicePrice.minimumCostSeconds ?? Infinity, predicted)
+        }
       }
     }
     const validJointForecast = jointQuality && q && mean && [rate,q,mean].every(g => Number.isFinite(g.mean) && Number.isFinite(g.sd) && g.sd >= 0)
@@ -1315,7 +1327,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
     // resolved trajectory, nominal joint-quality coverage, full priced domain
     // and no operational budget/restricted nomination. No calibration inherited.
     const scale = scope && modelEconomics ? scope.sourceRate * modelEconomics.sourceDurationSeconds : undefined
-    const bound = !policy.concurrentAcquisition && covered && replacement && scope && valuation && scale !== undefined && Number.isFinite(scale) && scale > 0
+    const bound = covered && replacement && scope && valuation && scale !== undefined && Number.isFinite(scale) && scale > 0
       ? estimatedEconomicBound({
         baseline: replacement.baseline * cap / scope.sourceRate, maximumUtility: cap / scope.sourceRate,
         minimumProbeSeconds: minimumRecommendationProbeSeconds, valuation: valuation.rate,
@@ -1328,14 +1340,15 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
       ...(bound ? { economicBound: { ...bound, stop, pricedForecasts: pricedRecommendationForecasts,
         minimumProbeSeconds: minimumRecommendationProbeSeconds } } : {}),
       ...(valuation ? { marginalValuation: { ...valuation, effortReference: valuationReference, phase: valuationPhase } } : {}),
-      phase: stop && !policy.jointActionAcquisition ? 'estimated-economic-stop' : qualityChoice ? 'quality-discovery' : recommendationChoice ? 'recommendation-search' : 'fallback',
+      phase: stop && !policy.jointActionAcquisition && !policy.concurrentAcquisition ? 'estimated-economic-stop' : qualityChoice ? 'quality-discovery' : recommendationChoice ? 'recommendation-search' : 'fallback',
       coverage: !jointQuality ? 'unavailable' : !full ? 'incomplete' : covered ? 'model-covered' : 'model-uncovered',
       forecasts: qualityForecasts, blocking: qualityBlockers, total: forecastPoints.length, missingMeasuredQuality,
       probePricing: { priced: pricedRecommendationForecasts, total: forecastPoints.length,
-        ...(Number.isFinite(minimumRecommendationProbeSeconds)?{minimumCostSeconds:minimumRecommendationProbeSeconds}:{}) },
+        ...(Number.isFinite(minimumRecommendationProbeSeconds)?{minimumCostSeconds:minimumRecommendationProbeSeconds}:{}),
+        ...(policy.concurrentAcquisition ? { devices: [...concurrentDevicePrices.values()] } : {}) },
       optimalityCertified: false,
     })
-    if (stop && bound && scale !== undefined && !policy.jointActionAcquisition) {
+    if (stop && bound && scale !== undefined && !policy.jointActionAcquisition && !policy.concurrentAcquisition) {
       // Existing stopping adapter's byte-equivalent fields represent scaled
       // utility and scaled opportunity cost, not physical bytes saved.
       policy.onEconomicStop?.({ optimisticAdditionalBytes: bound.remainingUtility * scale,

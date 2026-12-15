@@ -3,7 +3,7 @@ import { createIndependentFinalistPanel, auditProgressiveRecommendationSet, capt
 import { candidateEncodingKey } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
 import { test } from 'node:test'
 import { evaluateResearchAuditStop, assembleJointReferenceCalibration, usesIsolatedJointEvidence, createJointReferenceObserver, evaluateLiveJointEpoch, calibrateJointDecisionResolution, replayJointDecision, replayJointCatalogueTrajectory } from './optimstream-adaptive-calibration.mjs'
-import { summarizeMeasuredActionDomain, createMeasuredSubsetRefinement, compatibleRefinedKeys, createNestedFidelityProgression, chooseConcurrentScoreCapacity, accumulatePairedDiscrepancy, widenWithPairedDiscrepancy, evaluateJointActionEconomics, jointEconomicStopReceipt, measuredAuditPair, estimateConcurrentRecommendationPair, estimateConcurrentBatchCost, selectRecommendationAction, nominateAuditReplacementPool, measureBatchMarginalUtility, matchedRecommendationPanelEvidence, boundJointRecommendationGap, estimateFidelityAction, matchedFidelityFrameEvidence, measuredFidelityPair, recommendationQuality, selectAnchoredRecommendationSet, measuredRecommendationSet, prepareAnchoredReplacementGain, prepareJointQualityDiscovery, measureMarginalUtility, estimateMarginalUtilityRate, estimateTitleMarginalUtilityRate, estimatedEconomicBound } from '../src/main/services/OptimStreamRecommendationSet.mjs'
+import { summarizeMeasuredActionDomain, createMeasuredSubsetRefinement, compatibleRefinedKeys, createNestedFidelityProgression, chooseConcurrentScoreCapacity, summarizeConcurrentActionDomain, accumulatePairedDiscrepancy, widenWithPairedDiscrepancy, evaluateJointActionEconomics, jointEconomicStopReceipt, measuredAuditPair, estimateConcurrentRecommendationPair, estimateConcurrentBatchCost, selectRecommendationAction, nominateAuditReplacementPool, measureBatchMarginalUtility, matchedRecommendationPanelEvidence, boundJointRecommendationGap, estimateFidelityAction, matchedFidelityFrameEvidence, measuredFidelityPair, recommendationQuality, selectAnchoredRecommendationSet, measuredRecommendationSet, prepareAnchoredReplacementGain, prepareJointQualityDiscovery, measureMarginalUtility, estimateMarginalUtilityRate, estimateTitleMarginalUtilityRate, estimatedEconomicBound } from '../src/main/services/OptimStreamRecommendationSet.mjs'
 
 const p = (key, mean, p5, savings, effort) => ({ key, mean, p5, savings, effort })
 const sample = [p('quality', .99, .98, .1, 2), p('compact', .9, .89, .8, 1),
@@ -909,4 +909,30 @@ test('whole-domain economic receipt is available before a pending probe dispatch
   assert.equal(jointEconomicStopReceipt(result,Infinity),undefined)
   assert.equal(jointEconomicStopReceipt({...result,minimumCost:result.remainingUtility},1024),undefined)
   assert.equal(jointEconomicStopReceipt({...result,estimatedOnly:false},1024),undefined)
+})
+
+test('concurrent action coverage prices all device pairs and capacities without enumerating coordinates',()=>{
+  const devices=[{gpuId:'a',pending:100,priced:100,minimumCostSeconds:2},
+    {gpuId:'b',pending:200,priced:200,minimumCostSeconds:4},
+    {gpuId:'c',pending:300,priced:300,minimumCostSeconds:3}]
+  const key=(a,b)=>JSON.stringify([a,b])
+  const receipt=(scoreCapacity,elapsedMs)=>({scoreCapacity,elapsedMs,predictedMaxMs:1000})
+  const history=new Map([[key('a','b'),[receipt(1,1000),receipt(2,500)]],
+    [key('a','c'),[receipt(1,1000),receipt(2,1000)]],
+    [key('b','c'),[receipt(1,1000),receipt(2,1000)]]])
+  const complete=summarizeConcurrentActionDomain(devices,history,2,true)
+  assert.equal(complete.complete,true)
+  assert.equal(complete.pending,220000)
+  assert.equal(complete.priced,220000)
+  assert.equal(complete.minimumCostSeconds,2)
+  const cold=new Map(history);cold.delete(key('a','b'))
+  const partial=summarizeConcurrentActionDomain(devices,cold,2,true)
+  assert.equal(partial.complete,false)
+  assert.equal(partial.priced,180000)
+  assert.equal(partial.unresolved.length,2)
+  assert.equal(summarizeConcurrentActionDomain([{...devices[0],priced:99},...devices.slice(1)],history,2,true).complete,false)
+  assert.equal(summarizeConcurrentActionDomain([devices[0]],history,2,true).pending,0)
+  assert.equal(summarizeConcurrentActionDomain([devices[0]],history,2,true).complete,true)
+  assert.equal(summarizeConcurrentActionDomain(undefined,history,2,true).complete,false)
+  assert.equal(summarizeConcurrentActionDomain(undefined,history,2,false).complete,true)
 })
