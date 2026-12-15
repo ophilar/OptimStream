@@ -487,3 +487,30 @@ test('compares priced probe and refinement actions without imputed cold gain',()
  assert.equal(choose({probe:undefined,refinements:[],opportunityRate:0}),undefined)
  assert.equal(choose({probe:{kind:'probe'},refinements:[]}).kind,'probe')
 })
+
+test('audit feedback replaces rejected finalists using equal-prefix measurements',async()=>{
+ const metricBasis={model:'vmaf_v1.0.16_3d0h',domain:'sdr',vmafMaximum:100,qualityContract:'uncalibrated',colorEvidence:'embedded',rangeEvidence:'embedded'}
+ const rows=[20,30,40].map((quality,i)=>({encoder:'x265',preset:'medium',quality,metricBasis,
+   vmafMean:99-i*5,vmafP5:98-i*5,outputBytes:50+i*5,sampledDurationSeconds:1,encodingDurationMs:100}))
+ const options={sourceBytes:1000,durationSeconds:10,retainedBytesPerSecond:10,maximumVideoRate:90,
+   candidateKey:candidateEncodingKey,comparable:r=>!r.incompleteMeasurement}
+ const tuningSet=measuredRecommendationSet(rows,options)
+ const calls=[]
+ const args={tuningCandidates:rows,tuningSet,options,includeReplacements:true,
+   windows:[{startSeconds:1,durationSeconds:1},{startSeconds:4,durationSeconds:1}],signal:new AbortController().signal,
+   async measureBlock(candidate,index){calls.push([candidate.quality,index]);return {candidate:candidate.quality!==40&&index===1?
+     {...candidate,playbackBlockers:['decode rejected']}:candidate,sample:{}}},
+   poolBlocks:blocks=>blocks[0].candidate}
+ const result=await auditProgressiveRecommendationSet(args)
+ assert.equal(result.status,'panel-observed')
+ assert.equal(result.replacementEvents.length,1)
+ assert.deepEqual(result.replacementEvents[0].nominated,[candidateEncodingKey(rows[2])])
+ assert.deepEqual(calls,[[20,0],[30,0],[20,1],[30,1],[40,0],[40,1]])
+ assert.equal(result.recommendations[0].quality,40)
+ assert.equal(result.statisticalCoverage,false)
+ assert.equal(result.prefixes[1].matchedPanelStatus,'incomplete-matched-domain')
+ const incomplete=await auditProgressiveRecommendationSet({...args,measureBlock:async(candidate,index)=>
+   candidate.quality===40?undefined:args.measureBlock(candidate,index)})
+ assert.equal(incomplete.status,'panel-incomplete')
+ assert.deepEqual(incomplete.recommendations,[])
+})

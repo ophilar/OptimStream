@@ -290,10 +290,10 @@ export function selectIndependentPanelFinalist(policy, profile, cap, economics, 
  * not statistical independence; these diagnostics cannot authorize export. */
 export async function auditProgressiveRecommendationSet({tuningCandidates,tuningSet,options,
   windows,signal,measureBlock,poolBlocks,includeReplacements=false}) {
-  const observations=[],prefixes=[]
+  const observations=[],prefixes=[],replacementEvents=[]
   let replacementPool
   const incomplete=(reason,status='panel-incomplete')=>({status,reason,observations,prefixes,
-    recommendations:[],qualification:'insufficient-validation',statisticalCoverage:false,replacementPool})
+    recommendations:[],qualification:'insufficient-validation',statisticalCoverage:false,replacementPool,replacementEvents})
   if(!tuningSet?.keys.length)return incomplete('no-tuning-set','no-observed-recommendations')
   if(!windows?.length||windows.some(w=>!Number.isFinite(w.startSeconds)||w.startSeconds<0||
     !Number.isFinite(w.durationSeconds)||w.durationSeconds<=0)||
@@ -309,12 +309,17 @@ export async function auditProgressiveRecommendationSet({tuningCandidates,tuning
   })
   const projection={...options,effortReference:tuningSet.effortReference,includeEffort:tuningSet.axes.includes('encode-effort')}
   let last
+  const admitted=new Set(frozen.map(entry=>entry.key))
+  // New nominees must catch up on the same prefix before competing.
+  // Adaptive selection is not independent-title calibration.
   for(const [index,window] of windows.entries()){
+    for(;;){
     for(const entry of frozen){
       if(entry.rejected)continue
+      for(let block=entry.blocks.length;block<=index;block++){
       if(signal.aborted)return incomplete('search-deadline')
       let result
-      try{result=await measureBlock(entry.candidate,index,window)}
+      try{result=await measureBlock(entry.candidate,block,windows[block])}
       catch(error){if(!isAbortFrom(error,signal))throw error;return incomplete('search-deadline')}
       if(signal.aborted)return incomplete('search-deadline')
       const row=result?.candidate
@@ -323,16 +328,17 @@ export async function auditProgressiveRecommendationSet({tuningCandidates,tuning
       // One large block does not prove that the complete audit panel is oversized.
       if(row&&(row.qualityRejectedReason||row.playbackBlockers?.length)){
         entry.rejected=true
-        observations.push({candidate:auditCoordinate(entry.candidate),block:index,status:'rejected',
+        observations.push({candidate:auditCoordinate(entry.candidate),block,status:'rejected',
           reason:row.qualityRejectedReason??row.playbackBlockers.join('; ')})
-        continue
+        break
       }
       if(!row||!options.comparable(row)||!result.sample||!recommendationQuality(row,options.qualityBasis)){
-        observations.push({candidate:auditCoordinate(entry.candidate),block:index,status:'insufficient'})
+        observations.push({candidate:auditCoordinate(entry.candidate),block,status:'insufficient'})
         return incomplete('incomplete-audit-block')
       }
       entry.blocks.push(result)
-      observations.push({candidate:auditCoordinate(entry.candidate),block:index,status:'observed',measurement:row})
+      observations.push({candidate:auditCoordinate(entry.candidate),block,status:'observed',measurement:row})
+      }
     }
     const rows=[]
     for(const entry of frozen.filter(e=>!e.rejected)){
@@ -346,6 +352,32 @@ export async function auditProgressiveRecommendationSet({tuningCandidates,tuning
       return incomplete('incompatible-objective-projection')
     const audited=new Map(rows.map(row=>[candidateEncodingKey(row),row]))
     last={set,recommendations:set.keys.map(key=>audited.get(key))}
+    if(includeReplacements){
+      // A partial prefix's size estimate cannot reject the full panel.
+      const excluded=new Set(frozen.filter(entry=>entry.rejected).map(entry=>entry.key))
+      if(index===windows.length-1) for(const row of rows){
+        const rate=row.outputBytes/row.sampledDurationSeconds
+        if(rate>=options.maximumVideoRate||
+          (rate+options.retainedBytesPerSecond)*options.durationSeconds>=options.sourceBytes)
+          excluded.add(candidateEncodingKey(row))
+      }
+      if(excluded.size){
+        const remaining=tuningCandidates.filter(row=>!excluded.has(candidateEncodingKey(row)))
+        const alternative=measuredRecommendationSet(remaining,projection)
+        if(alternative?.keys.length&&JSON.stringify(alternative.axes)===JSON.stringify(tuningSet.axes)){
+          const additions=alternative.keys.filter(key=>!admitted.has(key))
+          if(additions.length){
+            for(const key of additions){
+              admitted.add(key)
+              frozen.push({key,candidate:byKey.get(key),blocks:[],rejected:false})
+            }
+            replacementEvents.push({blocks:index+1,excluded:[...excluded],nominated:additions,
+              evidence:'audit-feedback-tuning-counterfactual',statisticalCoverage:false})
+            continue
+          }
+        }
+      }
+    }
     // Only a complete matched domain can contribute panel residuals. A
     // rejected finalist is evidence of rejection, not a numeric residual.
     const matchedPanel=rows.length===frozen.length
@@ -353,9 +385,11 @@ export async function auditProgressiveRecommendationSet({tuningCandidates,tuning
     prefixes.push({blocks:index+1,keys:set.keys,axes:set.axes,bounds:set.bounds,
       matchedPanel,matchedPanelStatus:matchedPanel?'observed':'incomplete-matched-domain',
       status:'provisional',statisticalCoverage:false})
+    break
+    }
     if(frozen.every(e=>e.rejected))break
   }
-  return {status:'panel-observed',observations,prefixes,...last,replacementPool,
+  return {status:'panel-observed',observations,prefixes,...last,replacementPool,replacementEvents,
     qualification:'independent-panel-measured',statisticalCoverage:false}
 }
 
