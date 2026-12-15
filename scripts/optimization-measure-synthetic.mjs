@@ -38,7 +38,13 @@ export function projectRetainedPacketBudget({sourceBytes,durationMs,videoIndex,r
   // absence is zero payload only when no size-incomplete packet was seen.
   const retainedPayloadBytes=retainedIndexes.reduce((sum,i)=>sum+(streamBytes[i]??0),0)
   const payloadBytes=videoBytes+retainedPayloadBytes
-  if(!Number.isSafeInteger(payloadBytes)||payloadBytes>sourceBytes)return {status:'incompatible-container-byte-accounting'}
+  if(!Number.isSafeInteger(payloadBytes)||retainedPayloadBytes>=sourceBytes)return {status:'incompatible-container-byte-accounting'}
+  // Demuxed bytes can exceed physical source size (e.g. Matroska track
+  // compression). Do not infer a source mux residual or an admissible
+  // retained-rate projection; require independently matched target mux.
+  if(payloadBytes>sourceBytes)return {status:'target-mux-measurement-required',
+    retainedPayloadBytes,sourcePacketBytes:payloadBytes,sourceContainerBytes:sourceBytes,
+    muxEvidence:'target-mux-overhead-unmeasured',statisticalCoverage:false}
   const sourceContainerResidualBytes=sourceBytes-payloadBytes
   const additionalMuxAllowanceBytes=sameContainer&&retainedIndexes.length?sourceContainerResidualBytes:undefined
   const effectiveRetainedBytesPerSecond=(retainedPayloadBytes+(additionalMuxAllowanceBytes??0))*1000/durationMs
@@ -69,13 +75,25 @@ export function estimateIncrementalMuxOverhead(pairs,durationSeconds){
   }
   for(const pair of pairs){
     const a=summarize(pair.videoOnly),b=summarize(pair.withRetained)
-    if(!a||!b||Object.keys(pair.videoOnly.streamBytes).length!==1||a.video!==b.video||
-      !Number.isSafeInteger(pair.videoOnly.videoDurationTicks)||pair.videoOnly.videoDurationTicks<=0||
-      pair.videoOnly.videoDurationTicks!==pair.withRetained.videoDurationTicks||
+    const {videoOnly,withRetained}=pair
+    const timeBase=/^([1-9][0-9]*)\/([1-9][0-9]*)$/.exec(videoOnly.videoTimeBase??'')
+    if(!a||!b||Object.keys(videoOnly.streamBytes).length!==1||a.video!==b.video||
+      !Number.isSafeInteger(videoOnly.videoStartTicks)||videoOnly.videoStartTicks!==withRetained.videoStartTicks||
+      !Number.isSafeInteger(videoOnly.videoDurationTicks)||videoOnly.videoDurationTicks<=0||
+      videoOnly.videoDurationTicks!==withRetained.videoDurationTicks||
+      !timeBase||videoOnly.videoTimeBase!==withRetained.videoTimeBase||
       !Number.isFinite(pair.durationSeconds)||pair.durationSeconds<=0||
       !Number.isFinite(pair.inclusionProbability)||pair.inclusionProbability<=0||pair.inclusionProbability>1)return undefined
-    weightedBytes+=Math.max(0,b.residual-a.residual)/pair.inclusionProbability
-    weightedSeconds+=pair.durationSeconds/pair.inclusionProbability
+    const numerator=Number(timeBase[1]),denominator=Number(timeBase[2])
+    if(!Number.isSafeInteger(numerator)||!Number.isSafeInteger(denominator))return undefined
+    const spanSeconds=videoOnly.videoDurationTicks*numerator/denominator
+    if(!Number.isFinite(spanSeconds)||spanSeconds<=0)return undefined
+    // An input seek with stream copy can start before the requested
+    // window. Normalize its extra mux bytes by observed coverage, then
+    // weight that rate by the declared sample window and its design weight.
+    const designWeight=pair.durationSeconds/pair.inclusionProbability
+    weightedBytes+=Math.max(0,b.residual-a.residual)/spanSeconds*designWeight
+    weightedSeconds+=designWeight
   }
   const additionalMuxAllowanceBytes=Math.ceil(weightedBytes/weightedSeconds*durationSeconds)
   if(!Number.isSafeInteger(additionalMuxAllowanceBytes)||additionalMuxAllowanceBytes<0)return undefined
@@ -1506,7 +1524,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       const remuxTemplate=analysis=>modules.command.TranscodeCommandFactory.buildCommandTemplate(undefined,
         {optimizationMode:'remux_only'},analysis,outputExtension)
       const templates=[remuxTemplate({...analysis,audioTracks:[],subtitleTracks:[]}),remuxTemplate(analysis)]
-      const key=optimStreamMeasurementKey(['target-mux-paired-projection-v1',sourceKey,measurementFingerprint,modules.ffprobe,
+      const key=optimStreamMeasurementKey(['target-mux-paired-projection-v2',sourceKey,measurementFingerprint,modules.ffprobe,
         outputExtension,templates,searchWindows,probabilities])
       const started=performance.now()
       let pairs=await modules.observationStore.readMuxProjection(key)
@@ -1525,8 +1543,12 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
               args.splice(args.length-1,0,'-t',String(window.durationSeconds))
               await runner.run(modules.ffmpeg,args,signal)
               const metrics=await modules.packetScanner.scanFFprobePacketMetrics(modules.ffprobe,file,{signal,inputArgs:localInput})
+              const timing=await readProbeMetadata(measurement,modules.ffprobe,
+                ['-v','error',...localInput,'-select_streams','v:0','-show_entries','stream=index,start_pts,time_base','-of','json',file],signal)
+              const video=timing.streams?.[0]
               clips.push({bytes:Number((await stat(file,{bigint:true})).size),streamBytes:metrics.streamBytes,
-                incompleteStreamIndexes:metrics.incompleteStreamIndexes??[],videoDurationTicks:metrics.streamDurationTicks?.[0]})
+                incompleteStreamIndexes:metrics.incompleteStreamIndexes??[],videoDurationTicks:metrics.streamDurationTicks?.[video?.index],
+                videoStartTicks:video?.start_pts,videoTimeBase:video?.time_base})
             }
             pairs.push({durationSeconds:window.durationSeconds,inclusionProbability:probabilities[index],videoOnly:clips[0],withRetained:clips[1]})
           }
@@ -1549,7 +1571,9 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       if(reused&&!projection)throw new Error('Invalid stored target mux projection')
       if(projection){
         retainedBytesPerSecond=(sourceSizeProjection.retainedPayloadBytes+projection.additionalMuxAllowanceBytes)*1000/analysis.durationMs
-        sourceSizeProjection={...sourceSizeProjection,...projection,effectiveRetainedBytesPerSecond:retainedBytesPerSecond}
+        retainedRateEvidence='complete-source-packet-scan-with-matched-target-mux'
+        sourceSizeProjection={...sourceSizeProjection,...projection,status:'observed-packet-budget',
+          effectiveRetainedBytesPerSecond:retainedBytesPerSecond,retainedRateEvidence}
         maximumOutputBytesPerSecond=projectedVideoRateCeiling(Number(input.size),analysis.durationMs,retainedBytesPerSecond,modules.options.videoRateCeiling)
       }else if(!sourceSizeProjection.muxProjectionReason)
         sourceSizeProjection={...sourceSizeProjection,muxProjectionReason:'unmatched-packet-sample'}

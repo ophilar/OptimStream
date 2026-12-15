@@ -1832,19 +1832,29 @@ test('complete packet accounting resolves missing retained metadata and distingu
   assert.equal(different.additionalMuxAllowanceBytes,undefined)
   assert.equal(different.muxEvidence,'target-mux-overhead-unmeasured')
   assert.equal(projectRetainedPacketBudget({...args,incompleteStreamIndexes:[2]}).status,'insufficient-packet-bytes')
-  assert.equal(projectRetainedPacketBudget({...args,streamBytes:{0:900,1:200}}).status,'incompatible-container-byte-accounting')
+  const compressed=projectRetainedPacketBudget({...args,streamBytes:{0:900,1:200}})
+  assert.equal(compressed.status,'target-mux-measurement-required')
+  assert.equal(compressed.effectiveRetainedBytesPerSecond,undefined)
+  assert.equal(compressed.sourceContainerResidualBytes,undefined)
+  assert.equal(compressed.muxEvidence,'target-mux-overhead-unmeasured')
+  assert.equal(compressed.sourcePacketBytes,1100)
   assert.equal(projectRetainedPacketBudget({...args,streamBytes:{0:700,1:200,3:1}}).status,'incompatible-packet-stream-domain')
 })
 
 
 test('matched target mux overhead charges only the additional packet-container residual',()=>{
-  const videoOnly={bytes:110,streamBytes:{0:100},incompleteStreamIndexes:[],videoDurationTicks:1000}
-  const withRetained={bytes:145,streamBytes:{0:100,1:20},incompleteStreamIndexes:[],videoDurationTicks:1000}
+  const timing={videoStartTicks:0,videoDurationTicks:1000,videoTimeBase:'1/1000'}
+  const videoOnly={bytes:110,streamBytes:{0:100},incompleteStreamIndexes:[],...timing}
+  const withRetained={bytes:145,streamBytes:{0:100,1:20},incompleteStreamIndexes:[],...timing}
   const pair={durationSeconds:1,inclusionProbability:1,videoOnly,withRetained}
   assert.equal(estimateIncrementalMuxOverhead([pair],10).additionalMuxAllowanceBytes,150)
   const second={...pair,inclusionProbability:.5,withRetained:{...withRetained,bytes:130}}
   assert.equal(estimateIncrementalMuxOverhead([pair,second],10).additionalMuxAllowanceBytes,50)
+  const longer={...pair,videoOnly:{...videoOnly,videoDurationTicks:5000},withRetained:{...withRetained,videoDurationTicks:5000}}
+  assert.equal(estimateIncrementalMuxOverhead([longer],10).additionalMuxAllowanceBytes,30)
   assert.equal(estimateIncrementalMuxOverhead([{...pair,withRetained:{...withRetained,videoDurationTicks:999}}],10),undefined)
+  assert.equal(estimateIncrementalMuxOverhead([{...pair,withRetained:{...withRetained,videoStartTicks:1}}],10),undefined)
+  assert.equal(estimateIncrementalMuxOverhead([{...pair,withRetained:{...withRetained,videoTimeBase:'1/90000'}}],10),undefined)
   assert.equal(estimateIncrementalMuxOverhead([{...pair,withRetained:{...withRetained,streamBytes:{0:99,1:20}}}],10),undefined)
   assert.equal(estimateIncrementalMuxOverhead([{...pair,withRetained:{...withRetained,incompleteStreamIndexes:[1]}}],10),undefined)
   assert.equal(estimateIncrementalMuxOverhead([{...pair,withRetained:{...withRetained,bytes:119}}],10),undefined)
