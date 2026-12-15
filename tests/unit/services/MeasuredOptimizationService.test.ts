@@ -918,7 +918,16 @@ it('verifies actual output against the approved finalist on matched scenes witho
   const outputWindows=plan.windows.map(window => ({ ...outputWindow, ...window }))
   assess.mockResolvedValue({ ...score, vmafMean: 89.5, windows: outputWindows })
   await expect(service.verifyOutputQuality({ ...request, approvedFinalist: { plan, measurement: { ...measurement, qualityWindows: approvedWindows } } }))
-    .rejects.toMatchObject({ stage: 'primary', evidence: { primary: { frames: 72, approvedMean: 90, outputMean: 89.5 } } })
+    .rejects.toMatchObject({ stage: 'primary', evidence: { windows:plan.windows.map(window=>({...window,frames:24})),
+      primary: { frames: 72, approvedMean: 90, outputMean: 89.5 } } })
+
+  assess.mockReset().mockResolvedValueOnce({ ...score, windows: outputWindows })
+    .mockResolvedValueOnce({ ...score, vmafMean: 97, vmafP5: 95 })
+  const success=await service.verifyOutputQuality({ ...request, approvedFinalist: { plan,
+    measurement: { ...measurement, qualityWindows: approvedWindows } } })
+  expect(success.vmafMean).toBe(97)
+  expect(success.matchedAuditEvidence).toMatchObject({windows:plan.windows.map(window=>({...window,frames:24})),
+    primary:{frames:72,approvedMean:90,outputMean:91,outputP5:86}})
 
   assess.mockResolvedValue({ ...score, vmafP5: 84, windows: [{ ...approvedWindow, frames: 23, vmafP5: 84 }] })
   await expect(service.verifyOutputQuality(request)).rejects.toThrow(/regresses against approved finalist.*VMAF P5/)

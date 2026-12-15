@@ -3335,6 +3335,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
                 approved.sampleResponseFingerprint, outputAttempt]),
               method: 'selected-output-v1', outcome: 'rejected', reason, sourceKey, candidateKey: coordinate,
               auditResponseFingerprint: approved.sampleResponseFingerprint, commandFingerprint,
+              lane:policy.candidateDeviceKey(selected), auditScope:auditMeasurementScope,
               sourceBytes: Number(input.size), ...(censored ? { lowerBoundBytes: outputBytes } : { actualOutputBytes: outputBytes }), stageTimesMs: { ...stageTimes },
               ...(evidence ? { stage: evidence.stage, completeness: 'matched-quality-only', quality: evidence.evidence } :
                 { stage: 'size', completeness: censored ? 'censored-container-bytes' : 'completed-container-bytes' }),
@@ -3432,7 +3433,10 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
                     sourceBytes:Number(input.size),actualOutputBytes:Number(stagedStat.size),durationSeconds:analysis.durationMs/1000,
                     retainedRate:retainedBytesPerSecond,auditVideoRate,auditMean:auditQuality.mean,auditP5:auditQuality.p5,
                     outputMean:outputQuality.mean,outputP5:outputQuality.p5,
-                    ...(Number.isFinite(effort)&&effort>0?{auditEffort:effort}:{}),actualEncodeWallMs:stageTimes.encoding})
+                    ...(Number.isFinite(effort)&&effort>0?{auditEffort:effort}:{}),actualEncodeWallMs:stageTimes.encoding,
+                    ...(auditMeasurementScope&&quality.matchedAuditEvidence?{matchedAudit:{
+                      scope:auditMeasurementScope,quality:quality.matchedAuditEvidence,stageTimesMs:{...stageTimes}
+                    }}:{})})
                 }
               }
               if(!await sourceUnchanged())throw new Error('Source changed before publication')

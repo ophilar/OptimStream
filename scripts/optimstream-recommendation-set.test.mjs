@@ -3,7 +3,7 @@ import { validateFrozenSamplingPlan, chooseProgressiveAuditBatch, createIndepend
 import { candidateEncodingKey } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
 import { test } from 'node:test'
 import { fullFileCalibrationPolicyScope, boundFullFileQualificationScope, installFullFileCalibration, registerFullFileCalibrationPlan, collectFullFileCalibrationTrajectory, calibratedPanelEconomicHeadroom, calibratedFullFileEconomicHeadroom, evaluateFullFileApproval, evaluateAuditedStagingApproval, resolveCalibratedCardinality, applyCalibratedCardinality, captureFullFileReference, createFullFileReferenceObserver, assembleFullFileCalibration, resolveFullFileCalibration, canonicalPriorSourceKeys, assertReferenceTrainingContext, evaluateResearchAuditStop, assembleJointReferenceCalibration, usesIsolatedJointEvidence, createJointReferenceObserver, evaluateLiveJointEpoch, evaluateJointDecisionEnvelope, calibrateJointDecisionResolution, replayJointDecision, replayJointCatalogueTrajectory } from './optimstream-adaptive-calibration.mjs'
-import { provisionalRecommendationSet, isFeasibleAnchoredRecommendation, summarizeRecommendationProjection, summarizeMeasuredActionDomain, createMeasuredSubsetRefinement, compatibleRefinedKeys, createNestedFidelityProgression, chooseConcurrentScoreCapacity, summarizeConcurrentActionDomain, accumulatePairedDiscrepancy, completedOutputDiscrepancies, widenWithPairedDiscrepancy, evaluateJointActionEconomics, jointEconomicStopReceipt, jointSearchCompletion, preferredProbeAcquisition, measuredAuditPair, estimateConcurrentRecommendationPair, planConcurrentQuadratureRefinement, estimateConcurrentBatchCost, selectRecommendationAction, nominateAuditReplacementPool, measureBatchMarginalUtility, matchedRecommendationPanelEvidence, boundJointRecommendationGap, estimateFidelityAction, estimateJointFidelityAction, nominateConcurrentRefinement, buildMixedMeasuredActionPanel, summarizeMixedConcurrentDomain, summarizeProbeMeasuredConcurrentDomain, combineConcurrentActionDomains, matchedFidelityFrameEvidence, measuredFidelityPair, recommendationQuality, recommendationVideoRate, recommendationEncodeEffort, measuredRecommendationPoints, selectAnchoredRecommendationSet, measuredRecommendationSet, prepareAnchoredReplacementGain, prepareJointQualityDiscovery, measureMarginalUtility, estimateMarginalUtilityRate, estimateTitleMarginalUtilityRate, estimatedEconomicBound } from '../src/main/services/OptimStreamRecommendationSet.mjs'
+import { matchedOutputContextPairs, provisionalRecommendationSet, isFeasibleAnchoredRecommendation, summarizeRecommendationProjection, summarizeMeasuredActionDomain, createMeasuredSubsetRefinement, compatibleRefinedKeys, createNestedFidelityProgression, chooseConcurrentScoreCapacity, summarizeConcurrentActionDomain, accumulatePairedDiscrepancy, completedOutputDiscrepancies, widenWithPairedDiscrepancy, evaluateJointActionEconomics, jointEconomicStopReceipt, jointSearchCompletion, preferredProbeAcquisition, measuredAuditPair, estimateConcurrentRecommendationPair, planConcurrentQuadratureRefinement, estimateConcurrentBatchCost, selectRecommendationAction, nominateAuditReplacementPool, measureBatchMarginalUtility, matchedRecommendationPanelEvidence, boundJointRecommendationGap, estimateFidelityAction, estimateJointFidelityAction, nominateConcurrentRefinement, buildMixedMeasuredActionPanel, summarizeMixedConcurrentDomain, summarizeProbeMeasuredConcurrentDomain, combineConcurrentActionDomains, matchedFidelityFrameEvidence, measuredFidelityPair, recommendationQuality, recommendationVideoRate, recommendationEncodeEffort, measuredRecommendationPoints, selectAnchoredRecommendationSet, measuredRecommendationSet, prepareAnchoredReplacementGain, prepareJointQualityDiscovery, measureMarginalUtility, estimateMarginalUtilityRate, estimateTitleMarginalUtilityRate, estimatedEconomicBound } from '../src/main/services/OptimStreamRecommendationSet.mjs'
 
 const p = (key, mean, p5, savings, effort) => ({ key, mean, p5, savings, effort })
 const sample = [p('quality', .99, .98, .1, 2), p('compact', .9, .89, .8, 1),
@@ -1870,4 +1870,26 @@ test('a cancelled geometry request remains retryable and is not marked excluded'
   assert.equal(progression.status(state),'pending')
   signal=new AbortController().signal
   assert.equal((await progression.alternatives(state))[0].scope,'next')
+})
+
+
+test('matched full-file context pairs retain outcomes and exclude legacy and held-out scopes',()=>{
+  const windows=[{startSeconds:2,durationSeconds:1,frames:24}]
+  const quality={metricBasis:'metric-v1',windows,pooledDenoised:{
+    frames:24,approvedMean:94,approvedP5:92,outputMean:93,outputP5:91}}
+  const source=(identity,sourceKey)=>({identity,sourceKey,lane:'gpu-1',commandFingerprint:'command',
+    auditResponseFingerprint:'audit',actualOutputBytes:800})
+  const matchedAudit={scope:'scoped-audit',quality,stageTimesMs:{encoding:3000}}
+  const verified={...source('v','train-v'),matchedAudit:{...matchedAudit,quality:{...quality,
+    pooledDenoised:{...quality.pooledDenoised,outputMean:95,outputP5:93}}}}
+  const reject={...source('r','train-r'),outcome:'rejected',completeness:'matched-quality-only',
+    quality,auditScope:'scope-r',stageTimesMs:{encoding:4000}}
+  const pairs=matchedOutputContextPairs([verified,source('legacy','train-v')],
+    [reject,{...reject,identity:'duplicate-scope',sourceKey:'excluded'},
+      {...reject,identity:'censored',completeness:'censored-container-bytes'},
+      {...reject,identity:'other-panel',quality:{...quality,windows:[{...windows[0],startSeconds:3}]}}],
+    {trainingSources:['train-v','train-r','excluded'],excludedSources:['excluded'],lane:'gpu-1',windows,
+      metricBasis:'metric-v1',sameMetricContract:(a,b)=>a===b})
+  assert.deepEqual(pairs.map(row=>[row.outcome,row.deltaMean,row.deltaP5,row.encodeWallMs]),
+    [['verified',1,1,3000],['rejected',-1,-1,4000]])
 })

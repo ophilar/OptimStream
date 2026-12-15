@@ -276,16 +276,17 @@ function qualityScoreDelta(actual: QualityScores, approved: QualityScores): Qual
   }
 }
 
-/** A comparable full encode lost quality on the same audit frames.
- * Contract, timing, infrastructure and cancellation failures are not this evidence. */
-export interface MatchedOutputRejectionEvidence {
+/** A full encode compared with its approved audit panel on the same window
+ * geometry and frame counts. This is not a decoded-frame identity proof. */
+export interface MatchedOutputAuditEvidence {
   metricBasis: OptimizationMetricBasis
+  windows: (SampleWindow & { frames: number })[]
   primary: { frames: number; approvedMean: number; approvedP5: number; outputMean: number; outputP5: number }
   pooledDenoised?: { frames: number; approvedMean: number; approvedP5: number; outputMean: number; outputP5: number }
 }
 export class FullOutputQualityRegressionError extends Error {
   constructor(message: string, readonly stage: 'primary' | 'structural' | 'pooled',
-    readonly evidence?: MatchedOutputRejectionEvidence) { super(message) }
+    readonly evidence?: MatchedOutputAuditEvidence) { super(message) }
 }
 
 export interface OutputQualityVerificationResult {
@@ -299,6 +300,7 @@ export interface OutputQualityVerificationResult {
   pooledStructuralVmaf?: { frames: number; vmafMean: number; vmafP5: number }
   matchedFinalist?: { vmafMean: number; vmafP5: number; cambiMean: number; sampleCount: number; frameCount: number;
     pooledStructuralVmaf?: { frames: number; vmafMean: number; vmafP5: number } }
+  matchedAuditEvidence?: MatchedOutputAuditEvidence
   comparison?: 'no-observed-regression-on-matched-finalist-windows'
 }
 
@@ -1193,8 +1195,9 @@ export class MeasuredOptimizationService {
         return [before, after].every(row => row.startSeconds === window.startSeconds && row.durationSeconds === window.durationSeconds) &&
           before.frames === after.frames && after.frames > 0
       }) && matched.windows.reduce((sum, window) => sum + window.frames, 0) === matched.frameCount
-    const matchedEvidence: MatchedOutputRejectionEvidence | undefined = aligned ? {
+    const matchedEvidence: MatchedOutputAuditEvidence | undefined = aligned ? {
       metricBasis: matched.metricBasis,
+      windows: matched.windows.map(({startSeconds,durationSeconds,frames})=>({startSeconds,durationSeconds,frames})),
       primary: { frames: matched.frameCount, approvedMean: approved.measurement.vmafMean,
         approvedP5: approved.measurement.vmafP5, outputMean: matched.vmafMean, outputP5: matched.vmafP5 },
       ...(approvedPooled && matchedPooled && pooledStatus !== 'unavailable' ? {
@@ -1269,6 +1272,7 @@ export class MeasuredOptimizationService {
       matchedFinalist: { vmafMean: matched.vmafMean, vmafP5: matched.vmafP5, cambiMean: matched.cambiMean,
         sampleCount: matched.sampleCount, frameCount: matched.frameCount,
         ...(matched.pooledStructuralVmaf?{pooledStructuralVmaf:matched.pooledStructuralVmaf}:{}) },
+      ...(matchedEvidence?{matchedAuditEvidence:matchedEvidence}:{}),
       comparison: 'no-observed-regression-on-matched-finalist-windows' }
   }
 

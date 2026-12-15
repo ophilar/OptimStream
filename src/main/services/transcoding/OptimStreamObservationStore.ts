@@ -971,6 +971,21 @@ export function createOptimStreamObservationStore(directory: string, options: Op
     }).immediate())
   }
 
+  type MatchedOutputAuditEvidence = import('../MeasuredOptimizationService').MatchedOutputAuditEvidence
+  const validMatchedOutputAudit = (quality: MatchedOutputAuditEvidence) => {
+    const scoreValid = (score: MatchedOutputAuditEvidence['primary']) => Number.isSafeInteger(score.frames) && score.frames > 0 &&
+      [score.approvedMean, score.approvedP5, score.outputMean, score.outputP5].every(v => isFiniteNonnegative(v) && v <= VMAF_SCORE_MAXIMUM)
+    return isOptimizationMetricBasis(quality.metricBasis) && scoreValid(quality.primary) &&
+      (quality.pooledDenoised === undefined || scoreValid(quality.pooledDenoised) && quality.pooledDenoised.frames === quality.primary.frames) &&
+      quality.windows.length > 0 && quality.windows.every(w => isFiniteNonnegative(w.startSeconds) &&
+        isFinitePositive(w.durationSeconds) && Number.isSafeInteger(w.frames) && w.frames > 0) &&
+      quality.windows.reduce((sum,w)=>sum+w.frames,0) === quality.primary.frames
+  }
+  const readRejectedOutputFeedback=async(scope:string):Promise<unknown[]>=>{
+    assertIdentity(scope)
+    return withDatabase(db=>db.prepare<[string],{payload:string}>('SELECT payload FROM rejected_output_feedback WHERE scope=? ORDER BY identity').all(scope).map(row=>JSON.parse(row.payload)))
+  }
+
   // Ordinary verified outputs are empirical feedback, never hidden
   // catalogue truth or additional exact sample observations.
   const readVerifiedOutputFeedback=async(scope:string):Promise<unknown[]>=>{
@@ -981,8 +996,15 @@ export function createOptimStreamObservationStore(directory: string, options: Op
     identity:string;sourceKey:string;candidateKey:string;lane:string;auditResponseFingerprint:string;commandFingerprint:string;
     sourceBytes:number;actualOutputBytes:number;durationSeconds:number;retainedRate:number;auditVideoRate:number;
     auditMean:number;auditP5:number;outputMean:number;outputP5:number;auditEffort?:number;actualEncodeWallMs:number
+    matchedAudit?: { scope: string; quality: MatchedOutputAuditEvidence; stageTimesMs: Record<string,number> }
   })=>{
     for(const key of [scope,receipt.identity,receipt.sourceKey,receipt.auditResponseFingerprint,receipt.commandFingerprint])assertIdentity(key)
+    if(receipt.matchedAudit){
+      assertIdentity(receipt.matchedAudit.scope)
+      if(!validMatchedOutputAudit(receipt.matchedAudit.quality)||
+          !Object.values(receipt.matchedAudit.stageTimesMs).every(isFiniteNonnegative))
+        throw new Error('Invalid verified matched audit feedback')
+    }
     if(!receipt.candidateKey||!receipt.lane||
       ![receipt.sourceBytes,receipt.actualOutputBytes,receipt.durationSeconds,receipt.auditVideoRate,receipt.actualEncodeWallMs].every(isFinitePositive)||
       receipt.actualOutputBytes>=receipt.sourceBytes||!isFiniteNonnegative(receipt.retainedRate)||
@@ -998,11 +1020,11 @@ export function createOptimStreamObservationStore(directory: string, options: Op
   const recordRejectedOutputFeedback = async (scope: string, receipt: {
     identity: string; sourceKey: string; candidateKey: string; commandFingerprint: string; auditResponseFingerprint: string;
     method: 'selected-output-v1'; sourceBytes: number; stageTimesMs: Record<string, number>;
-    outcome: 'rejected'; reason: string
+    outcome: 'rejected'; reason: string; lane?: string; auditScope?: string
   } & ({ stage: 'size'; completeness: 'completed-container-bytes'; actualOutputBytes: number } |
     { stage: 'size'; completeness: 'censored-container-bytes'; lowerBoundBytes: number } |
     { stage: 'primary' | 'structural' | 'pooled'; completeness: 'matched-quality-only'; actualOutputBytes: number;
-      quality: import('../MeasuredOptimizationService').MatchedOutputRejectionEvidence })) => {
+      quality: Omit<MatchedOutputAuditEvidence, 'windows'> & Partial<Pick<MatchedOutputAuditEvidence, 'windows'>> })) => {
     for (const key of [scope, receipt.identity, receipt.sourceKey, receipt.commandFingerprint, receipt.auditResponseFingerprint]) assertIdentity(key)
     const bytes = 'lowerBoundBytes' in receipt ? receipt.lowerBoundBytes : receipt.actualOutputBytes
     if (!receipt.candidateKey || !receipt.reason || receipt.method !== 'selected-output-v1' || receipt.outcome !== 'rejected' ||
@@ -1011,6 +1033,9 @@ export function createOptimStreamObservationStore(directory: string, options: Op
         (receipt.stage === 'size' ? bytes < receipt.sourceBytes : bytes >= receipt.sourceBytes))
       throw new Error('Invalid rejected output feedback')
     if (receipt.stage !== 'size') {
+      if(receipt.auditScope!==undefined)assertIdentity(receipt.auditScope)
+      if(receipt.quality.windows && !validMatchedOutputAudit({...receipt.quality,windows:receipt.quality.windows}))
+        throw new Error('Invalid matched audit geometry')
       for (const score of [receipt.quality.primary, receipt.quality.pooledDenoised].filter(x => x !== undefined)) {
         if (!Number.isSafeInteger(score.frames) || score.frames <= 0 ||
             ![score.approvedMean, score.approvedP5, score.outputMean, score.outputP5].every(v => isFiniteNonnegative(v) && v <= VMAF_SCORE_MAXIMUM))
@@ -1144,5 +1169,5 @@ export function createOptimStreamObservationStore(directory: string, options: Op
     }).immediate())
   }
 
-  return { readVerifiedOutputFeedback, recordVerifiedOutputFeedback, recordRejectedOutputFeedback, registerFullFileCalibrationPlan, readFullFileCalibrationPlan, recordFullFileCalibrationTrajectory, rejectFullFileCalibrationPlan, readActiveFullFileCalibration, activateFullFileCalibration, readFullFileReferenceCoordinate, recordFullFileReferenceCoordinate, readConcurrentBatchCosts, recordConcurrentBatchCost, trainingPriorFingerprint, readMuxProjection, recordMuxProjection, readSourcePacketMetrics, recordSourcePacketMetrics, readSamplingPlan, recordSamplingPlan, recordSelectionApprovals, hasSelectionApproval, read, readExact, readProgressiveAuditBlock, upsert, upsertMany, upsertMeasured, readWarmStarts, readSameSourceWarmStarts, readTransferObservations, upsertSizeRejection, readSizeRejections, archivedObservationCount, upsertMarginalUtilityTrajectory, readMarginalUtilityHistory }
+  return { readVerifiedOutputFeedback, recordVerifiedOutputFeedback, readRejectedOutputFeedback, recordRejectedOutputFeedback, registerFullFileCalibrationPlan, readFullFileCalibrationPlan, recordFullFileCalibrationTrajectory, rejectFullFileCalibrationPlan, readActiveFullFileCalibration, activateFullFileCalibration, readFullFileReferenceCoordinate, recordFullFileReferenceCoordinate, readConcurrentBatchCosts, recordConcurrentBatchCost, trainingPriorFingerprint, readMuxProjection, recordMuxProjection, readSourcePacketMetrics, recordSourcePacketMetrics, readSamplingPlan, recordSamplingPlan, recordSelectionApprovals, hasSelectionApproval, read, readExact, readProgressiveAuditBlock, upsert, upsertMany, upsertMeasured, readWarmStarts, readSameSourceWarmStarts, readTransferObservations, upsertSizeRejection, readSizeRejections, archivedObservationCount, upsertMarginalUtilityTrajectory, readMarginalUtilityHistory }
 }

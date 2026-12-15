@@ -708,5 +708,22 @@ it('keeps immutable rejected output receipts separate from positive feedback', a
       auditVideoRate: 30, auditMean: 90, auditP5: 85, outputMean: 91, outputP5: 86, actualEncodeWallMs: 12 }
     await store.recordVerifiedOutputFeedback(identity, success)
     await expect(store.readVerifiedOutputFeedback(identity)).resolves.toEqual([success])
+    await expect(store.readRejectedOutputFeedback(identity)).resolves.toEqual([
+      receipt,{...receipt,identity:'d'.repeat(64),lowerBoundBytes:102}
+    ])
+    const primary={frames:24,approvedMean:93,approvedP5:90,outputMean:92,outputP5:89}
+    const quality={metricBasis:candidate.metricBasis,windows:[{startSeconds:1,durationSeconds:1,frames:24}],
+      primary,pooledDenoised:primary}
+    const matched={...common,identity:'e'.repeat(64),stage:'pooled',completeness:'matched-quality-only',
+      actualOutputBytes:80,lane:'cpu',auditScope:identity,quality} as const
+    await store.recordRejectedOutputFeedback(identity, matched)
+    await expect(store.readRejectedOutputFeedback(identity)).resolves.toContainEqual(matched)
+    await expect(store.recordRejectedOutputFeedback(identity,{...matched,
+      quality:{...quality,windows:[{...quality.windows[0],frames:25}]}})).rejects.toThrow(/geometry/)
+    const verified={...success,identity:'f'.repeat(64),matchedAudit:{scope:identity,
+      stageTimesMs:{encoding:12},quality:{...quality,primary:{...primary,outputMean:94,outputP5:91},
+        pooledDenoised:{...primary,outputMean:94,outputP5:91}}}}
+    await store.recordVerifiedOutputFeedback(identity,verified)
+    await expect(store.readVerifiedOutputFeedback(identity)).resolves.toEqual([success,verified])
   } finally { await rm(directory, { recursive: true, force: true }) }
 })

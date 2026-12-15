@@ -1080,6 +1080,38 @@ export function accumulatePairedDiscrepancy(previous,pair) {
  * quality windows are sample evidence, not all-frame truth; size is actual
  * container bytes. Retained-rate subtraction is a model projection.
  * Selected successful outputs do not form an exchangeable calibration set. */
+/** Build auditable signed-error trials, not approvals or calibration labels.
+ * The caller freezes source assignments before collection and supplies the
+ * exact target panel geometry. Legacy extra-window summaries and byte-only
+ * rejections do not estimate the matched denoised residual. */
+export function matchedOutputContextPairs(verified,rejected,{trainingSources,excludedSources,lane,metricBasis,windows,sameMetricContract}){
+  const allowed=new Set(trainingSources),excluded=new Set(excludedSources),seen=new Set(),pairs=[]
+  const geometry=panel=>Array.isArray(panel)&&panel.length>0&&panel.every(w=>
+    Number.isFinite(w.startSeconds)&&w.startSeconds>=0&&Number.isFinite(w.durationSeconds)&&w.durationSeconds>0&&
+    Number.isSafeInteger(w.frames)&&w.frames>0)?JSON.stringify(panel.map(w=>[w.startSeconds,w.durationSeconds,w.frames])):undefined
+  const expected=geometry(windows)
+  if(!expected||!lane||!metricBasis)return pairs
+  const scoresValid=values=>values.every(v=>Number.isFinite(v)&&v>=0&&v<=100)
+  const add=(row,quality,auditScope,stageTimesMs,outcome)=>{
+    if(!allowed.has(row.sourceKey)||excluded.has(row.sourceKey)||!row.identity||seen.has(row.identity)||
+      !row.commandFingerprint||!row.auditResponseFingerprint||!auditScope||row.lane!==lane||
+      !quality?.pooledDenoised||!sameMetricContract(quality.metricBasis,metricBasis)||geometry(quality.windows)!==expected||
+      !Number.isFinite(stageTimesMs?.encoding)||stageTimesMs.encoding<=0)return
+    const {frames,approvedMean,approvedP5,outputMean,outputP5}=quality.pooledDenoised
+    if(frames!==windows.reduce((sum,w)=>sum+w.frames,0)||!scoresValid([approvedMean,approvedP5,outputMean,outputP5]))return
+    seen.add(row.identity)
+    pairs.push({identity:row.identity,sourceKey:row.sourceKey,commandFingerprint:row.commandFingerprint,
+      auditResponseFingerprint:row.auditResponseFingerprint,auditScope,lane,outcome,frames,
+      approvedMean,approvedP5,outputMean,outputP5,deltaMean:outputMean-approvedMean,deltaP5:outputP5-approvedP5,
+      encodeWallMs:stageTimesMs.encoding,actualOutputBytes:row.actualOutputBytes})
+  }
+  for(const row of verified)if(row.matchedAudit)
+    add(row,row.matchedAudit.quality,row.matchedAudit.scope,row.matchedAudit.stageTimesMs,'verified')
+  for(const row of rejected)if(row.outcome==='rejected'&&row.completeness==='matched-quality-only')
+    add(row,row.quality,row.auditScope,row.stageTimesMs,'rejected')
+  return pairs
+}
+
 export function completedOutputDiscrepancies(receipts,excludedSource){
   const lanes=new Map(),seen=new Set()
   for(const row of receipts){
