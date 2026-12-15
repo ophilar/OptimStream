@@ -691,3 +691,22 @@ it('migrates existing frozen calibration plans and trajectory payloads in place'
    expect(await store.registerFullFileCalibrationPlan(identity,plan)).toBe(registration!.planId)
  }finally{await rm(directory,{recursive:true,force:true})}
 })
+
+it('keeps immutable rejected output receipts separate from positive feedback', async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), 'optimstream-rejected-output-'))
+  try {
+    const store = createOptimStreamObservationStore(directory)
+    const common = { sourceKey: identity, candidateKey: 'candidate', commandFingerprint: identity, auditResponseFingerprint: identity,
+      sourceBytes: 100, method: 'selected-output-v1', outcome: 'rejected', reason: 'oversize', stageTimesMs: { encoding: 12 } } as const
+    const receipt = { ...common, identity, stage: 'size', completeness: 'censored-container-bytes', lowerBoundBytes: 101 } as const
+    await store.recordRejectedOutputFeedback(identity, receipt)
+    await store.recordRejectedOutputFeedback(identity, receipt)
+    await expect(store.recordRejectedOutputFeedback(identity, { ...receipt, lowerBoundBytes: 102 })).rejects.toThrow(/Conflicting/)
+    await store.recordRejectedOutputFeedback(identity, { ...receipt, identity: 'd'.repeat(64), lowerBoundBytes: 102 })
+    await expect(store.readVerifiedOutputFeedback(identity)).resolves.toEqual([])
+    const success = { ...common, identity, lane: 'cpu', actualOutputBytes: 80, durationSeconds: 3, retainedRate: 0,
+      auditVideoRate: 30, auditMean: 90, auditP5: 85, outputMean: 91, outputP5: 86, actualEncodeWallMs: 12 }
+    await store.recordVerifiedOutputFeedback(identity, success)
+    await expect(store.readVerifiedOutputFeedback(identity)).resolves.toEqual([success])
+  } finally { await rm(directory, { recursive: true, force: true }) }
+})

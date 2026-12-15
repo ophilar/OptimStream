@@ -904,6 +904,7 @@ it('verifies actual output against the approved finalist on matched scenes witho
   await expect(measuredFailure).rejects.toBeInstanceOf(FullOutputQualityRegressionError)
   await expect(measuredFailure).rejects.toThrow(/regresses against approved finalist.*VMAF mean/)
   expect(assess).toHaveBeenCalledTimes(1)
+  await expect(measuredFailure).rejects.toMatchObject({ stage: 'primary', evidence: undefined })
   expect(error).toHaveBeenLastCalledWith('[MeasuredOptimization]', 'Matched finalist quality rejected', expect.objectContaining({
     failures: ['VMAF mean'],
     delta: { vmafMean: -0.5, vmafP5: 1, cambiMean: 0.25 },
@@ -912,6 +913,12 @@ it('verifies actual output against the approved finalist on matched scenes witho
       { output: unmatchedWindow },
     ],
   }))
+
+  const approvedWindows=plan.windows.map(window => ({ ...approvedWindow, ...window }))
+  const outputWindows=plan.windows.map(window => ({ ...outputWindow, ...window }))
+  assess.mockResolvedValue({ ...score, vmafMean: 89.5, windows: outputWindows })
+  await expect(service.verifyOutputQuality({ ...request, approvedFinalist: { plan, measurement: { ...measurement, qualityWindows: approvedWindows } } }))
+    .rejects.toMatchObject({ stage: 'primary', evidence: { primary: { frames: 72, approvedMean: 90, outputMean: 89.5 } } })
 
   assess.mockResolvedValue({ ...score, vmafP5: 84, windows: [{ ...approvedWindow, frames: 23, vmafP5: 84 }] })
   await expect(service.verifyOutputQuality(request)).rejects.toThrow(/regresses against approved finalist.*VMAF P5/)

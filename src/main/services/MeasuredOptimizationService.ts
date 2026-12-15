@@ -278,7 +278,15 @@ function qualityScoreDelta(actual: QualityScores, approved: QualityScores): Qual
 
 /** A comparable full encode lost quality on the same audit frames.
  * Contract, timing, infrastructure and cancellation failures are not this evidence. */
-export class FullOutputQualityRegressionError extends Error {}
+export interface MatchedOutputRejectionEvidence {
+  metricBasis: OptimizationMetricBasis
+  primary: { frames: number; approvedMean: number; approvedP5: number; outputMean: number; outputP5: number }
+  pooledDenoised?: { frames: number; approvedMean: number; approvedP5: number; outputMean: number; outputP5: number }
+}
+export class FullOutputQualityRegressionError extends Error {
+  constructor(message: string, readonly stage: 'primary' | 'structural' | 'pooled',
+    readonly evidence?: MatchedOutputRejectionEvidence) { super(message) }
+}
 
 export interface OutputQualityVerificationResult {
   vmafModel: OptimizationMetricBasis['model']
@@ -1179,6 +1187,21 @@ export class MeasuredOptimizationService {
     const metricContractMatches = sameOptimizationMetricContract(approved.measurement.metricBasis, matched.metricBasis)
     const matchedPooled = matched.pooledStructuralVmaf
     const pooledStatus = approvedPooled && metricContractMatches ? comparePooledStructuralOutput(approvedPooled, matchedPooled) : 'unavailable'
+    const aligned = metricContractMatches && approved.measurement.qualityWindows?.length === expected.length &&
+      matched.windows.length === expected.length && expected.every((window, i) => {
+        const before = approved.measurement.qualityWindows![i], after = matched.windows[i]
+        return [before, after].every(row => row.startSeconds === window.startSeconds && row.durationSeconds === window.durationSeconds) &&
+          before.frames === after.frames && after.frames > 0
+      }) && matched.windows.reduce((sum, window) => sum + window.frames, 0) === matched.frameCount
+    const matchedEvidence: MatchedOutputRejectionEvidence | undefined = aligned ? {
+      metricBasis: matched.metricBasis,
+      primary: { frames: matched.frameCount, approvedMean: approved.measurement.vmafMean,
+        approvedP5: approved.measurement.vmafP5, outputMean: matched.vmafMean, outputP5: matched.vmafP5 },
+      ...(approvedPooled && matchedPooled && pooledStatus !== 'unavailable' ? {
+        pooledDenoised: { frames: matchedPooled.frames, approvedMean: approvedPooled.vmafMean,
+          approvedP5: approvedPooled.vmafP5, outputMean: matchedPooled.vmafMean, outputP5: matchedPooled.vmafP5 },
+      } : {}),
+    } : undefined
     const pooledDetail = approvedPooled && matchedPooled && pooledStatus !== 'unavailable'
       ? `pooled denoised VMAF mean ${(matchedPooled.vmafMean - approvedPooled.vmafMean).toPrecision(4)}, P5 ${(matchedPooled.vmafP5 - approvedPooled.vmafP5).toPrecision(4)}`
       : approvedPooled ? 'comparable pooled denoised VMAF unavailable' : undefined
@@ -1207,7 +1230,7 @@ export class MeasuredOptimizationService {
       const detail = pooledDetail ? `${primaryDetail}; ${pooledDetail}` : primaryDetail
       const message = `Completed output regresses against approved finalist on matched scenes (${failures.join(', ')}; output minus finalist: ${detail}); refusing output activation`
       if (!metricContractMatches) throw new Error(message)
-      throw new FullOutputQualityRegressionError(message)
+      throw new FullOutputQualityRegressionError(message, 'primary', matchedEvidence)
     }
     if (approvedStructural) {
       const windows = matched.structuralWindows
@@ -1221,13 +1244,13 @@ export class MeasuredOptimizationService {
       if (!structural || structural.plan !== approvedStructural.plan) throw new Error('Matched structural quality evidence differs from the approved frame plan')
       if (structural.worstSceneP5 < approvedStructural.worstSceneP5 || structural.mean < approvedStructural.mean) {
         this.environment.log?.error('[MeasuredOptimization]', 'Matched finalist structural quality rejected', { approved: approvedStructural, output: structural })
-        throw new FullOutputQualityRegressionError('Completed output regresses against approved finalist on matched symmetric denoised VMAF; refusing output activation')
+        throw new FullOutputQualityRegressionError('Completed output regresses against approved finalist on matched symmetric denoised VMAF; refusing output activation', 'structural', matchedEvidence)
       }
     }
     if(approvedPooled){
       if(pooledStatus==='unavailable')throw new Error('Missing aligned pooled structural output quality evidence')
       if(pooledStatus==='regressed')throw new FullOutputQualityRegressionError(
-        `Completed output regresses against approved finalist on pooled symmetric denoised VMAF (output minus finalist: ${pooledDetail}); refusing output activation`)
+        `Completed output regresses against approved finalist on pooled symmetric denoised VMAF (output minus finalist: ${pooledDetail}); refusing output activation`, 'pooled', matchedEvidence)
     }
     const positions = request.samplePositions ?? COMPLETED_OUTPUT_VALIDATION_POSITIONS
     const plan = independentValidationPlan({ planMeasuredSampleWindows }, request.durationMs, positions,

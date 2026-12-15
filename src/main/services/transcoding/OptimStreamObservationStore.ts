@@ -431,6 +431,7 @@ export function createOptimStreamObservationStore(directory: string, options: Op
       );
       CREATE TABLE IF NOT EXISTS full_file_reference_coordinates (identity TEXT PRIMARY KEY, payload TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS verified_output_feedback (scope TEXT NOT NULL, identity TEXT NOT NULL, payload TEXT NOT NULL, PRIMARY KEY(scope,identity));
+      CREATE TABLE IF NOT EXISTS rejected_output_feedback (scope TEXT NOT NULL, identity TEXT NOT NULL, payload TEXT NOT NULL, PRIMARY KEY(scope,identity));
       CREATE TABLE IF NOT EXISTS concurrent_batch_costs (
         seq INTEGER PRIMARY KEY, scope TEXT NOT NULL, replicate TEXT NOT NULL, payload TEXT NOT NULL,
         UNIQUE(scope, replicate)
@@ -993,6 +994,38 @@ export function createOptimStreamObservationStore(directory: string, options: Op
     })
   }
 
+  // A rejection is diagnostic evidence, never sample reuse or positive feedback.
+  const recordRejectedOutputFeedback = async (scope: string, receipt: {
+    identity: string; sourceKey: string; candidateKey: string; commandFingerprint: string; auditResponseFingerprint: string;
+    method: 'selected-output-v1'; sourceBytes: number; stageTimesMs: Record<string, number>;
+    outcome: 'rejected'; reason: string
+  } & ({ stage: 'size'; completeness: 'completed-container-bytes'; actualOutputBytes: number } |
+    { stage: 'size'; completeness: 'censored-container-bytes'; lowerBoundBytes: number } |
+    { stage: 'primary' | 'structural' | 'pooled'; completeness: 'matched-quality-only'; actualOutputBytes: number;
+      quality: import('../MeasuredOptimizationService').MatchedOutputRejectionEvidence })) => {
+    for (const key of [scope, receipt.identity, receipt.sourceKey, receipt.commandFingerprint, receipt.auditResponseFingerprint]) assertIdentity(key)
+    const bytes = 'lowerBoundBytes' in receipt ? receipt.lowerBoundBytes : receipt.actualOutputBytes
+    if (!receipt.candidateKey || !receipt.reason || receipt.method !== 'selected-output-v1' || receipt.outcome !== 'rejected' ||
+        ![receipt.sourceBytes, bytes].every(isFinitePositive) ||
+        !isFiniteNonnegative(receipt.stageTimesMs.encoding) || !Object.values(receipt.stageTimesMs).every(isFiniteNonnegative) ||
+        (receipt.stage === 'size' ? bytes < receipt.sourceBytes : bytes >= receipt.sourceBytes))
+      throw new Error('Invalid rejected output feedback')
+    if (receipt.stage !== 'size') {
+      for (const score of [receipt.quality.primary, receipt.quality.pooledDenoised].filter(x => x !== undefined)) {
+        if (!Number.isSafeInteger(score.frames) || score.frames <= 0 ||
+            ![score.approvedMean, score.approvedP5, score.outputMean, score.outputP5].every(v => isFiniteNonnegative(v) && v <= VMAF_SCORE_MAXIMUM))
+          throw new Error('Invalid matched quality evidence')
+      }
+    }
+    const payload = JSON.stringify(receipt)
+    await withDatabase(db => db.transaction(() => {
+      db.prepare('INSERT OR IGNORE INTO rejected_output_feedback VALUES (?,?,?)').run(scope, receipt.identity, payload)
+      if (db.prepare<[string, string], { payload: string }>(
+        'SELECT payload FROM rejected_output_feedback WHERE scope=? AND identity=?').get(scope, receipt.identity)?.payload !== payload)
+        throw new Error('Conflicting rejected output feedback for the same attempt')
+    }).immediate())
+  }
+
   // Hidden whole-file truth never enters sample exact-cache or transfer.
   const readFullFileReferenceCoordinate = async (identity: string): Promise<unknown | undefined> => {
     assertIdentity(identity)
@@ -1111,5 +1144,5 @@ export function createOptimStreamObservationStore(directory: string, options: Op
     }).immediate())
   }
 
-  return { readVerifiedOutputFeedback, recordVerifiedOutputFeedback, registerFullFileCalibrationPlan, readFullFileCalibrationPlan, recordFullFileCalibrationTrajectory, rejectFullFileCalibrationPlan, readActiveFullFileCalibration, activateFullFileCalibration, readFullFileReferenceCoordinate, recordFullFileReferenceCoordinate, readConcurrentBatchCosts, recordConcurrentBatchCost, trainingPriorFingerprint, readMuxProjection, recordMuxProjection, readSourcePacketMetrics, recordSourcePacketMetrics, readSamplingPlan, recordSamplingPlan, recordSelectionApprovals, hasSelectionApproval, read, readExact, readProgressiveAuditBlock, upsert, upsertMany, upsertMeasured, readWarmStarts, readSameSourceWarmStarts, readTransferObservations, upsertSizeRejection, readSizeRejections, archivedObservationCount, upsertMarginalUtilityTrajectory, readMarginalUtilityHistory }
+  return { readVerifiedOutputFeedback, recordVerifiedOutputFeedback, recordRejectedOutputFeedback, registerFullFileCalibrationPlan, readFullFileCalibrationPlan, recordFullFileCalibrationTrajectory, rejectFullFileCalibrationPlan, readActiveFullFileCalibration, activateFullFileCalibration, readFullFileReferenceCoordinate, recordFullFileReferenceCoordinate, readConcurrentBatchCosts, recordConcurrentBatchCost, trainingPriorFingerprint, readMuxProjection, recordMuxProjection, readSourcePacketMetrics, recordSourcePacketMetrics, readSamplingPlan, recordSamplingPlan, recordSelectionApprovals, hasSelectionApproval, read, readExact, readProgressiveAuditBlock, upsert, upsertMany, upsertMeasured, readWarmStarts, readSameSourceWarmStarts, readTransferObservations, upsertSizeRejection, readSizeRejections, archivedObservationCount, upsertMarginalUtilityTrajectory, readMarginalUtilityHistory }
 }
