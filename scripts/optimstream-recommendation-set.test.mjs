@@ -936,3 +936,17 @@ test('concurrent action coverage prices all device pairs and capacities without 
   assert.equal(summarizeConcurrentActionDomain(undefined,history,2,true).complete,false)
   assert.equal(summarizeConcurrentActionDomain(undefined,history,2,false).complete,true)
 })
+
+test('known opportunity cost still permits necessary cold action learning below the priced continuation rate',()=>{
+  const probe={kind:'probe',costSeconds:4,gainPerSecond:.1}
+  const cold={kind:'qualify',costSeconds:2}
+  const args={probe,cold:[cold],opportunityRate:.2}
+  assert.equal(selectRecommendationAction(args),cold)
+  assert.equal(selectRecommendationAction({...args,probe:undefined}),cold)
+  assert.equal(selectRecommendationAction({...args,remainingSeconds:1}),undefined)
+  const good={kind:'refine',costSeconds:3,gainPerSecond:.3}
+  assert.equal(selectRecommendationAction({...args,refinements:[good]}),good)
+  const unknown={kind:'probe'}
+  assert.equal(selectRecommendationAction({...args,probe:unknown}),unknown)
+  assert.equal(selectRecommendationAction({...args,cold:[]}),undefined)
+})

@@ -1871,10 +1871,16 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       const previousModel=modelRefinementHistory.filter(row=>row.signature===signature)
       const modelGain=previousModel.length?previousModel.reduce((sum,row)=>sum+row.gain,0)/previousModel.length:undefined
       const modelAction=comparablePhase&&projectionMatches&&numericalGap>0&&Number.isFinite(modelCost)&&modelCost>0&&
-        !modelSnapshot?.complete&&(!Number.isFinite(opportunityRate)||numericalGap>opportunityRate*modelCost)
-        ?{kind:'model-refinement',costSeconds:modelCost,gainPerSecond:modelGain===undefined?undefined:Math.min(numericalGap,modelGain)/modelCost}:undefined
+        !modelSnapshot?.complete
+        ?{kind:'model-refinement',costSeconds:modelCost,
+          gainPerSecond:modelGain===undefined?undefined:Math.min(numericalGap,modelGain)/modelCost,
+          maximumGainPerSecond:numericalGap/modelCost}:undefined
       const modelPriced=modelAction&&Number.isFinite(modelAction.gainPerSecond)?[modelAction]:[]
-      const modelCold=modelAction&&modelAction.gainPerSecond===undefined?[modelAction]:[]
+      // Keep a priced low-value numerical action in domain coverage. A
+      // cold numerical trial is useful only if its remaining gap could
+      // justify the estimated cost at the current opportunity rate.
+      const modelCold=modelAction&&modelAction.gainPerSecond===undefined&&
+        (!Number.isFinite(opportunityRate)||modelAction.maximumGainPerSecond>opportunityRate)?[modelAction]:[]
       const coldActions=[...cold,...qualificationCold,...modelCold].sort((a,b)=>a.costSeconds-b.costSeconds)
       const pricing=decision?.recommendationPhase?.probePricing
       // The shadow calibration epoch can precede a fidelity or audit reveal.

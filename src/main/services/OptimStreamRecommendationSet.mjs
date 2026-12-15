@@ -810,12 +810,14 @@ export function selectRecommendationAction({probe, refinements=[], qualification
   const choices=[probe,...refinements,...qualification,...modelRefinement].filter(priced).sort((a,b)=>b.gainPerSecond-a.gainPerSecond)
   const best=choices[0]
   if(best&&(!Number.isFinite(opportunityRate)||best.gainPerSecond>opportunityRate))return best
-  // Do not use absence of a priced action as a convergence claim.
-  if(!best&&!Number.isFinite(opportunityRate)){
-    // An unknown probe price cannot justify preferring a supposedly
-    // cheaper learning action. Preserve the existing fallback proposal.
+  // An observed opportunity rate prices continuation; it does not price
+  // a missing discrepancy model. The coordinator checks the whole-domain
+  // stop first. If no priced action clears the rate, allow a bounded cold
+  // learning action rather than deadlocking unresolved action coverage.
+  if(!best||Number.isFinite(opportunityRate)&&best.gainPerSecond<=opportunityRate){
     if(probe&&!(Number.isFinite(probe.costSeconds)&&probe.costSeconds>0))return probe
-    const unpriced=[...cold,...(probe&&(!Number.isFinite(probe.gainPerSecond)||probe.gainPerSecond<=0)?[probe]:[])]
+    const unpriced=[...cold,...(!Number.isFinite(opportunityRate)&&probe&&
+      (!Number.isFinite(probe.gainPerSecond)||probe.gainPerSecond<=0)?[probe]:[])]
       .filter(fits).sort((a,b)=>a.costSeconds-b.costSeconds)
     if(unpriced.length)return unpriced[0]
   }
