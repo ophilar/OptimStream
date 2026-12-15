@@ -922,8 +922,15 @@ export function jointSearchCompletion({economics, catalogueExhausted, interrupte
   if(economics?.complete===true&&economics.adequate===true){
     if(economics.reason==='declared-action-domain-exhausted'&&catalogueExhausted)
       return {status:'catalogue-exhausted',reason:economics.reason,coordinateStatus,optimalityCertified:false}
-    if(economics.reason==='estimated-global-economic-bound'&&economicStop===true)
+    if(economics.reason==='estimated-global-economic-bound'&&economicStop===true){
+      const statistical=economics.statisticalEvidence
+      if(economics.utilityBasis==='calibrated-full-file'&&statistical?.basis==='calibrated-full-file'&&
+        statistical.statisticalCoverage===true&&statistical.remainingUtility===economics.remainingUtility&&
+        Number.isFinite(statistical.utilityResolution)&&statistical.remainingUtility<=statistical.utilityResolution)
+        return {status:'calibrated-convergence',reason:'joint-statistical-and-economic-adequacy',coordinateStatus,
+          statisticalEvidence:statistical,economicEstimate:true,optimalityCertified:false}
       return {status:'estimated-convergence',reason:economics.reason,coordinateStatus,optimalityCertified:false}
+    }
   }
   return {status:'incomplete',reason:economics?.reason??'joint-domain-not-evaluated',coordinateStatus,optimalityCertified:false}
 }
@@ -957,7 +964,7 @@ export function selectRecommendationAction({probe, refinements=[], qualification
       .filter(fits).sort((a,b)=>a.costSeconds-b.costSeconds)
     if(unpriced.length)return unpriced[0]
   }
-  if(probe&&(!Number.isFinite(opportunityRate)||opportunityRate<=0))return probe
+  if(fits(probe)&&(!Number.isFinite(opportunityRate)||opportunityRate<=0))return probe
   return undefined
 }
 

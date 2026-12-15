@@ -593,6 +593,24 @@ export function calibratedPanelEconomicHeadroom(evaluation, activated) {
     basis:'calibrated-terminal-reserved-panel',liveQualification:false}
 }
 
+/** Admit whole-file statistical headroom only from the same validated,
+ * frozen calibration envelope and independently measured candidate set.
+ * Economic cost is still an estimate; this is not export authorization. */
+export function calibratedFullFileEconomicHeadroom(calibration,evaluation,projection) {
+  if(calibration?.status!=='available'||calibration.target!=='complete-encoded-file'||
+    evaluation?.envelope!==calibration.envelope||
+    JSON.stringify(calibration.envelope.axes)!==JSON.stringify(projection?.axes))return undefined
+  const headroom=calibratedPanelEconomicHeadroom(evaluation,true)
+  if(!headroom||headroom.remainingUtility>calibration.envelope.utilityResolution||
+    !Array.isArray(evaluation.selectedKeys)||!evaluation.selectedKeys.length||
+    evaluation.selectedKeys.length>3||new Set(evaluation.selectedKeys).size!==evaluation.selectedKeys.length)return undefined
+  return {remainingUtility:headroom.remainingUtility,basis:'calibrated-full-file',
+    scope:calibration.envelope.scope,calibrationFingerprint:calibration.fingerprint,
+    alpha:calibration.envelope.alpha,axes:[...projection.axes],effortReference:projection.effortReference,
+    selectedKeys:[...evaluation.selectedKeys],utilityResolution:calibration.envelope.utilityResolution,
+    qualityResolution:calibration.envelope.qualityResolution,statisticalCoverage:true,liveQualification:false}
+}
+
 export function evaluateResearchAuditStop({evaluation,valuation,pendingCosts}){
   const unresolved=reason=>({stop:false,reason,estimatedOnly:true,liveQualification:false})
   if(evaluation?.replayComplete!==true||evaluation.provisional!==false||

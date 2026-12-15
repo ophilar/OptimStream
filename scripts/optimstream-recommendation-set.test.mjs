@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { validateFrozenSamplingPlan, createIndependentFinalistPanel, auditProgressiveRecommendationSet, captureMatchedCataloguePanels, createProgressiveAuditReceiptCache, orderIndependentAuditPlan, selectionApprovalBinding, qualifiedObservationBinding } from '../src/main/services/OptimizationFinalistValidation.mjs'
 import { candidateEncodingKey } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
 import { test } from 'node:test'
-import { calibratedPanelEconomicHeadroom, evaluateFullFileApproval, captureFullFileReference, evaluateResearchAuditStop, assembleJointReferenceCalibration, usesIsolatedJointEvidence, createJointReferenceObserver, evaluateLiveJointEpoch, calibrateJointDecisionResolution, replayJointDecision, replayJointCatalogueTrajectory } from './optimstream-adaptive-calibration.mjs'
+import { calibratedPanelEconomicHeadroom, calibratedFullFileEconomicHeadroom, evaluateFullFileApproval, captureFullFileReference, evaluateResearchAuditStop, assembleJointReferenceCalibration, usesIsolatedJointEvidence, createJointReferenceObserver, evaluateLiveJointEpoch, calibrateJointDecisionResolution, replayJointDecision, replayJointCatalogueTrajectory } from './optimstream-adaptive-calibration.mjs'
 import { provisionalRecommendationSet, summarizeRecommendationProjection, summarizeMeasuredActionDomain, createMeasuredSubsetRefinement, compatibleRefinedKeys, createNestedFidelityProgression, chooseConcurrentScoreCapacity, summarizeConcurrentActionDomain, accumulatePairedDiscrepancy, widenWithPairedDiscrepancy, evaluateJointActionEconomics, jointEconomicStopReceipt, jointSearchCompletion, preferredProbeAcquisition, measuredAuditPair, estimateConcurrentRecommendationPair, planConcurrentQuadratureRefinement, estimateConcurrentBatchCost, selectRecommendationAction, nominateAuditReplacementPool, measureBatchMarginalUtility, matchedRecommendationPanelEvidence, boundJointRecommendationGap, estimateFidelityAction, matchedFidelityFrameEvidence, measuredFidelityPair, recommendationQuality, recommendationVideoRate, recommendationEncodeEffort, measuredRecommendationPoints, selectAnchoredRecommendationSet, measuredRecommendationSet, prepareAnchoredReplacementGain, prepareJointQualityDiscovery, measureMarginalUtility, estimateMarginalUtilityRate, estimateTitleMarginalUtilityRate, estimatedEconomicBound } from '../src/main/services/OptimStreamRecommendationSet.mjs'
 
 const p = (key, mean, p5, savings, effort) => ({ key, mean, p5, savings, effort })
@@ -1233,4 +1233,27 @@ test('frozen sampling plans bind disjoint windows, complete strata and exact pro
   assert.throws(()=>validateFrozenSamplingPlan(changed,contract),/Invalid frozen/)
   assert.throws(()=>validateFrozenSamplingPlan({...plan,windows:[pool[0]]},contract),/Invalid frozen/)
   assert.throws(()=>validateFrozenSamplingPlan(plan,{...contract,reservedOutputWindows:[pool[2]]}),/Invalid frozen/)
+})
+
+
+test('joint calibrated convergence requires current whole-file statistical evidence and priced economic adequacy',()=>{
+ const h='a'.repeat(64),envelope={scope:h,axes:['mean','p5','savings'],alpha:.05,utilityResolution:.02,qualityResolution:[.01,.01]}
+ const c={status:'available',target:'complete-encoded-file',fingerprint:h,envelope}
+ const e={envelope,replayComplete:true,provisional:false,statisticallyAdequate:true,bounds:{covered:true,anchored:true},
+   selectedKeys:['a'],gapWithNumericalError:.01}
+ const projection={axes:envelope.axes},statisticalEvidence=calibratedFullFileEconomicHeadroom(c,e,projection)
+ assert.equal(statisticalEvidence.remainingUtility,.01)
+ assert.equal(calibratedFullFileEconomicHeadroom(c,{...e,provisional:true},projection),undefined)
+ assert.equal(calibratedFullFileEconomicHeadroom(c,{...e,envelope:{...envelope}},projection),undefined)
+ assert.equal(calibratedFullFileEconomicHeadroom({...c,target:'terminal-reserved-panel'},e,projection),undefined)
+ assert.equal(calibratedFullFileEconomicHeadroom(c,e,{axes:['mean','p5','savings','encode-effort']}),undefined)
+ const economics={complete:true,adequate:true,reason:'estimated-global-economic-bound',remainingUtility:.01,
+   minimumCost:.02,estimatedOnly:true,utilityBasis:'calibrated-full-file',statisticalEvidence}
+ const status=changes=>jointSearchCompletion({economics,catalogueExhausted:false,interrupted:false,economicStop:true,...changes}).status
+ assert.equal(status({}),'calibrated-convergence')
+ assert.equal(status({interrupted:true}),'incomplete')
+ assert.equal(status({economicStop:false}),'incomplete')
+ assert.equal(status({economics:{...economics,statisticalEvidence:undefined}}),'estimated-convergence')
+ assert.equal(status({economics:{...economics,remainingUtility:.015}}),'estimated-convergence')
+ assert.equal(selectRecommendationAction({probe:{kind:'probe',costSeconds:10,gainPerSecond:1},remainingSeconds:1}),undefined)
 })

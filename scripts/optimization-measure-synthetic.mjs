@@ -63,7 +63,7 @@ function compactComparisonCheckpointReport(report, catalogue) {
   return compact
 }
 
-import { adaptiveCalibrationScope, adaptiveCatalogueDigest, prepareAdaptiveCalibration, calibrateJointDecisionResolution, evaluateLiveJointEpoch, createJointReferenceObserver, usesIsolatedJointEvidence, calibratedPanelEconomicHeadroom, prepareFullFileQualification, evaluateFullFileApproval, captureFullFileReference, evaluateResearchAuditStop } from './optimstream-adaptive-calibration.mjs'
+import { adaptiveCalibrationScope, adaptiveCatalogueDigest, prepareAdaptiveCalibration, calibrateJointDecisionResolution, evaluateLiveJointEpoch, createJointReferenceObserver, usesIsolatedJointEvidence, calibratedPanelEconomicHeadroom, calibratedFullFileEconomicHeadroom, prepareFullFileQualification, evaluateFullFileApproval, captureFullFileReference, evaluateResearchAuditStop } from './optimstream-adaptive-calibration.mjs'
 
 const supportedFileExtensions = new Set(['.mkv', '.mp4', '.webm'])
 
@@ -1853,7 +1853,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       ...(weightedSampling?[samplingPlanKey?'frozen-stratified-content-panel-v1':'research-stratified-content-panel-v1']:[])])
     // Qualification evidence is configured by the local host, not by the
     // public discovery request. The research panel envelope is not approval.
-    const fullFileQualificationScope=optimStreamMeasurementKey(['full-file-qualification-v1',jointDecisionScope,
+    const fullFileQualificationScope=optimStreamMeasurementKey(['full-file-qualification-v2-joint-stop',jointDecisionScope,
       encoderPolicy,modules.options.targetCodec??null,qualityProfile,modules.options.videoRateCeiling??null])
     let fullFileCalibration,fullFileEvaluation
     if(modules.options.fullFileReferenceCapture){
@@ -2032,7 +2032,8 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       // Capture the actual tuning-time audit exposure as well as the final
       // audit loop. A prefix envelope must cover every eligible adaptive
       // decision in the reference trajectory, not only the last panel.
-      if((jointEnvelope||referenceObserver)&&lastJointEpoch?.measuredCount===measured.length&&
+      let liveFullFileHeadroom
+      if((jointEnvelope||referenceObserver||fullFileCalibration?.status==='available')&&lastJointEpoch?.measuredCount===measured.length&&
           lastJointEpoch?.attemptedCount===attempted.size){
         const auditRows=domainRows.flatMap(row=>{
           const progress=auditProgress.get(policy.candidateEncodingKey(row))
@@ -2047,9 +2048,17 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
               scope:jointDecisionScope,sourceSha256:sourceKey,catalogue,measured,forecasts:lastJointEpoch.forecasts,
               ...options,numericalError:jointInput.numericalError,auditRows,auditSelectedKeys:auditSet.keys,
               effortReference:set.effortReference})
+          if(fullFileCalibration?.status==='available'&&auditSet?.keys.length&&
+              JSON.stringify(auditSet.axes)===JSON.stringify(set.axes)){
+            const evaluation=evaluateLiveJointEpoch({envelope:fullFileCalibration.envelope,
+              excludedSources:fullFileCalibration.excludedSources,scope:fullFileQualificationScope,sourceSha256:sourceKey,
+              catalogue,measured,forecasts:lastJointEpoch.forecasts,...options,numericalError:fullFileCalibration.numericalError,
+              auditRows,auditSelectedKeys:auditSet.keys,effortReference:set.effortReference})
+            liveFullFileHeadroom=calibratedFullFileEconomicHeadroom(fullFileCalibration,evaluation,set)
+          }
         }
       }
-      const calibratedPanel=calibratedPanelEconomicHeadroom(latestJointPanelDecision,modules.options.jointAuditStop===true)
+      const calibratedPanel=liveFullFileHeadroom??calibratedPanelEconomicHeadroom(latestJointPanelDecision,modules.options.jointAuditStop===true)
       const fullActions=!decision?.point||latestJointDecision?.statisticallyAdequate===true||calibratedPanel!==undefined||
         decision?.recommendationPhase?.economicBound?.stop===true
       const nominatedKeys=new Set(pool?.keys??set.keys)
@@ -2174,6 +2183,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       ]})
       latestJointEconomics.measuredActionDomains={fidelity:fidelityDomain,qualification:qualificationDomain}
       latestJointEconomics.utilityBasis=projectionMatches&&calibratedPanel?calibratedPanel.basis:'model-estimated-utility'
+      if(projectionMatches&&liveFullFileHeadroom)latestJointEconomics.statisticalEvidence=liveFullFileHeadroom
       if(jointEconomicStopReceipt(latestJointEconomics,Number(input.size)))return false
       // Existing cold-start probes are still needed to learn the discrepancy
       // model. Use explicit unpriced learning only before a comparable
