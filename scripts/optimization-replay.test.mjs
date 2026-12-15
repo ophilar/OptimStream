@@ -21,6 +21,11 @@ test('explicit context research enables measured packet costing without changing
   assert.equal(isTemporalContextPacketStudy(identity,{captureContextEvidence:true}),false)
   assert.equal(isTemporalContextPacketStudy({kind:'filesystem-v1',key:digest},{anchoredSearch:true,captureContextEvidence:true}),false)
   assert.equal(identity.sha256,digest)
+  const packetMetrics={streamBytes:{0:800,1:200}}
+  const binding=freezeComparisonEvidence(digest,packetMetrics)
+  assert.match(binding.digest,/^[a-f0-9]{64}$/)
+  assert.equal(binding.digest,freezeComparisonEvidence(digest,{streamBytes:{0:800,1:200}}).digest)
+  assert.notEqual(binding.digest,freezeComparisonEvidence(digest,{streamBytes:{0:801,1:200}}).digest)
   assert.equal(projectedVideoRateCeiling(1000,10000,undefined),undefined)
   assert.equal(projectedVideoRateCeiling(1000,10000,20),80)
 })

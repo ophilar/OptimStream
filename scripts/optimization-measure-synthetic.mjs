@@ -1546,7 +1546,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
           await modules.observationStore.recordSourcePacketMetrics(key,sourcePacketMetrics)
         }
         if(comparisonMux) session.packet ??= freezeComparisonEvidence(comparisonKey, sourcePacketMetrics)
-        if(contextPacketAccounting)contextPacketReceipt={key,fingerprint:optimStreamMeasurementKey(sourcePacketMetrics),reused}
+        if(contextPacketAccounting)contextPacketReceipt={key,fingerprint:freezeComparisonEvidence(key,sourcePacketMetrics).digest,reused}
         sourceSizeProjection=projectRetainedPacketBudget({sourceBytes:Number(input.size),durationMs:analysis.durationMs,
           videoIndex:video.index,retainedIndexes:retainedStreams.map(row=>row.index),
           ...sourcePacketMetrics,sameContainer:path.extname(sourcePath).toLowerCase()===outputExtension})
@@ -1737,7 +1737,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         maximumOutputBytesPerSecond=projectedVideoRateCeiling(Number(input.size),analysis.durationMs,retainedBytesPerSecond,modules.options.videoRateCeiling)
       }else if(!sourceSizeProjection.muxProjectionReason)
         sourceSizeProjection={...sourceSizeProjection,muxProjectionReason:'unmatched-packet-sample'}
-      if(contextPacketAccounting&&projection)contextTargetMuxReceipt={key,fingerprint:optimStreamMeasurementKey(pairs),reused}
+      if(contextPacketAccounting&&projection)contextTargetMuxReceipt={key,fingerprint:freezeComparisonEvidence(key,pairs).digest,reused}
       if(comparisonMux) matchedMuxPreflightMs.targetMux=performance.now()-started
       trace?.('target-mux-projection',{...sourceSizeProjection,reused,wallMs:performance.now()-started})
     }
