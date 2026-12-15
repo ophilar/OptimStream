@@ -643,3 +643,29 @@ it('activates one immutable calibration version per policy scope',async()=>{
    expect(await b.readActiveFullFileCalibration(identity)).toEqual({version:1})
  }finally{await rm(directory,{recursive:true,force:true})}
 })
+
+it('versions calibration cohorts without replacing holdouts or activating stale plans',async()=>{
+ const directory=await mkdtemp(path.join(os.tmpdir(),'optimstream-calibration-cohorts-'))
+ try{
+   const a=createOptimStreamObservationStore(directory),b=createOptimStreamObservationStore(directory)
+   const key=(i:number)=>i.toString(16).padStart(64,'0')
+   const plan=(i:number)=>({training:[key(i),key(i+1)],calibration:[key(i+2)],validation:[key(i+3)]})
+   const report=(i:number,content=i)=>({sourceIdentity:{key:key(i)},jointReferenceTrajectory:{titles:[{fullFileEvidence:{contentSha256:key(content)}}]}})
+   const first=await a.registerFullFileCalibrationPlan(identity,plan(1))
+   expect(await b.registerFullFileCalibrationPlan(identity,plan(1))).toBe(first)
+   await expect(b.registerFullFileCalibrationPlan(identity,plan(5))).rejects.toThrow('still collecting')
+   for(let i=1;i<=4;i++)await a.recordFullFileCalibrationTrajectory(identity,key(i),report(i),first)
+   await a.rejectFullFileCalibrationPlan(identity,first)
+   await expect(b.registerFullFileCalibrationPlan(identity,plan(3))).rejects.toThrow('reuses')
+   const second=await b.registerFullFileCalibrationPlan(identity,plan(5))
+   expect(second).not.toBe(first)
+   await expect(a.recordFullFileCalibrationTrajectory(identity,key(1),report(1),first)).rejects.toThrow('Stale')
+   await expect(a.recordFullFileCalibrationTrajectory(identity,key(5),report(5,1),second)).rejects.toThrow('previous cohort content')
+   for(let i=5;i<=8;i++)await a.recordFullFileCalibrationTrajectory(identity,key(i),report(i),second)
+   await expect(a.activateFullFileCalibration(identity,key(20),{version:1},null,first)).rejects.toThrow('Stale')
+   await a.activateFullFileCalibration(identity,key(20),{version:1},null,second)
+   expect(await b.readFullFileCalibrationPlan(identity)).toMatchObject({planId:second,state:'installed'})
+   const third=await b.registerFullFileCalibrationPlan(identity,plan(9))
+   expect(await a.readFullFileCalibrationPlan(identity)).toMatchObject({planId:third,expectedActiveFingerprint:key(20)})
+ }finally{await rm(directory,{recursive:true,force:true})}
+})

@@ -1726,7 +1726,8 @@ test('policy-bound calibration installs only validated evidence with the frozen 
  let registration
  const automaticWrites=[]
  const automaticStore={...store,
-   registerFullFileCalibrationPlan:async(_,plan)=>{registration={plan,expectedActiveFingerprint:null}},
+   registerFullFileCalibrationPlan:async(_,plan)=>{registration={plan,expectedActiveFingerprint:null,planId:1};return 1},
+   rejectFullFileCalibrationPlan:async()=>{},
    readFullFileCalibrationPlan:async()=>registration,
    recordFullFileCalibrationTrajectory:async(_,key,report)=>{
      if(!reports.has(key))reports.set(key,report)
@@ -1744,6 +1745,7 @@ test('policy-bound calibration installs only validated evidence with the frozen 
  assert.equal((await collectFullFileCalibrationTrajectory(title(7),automaticStore)).status,'installed')
  assert.equal(automaticWrites[0][1],receipt.calibrationFingerprint)
  assert.equal(automaticWrites[0][3],null)
+ assert.equal(automaticWrites[0][4],1)
  reports.clear();automaticWrites.length=0
  const miss=title(7);miss.jointReferenceTrajectory.titles[0].residuals=[[.5,.5,.5]]
  for(let i=1;i<=6;i++)await collectFullFileCalibrationTrajectory(title(i),automaticStore)
