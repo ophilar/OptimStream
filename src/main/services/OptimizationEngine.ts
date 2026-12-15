@@ -219,6 +219,15 @@ export function createOptimizationEngine(deadline: number | (() => number), solv
     get economicStop() { return economicStop },
     get newCoordinateEconomicStop() { return newCoordinateEconomicStop },
     get recommendationMarginalUtility() { return [...marginalUtilityReceipts] },
+    /** The adaptive coordinator supplies completed, non-overlapping measured
+     * actions on their frozen decision projection. Unresolved or reused
+     * actions never become invented zero-gain measurements. */
+    recordMeasuredMarginalUtility(before: readonly RecommendationPoint[], after: readonly RecommendationPoint[],
+      options: Parameters<typeof measureMarginalUtility>[2]) {
+      const receipt=measureMarginalUtility(before,after,options)
+      if(receipt)marginalUtilityReceipts.push(receipt)
+      return receipt
+    },
     get calibratedStoppingBound() { return { calibratedOptimalityGapUpperBound, optimalityGapTolerance } },
     get dispatchEstimateMs() { return dispatchEstimateMs },
     /** Interpret the engine's own stopping state consistently across execution and replay. */

@@ -316,6 +316,15 @@ test('paired refinement nominates an oversized base coordinate without replacing
  await assert.rejects(()=>auditProgressiveRecommendationSet({...args,nominationCandidates:[{...refined,quality:30}]}),/nomination domain/)
 })
 
+test('marginal utility retains loss of the last feasible recommendation',()=>{
+ const before=[{key:'a',mean:.9,p5:.8,savings:.4}]
+ const receipt=measureMarginalUtility(before,[],{phase:'recommendation-search',costSeconds:2})
+ assert.equal(receipt.before,.9*.8*.4)
+ assert.equal(receipt.after,0)
+ assert.equal(receipt.gain,-receipt.before)
+ assert.equal(receipt.gainPerSecond,-receipt.before/2)
+})
+
 test('progressive audit cache rehydrates exact persisted blocks before dispatch',async()=>{
  const candidate={encoder:'x265',preset:'medium',quality:20}
  const result={candidate,sample:{vmafScores:[90]}}

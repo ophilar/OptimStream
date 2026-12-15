@@ -421,7 +421,9 @@ export function measureMarginalUtility(before, after, { phase, effortReference, 
       return undefined
     const project = rows => effortReference === undefined ? rows.map(({ effort, ...row }) => row) : rows
     oldUtility = selectAnchoredRecommendationSet(project(before), { effortReference }).bounds.at(-1)?.lower
-    newUtility = selectAnchoredRecommendationSet(project(after), { effortReference }).bounds.at(-1)?.lower
+    // A measured replacement can lose the last feasible coordinate. Its
+    // realized utility is keep-original (zero), not a missing observation.
+    newUtility = after.length ? selectAnchoredRecommendationSet(project(after), { effortReference }).bounds.at(-1)?.lower : 0
   } else return undefined
   if (!Number.isFinite(oldUtility) || !Number.isFinite(newUtility)) return undefined
   return { phase, effortReference, before: oldUtility, after: newUtility, costSeconds,

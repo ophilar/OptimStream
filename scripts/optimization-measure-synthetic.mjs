@@ -1755,7 +1755,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     const weightedSampling = contentSampling?.probabilitySampling === true
     const measurementScope = weightedSampling ? optimStreamMeasurementKey([nativeMeasurementScope,
       'stratified-tuning-v1',contentSampling.candidateWindows,contentSampling.strata]) : nativeMeasurementScope
-    const jointDecisionScope = optimStreamMeasurementKey(['joint-decision-shadow-v26-durable-audit-blocks',policy.MEASUREMENT_VERSION,
+    const jointDecisionScope = optimStreamMeasurementKey(['joint-decision-shadow-v27-measured-action-utility',policy.MEASUREMENT_VERSION,
       policy.OPTIMIZATION_SEARCH_VERSION,fingerprint,measurementFingerprint,metricBasis,outputExtension,grainPolicy,
       timingMode,adaptiveCatalogueDigest(catalogue),samplePositions,sampleDurationSeconds,
       ...(weightedSampling?[samplingPlanKey?'frozen-stratified-content-panel-v1':'research-stratified-content-panel-v1']:[])])
@@ -2121,7 +2121,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       // Production metadata keys and research content digests never share
       // title trajectories. A stat identity is not a content identity.
       const identityContract=sourceIdentity.sha256===sourceKey?'content-title':'local-filesystem-source'
-      marginalUtilityScope = optimStreamMeasurementKey(['marginal-utility-title-prefix-v9-refined-acquisition',identityContract,warmSource.compatibility,
+      marginalUtilityScope = optimStreamMeasurementKey(['marginal-utility-title-prefix-v10-measured-actions',identityContract,warmSource.compatibility,
         policy.OPTIMIZATION_SEARCH_VERSION, timingMode, samplingPlanKey?'frozen-stratified-content-panel-v1':modules.options.experiment?.sampling ?? 'native',
         samplePositions,sampleDurationSeconds,adaptiveCatalogueDigest(catalogue)])
       marginalUtilityHistory = await modules.observationStore.readMarginalUtilityHistory(marginalUtilityScope,sourceKey,trainingSources)
@@ -2387,6 +2387,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       // same phase and frozen utility axes. Never compare coverage or
       // unrelated quality-discovery scores to replacement utility.
       const comparablePhase=phase==='recommendation-search'||phase==='estimated-economic-stop'
+      const utilityPhase=comparablePhase?'recommendation-search':phase==='quality-discovery'||coldQualityDiscovery?'quality-discovery':undefined
       const projection=prediction??(comparablePhase?{axes:set.axes,effortReference:set.effortReference}:undefined)
       const projectionMatches=projection&&JSON.stringify(projection.axes)===JSON.stringify(set.axes)&&projection.effortReference===set.effortReference
       const probe=decision?.point?{kind:'probe',costSeconds:(decision.prediction?.probeWallMs??decision.expectedProbeMs)/1000,
@@ -2619,6 +2620,16 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         trace?.('model-refinement',{...receipt,signature:undefined})
         return true
       }
+      const observeActionUtility=(beforeRows,afterRows,costSeconds)=>{
+        if(!utilityPhase||utilityPhase==='recommendation-search'&&!projectionMatches)return
+        const before=measuredRecommendationPoints(beforeRows,options),after=measuredRecommendationPoints(afterRows,options)
+        if(!before||!after)return
+        const utility=search.recordMeasuredMarginalUtility(before,after,{
+          phase:utilityPhase,effortReference:utilityPhase==='recommendation-search'?projection.effortReference:undefined,
+          costSeconds})
+        if(utility)trace?.('measured-action-marginal-utility',utility)
+      }
+      const actionCostSeconds=()=> (performance.now()-modelStarted+(decision?.optimizerWallMs??0))/1000
       const executeMeasuredAction=async(choice,executionContext='single-action')=>{
       if(choice?.kind==='qualify'){
         const candidate=choice.row,key=policy.candidateEncodingKey(candidate),block=choice.block
@@ -2641,6 +2652,10 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         const evidence={key,lane:lane(candidate),block,action,pair,fromTuning,status:pair?'paired':progress.rejected?'rejected':'unresolved',
           elapsedMs:receipt.elapsedMs,reused:receipt.reused,executionContext,adaptiveExposure:true}
         qualificationHistory.push(evidence)
+        if(pair&&!receipt.reused&&executionContext==='single-action'){
+          const after=qualificationModelRows.map(row=>policy.candidateEncodingKey(row)===key?audited:row)
+          observeActionUtility(qualificationModelRows,after,actionCostSeconds())
+        }
         if(fromTuning)auditDiscrepancies.set(lane(candidate),accumulatePairedDiscrepancy(auditDiscrepancies.get(lane(candidate)),fromTuning))
         trace?.('qualification-action',evidence)
         return true
@@ -2661,6 +2676,8 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         }
         fidelityLearning={...receipt,level:state.level,lane:lane(anchor),key:anchorKey,action,executionContext}
         fidelityHistory.push(fidelityLearning)
+        if(receipt.pair&&!receipt.reused&&executionContext==='single-action')
+          observeActionUtility(fidelityModelRows,fidelityProgress.project(measured),actionCostSeconds())
         if(receipt.fromBaseline)fidelityDiscrepancies.set(lane(anchor),accumulatePairedDiscrepancy(fidelityDiscrepancies.get(lane(anchor)),receipt.fromBaseline))
         trace?.('fidelity-learning',fidelityLearning)
         return true
@@ -2733,6 +2750,11 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         refinementKind:plan.kind,probabilitySampling:false,
         matchedFrameStatus:matchedFrames?'observed':'unavailable-or-ambiguous',baselineScope:state.scope,refinedScope},refined)
       }
+      // For an overlapping batch use one actual elapsed cost and one
+      // joint outcome on the same model panel, never its individual gains.
+      const actualMixedPanel=()=>buildMixedMeasuredActionPanel(measured,fidelityProgress.project(measured),
+        measured.flatMap(row=>{const pooled=qualificationReceipts.progress(row,progressiveBlocks.length,
+          measurement.poolProgressiveAuditCandidate).pooled;return pooled?[pooled]:[]}),policy.candidateEncodingKey)
       if(choice?.kind==='probe-measured-pair'){
         const history=choice.action.kind==='refine'?fidelityHistory:qualificationHistory,before=history.length
         return {probeKey:policy.candidateEncodingKey(choice.probeAction.row),
@@ -2749,6 +2771,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
               const rows=measuredBatchHistory[choice.actionKind].get(choice.key)??[]
               rows.push(receipt);measuredBatchHistory[choice.actionKind].set(choice.key,rows)
               await persistBatchCost(choice.actionKind,receipt)
+              observeActionUtility(mixedPanel,actualMixedPanel(),elapsedMs/1000+(choice.planningCostSeconds??0))
             }
             measuredActionBatches.push(receipt);trace?.('concurrent-probe-measured-action-batch',receipt)
           }}
@@ -2770,6 +2793,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         const rows=measuredBatchHistory[choice.actionKind].get(choice.key)??[]
         rows.push(receipt);measuredBatchHistory[choice.actionKind].set(choice.key,rows)
         await persistBatchCost(choice.actionKind,receipt)
+        observeActionUtility(mixedPanel,actualMixedPanel(),actionCostSeconds())
       }
       measuredActionBatches.push(receipt);trace?.('concurrent-measured-action-batch',receipt)
       return results.some(Boolean)
