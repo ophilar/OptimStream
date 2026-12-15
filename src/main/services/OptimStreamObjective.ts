@@ -2,7 +2,7 @@ import { dispatchBudgetBlock as optimStreamDispatchBudgetBlock, paretoEnvelope a
 export { logNormalCdf, lowerBoundGaussianUpdate } from '@fluxcommon/optimization'
 import { prepareAnchoredReplacementGain, prepareJointQualityDiscovery, estimateTitleMarginalUtilityRate, estimatedEconomicBound, widenWithPairedDiscrepancy, recommendationQuality, recommendationVideoRate, recommendationEncodeEffort, type PairedDiscrepancy, type RecommendationRefinementReceipt, type RecommendationQualityBasis, type MarginalUtilityReceipt, type MarginalUtilityTrajectory } from './OptimStreamRecommendationSet.mjs'
 import { vmafIncludesCambi } from './OptimizationMetricContract.mjs'
-import { isSourceContentDescriptor, type SourceContentDescriptor } from './transcoding/MeasuredSamplePlan'
+import { isSourceContentDescriptor, type SourceContentDescriptor } from './transcoding/MeasuredSamplePlan.ts'
 import type { CandidateEncodingParameters, MeasuredCandidate } from './MeasuredOptimizationPolicy'
 import { candidateDeviceKey, candidateEncodingKey } from './transcoding/OptimStreamSourceIdentity.mjs'
 

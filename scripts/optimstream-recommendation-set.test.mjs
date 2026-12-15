@@ -457,7 +457,11 @@ test('joint decision replay enforces full catalogue, independent evidence and nu
   assert.equal(replayJointDecision({calibration:{...calibration,calibration:calibration.calibration.slice(1)},
     decision}).replayComplete,false)
   assert.equal(run({coordinates:[{...decision.coordinates[0],center:[.9,.9,.5]}]}).statisticallyAdequate,true)
-  assert.equal(run({coordinates:[{...decision.coordinates[0],center:[.9,.9,.0005]}]}).replayComplete,false)
+  const uncertain=run({coordinates:[{...decision.coordinates[0],center:[.9,.9,.0005]}]})
+  assert.equal(uncertain.replayComplete,true)
+  assert.equal(uncertain.statisticallyAdequate,false)
+  assert.deepEqual(uncertain.feasibleSelectedKeys,[])
+  assert.equal(uncertain.feasibility.selected[0].status,'uncertain')
 })
 
 test('historical opportunity cost weights titles rather than probe counts and exposes censoring',()=>{

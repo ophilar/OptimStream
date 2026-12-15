@@ -19,7 +19,7 @@ test('compares valid scoring contracts independently of provenance route', () =>
 })
 
 test('rejects missing, malformed and unsupported metric evidence even when both operands agree', () => {
-  for (const invalid of [undefined, null, {}, { ...basis, colorEvidence: undefined }, { ...basis, rangeEvidence: 'invalid' }, { ...basis, vmafMaximum: 101 }, { ...basis, model: HDR_VMAF_V1_MODEL, domain: 'hdr10' }]) {
+  for (const invalid of [undefined, null, {}, { ...basis, colorEvidence: undefined }, { ...basis, rangeEvidence: 'invalid' }, { ...basis, vmafMaximum: 101 }, { ...basis, model: HDR_VMAF_V1_MODEL, domain: 'hdr10', colorEvidence: 'inferred' }]) {
     assert.equal(isOptimizationMetricBasis(invalid), false)
     assert.equal(sameOptimizationMetricContract(invalid, invalid), false)
     assert.equal(sameOptimizationMetricContract(basis, invalid), false)

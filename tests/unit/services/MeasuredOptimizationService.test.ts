@@ -568,7 +568,7 @@ describe('automatic decoded VMAF basis', () => {
   it('selects distinct SDR v1 and HDR models with explicit contracts', () => {
     expect(resolveOptimizationMetricBasis(sdr)).toEqual({ model: 'vmaf_v1.0.16_3d0h', domain: 'sdr', qualityContract: 'uncalibrated', colorEvidence: 'embedded', rangeEvidence: 'embedded', vmafMaximum: 100 })
     expect(resolveOptimizationMetricBasis({ ...sdr, pixelFormat: 'yuv420p10le' }).domain).toBe('sdr')
-    expect(() => resolveOptimizationMetricBasis(hdr)).toThrow('outside the SDR')
+    expect(resolveOptimizationMetricBasis(hdr)).toMatchObject({ model: 'hdr_vmaf_v1.1.8_3d0h', domain: 'hdr10', qualityContract: 'uncalibrated' })
   })
 
   it('does not silently score unsupported/ambiguous material as SDR or HDR10', () => {
@@ -642,7 +642,8 @@ describe('SDR classification evidence', () => {
     })
   })
 
-  it.each(['smpte2084', 'arib-std-b67'])('rejects explicit HDR transfer %s', colorTransfer => {
+  it('rejects unsupported HLG transfer', () => {
+    const colorTransfer = 'arib-std-b67'
     expect(() => resolveOptimizationMetricBasis({ width: 1920, height: 1080, pixelFormat: 'yuv420p10le', colorRange: 'tv', colorTransfer, colorPrimaries: 'bt2020', colorSpace: 'bt2020nc' })).toThrow('outside the SDR')
   })
 

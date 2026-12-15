@@ -592,9 +592,9 @@ describe('selectMeasuredCandidate', () => {
   })
 
   it('retains fast and high-quality choices under the size ceiling, with comparable known encode times', () => {
-    const fast = candidate({ quality: 24, outputBytes: 90, encodingDurationMs: 300 })
+    const fast = candidate({ quality: 24, outputBytes: 88, encodingDurationMs: 300 })
     const high = candidate({ quality: 20, outputBytes: 80, vmafP5: 96, encodingDurationMs: 3000 })
-    const dominated = candidate({ quality: 26, outputBytes: 45, sampledDurationSeconds: 15, encodingDurationMs: 200 })
+    const dominated = candidate({ quality: 26, outputBytes: 44, sampledDurationSeconds: 15, encodingDurationMs: 200 })
     const oversized = candidate({ quality: 16, outputBytes: 91, vmafP5: 99, encodingDurationMs: 10 })
     const untimed = candidate({ quality: 18, outputBytes: 30, vmafP5: 100 })
     expect(inBudgetOptimStreamTradeoffs([fast, high, dominated, oversized, untimed], 3)).toEqual([high, fast])
@@ -1151,8 +1151,9 @@ describe('VMAF v1 model-qualified evidence', () => {
 
 it('does not double-count CAMBI in native VMAF selection or dominance', () => {
   const basis = { model: 'vmaf_v1.0.16_3d0h', domain: 'sdr', vmafMaximum: 100, qualityContract: 'uncalibrated', colorEvidence: 'embedded', rangeEvidence: 'embedded' } as const
-  const a = candidate({ metricBasis: basis, quality: 20, vmafMean: 99, vmafP5: 98, cambiMean: 10, outputBytes: 50 })
-  const b = candidate({ metricBasis: basis, quality: 22, vmafMean: 98, vmafP5: 97, cambiMean: 0, outputBytes: 60 })
+  const shared = { encoder: 'x265', preset: 'medium', sampledDurationSeconds: 30, metricBasis: basis } as const
+  const a: MeasuredCandidate = { ...shared, quality: 20, vmafMean: 99, vmafP5: 98, cambiMean: 10, outputBytes: 50 }
+  const b: MeasuredCandidate = { ...shared, quality: 22, vmafMean: 98, vmafP5: 97, cambiMean: 0, outputBytes: 60 }
   expect(getNonDominatedMeasuredCandidates('balanced', [a,b], 3)).toEqual([a])
   expect(selectMeasuredCandidate('balanced', [a,b], 3)).toBe(a)
 })
