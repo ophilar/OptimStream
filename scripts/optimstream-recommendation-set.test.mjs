@@ -1996,7 +1996,7 @@ test('nonpublishing context study clears scratch and keeps censored and interrup
     assert.equal(outcome.receipt.fitEligible,false)
     assert.equal(outcome.receipt.lowerBoundBytes,18)
     assert.equal(trials.length,1)
-    const completed=await captureLocalTemporalContext({...req,
+    const completeReq={...req,
       trial:{...req.trial,childWindows:[{startSeconds:0,durationSeconds:3}]},
       matchedFrames:()=>({matchedInterior:true,matches:[{frames:2,leadingFrames:1}]}),
       measureRows:async()=>({frames:[],paths:['fixture.mkv']}),
@@ -2006,7 +2006,8 @@ test('nonpublishing context study clears scratch and keeps censored and interrup
         sequence:[[0,'e'.repeat(64)],[1,'f'.repeat(64)]]}}),
       scoreCenter:async(_source,file)=>({measurementFingerprint:'fixture',metricBasis:'fixture',pooledStructuralVmaf:{
         frames:2,vmafMean:file.endsWith('score-short.mkv')?95:94,vmafP5:90}}),
-      contract:{...req.contract,reservedAuditWindows:[],sameMetric:(a,b)=>a===b}})
+      contract:{...req.contract,reservedAuditWindows:[],sameMetric:(a,b)=>a===b}}
+    const completed=await captureLocalTemporalContext(completeReq)
     assert.equal(completed.status,'observed')
     assert.equal(completed.receipt.actualOutputBytes,9)
     assert.equal(completed.receipt.centerOutcome,'center-quality-regression')
@@ -2018,6 +2019,25 @@ test('nonpublishing context study clears scratch and keeps censored and interrup
     const interrupted=await captureLocalTemporalContext({...req,encodeFull:async()=>{throw new Error('worker failure')}})
     assert.equal(interrupted.status,'incomplete')
     assert.equal(trials.length,2)
+    let previous
+    let fullCalls=0, sampleCalls=0
+    const sampleReq={...completeReq,sampleOnly:true,
+      encodeFull:async()=>{fullCalls++;throw new Error('full encode not allowed')},
+      measureRows:async(_anchor,windows)=>{sampleCalls++;return {frames:[],paths:['fixture.mkv'],
+        measuredMediaSeconds:windows[0].durationSeconds,
+        stageTimings:['preparation','encode','score'].map(stage=>({stage,status:'completed',serviceMs:1}))}},
+      checkpoint:{read:async()=>previous,write:async(_key,receipt)=>(previous=receipt)}}
+    const partial=await captureLocalTemporalContext(sampleReq)
+    assert.equal(partial.status,'samples-observed')
+    assert.equal(partial.receipt.fullFileStatus,'not-attempted')
+    assert.equal(partial.receipt.fitEligible,false)
+    assert.equal(partial.receipt.parentCost.measuredMediaSeconds,1)
+    assert.equal(partial.receipt.childCost.measuredMediaSeconds,3)
+    assert.equal(partial.receipt.shortDenoised.mean,95)
+    assert.equal(partial.receipt.refinedDenoised.mean,94)
+    assert.equal((await captureLocalTemporalContext(sampleReq)).reused,true)
+    assert.equal(sampleCalls,2)
+    assert.equal(fullCalls,0)
     assert.deepEqual(await readdir(dir),['source.mkv'])
     assert.equal(await readFile(sourcePath,'utf8'),'immutable source')
   }finally{await rm(dir,{recursive:true,force:true})}

@@ -132,6 +132,7 @@ export function planColdTemporalContextPilot({contentSha256,muxFingerprint,sourc
   // One blended sample timing cannot price setup, full encoding, and scoring.
   return unresolved('selected-transition-unpriceable',{
     ...panel,
+    ...(trial.timingMode==='isolated'&&positive(trial.probeWallMs)?{sampleTrial:trial}:{}),
     measuredParentProbeMs:trial.timingMode==='isolated'&&positive(trial.probeWallMs)?trial.probeWallMs:null,
     requiredCostEvidence:[
       'same-command isolated parent and child timings at two durations, with setup measured separately',

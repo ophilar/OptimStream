@@ -901,7 +901,7 @@ export async function runLocalExportStage(stage, signal, trace, work) {
 
 /** One explicitly requested smoke trial, never a calibration or a selection. */
 export async function captureLocalTemporalContext({trial,sourcePath,sourceBytes,workDirectory,signal,sourceUnchanged,contentSha256,
-  measureRows,measureFrames,matchedFrames,cutCenter,scoreCenter,encodeFull,checkpoint,contract}) {
+  measureRows,measureFrames,matchedFrames,cutCenter,scoreCenter,encodeFull,checkpoint,contract,sampleOnly=false}) {
   if(!trial)return {status:'unavailable',reason:'no-fresh-matched-context-extension',publicationQualified:false}
   const clock=performance.now(),scratch=await mkdtemp(path.join(workDirectory,'context-study-'))
   let terminationUnconfirmed=false,addedVerificationWallMs,incrementalProbeWallMs,actualEncodeWallMs,researchProbeWallMs
@@ -913,7 +913,8 @@ export async function captureLocalTemporalContext({trial,sourcePath,sourceBytes,
   }
   try{
     const key=optimStreamMeasurementKey(['context-study-v1',contentSha256,contract,trial.parentScope,trial.childScope])
-    const previous=await checkpoint.read(key)
+    const checkpointKey=sampleOnly?optimStreamMeasurementKey(['context-study-sample-pair-v1',key]):key
+    const previous=await checkpoint.read(checkpointKey)
     await checkSource()
     if(previous?.evidenceKind==='matched-context-size-censor-v1'&&previous.contentSha256===contentSha256&&
       previous.trialRole==='research-smoke'&&previous.publicationQualified===false)
@@ -921,6 +922,9 @@ export async function captureLocalTemporalContext({trial,sourcePath,sourceBytes,
     if(previous?.evidenceKind==='matched-context-transition-v1'&&previous.contentSha256===contentSha256&&
       previous.scoredPanelFingerprint&&previous.trialRole==='research-smoke'&&previous.publicationQualified===false)
       return {status:'observed',reused:true,receipt:previous,publicationQualified:false}
+    if(sampleOnly&&previous?.evidenceKind==='matched-context-sample-pair-v1'&&
+      previous.contentSha256===contentSha256&&previous.publicationQualified===false&&previous.fitEligible===false)
+      return {status:'samples-observed',reused:true,receipt:previous,publicationQualified:false}
     const probesStarted=performance.now()
     const short=await measureRows(trial.anchor,trial.parentWindows,path.join(scratch,'short'))
     const childStarted=performance.now()
@@ -930,46 +934,53 @@ export async function captureLocalTemporalContext({trial,sourcePath,sourceBytes,
     const match=matchedFrames(short.frames,child.frames)
     if(!match?.matchedInterior)return researchStatus('unavailable',{reason:'center-frame-identity-ambiguous'})
     const first=match.matches[0],scoredWindow=trial.parentWindows[0],refinedWindow=trial.childWindows[0]
-    const available=await statfs(scratch,{bigint:true})
-    if(available.bavail*available.bsize<BigInt(sourceBytes))
-      return researchStatus('unavailable',{reason:'insufficient-scratch-for-capped-continuous-encode'})
     const terminal=path.join(scratch,'continuous'+contract.outputExtension)
-    const encodeStarted=performance.now()
-    const encoded=await encodeFull(trial.anchor,terminal,sourceBytes,signal)
-    actualEncodeWallMs=performance.now()-encodeStarted
-    if(!encoded.completed){
-      if(Number.isSafeInteger(encoded.lowerBoundBytes)&&encoded.lowerBoundBytes>=sourceBytes){
-        await checkSource()
-        const receipt=await checkpoint.write(key,{evidenceKind:'matched-context-size-censor-v1',trialRole:'research-smoke',
-          contentSha256,candidateKey:contract.candidateKey,commandFingerprint:contract.commandFingerprint,
-          parentScope:trial.parentScope,childScope:trial.childScope,sourceBytes,lowerBoundBytes:encoded.lowerBoundBytes,
-          incrementalProbeWallMs,actualEncodeWallMs,nominationFingerprint:contract.nominationFingerprint,byteStatus:'size-censored',outcome:'rejected',
-          observedMeasure:'full-container-lower-bound',fitEligible:false,publicationQualified:false})
-        return researchStatus('size-censored',{receipt})
+    let actualOutputBytes
+    if(!sampleOnly){
+      const available=await statfs(scratch,{bigint:true})
+      if(available.bavail*available.bsize<BigInt(sourceBytes))
+        return researchStatus('unavailable',{reason:'insufficient-scratch-for-capped-continuous-encode'})
+      const encodeStarted=performance.now()
+      const encoded=await encodeFull(trial.anchor,terminal,sourceBytes,signal)
+      actualEncodeWallMs=performance.now()-encodeStarted
+      if(!encoded.completed){
+        if(Number.isSafeInteger(encoded.lowerBoundBytes)&&encoded.lowerBoundBytes>=sourceBytes){
+          await checkSource()
+          const receipt=await checkpoint.write(key,{evidenceKind:'matched-context-size-censor-v1',trialRole:'research-smoke',
+            contentSha256,candidateKey:contract.candidateKey,commandFingerprint:contract.commandFingerprint,
+            parentScope:trial.parentScope,childScope:trial.childScope,sourceBytes,lowerBoundBytes:encoded.lowerBoundBytes,
+            incrementalProbeWallMs,actualEncodeWallMs,nominationFingerprint:contract.nominationFingerprint,byteStatus:'size-censored',outcome:'rejected',
+            observedMeasure:'full-container-lower-bound',fitEligible:false,publicationQualified:false})
+          return researchStatus('size-censored',{receipt})
+        }
+        return researchStatus('incomplete',{reason:'continuous-encoder-incomplete'})
       }
-      return researchStatus('incomplete',{reason:'continuous-encoder-incomplete'})
+      actualOutputBytes=Number((await stat(terminal,{bigint:true})).size)
+      if(!Number.isSafeInteger(actualOutputBytes)||actualOutputBytes<=0)return researchStatus('incomplete',{reason:'continuous-output-missing'})
     }
-    const actualOutputBytes=Number((await stat(terminal,{bigint:true})).size)
-    if(!Number.isSafeInteger(actualOutputBytes)||actualOutputBytes<=0)return researchStatus('incomplete',{reason:'continuous-output-missing'})
     const verificationStarted=performance.now()
     const sourceClock=await measureFrames(sourcePath,scoredWindow.startSeconds,0,first.frames,true)
     const sourceFromChild=await measureFrames(sourcePath,refinedWindow.startSeconds,first.leadingFrames,first.frames,true)
     if(!sameTemporalContextFrames(sourceClock,sourceFromChild,true,true))
       return researchStatus('unavailable',{reason:'native-source-frame-identity-mismatch'})
-    const continuousClock=await measureFrames(terminal,scoredWindow.startSeconds,0,first.frames,true)
-    if(!sameTemporalContextFrames(sourceClock,continuousClock,false,true))
-      return researchStatus('unavailable',{reason:'continuous-native-source-pts-mismatch'})
+    if(!sampleOnly){
+      const continuousClock=await measureFrames(terminal,scoredWindow.startSeconds,0,first.frames,true)
+      if(!sameTemporalContextFrames(sourceClock,continuousClock,false,true))
+        return researchStatus('unavailable',{reason:'continuous-native-source-pts-mismatch'})
+    }
     const source=await cutCenter(sourcePath,scoredWindow.startSeconds,0,first.frames,path.join(scratch,'reference.mkv'))
     if(!sameTemporalContextFrames(sourceClock,source.frames))
       return researchStatus('unavailable',{reason:'source-crop-clock-or-frame-mismatch'})
     const baseline=await cutCenter(short.paths[0],0,0,first.frames,path.join(scratch,'score-short.mkv'))
     const refined=await cutCenter(child.paths[0],0,first.leadingFrames,first.frames,path.join(scratch,'score-child.mkv'))
-    const continuous=await cutCenter(terminal,scoredWindow.startSeconds,0,first.frames,path.join(scratch,'score-continuous.mkv'))
+    const outputs=[baseline,refined]
+    if(!sampleOnly)outputs.push(await cutCenter(terminal,scoredWindow.startSeconds,0,first.frames,path.join(scratch,'score-continuous.mkv')))
     const durationMs=scoredWindow.durationSeconds*1000
-    if(![baseline,refined,continuous].every(result=>sameTemporalContextFrames(source.frames,result.frames,false)))
+    if(!outputs.every(result=>sameTemporalContextFrames(source.frames,result.frames,false)))
       return researchStatus('unavailable',{reason:'cropped-score-cadence-mismatch'})
     const scores=[]
-    for(const output of [baseline,refined,continuous]) scores.push(await scoreCenter(source.file,output.file,durationMs,first.frames))
+    const scoringStarted=performance.now()
+    for(const output of outputs) scores.push(await scoreCenter(source.file,output.file,durationMs,first.frames))
     const [a,b,f]=scores
     if(!scores.every(s=>s.measurementFingerprint===a.measurementFingerprint&&
       contract.sameMetric(a.metricBasis,s.metricBasis)&&s.pooledStructuralVmaf?.frames===first.frames))throw new Error('Context score contract differs')
@@ -978,7 +989,29 @@ export async function captureLocalTemporalContext({trial,sourcePath,sourceBytes,
       scorerContextFingerprint:optimStreamMeasurementKey(['center-reset-v1',a.measurementFingerprint]),
       timeBase:sourceClock.timeBase,windows:[{...scoredWindow,frames:sourceClock.sequence}]}
     const score=s=>({mean:s.pooledStructuralVmaf.vmafMean,p5:s.pooledStructuralVmaf.vmafP5})
-    const aScore=score(a),bScore=score(b),fScore=score(f)
+    const aScore=score(a),bScore=score(b)
+    if(sampleOnly){
+      const cost=(result,windows,wallMs)=>{
+        if(!Number.isFinite(result.measuredMediaSeconds)||result.measuredMediaSeconds<=0)return undefined
+        const stages=result.stageTimings?.filter(({status,stage,serviceMs})=>status==='completed'&&
+          ['preparation','encode','decode','score'].includes(stage)&&Number.isFinite(serviceMs)&&serviceMs>=0)
+        if(!['preparation','encode','score'].every(stage=>stages?.some(row=>row.stage===stage)))return undefined
+        return {wallMs,plannedMediaSeconds:windows.reduce((sum,w)=>sum+w.durationSeconds,0),
+          measuredMediaSeconds:result.measuredMediaSeconds,scoredCenterFrames:first.frames,stages}
+      }
+      const parentCost=cost(short,trial.parentWindows,researchProbeWallMs-incrementalProbeWallMs)
+      const childCost=cost(child,trial.childWindows,incrementalProbeWallMs)
+      if(!parentCost||!childCost)return researchStatus('unavailable',{reason:'isolated-sample-stage-timings-unavailable'})
+      addedVerificationWallMs=performance.now()-verificationStarted
+      await checkSource()
+      const receipt=await checkpoint.write(checkpointKey,{...shared,evidenceKind:'matched-context-sample-pair-v1',
+        trialRole:'research-smoke',parentScope:trial.parentScope,childScope:trial.childScope,
+        shortDenoised:aScore,refinedDenoised:bScore,nominationFingerprint:contract.nominationFingerprint,
+        timingMode:'isolated',parentCost,childCost,addedVerificationWallMs,centerScoringWallMs:performance.now()-scoringStarted,
+        fullFileStatus:'not-attempted',fitEligible:false,publicationQualified:false})
+      return researchStatus('samples-observed',{reused:false,receipt})
+    }
+    const fScore=score(f)
     const qualityRegressed=fScore.mean<aScore.mean||fScore.p5<aScore.p5
     const outcome=actualOutputBytes>=sourceBytes||qualityRegressed?'rejected':'verified'
     const receipt=pairTemporalContextTrial({
@@ -3109,7 +3142,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       trace?.('finalist-reserve-planned',lastFinalistReserve)
     }
     reconcileFinalistReserve('initial-evidence')
-    const runTemporalContextStudy=async(trial,nominationFingerprint)=>{
+    const runTemporalContextStudy=async(trial,nominationFingerprint,sampleOnly=false)=>{
       const contextSignal=budget.validationSignal
       if(!trial||!nativeMetric||!sourceIdentity.sha256||!auditPlan?.independent||grainPolicy!=='preserve'||
         referenceFilter||timingMode!=='isolated')
@@ -3140,7 +3173,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         }
         return captureLocalTemporalContext({
           trial,sourcePath,sourceBytes:Number(input.size),workDirectory:directory,signal:contextSignal,sourceUnchanged,
-          contentSha256:sourceIdentity.sha256,measureFrames,matchedFrames:matchedFidelityFrameEvidence,cutCenter,
+          contentSha256:sourceIdentity.sha256,measureFrames,matchedFrames:matchedFidelityFrameEvidence,cutCenter,sampleOnly,
           async measureRows(anchor,windows,contextDirectory){
             const frames=[]
             const measured=await measureRows([anchor],{positions:windows.map(w=>(w.startSeconds+w.durationSeconds/2)*1000/analysis.durationMs),
@@ -3149,7 +3182,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
             const candidate=measured.candidates[0],paths=candidate?.samplePaths
             if(!candidate||candidate.incompleteMeasurement||candidate.qualityRejectedReason||
                 !paths||paths.length!==windows.length||frames.length!==windows.length)throw new Error('Incomplete context study probes')
-            return {frames,paths}
+            return {frames,paths,stageTimings:measured.stageTimings,measuredMediaSeconds:candidate.sampledDurationSeconds}
           },
           async encodeFull(point,outputPath,maxOutputBytes,signal){
             let lowerBoundBytes
@@ -3203,11 +3236,12 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         if(!budget.validationSignal.aborted&&!searchSignal.aborted)throw error
       }
       if(scopedCandidates.length||budget.validationSignal.aborted||!(maximumOutputBytesPerSecond>0)){
-        const {trial,...nomination}=planColdTemporalContextPilot({contentSha256:sourceIdentity.sha256,
+        const {trial,sampleTrial,...nomination}=planColdTemporalContextPilot({contentSha256:sourceIdentity.sha256,
           muxFingerprint:maximumOutputBytesPerSecond>0?contextMuxEvidence?.fingerprint:undefined,sourceDurationSeconds:analysis.durationMs/1000,
           ceilingMs:searchBudgetMs,remainingMs:budget.totalDeadline-performance.now(),candidates:scopedCandidates})
         const temporalContextStudy=trial&&!budget.validationSignal.aborted
           ?await runTemporalContextStudy(trial,nomination.nominationFingerprint)
+          :sampleTrial&&!budget.validationSignal.aborted?await runTemporalContextStudy(sampleTrial,nomination.nominationFingerprint,true)
           :{status:'unavailable',reason:nomination.reason??'research-deadline',publicationQualified:false}
         return {evidenceKind:'bounded-context-study',sourceIdentity,sourceBytes:Number(input.size),
           temporalContextStudy,nomination,contextMuxEvidence,measurementCache,
