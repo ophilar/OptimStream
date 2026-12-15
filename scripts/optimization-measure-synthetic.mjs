@@ -1,4 +1,4 @@
-import { measuredRecommendationSet, provisionalRecommendationSet, summarizeRecommendationProjection, recommendationQuality, measuredFidelityPair, matchedFidelityFrameEvidence, estimateFidelityAction, estimateJointFidelityAction, nominateConcurrentRefinement, combineConcurrentActionDomains, summarizeConcurrentActionDomain, measuredAuditPair, nominateAuditReplacementPool, selectRecommendationAction, accumulatePairedDiscrepancy, evaluateJointActionEconomics, jointEconomicStopReceipt, jointSearchCompletion, preferredProbeAcquisition, createNestedFidelityProgression, estimateTitleMarginalUtilityRate, createMeasuredSubsetRefinement, measuredRecommendationPoints, compatibleRefinedKeys, summarizeMeasuredActionDomain } from '../src/main/services/OptimStreamRecommendationSet.mjs'
+import { measuredRecommendationSet, isFeasibleAnchoredRecommendation, provisionalRecommendationSet, summarizeRecommendationProjection, recommendationQuality, measuredFidelityPair, matchedFidelityFrameEvidence, estimateFidelityAction, estimateJointFidelityAction, nominateConcurrentRefinement, combineConcurrentActionDomains, summarizeConcurrentActionDomain, measuredAuditPair, nominateAuditReplacementPool, selectRecommendationAction, accumulatePairedDiscrepancy, evaluateJointActionEconomics, jointEconomicStopReceipt, jointSearchCompletion, preferredProbeAcquisition, createNestedFidelityProgression, estimateTitleMarginalUtilityRate, createMeasuredSubsetRefinement, measuredRecommendationPoints, compatibleRefinedKeys, summarizeMeasuredActionDomain } from '../src/main/services/OptimStreamRecommendationSet.mjs'
 import { independentComparisonPlan, independentValidationPlan, validateFrozenSamplingPlan, orderIndependentAuditPlan, isAbortFrom, createOptimizationTimeBudget, estimateFinalistPanelMs, FINALIST_VALIDATION_POSITIONS, FINALIST_VALIDATION_WINDOW_SECONDS, COMPLETED_OUTPUT_VALIDATION_POSITIONS, createIndependentFinalistPanel, selectIndependentPanelFinalist, evaluateFinalistMeasurement, validateSelectionBindings, selectionApprovalBinding, qualifiedObservationBinding, chooseProgressiveAuditBatch, auditProgressiveRecommendationSet, captureMatchedCataloguePanels, createProgressiveAuditReceiptCache } from '../src/main/services/OptimizationFinalistValidation.mjs'
 import { link, lstat, mkdir, mkdtemp, open, readFile, readdir, stat, statfs } from 'node:fs/promises'
 import { randomInt } from 'node:crypto'
@@ -1932,7 +1932,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     // uses the geometry-only order frozen in the capture, never its outcomes.
     const auditPlan=anchoredAudit?
       orderIndependentAuditPlan(reservedAuditPlan,size=>randomInt(size),anchoredSelection?selection.auditPlan.windows:
-        samplingPlanKey?contentAuditPlan.windows:modules.options.jointReference?.jointCataloguePanels?.auditWindows):
+        samplingPlanKey?contentAuditPlan.windows:modules.options.fullFileReference?.auditWindows??modules.options.jointReference?.jointCataloguePanels?.auditWindows):
       reservedAuditPlan
     const currentFrontier = () => policy.getNonDominatedMeasuredCandidates(qualityProfile, measured, maximumOutputBytesPerSecond)
     const auditPreparation = { samples: [] }
@@ -1970,9 +1970,10 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         optimStreamMeasurementKey(selectionApprovalBinding(selection))))
         throw new Error('Selected anchored configuration has no authoritative local calibrated approval')
       if(anchoredSelection){
-        const quality=recommendationQuality(selectedAudit,grainPolicy==='remove'?'primary-reference':'symmetric-filtered')
-        if(!quality||!policy.isComparableOptimStreamObservation(selectedAudit)||
-          !(selectedAudit.outputBytes/selectedAudit.sampledDurationSeconds<maximumOutputBytesPerSecond))
+        if(!isFeasibleAnchoredRecommendation(selectedAudit,{
+          sourceBytes:Number(input.size),durationSeconds:analysis.durationMs/1000,retainedBytesPerSecond,
+          maximumVideoRate:maximumOutputBytesPerSecond,candidateKey:policy.candidateEncodingKey,
+          comparable:policy.isComparableOptimStreamObservation,qualityBasis:grainPolicy==='remove'?'primary-reference':'symmetric-filtered'}))
           throw new Error('Selected audit observation no longer passes anchored feasibility')
       }else{
         const admission=evaluateFinalistMeasurement(policy,qualityProfile,maximumOutputBytesPerSecond,{candidates:[selectedAudit]})
@@ -2513,7 +2514,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       const started = performance.now()
       let refined, refinedWallMs, reused = false
       const refinedFrames = []
-      if (measurementKey && !session && !isolatedJointEvidence) {
+      if (measurementKey && !session && !isolatedJointEvidence&&!modules.options.fullFileReference) {
         const cached = await modules.observationStore.readExact(refinedScope, [anchor], metricBasis, timingMode,
           maximumOutputBytesPerSecond, commandFor, new Set(), row => Boolean(recommendationQuality(row, qualityBasis)))
         refined = cached.measurements[0]?.candidate
@@ -3104,7 +3105,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         const progress=qualificationReceipts.progress(candidate,progressiveBlocks.length,measurement.poolProgressiveAuditCandidate)
         if(!tuning?.sampleResponseFingerprint||!candidate.sampleResponseFingerprint||!progress.complete||
           progress.pooled?.sampleResponseFingerprint!==candidate.sampleResponseFingerprint||
-          evaluateFinalistMeasurement(policy,qualityProfile,maximumOutputBytesPerSecond,{candidates:[candidate]}).status!=='passed')continue
+          !isFeasibleAnchoredRecommendation(candidate,recommendationOptions))continue
         if(!await sourceUnchanged())throw new Error('Source changed before persisting qualified audit')
         const saved=await modules.observationStore.upsertMeasured(auditMeasurementScope,candidate,
           {probeWallMs:progress.elapsedMs,timingMode},()=>commandFor(candidate))
@@ -3112,7 +3113,8 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
           const auditRead=await modules.observationStore.readExact(auditMeasurementScope,[candidate],metricBasis,timingMode,
             maximumOutputBytesPerSecond,commandFor,new Set(),row=>row.sampleResponseFingerprint===candidate.sampleResponseFingerprint)
           const tuningRead=await modules.observationStore.readExact(measurementScope,[candidate],metricBasis,timingMode,
-            maximumOutputBytesPerSecond,commandFor,new Set(),row=>row.sampleResponseFingerprint===tuning.sampleResponseFingerprint)
+            weightedSampling?undefined:maximumOutputBytesPerSecond,commandFor,new Set(),
+            row=>acceptsSeedEvidence(row)&&row.sampleResponseFingerprint===tuning.sampleResponseFingerprint)
           const storedAudit=auditRead.measurements[0]?.candidate,storedTuning=tuningRead.measurements[0]?.candidate
           if(storedAudit&&storedTuning&&exactQualificationObservation(storedAudit,storedTuning)===exactQualificationObservation(candidate,tuning))
             prepared.push(selectionBinding(storedAudit,storedTuning,qualityProfile,anchoredApproval))

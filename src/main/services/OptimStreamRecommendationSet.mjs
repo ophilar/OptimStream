@@ -209,6 +209,14 @@ export function measuredRecommendationPoints(measurements, { sourceBytes, durati
   return points
 }
 
+/** Calibrated selected execution admits the same measured feasible
+ * coordinate as the anchored recommendation selector. Statistical and
+ * authoritative receipt checks are separate requirements. */
+export function isFeasibleAnchoredRecommendation(row, options) {
+  const point=measuredRecommendationPoints([row],{...options,includeInfeasible:false})?.[0]
+  return Boolean(point&&point.savings>0)
+}
+
 export function measuredRecommendationSet(measurements, options) {
   const points = measuredRecommendationPoints(measurements, options)
   return points && selectAnchoredRecommendationSet(points, { effortReference: options.effortReference,
