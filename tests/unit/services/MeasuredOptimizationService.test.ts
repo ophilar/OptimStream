@@ -1091,3 +1091,14 @@ it('finds the largest feasible nested context step when doubling would cross res
   const controller=new AbortController();controller.abort()
   expect(()=>service.planNextRefinedTuningWindows({...request,signal:controller.signal},.25)).toThrow()
 })
+
+
+it('expands a common temporal panel into the largest unobserved gap without touching reservations',()=>{
+  const service=new MeasuredOptimizationService({getFFmpegPath:()=> 'ffmpeg'})
+  const previous=[{startSeconds:1,durationSeconds:1},{startSeconds:8,durationSeconds:1}]
+  const reserved=[{startSeconds:4,durationSeconds:1}]
+  const request={inputPath:'source.mkv',durationMs:10000,positions:[.15,.85],windowSeconds:2,refinement:{previous,reserved}}
+  expect(service.planExpandedTuningWindows(request)).toEqual([...previous,{startSeconds:6,durationSeconds:1}])
+  expect(service.planExpandedTuningWindows({...request,refinement:{previous,reserved:[{startSeconds:0,durationSeconds:1},{startSeconds:2,durationSeconds:6},{startSeconds:9,durationSeconds:1}]}})).toBeUndefined()
+  expect(service.planExpandedTuningWindows({...request,refinement:{previous,reserved:[{startSeconds:1.5,durationSeconds:1}]}})).toBeUndefined()
+})

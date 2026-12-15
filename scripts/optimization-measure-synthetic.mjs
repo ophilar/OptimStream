@@ -1765,15 +1765,18 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         const reserved=[...auditPlan.windows]
         if(output)reserved.push(...measurement.planMeasuredSampleWindows(analysis.durationMs,
           COMPLETED_OUTPUT_VALIDATION_POSITIONS,modules.config.transcoding.sampleDurationSeconds))
+        const request={inputPath:sourcePath,durationMs:analysis.durationMs,
+          positions:previous.map(w=>(w.startSeconds+w.durationSeconds/2)*1000/analysis.durationMs),
+          windowSeconds,signal:searchSignal,refinement:{previous,reserved}}
+        let windows
         try{
-          const windows=service.planNextRefinedTuningWindows({inputPath:sourcePath,durationMs:analysis.durationMs,
-            positions:samplePositions,windowSeconds,signal:searchSignal,refinement:{previous,reserved}},
-            1/analysis.video.frameRate)
-          return windows?{windows,scope:scopeForWindows(windows,'refinement')}:undefined
+          windows=service.planNextRefinedTuningWindows(request,1/analysis.video.frameRate)
         }catch(error){
           if(!/^(Refinement requires|Previous tuning window overlaps|Requested refinement)/.test(error.message))throw error
-          return undefined
         }
+        if(windows)return {windows,kind:'context-extension',scope:scopeForWindows(windows,'refinement')}
+        windows=service.planExpandedTuningWindows(request)
+        return windows?{windows,kind:'temporal-expansion',scope:scopeForWindows(windows,'refinement')}:undefined
       }
     })
     const learnFidelity = async decision => {
@@ -1841,7 +1844,8 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       const cold=candidates.filter(state=>new Set(compatiblePairs(state).map(pair=>pair.key)).size<2&&
         (fullActions||set.keys.includes(policy.candidateEncodingKey(state.origin))))
         .map(state=>({kind:'refine',row:state.origin,level:state.level,
-          costSeconds:state.wallMs/1000*nextPlans.get(state.level).windows[0].durationSeconds/state.windows[0].durationSeconds,
+          costSeconds:state.wallMs/1000*nextPlans.get(state.level).windows.reduce((sum,w)=>sum+w.durationSeconds,0)/
+            state.windows.reduce((sum,w)=>sum+w.durationSeconds,0),
           evidence:'cold-start-paired-learning'}))
       const estimates=comparablePhase&&projectionMatches?candidates.flatMap(state=>{
         const estimate=estimateFidelityAction(fidelityModelRows,state.row,compatiblePairs(state),{...options,effortReference:projection.effortReference,
@@ -1991,6 +1995,11 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       if(!plan)return record({status:'no-admissible-next-unit',baselineScope:state.scope})
       const {windows,scope:refinedScope}=plan
       const baselineWallMs=state.wallMs,windowSeconds=windows[0].durationSeconds
+      const positions=windows.map(w=>(w.startSeconds+w.durationSeconds/2)*1000/analysis.durationMs)
+      // These windows have been used in tuning (including cached reveals).
+      // Exclude them from any later independent final-output window plan.
+      for(const window of windows)if(!tuningEvidence.some(w=>w.startSeconds===window.startSeconds&&w.durationSeconds===window.durationSeconds))
+        tuningEvidence.push({...window,label:'refinement'})
       const started = performance.now()
       let refined, refinedWallMs, reused = false
       const refinedFrames = []
@@ -2009,7 +2018,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         const estimate = action.costSeconds*1000
         if (searchBudgetMs !== undefined && (estimate === undefined || estimate > budget.tuningDeadline - performance.now())) return false
         const preparation = { samples: [] }
-        const measure = () => measureRows([anchor], { positions: samplePositions, durationSeconds: windowSeconds,
+        const measure = () => measureRows([anchor], { positions, durationSeconds: windowSeconds,
           preparation, requestSignal: searchSignal, phase: 'refinement', sampleWindows: windows,
           onFidelityFrames: (index, row) => { refinedFrames[index] = row },
           maximumSampleRate: maximumOutputBytesPerSecond })
@@ -2047,6 +2056,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       baselineFrameReceipts.delete(anchorKey)
       if(pair&&refinedFrames.length)rememberFrames(anchorKey,refinedFrames)
       return record({status:pair?'paired':'insufficient-evidence',windows,reused,pair,fromBaseline,matchedFrames,refinedWallMs,
+        refinementKind:plan.kind,probabilitySampling:false,
         matchedFrameStatus:matchedFrames?'observed':'unavailable-or-ambiguous',baselineScope:state.scope,refinedScope},refined)
     }
     const concurrentBatches = [],concurrentChoices=[]

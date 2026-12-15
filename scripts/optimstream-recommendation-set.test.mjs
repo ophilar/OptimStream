@@ -1005,3 +1005,27 @@ test('compares admitted concurrent acquisition against refinement and audit on o
   assert.equal(preferredProbeAcquisition(single,{...pair,gainPerSecond:NaN}),single)
   assert.equal(preferredProbeAcquisition(undefined,pair),undefined)
 })
+
+test('nested fidelity admits temporal expansion without weakening context or overlap checks',async()=>{
+  const a={key:'a',sampledDurationSeconds:1},b={key:'b',sampledDurationSeconds:1}
+  const base=[{startSeconds:0,durationSeconds:1}]
+  const windows=[...base,{startSeconds:3,durationSeconds:1}]
+  const progress=createNestedFidelityProgression({candidateKey:r=>r.key,baseWindows:base,baseScope:'base',
+    planNext:rows=>rows.length===1?{kind:'temporal-expansion',windows,scope:'expanded'}:undefined})
+  const first=progress.read(a,100),other=progress.read(b,100)
+  progress.settle(other,{paired:false})
+  const plan=await progress.plan(first)
+  assert.equal(plan.kind,'temporal-expansion')
+  progress.settle(first,{row:{...a,sampledDurationSeconds:2},plan,wallMs:200,paired:true})
+  const after=progress.read(a,100)
+  assert.equal(after.windows.length,2)
+  assert.equal(after.level,1)
+  assert.equal(await progress.plan(after),undefined)
+  assert.equal(progress.status(after),'excluded')
+  assert.equal(progress.status(progress.read(b,100)),'unresolved')
+  const bad=createNestedFidelityProgression({candidateKey:r=>r.key,baseWindows:base,baseScope:'base',
+    planNext:()=>({kind:'temporal-expansion',windows:[...base,{startSeconds:.5,durationSeconds:1}],scope:'bad'})})
+  let rejected=false
+  try{await bad.plan(bad.read(a,100))}catch(error){rejected=/Non-nested/.test(error.message)}
+  assert.equal(rejected,true)
+})

@@ -434,7 +434,7 @@ export function createNestedFidelityProgression({candidateKey,baseWindows,baseSc
   return {
     read,
     eligible(state){return !state.terminal&&!unavailable.has(state.level)},
-    status(state){return unavailable.has(state.level)?'excluded':state.terminal?'unresolved':'pending'},
+    status(state){return state.terminal?'unresolved':unavailable.has(state.level)?'excluded':'pending'},
     async plan(state){
       if(state.terminal||unavailable.has(state.level))return undefined
       if(!plans.has(state.level)){
@@ -444,10 +444,17 @@ export function createNestedFidelityProgression({candidateKey,baseWindows,baseSc
       try{
         const plan=await plans.get(state.level)
         if(!plan){unavailable.add(state.level);return undefined}
-        if(!plan.scope||plan.scope===state.scope||!Array.isArray(plan.windows)||plan.windows.length!==state.windows.length||
-          plan.windows.some((w,i)=>!(w.durationSeconds>state.windows[i].durationSeconds)||
-            w.startSeconds>state.windows[i].startSeconds||
-            w.startSeconds+w.durationSeconds<state.windows[i].startSeconds+state.windows[i].durationSeconds))
+        const expanded=plan.kind==='temporal-expansion'
+        const samePanel=Array.isArray(plan.windows)&&plan.windows.length===state.windows.length+1&&
+          state.windows.every((w,i)=>w.startSeconds===plan.windows[i].startSeconds&&w.durationSeconds===plan.windows[i].durationSeconds)
+        const validExpansion=expanded&&samePanel&&plan.windows.every((w,i)=>
+          Number.isFinite(w.startSeconds)&&w.startSeconds>=0&&w.durationSeconds===state.windows[0].durationSeconds&&
+          !plan.windows.slice(0,i).some(p=>p.startSeconds<w.startSeconds+w.durationSeconds&&w.startSeconds<p.startSeconds+p.durationSeconds))
+        const validContext=!expanded&&Array.isArray(plan.windows)&&plan.windows.length===state.windows.length&&
+          plan.windows.every((w,i)=>w.durationSeconds>state.windows[i].durationSeconds&&
+            w.startSeconds<=state.windows[i].startSeconds&&
+            w.startSeconds+w.durationSeconds>=state.windows[i].startSeconds+state.windows[i].durationSeconds)
+        if(!plan.scope||plan.scope===state.scope||!(validExpansion||validContext))
           throw new Error('Non-nested fidelity plan')
         return plan
       }catch(error){plans.delete(state.level);throw error}

@@ -143,6 +143,40 @@ export function planNextRefinedTuningWindows(request: SampleWindowPlanRequest, m
   return best
 }
 
+/** Extend temporal coverage using the largest remaining unobserved gap.
+ * This is deterministic targeted model evidence, not probability sampling.
+ * Preserve the existing panel exactly, including order and sample length. */
+export function planExpandedTuningWindows(request: SampleWindowPlanRequest): SampleWindow[] | undefined {
+  request.signal?.throwIfAborted()
+  const previous = request.refinement?.previous, reserved = request.refinement?.reserved
+  const sourceSeconds = request.durationMs / 1000
+  if (!previous?.length || !reserved || !Number.isFinite(sourceSeconds) || sourceSeconds <= 0)
+    throw new Error('Temporal expansion requires an in-bounds previous panel')
+  const length = previous[0].durationSeconds
+  const valid = (w: SampleWindow) => Number.isFinite(w.startSeconds) && w.startSeconds >= 0 &&
+    Number.isFinite(w.durationSeconds) && w.durationSeconds > 0 &&
+    w.startSeconds + w.durationSeconds <= sourceSeconds
+  if (![...previous,...reserved].every(valid) || previous.some(w => w.durationSeconds !== length))
+    throw new Error('Temporal expansion requires valid equal-length tuning windows')
+  const overlap = (a: SampleWindow,b: SampleWindow) =>
+    a.startSeconds < b.startSeconds + b.durationSeconds && b.startSeconds < a.startSeconds + a.durationSeconds
+  if (previous.some((w,i) => reserved.some(r => overlap(w,r)) || previous.slice(0,i).some(p => overlap(w,p))))
+    return undefined
+  if (length > sourceSeconds/(previous.length+1)) return undefined
+  const occupied = [...previous,...reserved].sort((a,b) => a.startSeconds-b.startSeconds)
+  let end=0,bestStart=0,bestLength=0
+  for (const w of [...occupied,{startSeconds:sourceSeconds,durationSeconds:0}]) {
+    const gap=w.startSeconds-end
+    if (gap>bestLength) { bestStart=end;bestLength=gap }
+    end=Math.max(end,w.startSeconds+w.durationSeconds)
+  }
+  if (bestLength<length) return undefined
+  const startSeconds=bestStart+(bestLength-length)/2
+  const windows=[...previous,{startSeconds,durationSeconds:length}]
+  const positions=windows.map(w=>(w.startSeconds+w.durationSeconds/2)/sourceSeconds)
+  return resolveMeasuredSampleWindows(request.durationMs,positions,length,windows)
+}
+
 export async function planTuningWindows(request: SampleWindowPlanRequest, planner?: TuningWindowPlanner) {
   request.signal?.throwIfAborted()
   // Validate budget before a strategy performs source analysis.
