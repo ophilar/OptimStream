@@ -223,6 +223,10 @@ export function provisionalRecommendationSet(measurements, tuningSet, panel, opt
   if (!tuningSet?.keys.length || ['panel-observed', 'panel-prefix-observed'].includes(panel?.status)) return undefined
   const rejected = new Set((panel?.observations ?? []).filter(row => row.status === 'rejected')
     .map(row => options.candidateKey(row.candidate)))
+  // A completed oversized audit prefix can invalidate a nominee without a
+  // per-block quality rejection. Keep that exclusion scoped to this run.
+  for(const event of panel?.replacementEvents??[])for(const key of event.excluded??[])rejected.add(key)
+  for(const key of panel?.excludedKeys??[])rejected.add(key)
   const eligible = measurements.filter(row => !rejected.has(options.candidateKey(row)))
   const set = rejected.size ? measuredRecommendationSet(eligible, {
     ...options, effortReference: tuningSet.effortReference, includeEffort: tuningSet.axes.includes('encode-effort'),

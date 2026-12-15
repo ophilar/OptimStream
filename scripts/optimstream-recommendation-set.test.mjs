@@ -1184,6 +1184,11 @@ test('incomplete qualification returns the measured set provisionally and exclud
     observations:[{candidate:rows[0],status:'rejected'}]},options)
   assert.deepEqual(afterRejection.recommendations,[rows[1]])
   assert.equal(afterRejection.reason,'search-deadline')
+  const afterOversize=provisionalRecommendationSet(rows,tuningSet,{status:'panel-incomplete',reason:'search-deadline',
+    replacementEvents:[{excluded:[candidateEncodingKey(rows[0])]}]},options)
+  assert.deepEqual(afterOversize.recommendations,[rows[1]])
+  assert.equal(provisionalRecommendationSet(rows,tuningSet,{status:'panel-incomplete',
+    replacementEvents:[{excluded:rows.map(candidateEncodingKey)}]},options),undefined)
   assert.equal(provisionalRecommendationSet(rows,tuningSet,{status:'panel-observed',recommendations:[]},options),undefined)
   assert.equal(provisionalRecommendationSet(rows,tuningSet,{status:'panel-prefix-observed'},options),undefined)
   assert.equal(provisionalRecommendationSet(rows,tuningSet,{status:'panel-incomplete',observations:rows.map(candidate=>({candidate,status:'rejected'}))},options),undefined)

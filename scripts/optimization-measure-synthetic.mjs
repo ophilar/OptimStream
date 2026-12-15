@@ -2717,7 +2717,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
             })
             const elapsedMs=performance.now()-started,deviceKey=JSON.stringify(actions.map(a=>a.candidate.gpuId??null).sort())
             const predictedMaxMs=Math.max(...prices)*1000
-            const usable=receipts.every(r=>!r.reused&&r.result?.sample&&policy.isComparableOptimStreamObservation(r.result.candidate))
+            const usable=receipts.every(r=>!r.reused&&r.result?.sample&&r.result?.candidate&&policy.isComparableOptimStreamObservation(r.result.candidate))
             if(usable&&Number.isFinite(predictedMaxMs)&&predictedMaxMs>0){
               const history=auditBatchHistory.get(deviceKey)??[]
               history.push({elapsedMs,predictedMaxMs})
@@ -3129,7 +3129,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         interrupted:searchTimedOut||budget.validationSignal.aborted})}:{}),
       ...(concurrentProbes ? { concurrentAcquisition: { policy:automaticPipeline?'stage-pipeline-adaptive-pair-v1':'distinct-device-adaptive-score-pair-v3', choices:concurrentChoices,batches:concurrentBatches,auditBatches, statisticalCoverage:false } } : {}),
       ...(anchoredSolver ? { recommendationPanel,
-        recommendationSet:provisionalSet?.set??recommendationPanel?.set??tuningRecommendationSet,
+        recommendationSet:provisionalSet?.set??recommendationPanel?.set,
         recommendations:(provisionalSet?.recommendations??recommendationPanel?.recommendations??[]).map(candidate=>{
           const receipt=selectionReceipts.find(row=>row.candidateKey===policy.candidateEncodingKey(candidate))
           return {...observableCandidate(candidate),...summarizeRecommendationProjection(candidate,{...recommendationOptions,
