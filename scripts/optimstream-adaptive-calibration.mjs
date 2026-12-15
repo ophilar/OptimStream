@@ -438,6 +438,49 @@ export function createJointReferenceObserver(report,{scope,sourceSha256,catalogu
   }
 }
 
+
+/** Reference capture and the measured shadow policy must never seed their
+ * decisions with cached outcomes from the hidden reference panel. The
+ * ordinary production/research cache path is unchanged. */
+export function usesIsolatedJointEvidence(options) {
+  return Boolean(options.jointPanelCapture||options.jointReference||options.jointCalibrationShadow)
+}
+
+/** Assemble a shadow-only calibration receipt from explicitly assigned,
+ * source-disjoint live trajectory reports. No automatic reassignment,
+ * selection of favorable residuals, or fabricated missing evidence. */
+export function assembleJointReferenceCalibration({training,calibration,axes,alpha}) {
+  if(!Array.isArray(training)||!Array.isArray(calibration)||
+    !Array.isArray(axes)||training.length<2)throw new Error('Require explicit training and calibration reports')
+  let scope
+  const extract=report=>{
+    const receipt=report?.jointReferenceTrajectory
+    if(receipt?.evidenceKind!=='live-joint-reference-trajectory'||
+      receipt.target!=='terminal-reserved-panel'||receipt.liveQualification!==false||
+      receipt.statisticalCoverage!==false||!validHash(receipt.scope)||
+      !validHash(receipt.sourceSha256)||report.sourceIdentity?.sha256!==receipt.sourceSha256||
+      report.jointDecisionScope!==receipt.scope||!Array.isArray(receipt.titles))
+      throw new Error('Require source-bound live reference trajectory evidence')
+    if(scope===undefined)scope=receipt.scope
+    if(scope!==receipt.scope)throw new Error('Incompatible reference trajectory scope')
+    const matches=receipt.titles.filter(t=>JSON.stringify(t.axes)===JSON.stringify(axes))
+    if(matches.length!==1)throw new Error('Missing or duplicate reference projection')
+    const t=matches[0]
+    if(t.complete!==true||t.sourceSha256!==receipt.sourceSha256||t.scope!==scope||
+      t.missingEpochs!==0||!Number.isSafeInteger(t.epochs)||t.epochs<1||
+      !Number.isSafeInteger(t.auditEpochs)||t.auditEpochs<1||
+      !['panel','forecast','audit','utility'].every(k=>Number.isSafeInteger(t.counts?.[k])&&t.counts[k]>0))
+      throw new Error('Incomplete live reference trajectory')
+    return {sourceSha256:t.sourceSha256,scope,complete:true,panelDifferences:t.panelDifferences,
+      residuals:t.residuals,auditPrefixResiduals:t.auditPrefixResiduals,utilityDifferences:t.utilityDifferences}
+  }
+  const trainingTitles=training.map(extract),calibrationTitles=calibration.map(extract)
+  const input={scope,axes,alpha,training:trainingTitles,calibration:calibrationTitles}
+  const envelope=calibrateJointDecisionResolution(input)
+  return {evidenceKind:'joint-reference-calibration',target:'terminal-reserved-panel',
+    calibration:input,envelope,shadowOnly:true,liveQualification:false}
+}
+
 /** Replay new-coordinate decisions against hidden audit measurements.
  * Missing forecasts (including cold starts and restricted seed stages) are
  * counted explicitly. Fixed-fidelity replay is not the full adaptive policy. */

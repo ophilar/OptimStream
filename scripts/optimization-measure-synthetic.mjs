@@ -62,7 +62,7 @@ function compactComparisonCheckpointReport(report, catalogue) {
   return compact
 }
 
-import { adaptiveCalibrationScope, adaptiveCatalogueDigest, prepareAdaptiveCalibration, calibrateJointDecisionResolution, evaluateLiveJointEpoch, createJointReferenceObserver } from './optimstream-adaptive-calibration.mjs'
+import { adaptiveCalibrationScope, adaptiveCatalogueDigest, prepareAdaptiveCalibration, calibrateJointDecisionResolution, evaluateLiveJointEpoch, createJointReferenceObserver, usesIsolatedJointEvidence } from './optimstream-adaptive-calibration.mjs'
 
 const supportedFileExtensions = new Set(['.mkv', '.mp4', '.webm'])
 
@@ -1531,6 +1531,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     // Compare native solvers on the same starting evidence. A raw-only
     // receipt remains durable and usable by legacy callers, but must not
     // mark a coordinate resolved for a pooled-quality comparison.
+    const isolatedJointEvidence=usesIsolatedJointEvidence(modules.options)
     const requirePooledSeed = grainPolicy !== 'remove' && (session?.requirePooledSeed ||
       modules.options.solverKind === 'anchored-replacement-experimental')
     const acceptsSeedEvidence = row => !requirePooledSeed || Boolean(recommendationQuality(row, 'symmetric-filtered'))
@@ -1545,7 +1546,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       warmStarts = seed.warmStarts
       transferHistory = seed.transferHistory
       Object.assign(measurementCache, seed.cache)
-    } else if (measurementKey && !qualification && !calibratedPolicy && !modules.options.jointPanelCapture) {
+    } else if (measurementKey && !qualification && !calibratedPolicy && !isolatedJointEvidence) {
       // Pathless exact receipts are valid search observations but cannot
       // substitute for a retained review artifact. Reuse their same-source
       // priors below, and remeasure coordinates that need actual samples.
@@ -1583,7 +1584,8 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         session.seed = structuredClone(seed)
       }
     }
-    if (measurementKey && !qualification && !calibratedPolicy)
+    if(isolatedJointEvidence)trace?.('measurement-cache',{...measurementCache,readsSkipped:'isolated-joint-evidence'})
+    else if (measurementKey && !qualification && !calibratedPolicy)
       trace?.('measurement-cache', { ...measurementCache, compatibleWarmStarts: warmStarts.length, transferObservations: transferHistory.length, reusedSizeRejections: sampledSavingsRejections.length })
     else if (experimentalMeasurement) trace?.('measurement-cache', { ...measurementCache, readsSkipped: 'isolated-measurement-experiment' })
     const budget = captureBudget ?? createOptimizationTimeBudget(searchBudgetMs, { parentSignal })
@@ -1708,14 +1710,14 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       trace?.('control-preflight', row)
     })
     // Do not contaminate matched comparisons with historical economic learning.
-    if (warmSource && !session && !capture && !reviewDirectory &&
+    if (warmSource && !session && !capture && !reviewDirectory && !isolatedJointEvidence &&
         modules.options.anchoredSearch && sourceIdentity.sha256 === sourceKey) {
       marginalUtilityScope = optimStreamMeasurementKey(['marginal-utility-content-title-prefix-v3',warmSource.compatibility,
         policy.OPTIMIZATION_SEARCH_VERSION, timingMode, modules.options.experiment?.sampling ?? 'native',
         samplePositions,sampleDurationSeconds,adaptiveCatalogueDigest(catalogue)])
       marginalUtilityHistory = await modules.observationStore.readMarginalUtilityHistory(marginalUtilityScope,sourceKey)
     }
-    const jointDecisionScope = optimStreamMeasurementKey(['joint-decision-shadow-v6',policy.MEASUREMENT_VERSION,
+    const jointDecisionScope = optimStreamMeasurementKey(['joint-decision-shadow-v7-isolated',policy.MEASUREMENT_VERSION,
       policy.OPTIMIZATION_SEARCH_VERSION,fingerprint,measurementFingerprint,metricBasis,outputExtension,grainPolicy,
       timingMode,adaptiveCatalogueDigest(catalogue),samplePositions,sampleDurationSeconds])
     const jointInput=modules.options.jointCalibrationShadow
@@ -1881,7 +1883,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       const started = performance.now()
       let refined, refinedWallMs, reused = false
       const refinedFrames = []
-      if (measurementKey && !session) {
+      if (measurementKey && !session && !isolatedJointEvidence) {
         const cached = await modules.observationStore.readExact(refinedScope, [anchor], metricBasis, timingMode,
           maximumOutputBytesPerSecond, commandFor, new Set(), row => Boolean(recommendationQuality(row, qualityBasis)))
         refined = cached.measurements[0]?.candidate

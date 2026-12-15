@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { createIndependentFinalistPanel, auditProgressiveRecommendationSet, captureMatchedCataloguePanels, createProgressiveAuditReceiptCache } from '../src/main/services/OptimizationFinalistValidation.mjs'
 import { candidateEncodingKey } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
 import { test } from 'node:test'
-import { createJointReferenceObserver, evaluateLiveJointEpoch, calibrateJointDecisionResolution, replayJointDecision, replayJointCatalogueTrajectory } from './optimstream-adaptive-calibration.mjs'
+import { assembleJointReferenceCalibration, usesIsolatedJointEvidence, createJointReferenceObserver, evaluateLiveJointEpoch, calibrateJointDecisionResolution, replayJointDecision, replayJointCatalogueTrajectory } from './optimstream-adaptive-calibration.mjs'
 import { chooseConcurrentScoreCapacity, accumulatePairedDiscrepancy, widenWithPairedDiscrepancy, evaluateJointActionEconomics, measuredAuditPair, estimateConcurrentRecommendationPair, estimateConcurrentBatchCost, selectRecommendationAction, nominateAuditReplacementPool, measureBatchMarginalUtility, matchedRecommendationPanelEvidence, boundJointRecommendationGap, estimateFidelityAction, matchedFidelityFrameEvidence, measuredFidelityPair, recommendationQuality, selectAnchoredRecommendationSet, measuredRecommendationSet, prepareAnchoredReplacementGain, prepareJointQualityDiscovery, measureMarginalUtility, estimateMarginalUtilityRate, estimateTitleMarginalUtilityRate, estimatedEconomicBound } from '../src/main/services/OptimStreamRecommendationSet.mjs'
 
 const p = (key, mean, p5, savings, effort) => ({ key, mean, p5, savings, effort })
@@ -756,4 +756,31 @@ test('qualification continuation pools only contiguous cached audit blocks',asyn
  await rejected.measure(candidate,0)
  assert.equal(rejected.progress(candidate,3,pool).rejected,true)
  assert.equal(rejected.progress(candidate,3,pool).complete,false)
+})
+
+test('assemble independent reference titles and isolate research cache reads',()=>{
+ const scope='a'.repeat(64), id=n=>n.toString(16).padStart(64,'0')
+ const axes=['mean','p5','savings']
+ const report=n=>{
+   const title={sourceSha256:id(n),scope,axes,complete:true,epochs:2,auditEpochs:1,missingEpochs:0,
+     counts:{panel:1,forecast:1,audit:1,utility:2},panelDifferences:[[.01,.02,.03]],
+     residuals:[[.02,.04,.06]],auditPrefixResiduals:[[.03,.04,.05]],utilityDifferences:[[.01,.02,.03]]}
+   return {sourceIdentity:{sha256:id(n)},jointDecisionScope:scope,jointReferenceTrajectory:{
+     evidenceKind:'live-joint-reference-trajectory',target:'terminal-reserved-panel',scope,sourceSha256:id(n),
+     liveQualification:false,statisticalCoverage:false,titles:[title]}}
+ }
+ const args={training:[report(1),report(2)],calibration:Array.from({length:19},(_,i)=>report(i+3)),axes,alpha:.05}
+ const out=assembleJointReferenceCalibration(args)
+ assert.equal(out.envelope.status,'finite-joint-decision-envelope')
+ assert.equal(out.shadowOnly,true)
+ assert.equal(out.liveQualification,false)
+ assert.equal(out.calibration.training.length,2)
+ assert.equal(assembleJointReferenceCalibration({...args,calibration:args.calibration.slice(1)}).envelope.status,'insufficient-independent-titles')
+ assert.throws(()=>assembleJointReferenceCalibration({...args,calibration:[report(1),...args.calibration]}),/overlapping/)
+ const bad=report(3);bad.jointReferenceTrajectory.titles[0].missingEpochs=1
+ assert.throws(()=>assembleJointReferenceCalibration({...args,calibration:[bad,...args.calibration.slice(1)]}),/Incomplete/)
+ assert.throws(()=>assembleJointReferenceCalibration({...args,training:[{...report(1),sourceIdentity:{sha256:id(9)}},report(2)]}),/source-bound/)
+ assert.equal(usesIsolatedJointEvidence({}),false)
+ assert.equal(usesIsolatedJointEvidence({anchoredSearch:true}),false)
+ for(const key of ['jointPanelCapture','jointReference','jointCalibrationShadow'])assert.equal(usesIsolatedJointEvidence({[key]:true}),true)
 })
