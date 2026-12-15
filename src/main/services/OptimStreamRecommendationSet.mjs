@@ -497,52 +497,66 @@ export function estimatedEconomicBound({ baseline, maximumUtility, minimumProbeS
  * residual, a full-file estimate, or a calibrated confidence interval.
  * Both measurements must use the same coordinate and quality contract. */
 
-/** One run-local nested-fidelity state per coordinate. Geometrically
- * admissible windows are shared by level; receipts are never relabelled
- * as baseline observations. Failed levels/coordinates remain explicit. */
+const fidelityPanelKey=(scope,windows)=>JSON.stringify([scope,windows.map(w=>[w.startSeconds,w.durationSeconds])])
+
+/** Read-only candidate projections, with planned and failed actions keyed by
+ * the exact scoped parent and child panels, not by the number of refinements. */
 export function createNestedFidelityProgression({candidateKey,baseWindows,baseScope,planNext}){
-  const states=new Map(),plans=new Map(),unavailable=new Set()
+  const states=new Map(),plans=new Map(),unavailable=new Set(),failed=new Map()
   const read=(origin,wallMs)=>states.get(candidateKey(origin))??
     {origin,row:origin,windows:baseWindows,scope:baseScope,wallMs,level:0,terminal:false}
+  const parentKey=state=>fidelityPanelKey(state.scope,state.windows)
+  const failedFor=state=>failed.get(candidateKey(state.origin))
+  const available=state=>!state.terminal&&!unavailable.has(parentKey(state))
+  const failedAction=(state,plan)=>failedFor(state)?.has(plan.transitionKey)??false
+  function alternatives(state){
+    if(!available(state))return Promise.resolve([])
+    const parent=parentKey(state)
+    if(!plans.has(parent))plans.set(parent,Promise.resolve().then(async()=>{
+      const next=await planNext(state.windows),unique=new Map()
+      for(const plan of next?(Array.isArray(next)?next:[next]):[]){
+        const expanded=plan.kind==='temporal-expansion'
+        const samePanel=Array.isArray(plan.windows)&&plan.windows.length===state.windows.length+1&&
+          state.windows.every((w,i)=>w.startSeconds===plan.windows[i].startSeconds&&w.durationSeconds===plan.windows[i].durationSeconds)
+        const admissibleWindows=Array.isArray(plan.windows)&&plan.windows.every((w,i)=>
+          Number.isFinite(w.startSeconds)&&w.startSeconds>=0&&Number.isFinite(w.durationSeconds)&&w.durationSeconds>0&&
+          !plan.windows.slice(0,i).some(p=>p.startSeconds<w.startSeconds+w.durationSeconds&&w.startSeconds<p.startSeconds+p.durationSeconds))
+        const validExpansion=expanded&&samePanel&&plan.windows.every(w=>w.durationSeconds===state.windows[0].durationSeconds)
+        const validContext=!expanded&&plan.windows?.length===state.windows.length&&
+          plan.windows.every((w,i)=>w.durationSeconds>state.windows[i].durationSeconds&&
+            w.startSeconds<=state.windows[i].startSeconds&&
+            w.startSeconds+w.durationSeconds>=state.windows[i].startSeconds+state.windows[i].durationSeconds)
+        if(!plan.scope||plan.scope===state.scope||!admissibleWindows||!(validExpansion||validContext))
+          throw new Error('Non-nested fidelity plan')
+        const transitionKey=JSON.stringify([parent,plan.kind??'context-extension',fidelityPanelKey(plan.scope,plan.windows)])
+        unique.set(transitionKey,{...plan,transitionKey})
+      }
+      if(!unique.size)unavailable.add(parent)
+      return [...unique.values()]
+    }).catch(error=>{plans.delete(parent);throw error}))
+    return plans.get(parent)
+  }
   return {
     read,
-    // Decision projection only; base-panel receipts remain authoritative.
     project(rows){
       if(!states.size)return rows
       return rows.map(row=>states.get(candidateKey(row))?.row??row)
     },
-    eligible(state){return !state.terminal&&!unavailable.has(state.level)},
-    status(state){return state.terminal?'unresolved':unavailable.has(state.level)?'excluded':'pending'},
-    async plan(state){
-      if(state.terminal||unavailable.has(state.level))return undefined
-      if(!plans.has(state.level)){
-        const pending=Promise.resolve().then(()=>planNext(state.windows))
-        plans.set(state.level,pending)
-      }
-      try{
-        const plan=await plans.get(state.level)
-        if(!plan){unavailable.add(state.level);return undefined}
-        const expanded=plan.kind==='temporal-expansion'
-        const samePanel=Array.isArray(plan.windows)&&plan.windows.length===state.windows.length+1&&
-          state.windows.every((w,i)=>w.startSeconds===plan.windows[i].startSeconds&&w.durationSeconds===plan.windows[i].durationSeconds)
-        const validExpansion=expanded&&samePanel&&plan.windows.every((w,i)=>
-          Number.isFinite(w.startSeconds)&&w.startSeconds>=0&&w.durationSeconds===state.windows[0].durationSeconds&&
-          !plan.windows.slice(0,i).some(p=>p.startSeconds<w.startSeconds+w.durationSeconds&&w.startSeconds<p.startSeconds+p.durationSeconds))
-        const validContext=!expanded&&Array.isArray(plan.windows)&&plan.windows.length===state.windows.length&&
-          plan.windows.every((w,i)=>w.durationSeconds>state.windows[i].durationSeconds&&
-            w.startSeconds<=state.windows[i].startSeconds&&
-            w.startSeconds+w.durationSeconds>=state.windows[i].startSeconds+state.windows[i].durationSeconds)
-        if(!plan.scope||plan.scope===state.scope||!(validExpansion||validContext))
-          throw new Error('Non-nested fidelity plan')
-        return plan
-      }catch(error){plans.delete(state.level);throw error}
-    },
+    eligible:available,
+    status(state){return state.terminal?'unresolved':unavailable.has(parentKey(state))?'excluded':'pending'},
+    alternatives,
+    failedAction,
+    async plan(state){return (await alternatives(state))[0]},
     settle(state,{row,plan,wallMs,paired}){
       const key=candidateKey(state.origin),current=states.get(key)
       if(current?current!==state:state.level!==0)throw new Error('Stale fidelity action')
       if(state.terminal)throw new Error('Fidelity coordinate is terminal')
       if(paired!==true){
-        states.set(key,{...state,terminal:true})
+        if(plan){
+          const failures=failedFor(state)??new Set()
+          failures.add(plan.transitionKey)
+          failed.set(key,failures)
+        }else states.set(key,{...state,terminal:true})
         return
       }
       if(!plan||!row||candidateKey(row)!==key||!(row.sampledDurationSeconds>state.row.sampledDurationSeconds))

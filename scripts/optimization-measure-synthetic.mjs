@@ -1837,6 +1837,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     const jointDecisionScope = optimStreamMeasurementKey(['joint-decision-shadow-v29-output-feedback',policy.MEASUREMENT_VERSION,
       policy.OPTIMIZATION_SEARCH_VERSION,fingerprint,measurementFingerprint,metricBasis,outputExtension,grainPolicy,
       timingMode,adaptiveCatalogueDigest(catalogue),samplePositions,sampleDurationSeconds,
+      ...(modules.options.solverKind==='anchored-replacement-experimental'?['branching-context-policy-v1']:[]),
       ...(weightedSampling?[samplingPlanKey?'frozen-stratified-content-panel-v1':'research-stratified-content-panel-v1']:[])])
     const fullFilePolicyScope=fullFileCalibrationPolicyScope({jointDecisionScope,
       muxEvidence:sourceSizeProjection?.muxEvidence??((packetAccounting||comparisonMux)?'packet-budget-unavailable-or-video-only':'legacy-stream-metadata'),
@@ -2378,9 +2379,9 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         }catch(error){
           if(!/^(Refinement requires|Previous tuning window overlaps|Requested refinement)/.test(error.message))throw error
         }
-        if(windows)return {windows,kind:'context-extension',scope:scopeForWindows(windows,'refinement')}
-        windows=service.planExpandedTuningWindows(request)
-        return windows?{windows,kind:'temporal-expansion',scope:scopeForWindows(windows,'refinement')}:undefined
+        const expanded=service.planExpandedTuningWindows(request)
+        return [[windows,'context-extension'],[expanded,'temporal-expansion']].flatMap(([panel,kind])=>
+          panel?[{windows:panel,kind,scope:scopeForWindows(panel,'refinement')}]:[])
       }
     })
     const learnFidelity = async decision => {
@@ -2453,19 +2454,24 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       const alternatives=domainRows.filter(row=>recommendationQuality(row,qualityBasis)&&
         (fullActions||nominatedKeys.has(policy.candidateEncodingKey(row))))
       const domainStates=domainRows.map(row=>fidelityProgress.read(row,probeWallMsByCandidate.get(policy.candidateEncodingKey(row))))
-      // Resolve geometry once per level before pricing. An unavailable next
-      // context is a geometric exclusion, not a failed measurement or an
-      // unpriced action. Price the actual admitted duration, not a fixed 2x.
-      const nextPlans=new Map()
+      const actionKey=(state,plan)=>JSON.stringify([policy.candidateEncodingKey(state.origin),plan?.transitionKey])
+      const fidelityActions=[]
       for(const state of domainStates){
-        if(fidelityProgress.eligible(state)&&!nextPlans.has(state.level))
-          nextPlans.set(state.level,await fidelityProgress.plan(state))
+        searchSignal.throwIfAborted()
+        const plans=await fidelityProgress.alternatives(state)
+        if(plans.length){
+          for(const plan of plans)fidelityActions.push({state,plan,key:actionKey(state,plan),
+            status:fidelityProgress.failedAction(state,plan)?'unresolved':'pending'})
+        }else fidelityActions.push({state,key:actionKey(state),status:fidelityProgress.status(state)})
       }
-      const candidates=alternatives.map(row=>fidelityProgress.read(row,probeWallMsByCandidate.get(policy.candidateEncodingKey(row))))
-        .filter(state=>fidelityProgress.eligible(state)&&nextPlans.get(state.level))
+      const alternativeKeys=new Set(alternatives.map(policy.candidateEncodingKey))
+      const candidates=fidelityActions.filter(({state,status})=>status==='pending'&&
+        alternativeKeys.has(policy.candidateEncodingKey(state.origin)))
       const fidelityModelRows=decisionRows
       const lane = row => policy.candidateDeviceKey(row)
-      const compatiblePairs = state => fidelityHistory.filter(entry=>entry.pair&&entry.level===state.level&&entry.lane===lane(state.origin)).map(entry=>entry.pair)
+      const compatiblePairs = ({state,plan}) => fidelityHistory.filter(entry=>entry.pair&&!entry.reused&&
+        entry.executionContext==='single-action'&&entry.transitionKey===plan.transitionKey&&
+        entry.lane===lane(state.origin)).map(entry=>entry.pair)
       const phase=decision?.recommendationPhase?.phase
       const prediction=decision?.prediction?.recommendationAcquisition
       const valuation=decision?.recommendationPhase?.marginalValuation
@@ -2482,17 +2488,19 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
           comparablePhase&&projectionMatches&&prediction?prediction.gainPerSecond:undefined}:undefined
       const proposedAcquisition=preferredProbeAcquisition(probe,
         comparablePhase&&projectionMatches?decision?.concurrentProposal:undefined)
-      const cold=candidates.filter(state=>new Set(compatiblePairs(state).map(pair=>pair.key)).size<2&&
-        (fullActions||set.keys.includes(policy.candidateEncodingKey(state.origin))))
-        .map(state=>({kind:'refine',row:state.origin,level:state.level,
-          costSeconds:state.wallMs/1000*nextPlans.get(state.level).windows.reduce((sum,w)=>sum+w.durationSeconds,0)/
+      const cold=candidates.filter(candidate=>new Set(compatiblePairs(candidate).map(pair=>pair.key)).size<2&&
+        (fullActions||set.keys.includes(policy.candidateEncodingKey(candidate.state.origin))))
+        .map(({state,plan,key})=>({kind:'refine',row:state.origin,actionKey:key,
+          costSeconds:state.wallMs/1000*plan.windows.reduce((sum,w)=>sum+w.durationSeconds,0)/
             state.windows.reduce((sum,w)=>sum+w.durationSeconds,0),
           evidence:'cold-start-paired-learning'}))
-      const estimates=(coldQualityDiscovery||comparablePhase&&projectionMatches)?candidates.flatMap(state=>{
-        const estimate=estimateFidelityAction(fidelityModelRows,state.row,compatiblePairs(state),{...options,
+      const estimates=(coldQualityDiscovery||comparablePhase&&projectionMatches)?candidates.flatMap(candidate=>{
+        const {state,key}=candidate
+        const estimate=estimateFidelityAction(fidelityModelRows,state.row,compatiblePairs(candidate),{...options,
           ...(coldQualityDiscovery?{coldQualityDiscovery:true}:{effortReference:projection.effortReference,expectedAxes:projection.axes}),
+          canContinue:()=>!searchSignal.aborted&&performance.now()<budget.tuningDeadline,
           baselineWallMs:state.wallMs})
-        return estimate?[{...estimate,kind:'refine',row:state.origin,level:state.level}]:[]
+        return estimate?[{...estimate,kind:'refine',row:state.origin,actionKey:key}]:[]
       }):[]
       const opportunityRate=valuation?.phase==='recommendation-search'&&projectionMatches&&
         valuation.effortReference===projection.effortReference?valuation.rate:undefined
@@ -2543,10 +2551,10 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       // Economic stopping uses only the current frozen projection.
       const remainingUtility=projectionMatches?(calibratedPanel?.remainingUtility??
         decision?.recommendationPhase?.remainingUtility):undefined
-      const fidelityPrices=new Map(estimates.map(row=>[policy.candidateEncodingKey(row.row),row]))
+      const fidelityPrices=new Map(estimates.map(row=>[row.actionKey,row]))
       const qualificationPrices=new Map(qualificationEstimates.map(row=>[policy.candidateEncodingKey(row.row),row]))
-      const fidelityDomain=summarizeMeasuredActionDomain('fidelity',domainKeys,domainStates.map(state=>{
-        const key=policy.candidateEncodingKey(state.origin),status=fidelityProgress.status(state),price=fidelityPrices.get(key)
+      const fidelityDomain=summarizeMeasuredActionDomain('fidelity',fidelityActions.map(row=>row.key),fidelityActions.map(({key,status})=>{
+        const price=fidelityPrices.get(key)
         return {key,status,costSeconds:price?.costSeconds,gainPerSecond:price?.gainPerSecond,
           reason:status==='unresolved'?'failed-refinement':price?undefined:'missing-compatible-refinement-price'}
       }))
@@ -2560,8 +2568,8 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       }))
       const measuredPairDomain=(kind,rows,domain,prices)=>{
         const unresolved=new Set(domain.unresolved.map(row=>row.key)),devices=new Map()
-        for(const row of rows){
-          const key=policy.candidateEncodingKey(row),price=prices.get(key)
+        for(const {key,row} of rows){
+          const price=prices.get(key)
           if(!price&&!unresolved.has(key))continue
           const gpuId=row.gpuId??null
           if(gpuId===null&&!automaticPipeline)continue
@@ -2578,8 +2586,9 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         policy.candidateEncodingKey)
       const mixedByKey=new Map(mixedPanel.map(row=>[policy.candidateEncodingKey(row),row]))
       const describeRefine=action=>{
-        const state=candidates.find(row=>policy.candidateEncodingKey(row.origin)===policy.candidateEncodingKey(action.row)&&row.level===action.level)
-        return {target:state.row,pairs:compatiblePairs(state),baselineWallMs:state.wallMs}
+        const candidate=candidates.find(row=>row.key===action.actionKey)
+        const {state}=candidate
+        return {target:state.row,pairs:compatiblePairs(candidate),baselineWallMs:state.wallMs}
       }
       const describeQualify=action=>{
         const candidate=qualificationCandidates.find(row=>policy.candidateEncodingKey(row.row)===policy.candidateEncodingKey(action.row)&&row.block===action.block)
@@ -2589,22 +2598,39 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       const mixedCompatible=action=>mixedByKey.get(policy.candidateEncodingKey(action.row))===describeMixed(action).target
       // Only exact baseline matches can be priced jointly. Pending
       // incompatible/omitted actions retain unresolved cost coverage.
-      const mixedActions=(rows,domain,prices)=>rows.flatMap(row=>{
-        const key=policy.candidateEncodingKey(row),price=prices.get(key)
-        if(!price&&!domain.unresolved.some(item=>item.key===key))return []
-        return [{key,gpuId:row.gpuId??null,costSeconds:price&&mixedCompatible(price)?price.costSeconds:undefined}]
-      })
-      const probeMeasuredDomain=(kind,domain,prices)=>summarizeProbeMeasuredConcurrentDomain(pricing?.devices,
-        mixedActions(domainRows,domain,prices),measuredBatchHistory[kind],1,concurrentProbes,automaticPipeline)
+      const fidelityDomainRows=fidelityActions.map(({key,state})=>({key,row:state.origin}))
+      const auditDomainRows=domainRows.map(row=>({key:policy.candidateEncodingKey(row),row}))
+      const mixedActions=(rows,domain,prices)=>{
+        const byCoordinate=new Map(),unresolved=new Set(domain.unresolved.map(item=>item.key))
+        for(const {key,row} of rows){
+          const price=prices.get(key)
+          if(!price&&!unresolved.has(key))continue
+          const coordinate=policy.candidateEncodingKey(row)
+          const current=byCoordinate.get(coordinate)
+          const cost=price&&mixedCompatible(price)?price.costSeconds:Infinity
+          byCoordinate.set(coordinate,{key:coordinate,gpuId:row.gpuId??null,
+            costSeconds:Math.min(current?.costSeconds??Infinity,cost)})
+        }
+        // Only one branch can participate per coordinate. The singleton
+        // domain still inventories every missing/failed branch individually.
+        return [...byCoordinate.values()]
+      }
+      const probeMeasuredDomain=(kind,rows,domain,prices)=>summarizeProbeMeasuredConcurrentDomain(pricing?.devices,
+        mixedActions(rows,domain,prices),measuredBatchHistory[kind],1,concurrentProbes,automaticPipeline)
+      // Batch ratios learned only by device are scheduling priors. They
+      // cannot certify exact action geometry for the new refinement domain.
+      const experimentalRefinements=concurrentProbes&&fidelityActions.some(({plan,status})=>plan&&status!=='excluded')
       const concurrentDomain=combineConcurrentActionDomains([
+        ...(experimentalRefinements?[{kind:'concurrent',complete:false,pending:0,priced:0,
+          reason:'exact-refinement-batch-cost-coverage-unverified'}]:[]),
         decision?.concurrentPricing??{kind:'concurrent',complete:!concurrentProbes,pending:concurrentProbes?undefined:0,priced:concurrentProbes?undefined:0},
-        measuredPairDomain('refine',domainRows,fidelityDomain,fidelityPrices),
-        measuredPairDomain('qualify',domainRows,qualificationDomain,qualificationPrices),
-        summarizeMixedConcurrentDomain(mixedActions(domainRows,fidelityDomain,fidelityPrices),
-          mixedActions(domainRows,qualificationDomain,qualificationPrices),measuredBatchHistory.mixed,
+        measuredPairDomain('refine',fidelityDomainRows,fidelityDomain,fidelityPrices),
+        measuredPairDomain('qualify',auditDomainRows,qualificationDomain,qualificationPrices),
+        summarizeMixedConcurrentDomain(mixedActions(fidelityDomainRows,fidelityDomain,fidelityPrices),
+          mixedActions(auditDomainRows,qualificationDomain,qualificationPrices),measuredBatchHistory.mixed,
           modules.deviceScheduler?.maxScoreCapacity??1,concurrentProbes,automaticPipeline),
-        probeMeasuredDomain('probe-refine',fidelityDomain,fidelityPrices),
-        probeMeasuredDomain('probe-qualify',qualificationDomain,qualificationPrices)])
+        probeMeasuredDomain('probe-refine',fidelityDomainRows,fidelityDomain,fidelityPrices),
+        probeMeasuredDomain('probe-qualify',auditDomainRows,qualificationDomain,qualificationPrices)])
       latestJointEconomics=evaluateJointActionEconomics({remainingUtility,valuation:opportunityRate,domains:[
         {kind:'probe',complete:pricing!==undefined&&decision?.acquisitionScope?.stage==='unrestricted'&&
           decision?.recommendationPhase?.coverage==='model-covered'&&
@@ -2749,10 +2775,11 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       }
       if(choice?.kind!=='refine')return false
       const anchor=choice.row,anchorKey=policy.candidateEncodingKey(anchor)
-      const state=candidates.find(row=>policy.candidateEncodingKey(row.origin)===anchorKey&&row.level===choice.level)
-      if(!state)throw new Error('Refinement action lost its frozen evidence')
+      const candidate=candidates.find(row=>row.key===choice.actionKey)
+      if(!candidate)throw new Error('Refinement action lost its frozen evidence')
+      const {state,plan}=candidate
       const {row:unusedRow,kind:unusedKind,...action}=choice
-      const plan=await fidelityProgress.plan(state)
+      searchSignal.throwIfAborted()
       const record=(receipt,refinedRow)=>{
         fidelityProgress.settle(state,{row:refinedRow,plan,wallMs:receipt.refinedWallMs,paired:Boolean(receipt.pair)})
         if(receipt.pair){
@@ -2761,7 +2788,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
           latestJointDecision=undefined
           lastJointEpoch=undefined
         }
-        fidelityLearning={...receipt,level:state.level,lane:lane(anchor),key:anchorKey,action,executionContext}
+        fidelityLearning={...receipt,level:state.level,transitionKey:plan.transitionKey,lane:lane(anchor),key:anchorKey,action,executionContext}
         fidelityHistory.push(fidelityLearning)
         if(receipt.pair&&!receipt.reused&&executionContext==='single-action')
           observeActionUtility(fidelityModelRows,fidelityProgress.project(measured),actionCostSeconds())
@@ -2769,7 +2796,6 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         trace?.('fidelity-learning',fidelityLearning)
         return true
       }
-      if(!plan)return record({status:'no-admissible-next-unit',baselineScope:state.scope})
       const {windows,scope:refinedScope}=plan
       const baselineWallMs=state.wallMs,windowSeconds=windows[0].durationSeconds
       const positions=windows.map(w=>(w.startSeconds+w.durationSeconds/2)*1000/analysis.durationMs)

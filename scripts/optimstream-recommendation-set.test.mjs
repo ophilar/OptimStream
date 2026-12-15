@@ -1811,3 +1811,63 @@ test('verified output feedback learns empirical residuals without treating curre
  assert.equal(widened.logRate,.1+prior.logRate)
  assert.equal(completedOutputDiscrepancies([row],'other').size,0)
 })
+
+
+test('branching fidelity keeps same-depth panels distinct and failed siblings eligible',async()=>{
+  const w=(startSeconds,durationSeconds)=>({startSeconds,durationSeconds})
+  const base=[w(3,1)], extended=[w(2,2)], expanded=[...base,w(8,1)]
+  const candidate=(key,duration)=>({key,sampledDurationSeconds:duration})
+  const [a,b]=['a','b'].map(key=>candidate(key,1))
+  const progress=createNestedFidelityProgression({
+    candidateKey:r=>r.key,baseWindows:base,baseScope:'base',
+    planNext:windows=>windows===base?[
+      {kind:'context-extension',scope:'extend',windows:extended},
+      {kind:'temporal-expansion',scope:'append',windows:expanded}]:
+      windows===extended?[{kind:'temporal-expansion',scope:'from-extend',windows:[...extended,w(8,2)]}]:
+        [{kind:'context-extension',scope:'from-append',windows:[w(2,2),w(7,2)]}]
+  })
+  const beforeA=progress.read(a,10),beforeB=progress.read(b,10)
+  const [extend,append]=await progress.alternatives(beforeA)
+  assert.notEqual(extend.transitionKey,append.transitionKey)
+  progress.settle(beforeA,{plan:append,paired:false})
+  assert.equal(progress.failedAction(beforeA,append),true)
+  assert.equal(progress.failedAction(beforeA,extend),false)
+  assert.equal(progress.failedAction(beforeB,append),false)
+  assert.equal(progress.project([a])[0],a)
+  progress.settle(beforeA,{plan:extend,row:candidate('a',2),wallMs:20,paired:true})
+  progress.settle(beforeB,{plan:append,row:candidate('b',2),wallMs:20,paired:true})
+  const afterA=progress.read(a,10),afterB=progress.read(b,10)
+  assert.equal(afterA.level,afterB.level)
+  const [nextA]=await progress.alternatives(afterA),[nextB]=await progress.alternatives(afterB)
+  assert.equal(nextA.scope,'from-extend')
+  assert.equal(nextB.scope,'from-append')
+  assert.notEqual(nextA.transitionKey,nextB.transitionKey)
+})
+
+test('economic choice changes with incremental timing and does not price missing branches',()=>{
+  const extend={kind:'refine',actionKey:'extend',costSeconds:4,gainPerSecond:.04/4}
+  const append={kind:'refine',actionKey:'append',costSeconds:2,gainPerSecond:.03/2}
+  assert.equal(selectRecommendationAction({refinements:[extend,append]}),append)
+  const slower={...append,costSeconds:6,gainPerSecond:.03/6}
+  assert.equal(selectRecommendationAction({refinements:[extend,slower]}),extend)
+  assert.equal(selectRecommendationAction({refinements:[extend,slower],remainingSeconds:3}),undefined)
+  const domain=summarizeMeasuredActionDomain('fidelity',[extend.actionKey,append.actionKey],[
+    {key:extend.actionKey,status:'pending',...extend},{key:append.actionKey,status:'pending'}])
+  assert.equal(domain.complete,false)
+  assert.equal(domain.priced,1)
+  assert.deepEqual(domain.unresolved.map(row=>row.key),[append.actionKey])
+})
+
+
+test('a cancelled geometry request remains retryable and is not marked excluded',async()=>{
+  const a={key:'a',sampledDurationSeconds:1}
+  const before=[{startSeconds:0,durationSeconds:1}]
+  let signal=AbortSignal.abort()
+  const progression=createNestedFidelityProgression({candidateKey:r=>r.key,baseWindows:before,baseScope:'base',
+    planNext:()=>{signal.throwIfAborted();return {scope:'next',windows:[{startSeconds:0,durationSeconds:2}]}}})
+  const state=progression.read(a,100)
+  await assert.rejects(progression.alternatives(state),{name:'AbortError'})
+  assert.equal(progression.status(state),'pending')
+  signal=new AbortController().signal
+  assert.equal((await progression.alternatives(state))[0].scope,'next')
+})
