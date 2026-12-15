@@ -1,4 +1,4 @@
-import { measuredRecommendationSet, recommendationQuality, measuredFidelityPair, matchedFidelityFrameEvidence, estimateFidelityAction } from '../src/main/services/OptimStreamRecommendationSet.mjs'
+import { measuredRecommendationSet, recommendationQuality, measuredFidelityPair, matchedFidelityFrameEvidence, estimateFidelityAction, nominateAuditReplacementPool, selectRecommendationAction } from '../src/main/services/OptimStreamRecommendationSet.mjs'
 import { independentComparisonPlan, independentValidationPlan, isAbortFrom, createOptimizationTimeBudget, estimateFinalistPanelMs, FINALIST_VALIDATION_POSITIONS, FINALIST_VALIDATION_WINDOW_SECONDS, COMPLETED_OUTPUT_VALIDATION_POSITIONS, createIndependentFinalistPanel, selectIndependentPanelFinalist, auditProgressiveRecommendationSet, captureMatchedCataloguePanels } from '../src/main/services/OptimizationFinalistValidation.mjs'
 import { link, lstat, mkdir, mkdtemp, open, readFile, readdir, stat, statfs } from 'node:fs/promises'
 import { createOptimStreamScratch, cleanOptimStreamScratch } from '../src/main/services/transcoding/OptimStreamScratch.mjs'
@@ -1718,28 +1718,46 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         retainedBytesPerSecond, maximumVideoRate: maximumOutputBytesPerSecond, candidateKey: policy.candidateEncodingKey,
         comparable: policy.isComparableOptimStreamObservation, qualityBasis }
       const set = measuredRecommendationSet(measured, options)
-      const candidates = (set?.keys ?? []).filter(key=>!refinedKeys.has(key)).map(key=>measured.find(row=>policy.candidateEncodingKey(row)===key)).filter(Boolean)
-      if (!candidates.length) return false
+      if(!set?.keys.length)return false
+      const pool=nominateAuditReplacementPool(measured,set,options)
+      const candidates=(pool?.keys??set.keys).filter(key=>!refinedKeys.has(key))
+        .map(key=>measured.find(row=>policy.candidateEncodingKey(row)===key)).filter(Boolean)
+      if(!candidates.length)return false
       const lane = row => policy.candidateDeviceKey(row)
       const compatiblePairs = row => fidelityHistory.filter(entry=>entry.pair && entry.lane===lane(row)).map(entry=>entry.pair)
-      // Two distinct outcomes are the minimum needed to model variation.
-      // Cold-start only on the live decision's current recommendation set.
-      // Once scenarios exist, require a priced utility comparison.
-      const cold = candidates.find(row=>compatiblePairs(row).length<2)
-      let anchor = cold, action
-      if (!anchor) {
-        if (decision?.recommendationPhase?.phase !== 'recommendation-search' || !Number.isFinite(decision.priority)) return false
-        const estimates = candidates.map(row=>({row,estimate:estimateFidelityAction(measured,row,compatiblePairs(row),{
-          ...options,baselineWallMs:probeWallMsByCandidate.get(policy.candidateEncodingKey(row))})}))
-          .filter(entry=>entry.estimate && entry.estimate.gainPerSecond>Math.max(0,decision.priority))
-          .sort((a,b)=>b.estimate.gainPerSecond-a.estimate.gainPerSecond)
-        anchor=estimates[0]?.row; action=estimates[0]?.estimate
-      }
-      if (!anchor) return false
+      const phase=decision?.recommendationPhase?.phase
+      const prediction=decision?.prediction?.recommendationAcquisition
+      const valuation=decision?.recommendationPhase?.marginalValuation
+      const remainingSeconds=searchBudgetMs===undefined?Infinity:Math.max(0,(budget.tuningDeadline-performance.now())/1000)
+      // A priced new coordinate and a paired refinement must share the
+      // same phase and frozen utility axes. Never compare coverage or
+      // unrelated quality-discovery scores to replacement utility.
+      const comparablePhase=phase==='recommendation-search'||phase==='estimated-economic-stop'
+      const projection=prediction??(comparablePhase?{axes:set.axes,effortReference:set.effortReference}:undefined)
+      const projectionMatches=projection&&JSON.stringify(projection.axes)===JSON.stringify(set.axes)&&projection.effortReference===set.effortReference
+      const probe=decision?.point?{kind:'probe',costSeconds:(decision.prediction?.probeWallMs??decision.expectedProbeMs)/1000,
+        gainPerSecond:comparablePhase&&projectionMatches&&prediction?prediction.gainPerSecond:undefined}:undefined
+      const cold=candidates.filter(row=>compatiblePairs(row).length<2&&set.keys.includes(policy.candidateEncodingKey(row)))
+        .map(row=>({kind:'refine',row,costSeconds:2*probeWallMsByCandidate.get(policy.candidateEncodingKey(row))/1000,
+          evidence:'cold-start-paired-learning'}))
+      const estimates=comparablePhase&&projectionMatches?candidates.flatMap(row=>{
+        const estimate=estimateFidelityAction(measured,row,compatiblePairs(row),{...options,effortReference:projection.effortReference,
+          expectedAxes:projection.axes,baselineWallMs:probeWallMsByCandidate.get(policy.candidateEncodingKey(row))})
+        return estimate?[{...estimate,kind:'refine',row}]:[]
+      }):[]
+      const opportunityRate=valuation?.phase==='recommendation-search'&&projectionMatches&&
+        valuation.effortReference===projection.effortReference?valuation.rate:undefined
+      // Existing cold-start probes are still needed to learn the discrepancy
+      // model. Use explicit unpriced learning only before a comparable
+      // positive forecast is available, never label it expected improvement.
+      const choice=selectRecommendationAction({probe,refinements:estimates,cold,remainingSeconds,opportunityRate})
+      if(choice?.kind!=='refine')return false
+      const anchor=choice.row
+      const {row:unusedRow,kind:unusedKind,...action}=choice
       const anchorKey = policy.candidateEncodingKey(anchor)
       const record = receipt => {
         refinedKeys.add(anchorKey)
-        fidelityLearning = {...receipt,lane:lane(anchor),key:anchorKey,action:action??{evidence:'cold-start-paired-learning'}}
+        fidelityLearning = {...receipt,lane:lane(anchor),key:anchorKey,action}
         fidelityHistory.push(fidelityLearning)
         trace?.('fidelity-learning',fidelityLearning)
         return true
@@ -1775,7 +1793,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         }
       }
       if (!refined) {
-        const estimate = action ? action.costSeconds*1000 : Number.isFinite(baselineWallMs) && baselineWallMs > 0 ? baselineWallMs * 2 : undefined
+        const estimate = action.costSeconds*1000
         if (searchBudgetMs !== undefined && (estimate === undefined || estimate > budget.tuningDeadline - performance.now())) return false
         const preparation = { samples: [] }
         const measure = () => measureRows([anchor], { positions: samplePositions, durationSeconds: windowSeconds,

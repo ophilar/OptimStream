@@ -3,7 +3,7 @@ import { createIndependentFinalistPanel, auditProgressiveRecommendationSet, capt
 import { candidateEncodingKey } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
 import { test } from 'node:test'
 import { evaluateLiveJointEpoch, calibrateJointDecisionResolution, replayJointDecision, replayJointCatalogueTrajectory } from './optimstream-adaptive-calibration.mjs'
-import { nominateAuditReplacementPool, measureBatchMarginalUtility, matchedRecommendationPanelEvidence, boundJointRecommendationGap, estimateFidelityAction, matchedFidelityFrameEvidence, measuredFidelityPair, recommendationQuality, selectAnchoredRecommendationSet, measuredRecommendationSet, prepareAnchoredReplacementGain, prepareJointQualityDiscovery, measureMarginalUtility, estimateMarginalUtilityRate, estimateTitleMarginalUtilityRate, estimatedEconomicBound } from '../src/main/services/OptimStreamRecommendationSet.mjs'
+import { selectRecommendationAction, nominateAuditReplacementPool, measureBatchMarginalUtility, matchedRecommendationPanelEvidence, boundJointRecommendationGap, estimateFidelityAction, matchedFidelityFrameEvidence, measuredFidelityPair, recommendationQuality, selectAnchoredRecommendationSet, measuredRecommendationSet, prepareAnchoredReplacementGain, prepareJointQualityDiscovery, measureMarginalUtility, estimateMarginalUtilityRate, estimateTitleMarginalUtilityRate, estimatedEconomicBound } from '../src/main/services/OptimStreamRecommendationSet.mjs'
 
 const p = (key, mean, p5, savings, effort) => ({ key, mean, p5, savings, effort })
 const sample = [p('quality', .99, .98, .1, 2), p('compact', .9, .89, .8, 1),
@@ -472,4 +472,18 @@ test('live joint shadow requires complete compatible centers and never authorize
  assert.equal(evaluateLiveJointEpoch({...args,catalogue:[a,b]}).reason,'missing-or-invalid-coordinate-center')
  assert.equal(evaluateLiveJointEpoch({...args,numericalError:undefined}).reason,'unavailable-source-projection-or-numerical-bound')
  assert.throws(()=>evaluateLiveJointEpoch({...args,sourceSha256:id(1)}),/scope or source/)
+})
+
+test('compares priced probe and refinement actions without imputed cold gain',()=>{
+ const probe={kind:'probe',costSeconds:3,gainPerSecond:.2}
+ const refine={kind:'refine',costSeconds:2,gainPerSecond:.3}
+ const cold={kind:'refine',costSeconds:1}
+ const choose=(overrides={})=>selectRecommendationAction({probe,refinements:[refine],cold:[cold],...overrides})
+ assert.equal(choose(),refine)
+ assert.equal(choose({refinements:[]}),probe)
+ assert.equal(choose({remainingSeconds:1,probe:undefined}),cold)
+ assert.equal(choose({remainingSeconds:1,probe:undefined,cold:[]}),undefined)
+ assert.equal(choose({opportunityRate:.4}),undefined)
+ assert.equal(choose({probe:undefined,refinements:[],opportunityRate:0}),undefined)
+ assert.equal(choose({probe:{kind:'probe'},refinements:[]}).kind,'probe')
 })

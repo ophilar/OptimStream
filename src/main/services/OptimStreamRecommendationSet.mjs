@@ -426,8 +426,9 @@ export function estimateFidelityAction(measurements, target, pairs, options) {
   if (new Set(usable.map(p => p.key)).size < 2) return undefined
   const base = measuredRecommendationPoints(measurements, options)
   if (!base?.some(p=>p.key===key)) return undefined
-  const selection = selectAnchoredRecommendationSet(base)
+  const selection = selectAnchoredRecommendationSet(base,{effortReference:options.effortReference})
   const reference = selection.effortReference
+  if(options.expectedAxes&&JSON.stringify(selection.axes)!==JSON.stringify(options.expectedAxes))return undefined
   const projection = { ...options, effortReference:reference, includeEffort: reference!==undefined }
   if (reference !== undefined && usable.some(p=>!Number.isFinite(p.logEffortRatio))) return undefined
   const clamp = q=>Math.max(0,Math.min(100,q))
@@ -461,8 +462,24 @@ export function estimateFidelityAction(measurements, target, pairs, options) {
   const costSeconds=baselineWallMs*usable.reduce((sum,p)=>sum+p.refinedWallMs/p.baselineWallMs,0)/usable.length/1000
   if (!(Number.isFinite(costSeconds)&&costSeconds>0)) return undefined
   const gain=Math.max(0,informed-fixed)
-  return {key,gain,costSeconds,gainPerSecond:gain/costSeconds,scenarios:usable.length,
+  return {key,gain,costSeconds,gainPerSecond:gain/costSeconds,scenarios:usable.length,axes:selection.axes,effortReference:reference,
     evidence:'restricted-empirical-information-value',optimalityCertified:false}
+}
+
+
+/** Compare priced actions on one frozen recommendation projection.
+ * Cold actions are unpriced learning, not infinite expected utility.
+ * All estimates remain research estimates, not stopping certificates. */
+export function selectRecommendationAction({probe, refinements, cold, remainingSeconds=Infinity, opportunityRate}) {
+  const fits=a=>a&&Number.isFinite(a.costSeconds)&&a.costSeconds>0&&a.costSeconds<=remainingSeconds
+  const priced=a=>fits(a)&&Number.isFinite(a.gainPerSecond)&&a.gainPerSecond>0
+  const choices=[probe,...refinements].filter(priced).sort((a,b)=>b.gainPerSecond-a.gainPerSecond)
+  const best=choices[0]
+  if(best&&(!Number.isFinite(opportunityRate)||best.gainPerSecond>opportunityRate))return best
+  // Do not use absence of a priced action as a convergence claim.
+  if(probe&&(!Number.isFinite(opportunityRate)||opportunityRate<=0))return probe
+  if(!best&&!Number.isFinite(opportunityRate))return cold.find(fits)
+  return undefined
 }
 
 /** Evaluate a supplied simultaneous full-catalogue interval panel in the
