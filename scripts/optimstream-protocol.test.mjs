@@ -49,3 +49,17 @@ test('identity-only operation accepts only source binding inputs', () => {
     { ...request, protocolVersion: 1 },
   ]) assert.equal(productionRequest.safeParse(invalid).success, false)
 })
+
+
+test('explicit solver discovery preserves the production identity and publication boundaries', () => {
+  for (const solverKind of ['current-adaptive','hybrid-adaptive-lexicographic','anchored-replacement-experimental']) {
+    const request={...minimal,solverKind,expectedSourceKey:'a'.repeat(64)}
+    assert.deepEqual(productionRequest.parse(request),request)
+  }
+  const anchored={...minimal,solverKind:'anchored-replacement-experimental'}
+  assert.equal(productionRequest.safeParse({...anchored,outputPath:path.resolve('output.mkv')}).success,false)
+  assert.equal(productionRequest.safeParse({...anchored,reviewDirectory:path.resolve('review'),targetCodec:'hevc',
+    expectedSourceKey:'a'.repeat(64),videoRateCeiling:1000}).success,false)
+  assert.equal(productionRequest.safeParse({...minimal,solverKind:'unknown'}).success,false)
+  assert.equal(productionRequest.safeParse({...minimal,solverKind:'hybrid-adaptive-lexicographic',outputPath:path.resolve('output.mkv')}).success,true)
+})

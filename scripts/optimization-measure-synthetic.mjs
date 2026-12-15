@@ -1721,8 +1721,11 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     })
     // Do not contaminate matched comparisons with historical economic learning.
     if (warmSource && !session && !capture && !reviewDirectory && !isolatedJointEvidence &&
-        modules.options.anchoredSearch && sourceIdentity.sha256 === sourceKey) {
-      marginalUtilityScope = optimStreamMeasurementKey(['marginal-utility-content-title-prefix-v3',warmSource.compatibility,
+        modules.options.solverKind==='anchored-replacement-experimental') {
+      // Production metadata keys and research content digests never share
+      // title trajectories. A stat identity is not a content identity.
+      const identityContract=sourceIdentity.sha256===sourceKey?'content-title':'local-filesystem-source'
+      marginalUtilityScope = optimStreamMeasurementKey(['marginal-utility-title-prefix-v4',identityContract,warmSource.compatibility,
         policy.OPTIMIZATION_SEARCH_VERSION, timingMode, modules.options.experiment?.sampling ?? 'native',
         samplePositions,sampleDurationSeconds,adaptiveCatalogueDigest(catalogue)])
       marginalUtilityHistory = await modules.observationStore.readMarginalUtilityHistory(marginalUtilityScope,sourceKey)
@@ -2253,7 +2256,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       retainedBytesPerSecond, maximumVideoRate: maximumOutputBytesPerSecond,
       candidateKey: policy.candidateEncodingKey, comparable: policy.isComparableOptimStreamObservation,
       qualityBasis: grainPolicy === 'remove' ? 'primary-reference' : 'symmetric-filtered' }
-    const initialTuningSet = !capture && metricBasis?.model === 'vmaf_v1.0.16_3d0h'
+    const initialTuningSet = !capture && ['vmaf_v1.0.16_3d0h','hdr_vmaf_v1.1.8_3d0h'].includes(metricBasis?.model)
       ? measuredRecommendationSet(measured, recommendationOptions) : undefined
     const finalPoints=initialTuningSet&&measuredRecommendationPoints(measured,recommendationOptions)
     const finalRefinedKeys=finalPoints&&compatibleRefinedKeys(finalPoints,recommendationRefinement.current,initialTuningSet)

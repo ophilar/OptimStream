@@ -34,6 +34,8 @@ export const optimizeRequest = z.strictObject({
   encoderPolicy: z.enum(['automatic', 'hardware', 'software']).optional(),
   gpuId: z.string().min(1).optional(),
   qualityProfile: z.enum(['transparent', 'balanced', 'maximum_savings']).optional(),
+  /** Explicit opt-in to the cardinality-aware discovery strategy. */
+  solverKind: z.enum(['current-adaptive', 'hybrid-adaptive-lexicographic', 'anchored-replacement-experimental']).optional(),
   grainPolicy: z.enum(['preserve', 'remove']).optional(),
   outputContainer: z.enum(['mkv', 'mp4']).optional(),
   videoRateCeiling: z.number().finite().positive().optional(),
@@ -41,6 +43,8 @@ export const optimizeRequest = z.strictObject({
   ffprobePath: z.union([absoluteLocalPath, z.literal('ffprobe')]).optional(),
   timeoutSeconds: z.number().int().min(1).max(86400).optional(),
 }).superRefine((request, ctx) => {
+  if (request.solverKind === 'anchored-replacement-experimental' && (request.outputPath || request.reviewDirectory))
+    ctx.addIssue({ code: 'custom', message: 'Anchored discovery is available; selected output execution requires qualified evidence' })
   if (request.reviewDirectory && (request.outputPath || !request.targetCodec || !request.expectedSourceKey || request.videoRateCeiling === undefined))
     ctx.addIssue({ code: 'custom', message: 'Review samples require a source filesystem identity key, target codec and video-rate ceiling, without output publication' })
   if (request.reviewResume && !request.reviewDirectory)
