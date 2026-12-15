@@ -933,7 +933,20 @@ export async function captureLocalTemporalContext({trial,sourcePath,sourceBytes,
     researchProbeWallMs=performance.now()-probesStarted
     let frameMatchDiagnostic
     const match=matchedFrames(short.frames,child.frames,value=>{frameMatchDiagnostic=value})
-    if(!match?.matchedInterior)return researchStatus('unavailable',{reason:'center-frame-identity-ambiguous',
+    // A research-only center-reset pair can use an intentional left extension
+    // with the exact same right edge. This does not establish warm-context
+    // parity, and never bypasses native source SHA and absolute PTS below.
+    const sharedRightEdge=sampleOnly&&match?.matches?.length===trial.parentWindows.length&&
+      trial.childWindows.length===trial.parentWindows.length&&
+      match.matches.every((row,i)=>{
+        const a=trial.parentWindows[i],b=trial.childWindows[i]
+        return row.sampleIndex===i&&Number.isSafeInteger(row.frames)&&row.frames>0&&
+          Number.isSafeInteger(row.leadingFrames)&&row.leadingFrames>0&&
+          Number.isSafeInteger(row.trailingFrames)&&row.trailingFrames>=0&&
+          b.startSeconds<a.startSeconds&&b.durationSeconds>a.durationSeconds&&
+          b.startSeconds+b.durationSeconds===a.startSeconds+a.durationSeconds
+      })&&match.matches.some(row=>row.trailingFrames===0)
+    if(!match?.matchedInterior&&!sharedRightEdge)return researchStatus('unavailable',{reason:'center-frame-identity-ambiguous',
       frameMatchDiagnostic,parentWindows:trial.parentWindows,childWindows:trial.childWindows,
       ...(sampleOnly?{unpairedProbeTiming:{parent:{measuredMediaSeconds:short.measuredMediaSeconds,stages:short.stageTimings},
         child:{measuredMediaSeconds:child.measuredMediaSeconds,stages:child.stageTimings},fitEligible:false}}:{})})
@@ -965,7 +978,7 @@ export async function captureLocalTemporalContext({trial,sourcePath,sourceBytes,
     const verificationStarted=performance.now()
     const sourceClock=await measureFrames(sourcePath,scoredWindow.startSeconds,0,first.frames,true)
     const sourceFromChild=await measureFrames(sourcePath,refinedWindow.startSeconds,first.leadingFrames,first.frames,true)
-    if(!sameTemporalContextFrames(sourceClock,sourceFromChild,true,true))
+    if(sourceClock?.sequence?.length!==first.frames||!sameTemporalContextFrames(sourceClock,sourceFromChild,true,true))
       return researchStatus('unavailable',{reason:'native-source-frame-identity-mismatch'})
     if(!sampleOnly){
       const continuousClock=await measureFrames(terminal,scoredWindow.startSeconds,0,first.frames,true)
@@ -1012,7 +1025,8 @@ export async function captureLocalTemporalContext({trial,sourcePath,sourceBytes,
         trialRole:'research-smoke',parentScope:trial.parentScope,childScope:trial.childScope,
         shortDenoised:aScore,refinedDenoised:bScore,nominationFingerprint:contract.nominationFingerprint,
         timingMode:'isolated',parentCost,childCost,addedVerificationWallMs,centerScoringWallMs:performance.now()-scoringStarted,
-        fullFileStatus:'not-attempted',fitEligible:false,publicationQualified:false})
+        scoringGeometry:sharedRightEdge?'shared-right-edge-center-reset':'interior-center-reset',
+        warmContextQualified:false,fullFileStatus:'not-attempted',fitEligible:false,publicationQualified:false})
       return researchStatus('samples-observed',{reused:false,receipt})
     }
     const fScore=score(f)

@@ -2050,6 +2050,31 @@ test('nonpublishing context study clears scratch and keeps censored and interrup
     assert.equal((await captureLocalTemporalContext(sampleReq)).reused,true)
     assert.equal(sampleCalls,2)
     assert.equal(fullCalls,0)
+    const rightEdge={...sampleReq,
+      trial:{...sampleReq.trial,childWindows:[{startSeconds:0,durationSeconds:2}]},
+      matchedFrames:()=>({matchedInterior:false,matches:[{sampleIndex:0,frames:2,leadingFrames:1,trailingFrames:0}]}),
+      checkpoint:{read:async()=>undefined,write:async(_key,receipt)=>receipt}}
+    const right=await captureLocalTemporalContext(rightEdge)
+    assert.equal(right.status,'samples-observed')
+    assert.equal(right.receipt.scoringGeometry,'shared-right-edge-center-reset')
+    assert.equal(right.receipt.warmContextQualified,false)
+    assert.equal((await captureLocalTemporalContext({...rightEdge,sampleOnly:false})).reason,'center-frame-identity-ambiguous')
+    assert.equal((await captureLocalTemporalContext({...rightEdge,trial:{...rightEdge.trial,
+      childWindows:[{startSeconds:0,durationSeconds:2.000000000000001}]}})).reason,'center-frame-identity-ambiguous')
+    assert.equal((await captureLocalTemporalContext({...rightEdge,matchedFrames:()=>undefined})).reason,'center-frame-identity-ambiguous')
+    assert.equal((await captureLocalTemporalContext({...rightEdge,matchedFrames:()=>({matchedInterior:false,
+      matches:[{sampleIndex:0,frames:2,leadingFrames:0,trailingFrames:1}]})})).reason,'center-frame-identity-ambiguous')
+    for(const bad of ['pts','hash']){
+      const nativeFailure=await captureLocalTemporalContext({...rightEdge,measureFrames:async(_file,_start,offset)=>{
+        const frames=await completeReq.measureFrames()
+        if(offset&&bad==='pts')frames.sequence=frames.sequence.map(([pts,hash])=>[pts+1,hash])
+        if(offset&&bad==='hash')frames.sequence[0][1]='a'.repeat(64)
+        return frames
+      }})
+      assert.equal(nativeFailure.reason,'native-source-frame-identity-mismatch')
+      assert.equal(nativeFailure.receipt,undefined)
+    }
+    assert.equal(fullCalls,0)
     assert.deepEqual(await readdir(dir),['source.mkv'])
     assert.equal(await readFile(sourcePath,'utf8'),'immutable source')
   }finally{await rm(dir,{recursive:true,force:true})}
