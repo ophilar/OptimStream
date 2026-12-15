@@ -1287,10 +1287,13 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     }
     const needsSourceContent = !capture && !qualification && !calibrationPath && !reviewDirectory &&
       (session ? session.requirePooledSeed && modules.options.experiment.sampling === 'native' : modules.options.solverKind === 'anchored-replacement-experimental')
-    let sourceContent = needsSourceContent ? session?.sourceContent : undefined
+    // The full finite source-feature panel has a different descriptor
+    // contract from native sampling. Do not overwrite the comparison's
+    // common native descriptor or borrow it for a stratified panel.
+    let sourceContent = contentPanelDescriptor ?? (needsSourceContent ? session?.sourceContent : undefined)
     if (needsSourceContent && !sourceContent) {
-      sourceContent = contentPanelDescriptor ?? await service.describeSourceContent(planningRequest, searchWindows)
-      if (session) session.sourceContent = sourceContent
+      sourceContent = await service.describeSourceContent(planningRequest, searchWindows)
+      if (session&&!contentSampling?.probabilitySampling) session.sourceContent = sourceContent
     }
     const samplingPlanWallMs = performance.now() - planningStarted
     const controlWindow = searchWindows[0]
@@ -1375,7 +1378,6 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       return []
     }
     const softwareDecodeByProbe = []
-    const stratifiedPanelEvidence = new Map()
     const measureRows = async (rows, { positions, durationSeconds, preparation, requestSignal, maximumSampleRate, onSourcePrepared, phase = 'tuning', sampleWindows, onFidelityFrames, onScoredSample }) => {
       // Local search and audit both submit a single coordinate and visit its windows in planner order.
       const windows = sampleWindows ?? (phase === 'tuning' ? searchWindows :
@@ -1454,11 +1456,9 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         if (metricBasis && !policy.sameOptimizationMetricContract(metricBasis, result.metricBasis)) {
           throw new Error('Decoded sample measurement basis differs from the expected scoring route')
         }
-        if(weightedPanel&&result.candidates.length===1&&panelSamples.length===windows.length){
-          const evidence=measurement.summarizeStratifiedPanel(panelSamples,contentSampling.strata.map(row=>row.inclusionProbability))
-          if(evidence)stratifiedPanelEvidence.set(policy.candidateEncodingKey(rows[0]),evidence)
-        }
-        return {...result,stageTimings}
+        const weightedEvidence=weightedPanel&&result.candidates.length===1&&panelSamples.length===windows.length
+          ?measurement.summarizeStratifiedPanel(panelSamples,contentSampling.strata.map(row=>row.inclusionProbability)):undefined
+        return {...result,stageTimings,...(weightedPanel?{stratifiedPanelEvidence:weightedEvidence??null}:{})}
       } catch(error) {
         if(error instanceof measurement.OptimStreamTerminationError){
           preserveProbeDirectory=true
@@ -2181,8 +2181,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
           }
           probeWallMsByCandidate.set(policy.candidateEncodingKey(point), dispatchWallMs)
           measured.push(...result.candidates.map(row => capture ? { ...row, probeWallMs } :
-            contentSampling?.probabilitySampling===true ? {...row,stratifiedPanelEvidence:
-              stratifiedPanelEvidence.get(policy.candidateEncodingKey(row))??null}:row))
+            contentSampling?.probabilitySampling===true ? {...row,stratifiedPanelEvidence:result.stratifiedPanelEvidence??null}:row))
           if (collectFidelityFrames) rememberFrames(policy.candidateEncodingKey(point),frames)
           sampledSavingsRejections.push(...result.sampledSavingsRejections ?? [])
           if (measurementKey && sizeRejectionSource && result.sampledSavingsRejections?.length) {
@@ -2567,7 +2566,8 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         ...(experimentalMeasurement ? { windows: searchWindows, planningWallMs: samplingPlanWallMs } : {}),
         ...(contentSampling ? { contentSampling } : {}), ...(sourceContent ? { sourceContent, planningWallMs: samplingPlanWallMs } : {}) },
       ...(modules.options.experiment ? { experiment: { ...modules.options.experiment, solverKind: search.solverKind, workspace: workspaceMode }, workspaceDevice, totalWallMs: performance.now() - traceStarted } : {}),
-      ...(stratifiedPanelEvidence.size?{stratifiedPanelEvidence:[...stratifiedPanelEvidence].map(([key,evidence])=>({key,...evidence}))}:{}),
+      ...(contentSampling?.probabilitySampling===true?{stratifiedPanelEvidence:measured.flatMap(row=>
+        row.stratifiedPanelEvidence?[{key:policy.candidateEncodingKey(row),...row.stratifiedPanelEvidence}]:[])}:{}),
       retainedRateEvidence,
       savingsBasis: capture ? 'video-only benchmark ceiling; retained streams not included' : maximumOutputBytesPerSecond === undefined ? 'unknown; retained streams and final mux not measured' : 'sample video rate plus retained stream metadata; final mux not measured; actual savings require verified output',
       maximumOutputBytesPerSecond,

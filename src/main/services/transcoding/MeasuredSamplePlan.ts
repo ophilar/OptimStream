@@ -310,7 +310,7 @@ export function summarizeStratifiedPanel(samples: readonly WeightedPanelSample[]
   return {target:'declared-finite-panel' as const,estimatedPopulationSeconds:total,
     ...quality(samples.map(row=>row.vmafScores)),cambiMean:mean(samples.map(row=>row.cambiScores)),
     videoBytesPerSecond:rate,encodeSecondsPerSampleSecond:effort,
-    ...(structural?{structural}:{}),statisticalCoverage:false}
+    ...(structural?{structural}:{}),statisticalCoverage:false as const}
 }
 
 /** Versioned summary of a fixed source-only probe panel. Different panel

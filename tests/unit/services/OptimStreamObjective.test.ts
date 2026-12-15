@@ -966,3 +966,28 @@ it('reuses the exact previously fitted transfer experts for the next reveal with
   expect(reused.result).toEqual(fresh.result)
   expect([...cache.transferScores.values()].some(row=>row.fitReuses>0)).toBe(true)
 })
+
+
+it('fits the anchored posterior to weighted projections without substituting physical probe duration',()=>{
+  const a=point('a',20),b=point('a',21),domain=[a,b]
+  const raw=measured(a,{outputBytes:80,encodingDurationMs:3000,vmafP5:82,vmafMean:90})
+  const weighted={...raw,stratifiedPanelEvidence:{target:'declared-finite-panel' as const,
+    estimatedPopulationSeconds:4,statisticalCoverage:false as const,videoBytesPerSecond:40,
+    encodeSecondsPerSampleSecond:1,vmafMean:97,vmafP5:94,cambiMean:0}}
+  const equivalent=measured(a,{outputBytes:40,encodingDurationMs:1000,vmafMean:97,vmafP5:94})
+  const run=(row:MeasuredCandidate)=>{
+    const forecast=vi.fn(),phase=vi.fn()
+    solveOptimStreamProbe(domain,[b],[a],[{point:row,probeMs:1200}],100,undefined,false,
+      createOptimStreamPosteriorCache(),[],{history:[],metricModel:'vmaf_v1.0.16_3d0h',
+      recommendationQualityBasis:'primary-reference',recommendationAcquisition:true,
+      recommendationSource:{sourceRate:100,retainedRate:0},economics:{sourceDurationSeconds:10},
+      onForecast:forecast,onRecommendationPhase:phase})
+    return {forecasts:forecast.mock.calls,phase:phase.mock.calls}
+  }
+  const result=run(weighted)
+  expect(result.forecasts.length).toBeGreaterThan(0)
+  expect(result.forecasts).toEqual(run(equivalent).forecasts)
+  expect(result.phase).toEqual(run(equivalent).phase)
+  expect(raw.outputBytes).toBe(80)
+  expect(raw.encodingDurationMs).toBe(3000)
+})
