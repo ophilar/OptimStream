@@ -1755,7 +1755,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     const weightedSampling = contentSampling?.probabilitySampling === true
     const measurementScope = weightedSampling ? optimStreamMeasurementKey([nativeMeasurementScope,
       'stratified-tuning-v1',contentSampling.candidateWindows,contentSampling.strata]) : nativeMeasurementScope
-    const jointDecisionScope = optimStreamMeasurementKey(['joint-decision-shadow-v21-empty-quality-frontier',policy.MEASUREMENT_VERSION,
+    const jointDecisionScope = optimStreamMeasurementKey(['joint-decision-shadow-v22-cold-utility-accounting',policy.MEASUREMENT_VERSION,
       policy.OPTIMIZATION_SEARCH_VERSION,fingerprint,measurementFingerprint,metricBasis,outputExtension,grainPolicy,
       timingMode,adaptiveCatalogueDigest(catalogue),samplePositions,sampleDurationSeconds,
       ...(weightedSampling?[samplingPlanKey?'frozen-stratified-content-panel-v1':'research-stratified-content-panel-v1']:[])])
@@ -2107,7 +2107,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       // Production metadata keys and research content digests never share
       // title trajectories. A stat identity is not a content identity.
       const identityContract=sourceIdentity.sha256===sourceKey?'content-title':'local-filesystem-source'
-      marginalUtilityScope = optimStreamMeasurementKey(['marginal-utility-title-prefix-v6-empty-quality-frontier',identityContract,warmSource.compatibility,
+      marginalUtilityScope = optimStreamMeasurementKey(['marginal-utility-title-prefix-v7-cold-utility-accounting',identityContract,warmSource.compatibility,
         policy.OPTIMIZATION_SEARCH_VERSION, timingMode, samplingPlanKey?'frozen-stratified-content-panel-v1':modules.options.experiment?.sampling ?? 'native',
         samplePositions,sampleDurationSeconds,adaptiveCatalogueDigest(catalogue)])
       marginalUtilityHistory = await modules.observationStore.readMarginalUtilityHistory(marginalUtilityScope,sourceKey,trainingSources)

@@ -667,6 +667,21 @@ test('recommendation convergence uses G3 while retaining smaller cardinality gap
    decision,[]).statisticallyAdequate,false)
 })
 
+test('cold quality discovery accounts for resolved zero-gain probes and the first feasible incumbent',()=>{
+ const opts={phase:'quality-discovery',costSeconds:2}
+ const point=p('first',.9,.8,.1)
+ const zero=measureMarginalUtility([],[],opts)
+ assert.deepEqual(zero,{phase:'quality-discovery',effortReference:undefined,before:0,after:0,costSeconds:2,gain:0,gainPerSecond:0})
+ const first=measureMarginalUtility([],[point],opts)
+ assert.equal(first.before,0)
+ assert.ok(Math.abs(first.gain-.72)<1e-12)
+ assert.ok(Math.abs(first.gainPerSecond-.36)<1e-12)
+ const action={phase:'quality-discovery',selectionMs:100,resolved:true}
+ assert.equal(measureBatchMarginalUtility([],[],[action,action],800).gain,0)
+ assert.equal(measureBatchMarginalUtility([],[],[action,{...action,resolved:false}],800),undefined)
+ assert.equal(measureMarginalUtility([],[point],{...opts,phase:'recommendation-search'}),undefined)
+})
+
 test('joint decision bounds preserve the quality anchor at every recommendation cardinality',()=>{
  const row=(key,v)=>({key,lower:v,upper:v,measured:true,qualified:true})
  const intervals=[row('anchor',[.99,.99,.1]),row('savings',[.8,.8,.9]),row('middle',[.9,.9,.4])]

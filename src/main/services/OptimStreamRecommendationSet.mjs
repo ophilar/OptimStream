@@ -407,7 +407,7 @@ export function prepareAnchoredReplacementGain(points, options = {}) {
  * signed and zero gains, including changes in the measured quality anchor.
  * This estimates the experimental greedy selector, not optimal H3. */
 export function measureMarginalUtility(before, after, { phase, effortReference, costSeconds }) {
-  if (!(Number.isFinite(costSeconds) && costSeconds > 0) || !before.length)
+  if (!(Number.isFinite(costSeconds) && costSeconds > 0))
     return undefined
   let oldUtility, newUtility
   if (phase === 'quality-discovery') {
@@ -415,6 +415,8 @@ export function measureMarginalUtility(before, after, { phase, effortReference, 
     newUtility = prepareJointQualityDiscovery(after)?.baseline
     effortReference = undefined
   } else if (phase === 'recommendation-search') {
+    // A frozen recommendation projection is learned only after an incumbent.
+    if (!before.length) return undefined
     if (effortReference !== undefined && [...before,...after].some(row => row.effort === undefined))
       return undefined
     const project = rows => effortReference === undefined ? rows.map(({ effort, ...row }) => row) : rows

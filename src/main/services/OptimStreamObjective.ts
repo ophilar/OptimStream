@@ -1401,7 +1401,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
       ...(bound ? { economicBound: { ...bound, stop, pricedForecasts: pricedRecommendationForecasts,
         minimumProbeSeconds: minimumRecommendationProbeSeconds } } : {}),
       ...(valuation ? { marginalValuation: { ...valuation, effortReference: valuationReference, phase: valuationPhase } } : {}),
-      phase: stop && !policy.jointActionAcquisition && !policy.concurrentAcquisition ? 'estimated-economic-stop' : qualityChoice ? 'quality-discovery' : covered && replacement ? 'recommendation-search' : 'fallback',
+      phase: stop && !policy.jointActionAcquisition && !policy.concurrentAcquisition ? 'estimated-economic-stop' : qualityChoice || (anchoredDomain && !recommendationPoints.length && chosen) ? 'quality-discovery' : covered && replacement ? 'recommendation-search' : 'fallback',
       ...(remainingUtility === undefined ? {} : { remainingUtility }),
       coverage: !jointQuality ? 'unavailable' : !full ? 'incomplete' : covered ? 'model-covered' : 'model-uncovered',
       forecasts: qualityForecasts, blocking: qualityBlockers, total: forecastPoints.length, missingMeasuredQuality,
