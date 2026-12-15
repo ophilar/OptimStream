@@ -1,5 +1,5 @@
 import { activeOptimStreamSearchCatalogue, candidateEncodingKey, resolvedOptimizationCoordinateKeys, isComparableOptimStreamObservation, type CandidateEncodingParameters, type MeasuredCandidate, type OptimStreamProbeOptions, type createOptimStreamControlVerification } from './MeasuredOptimizationPolicy'
-import { measureMarginalUtility, measureBatchMarginalUtility, estimateConcurrentRecommendationPair, estimateConcurrentBatchCost, recommendationQuality, type MarginalUtilityReceipt, type RecommendationPoint } from './OptimStreamRecommendationSet.mjs'
+import { measureMarginalUtility, measureBatchMarginalUtility, estimateConcurrentRecommendationPair, chooseConcurrentScoreCapacity, recommendationQuality, type MarginalUtilityReceipt, type RecommendationPoint } from './OptimStreamRecommendationSet.mjs'
 import { createOptimStreamPosteriorCache, type OptimStreamSizeLowerBound, type OptimStreamForecastResiduals } from './OptimStreamObjective'
 import { runMeasuredSearchRounds, isSampledSavingsImpossible, OptimStreamTerminationError } from './MeasuredOptimizationService'
 import { createOptimizationSolver, type OptimizationSolverContext, type OptimizationSolverKind } from './OptimizationSolver'
@@ -14,15 +14,17 @@ export interface OptimizationStageTiming {
   serviceMs: number
   peakStages: number
   peakScores: number
+  scoreCapacity?: number
   status: 'completed' | 'failed' | 'cancelled'
 }
 
 /** Shared stage admission: bounded concurrent scoring, exclusive host
  * preparation/decode/playback, physical GPU encode lanes and exclusive CPU encoding.
  * Additional score capacity is an explicit research configuration. */
-export function createOptimizationDeviceScheduler(scoreCapacity = 1) {
-  if (!Number.isSafeInteger(scoreCapacity) || scoreCapacity < 1 || scoreCapacity > 2)
+export function createOptimizationDeviceScheduler(maxScoreCapacity = 1) {
+  if (!Number.isSafeInteger(maxScoreCapacity) || maxScoreCapacity < 1 || maxScoreCapacity > 2)
     throw new RangeError('Experimental score capacity must be one or two')
+  let scoreCapacity = maxScoreCapacity
   const hostLane = Symbol('host-media-stage')
   const scoreLane = Symbol('host-scoring-stage')
   let activeScores = 0
@@ -104,11 +106,18 @@ export function createOptimizationDeviceScheduler(scoreCapacity = 1) {
       telemetry?.emit({ stage: telemetry.stage, gpuId: telemetry.gpuId,
         queueMs: (admittedAt ?? finishedAt) - queuedAt,
         serviceMs: admittedAt === undefined ? 0 : finishedAt - admittedAt,
-        ...tracker, status })
+        ...tracker, scoreCapacity, status })
     }
   }
   return {
-    scoreCapacity,
+    get scoreCapacity() { return scoreCapacity },
+    maxScoreCapacity,
+    setScoreCapacity(capacity: number) {
+      if (!Number.isSafeInteger(capacity) || capacity < 1 || capacity > maxScoreCapacity)
+        throw new RangeError('Score capacity exceeds verified configuration')
+      if (active.size || activeScores || waiting.length) throw new Error('Capacity can change only at an idle boundary')
+      scoreCapacity=capacity
+    },
     run<T>(gpuId: string | undefined, signal: AbortSignal | undefined, work: () => Promise<T>): Promise<T> {
       return runLane(gpuId, signal, work)
     },
@@ -160,9 +169,9 @@ export interface OptimizationEngineRun {
   /** One alternative measurement action before dispatching the proposed new coordinate. */
   refineBeforeProbe?: (decision: Parameters<NonNullable<OptimStreamProbeOptions['onDecision']>>[0] | undefined) => Promise<boolean>
   jointEconomicAdequacy?: () => boolean
-  onConcurrentBatch?: (receipt: { keys: string[]; elapsedMs: number; predictedMaxMs?: number; utility?: MarginalUtilityReceipt }) => void
+  onConcurrentBatch?: (receipt: { keys: string[]; elapsedMs: number; predictedMaxMs?: number; scoreCapacity: number; utility?: MarginalUtilityReceipt }) => void
   onConcurrentChoice?: (receipt: { keys: string[]; selected: boolean; estimatedBatchSeconds: number; costEvidence: string;
-    costSamples: number; firstGain: number; secondGain: number; pairGain: number; scenarios: number }) => void
+    costSamples: number; scoreCapacity: number; capacityTrial: boolean; firstGain: number; secondGain: number; pairGain: number; scenarios: number }) => void
   afterMeasurement?: () => Promise<void>
   onExhausted?: () => Promise<void>
 }
@@ -292,7 +301,8 @@ export function createOptimizationEngine(deadline: number | (() => number), solv
       type Decision = Parameters<NonNullable<OptimStreamProbeOptions['onDecision']>>[0]
       let latestDecision: Decision | undefined
       const batchDecisions = new Map<string, { decision: Decision | undefined; estimateMs: number | undefined; selectionMs: number | undefined }>()
-      const batchCosts = new Map<string, { elapsedMs: number; predictedMaxMs: number }[]>()
+      const batchCosts = new Map<string, { elapsedMs: number; predictedMaxMs: number; scoreCapacity: number }[]>()
+      let nextScoreCapacity=1
       const devicePair = (points: readonly CandidateEncodingParameters[]) => JSON.stringify(points.map(p=>p.gpuId).sort())
       const recommendationPoints = (rows: readonly MeasuredCandidate[]): RecommendationPoint[] => {
         const scope=options.feasibilityPolicy?.recommendationSource, cap=maximumOutputBytesPerSecond
@@ -336,6 +346,7 @@ export function createOptimizationEngine(deadline: number | (() => number), solv
           if (solver.kind !== 'anchored-replacement-experimental' || !options.refineBeforeProbe ||
               !await options.refineBeforeProbe(latestDecision)) {
             batchDecisions.clear()
+            nextScoreCapacity=1
             const first = proposed[0]
             if (!first) {
               if(options.refineBeforeProbe && solver.kind==='anchored-replacement-experimental' && economicStop &&
@@ -379,14 +390,16 @@ export function createOptimizationEngine(deadline: number | (() => number), solv
               {key:candidateEncodingKey(first),channels:firstAcquisition.channels},
               {key:candidateEncodingKey(extra),channels:secondAcquisition.channels},
               {effortReference:firstAcquisition.effortReference,savingsScale:cap/scope.sourceRate})
-            const cost=estimateConcurrentBatchCost(firstSeconds,secondSeconds,batchCosts.get(devicePair([first,extra]))??[])
+            const cost=chooseConcurrentScoreCapacity(firstSeconds,secondSeconds,batchCosts.get(devicePair([first,extra]))??[],options.deviceScheduler!.maxScoreCapacity)
             if(!value||!cost)return proposed
             const batchSeconds=cost.costSeconds+(extraSelection??0)/1000
             const selected=batchSeconds<=(currentDeadline()-performance.now())/1000&&value.pairGain>0&&
               value.pairGain/batchSeconds>Math.max(0,value.firstGain/firstSeconds,value.secondGain/secondSeconds)
             options.onConcurrentChoice?.({keys:[first,extra].map(candidateEncodingKey),selected,
-              estimatedBatchSeconds:batchSeconds,costEvidence:cost.evidence,costSamples:cost.samples,...value})
+              estimatedBatchSeconds:batchSeconds,costEvidence:cost.evidence,costSamples:cost.samples,
+              scoreCapacity:cost.scoreCapacity,capacityTrial:cost.trial,...value})
             if(!selected)return proposed
+            nextScoreCapacity=cost.scoreCapacity
             batchDecisions.set(candidateEncodingKey(extra), { decision: secondDecision, estimateMs: extraEstimate, selectionMs: extraSelection })
             return [first, extra]
           }
@@ -396,6 +409,7 @@ export function createOptimizationEngine(deadline: number | (() => number), solv
           }
         },
         async measureRound(points) {
+          if(concurrent)options.deviceScheduler!.setScoreCapacity(points.length>1?nextScoreCapacity:1)
           const batchStartedAt = performance.now()
           const beforeBatch = [...measurements]
           const epoch = revealEpoch++
@@ -532,11 +546,12 @@ export function createOptimizationEngine(deadline: number | (() => number), solv
             const predictedMaxMs=estimates.every(ms=>ms!==undefined&&Number.isFinite(ms)&&ms>0)?Math.max(...estimates as number[]):undefined
             if(utility&&predictedMaxMs!==undefined){
               const key=devicePair(points),history=batchCosts.get(key)??[]
-              history.push({elapsedMs,predictedMaxMs})
+              history.push({elapsedMs,predictedMaxMs,scoreCapacity:nextScoreCapacity})
               batchCosts.set(key,history)
             }
-            options.onConcurrentBatch?.({ keys: points.map(candidateEncodingKey), elapsedMs, predictedMaxMs, utility })
+            options.onConcurrentBatch?.({ keys: points.map(candidateEncodingKey), elapsedMs, predictedMaxMs, scoreCapacity:nextScoreCapacity, utility })
           }
+          if(concurrent)options.deviceScheduler!.setScoreCapacity(1)
           if (completed) await options.afterMeasurement?.()
         },
         onExhausted: options.onExhausted,

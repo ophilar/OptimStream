@@ -1061,3 +1061,17 @@ it('preserves unconfirmed termination over an earlier ordinary batch failure',as
     throw key==='first'?new Error('ordinary failure'):fatal
   })).rejects.toBe(fatal)
 })
+
+it('changes score capacity only at idle boundaries',async()=>{
+  const scheduler=createOptimizationDeviceScheduler(2)
+  scheduler.setScoreCapacity(1)
+  expect(scheduler.scoreCapacity).toBe(1)
+  let release!:()=>void
+  const gate=new Promise<void>(resolve=>{release=resolve})
+  const a=scheduler.runStage('score',undefined,undefined,()=>gate)
+  expect(()=>scheduler.setScoreCapacity(2)).toThrow('idle boundary')
+  release();await a
+  scheduler.setScoreCapacity(2)
+  expect(scheduler.scoreCapacity).toBe(2)
+  expect(()=>scheduler.setScoreCapacity(3)).toThrow(RangeError)
+})

@@ -1148,7 +1148,10 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     encoderPolicy, selectedGpuId, nativeBitDepth, metricDomain: metricBasis?.domain, grainPolicy, legacyCapture })
   if (capture) catalogue = resolveBenchmarkCapturePoints(policy, catalogue, capture.points, nativeBitDepth)
   const concurrentProbes = Boolean(modules.options.parallelSearch && new Set(catalogue.flatMap(row => row.gpuId === undefined ? [] : [row.gpuId])).size > 1)
-  if (concurrentProbes) modules = { ...modules, deviceScheduler: modules.engine.createOptimizationDeviceScheduler(2) }
+  if (concurrentProbes) {
+    modules = { ...modules, deviceScheduler: modules.engine.createOptimizationDeviceScheduler(2) }
+    modules.deviceScheduler.setScoreCapacity(1)
+  }
   const qualification = process.env.TOTALITY_OPTIMSTREAM_ADAPTIVE_QUALIFICATION === '1'
   const calibrationPath = process.env.TOTALITY_OPTIMSTREAM_ADAPTIVE_CALIBRATION
   const experimentalMeasurement = modules.measurementExperiment
@@ -1463,7 +1466,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     }
     const measured = []
     const sampledSavingsRejections = []
-    const timingMode = reviewDirectory ? 'desktop-review' : concurrentProbes ? 'parallel-source-batch-v1' : modules.deviceScheduler ? modules.deviceScheduler.scoreCapacity === 2 ? 'parallel-stages-score2-v1' : 'parallel-stages-v1' : 'isolated'
+    const timingMode = reviewDirectory ? 'desktop-review' : concurrentProbes ? 'parallel-source-adaptive-score-v2' : modules.deviceScheduler ? modules.deviceScheduler.scoreCapacity === 2 ? 'parallel-stages-score2-v1' : 'parallel-stages-v1' : 'isolated'
     const measurementCache = { status: 'disabled', reused: 0, reusedWithoutCompatibleTiming: 0, saved: 0 }
     let measurementKey, warmSource, sizeRejectionSource
     let warmStarts = []
@@ -2350,7 +2353,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       diagnosticChoices,
       ...(tuningRecommendationSet ? { experimentalRecommendationSet: tuningRecommendationSet,jointDecisionScope } : {}),
       ...(jointInput?{jointCalibrationShadow:latestJointDecision??{status:'not-evaluated',shadowOnly:true}}:{}),
-      ...(concurrentProbes ? { concurrentAcquisition: { policy:'distinct-device-joint-utility-pair-v2', choices:concurrentChoices,batches:concurrentBatches, statisticalCoverage:false } } : {}),
+      ...(concurrentProbes ? { concurrentAcquisition: { policy:'distinct-device-adaptive-score-pair-v3', choices:concurrentChoices,batches:concurrentBatches, statisticalCoverage:false } } : {}),
       ...(anchoredSolver ? { recommendationPanel, recommendations: recommendationPanel?.recommendations ?? [],
         recommendationQualification: 'calibrated-qualification-pending',
         fidelityLearning: fidelityLearning ?? { status: 'not-dispatched' }, fidelityHistory,qualificationHistory,

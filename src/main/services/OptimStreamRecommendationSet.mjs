@@ -526,6 +526,25 @@ export function estimateConcurrentBatchCost(firstSeconds,secondSeconds,history) 
 }
 
 
+/** Compare capacity policies using completed batch receipts, separately
+ * within one device-pair and measurement scope. A cold trial uses the
+ * incumbent estimate, not an assumed acceleration. */
+export function chooseConcurrentScoreCapacity(firstSeconds,secondSeconds,history,maxCapacity=2) {
+  if(![1,2].includes(maxCapacity))throw new RangeError('Invalid score capacity limit')
+  const estimates=Array.from({length:maxCapacity},(_,i)=>{
+    const scoreCapacity=i+1
+    const cost=estimateConcurrentBatchCost(firstSeconds,secondSeconds,history.filter(r=>r.scoreCapacity===scoreCapacity))
+    return cost&&{...cost,scoreCapacity}
+  })
+  if(estimates.some(row=>!row))return undefined
+  const observed=estimates.filter(row=>row.samples>0)
+  if(!observed.length)return {...estimates[0],trial:true}
+  const incumbent=observed.reduce((a,b)=>a.costSeconds<=b.costSeconds?a:b)
+  const cold=estimates.find(row=>row.samples===0)
+  if(cold)return {...cold,costSeconds:incumbent.costSeconds,evidence:'incumbent-priced-capacity-trial',trial:true}
+  return {...incumbent,trial:false}
+}
+
 /** Empirical paired discrepancies in the predictor's units. Distinct
  * measurement scopes remain separate; these maxima are observations, not
  * independently calibrated uncertainty bounds. */

@@ -3,7 +3,7 @@ import { createIndependentFinalistPanel, auditProgressiveRecommendationSet, capt
 import { candidateEncodingKey } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
 import { test } from 'node:test'
 import { evaluateLiveJointEpoch, calibrateJointDecisionResolution, replayJointDecision, replayJointCatalogueTrajectory } from './optimstream-adaptive-calibration.mjs'
-import { accumulatePairedDiscrepancy, widenWithPairedDiscrepancy, evaluateJointActionEconomics, measuredAuditPair, estimateConcurrentRecommendationPair, estimateConcurrentBatchCost, selectRecommendationAction, nominateAuditReplacementPool, measureBatchMarginalUtility, matchedRecommendationPanelEvidence, boundJointRecommendationGap, estimateFidelityAction, matchedFidelityFrameEvidence, measuredFidelityPair, recommendationQuality, selectAnchoredRecommendationSet, measuredRecommendationSet, prepareAnchoredReplacementGain, prepareJointQualityDiscovery, measureMarginalUtility, estimateMarginalUtilityRate, estimateTitleMarginalUtilityRate, estimatedEconomicBound } from '../src/main/services/OptimStreamRecommendationSet.mjs'
+import { chooseConcurrentScoreCapacity, accumulatePairedDiscrepancy, widenWithPairedDiscrepancy, evaluateJointActionEconomics, measuredAuditPair, estimateConcurrentRecommendationPair, estimateConcurrentBatchCost, selectRecommendationAction, nominateAuditReplacementPool, measureBatchMarginalUtility, matchedRecommendationPanelEvidence, boundJointRecommendationGap, estimateFidelityAction, matchedFidelityFrameEvidence, measuredFidelityPair, recommendationQuality, selectAnchoredRecommendationSet, measuredRecommendationSet, prepareAnchoredReplacementGain, prepareJointQualityDiscovery, measureMarginalUtility, estimateMarginalUtilityRate, estimateTitleMarginalUtilityRate, estimatedEconomicBound } from '../src/main/services/OptimStreamRecommendationSet.mjs'
 
 const p = (key, mean, p5, savings, effort) => ({ key, mean, p5, savings, effort })
 const sample = [p('quality', .99, .98, .1, 2), p('compact', .9, .89, .8, 1),
@@ -653,4 +653,21 @@ test('joint decision bounds preserve the quality anchor at every recommendation 
  assert.equal(result.gap,result.cardinalityBounds[2].gap)
  const only=boundJointRecommendationGap({catalogueKeys:['anchor'],intervals:intervals.slice(0,1),selectedKeys:['anchor'],qualityResolution:[0,0]})
  assert.equal(only.maximumCardinalityGap,0)
+})
+
+test('score capacity is selected from separate measured batch cost histories',()=>{
+ const choose=(history,max=2)=>chooseConcurrentScoreCapacity(2,3,history,max)
+ const first=choose([])
+ assert.equal(first.scoreCapacity,1)
+ assert.equal(first.trial,true)
+ const one={elapsedMs:4500,predictedMaxMs:3000,scoreCapacity:1}
+ const two={elapsedMs:6000,predictedMaxMs:3000,scoreCapacity:2}
+ const trial=choose([one])
+ assert.equal(trial.scoreCapacity,2)
+ assert.equal(trial.costSeconds,4.5)
+ assert.equal(trial.evidence,'incumbent-priced-capacity-trial')
+ assert.equal(choose([one,two]).scoreCapacity,1)
+ assert.equal(choose([one,{...two,elapsedMs:3000}]).scoreCapacity,2)
+ assert.equal(choose([one,two]).trial,false)
+ assert.equal(choose([one],1).scoreCapacity,1)
 })

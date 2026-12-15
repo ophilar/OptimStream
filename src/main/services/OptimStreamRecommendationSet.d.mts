@@ -93,6 +93,9 @@ export function estimateConcurrentRecommendationPair(points: readonly Recommenda
 }, second: { key: string; channels: readonly { mean: number; sd: number }[] }, options: {
   effortReference?: number; savingsScale: number
 }): { firstGain: number; secondGain: number; pairGain: number; scenarios: number; evidence: string; optimalityCertified: false } | undefined
+export function chooseConcurrentScoreCapacity(firstSeconds: number, secondSeconds: number, history: readonly {
+  elapsedMs: number; predictedMaxMs: number; scoreCapacity: number
+}[], maxCapacity?: number): { costSeconds: number; samples: number; scoreCapacity: number; evidence: string; trial: boolean } | undefined
 export function estimateConcurrentBatchCost(firstSeconds: number, secondSeconds: number, history: readonly {
   elapsedMs: number; predictedMaxMs: number
 }[]): { costSeconds: number; samples: number; evidence: string } | undefined
