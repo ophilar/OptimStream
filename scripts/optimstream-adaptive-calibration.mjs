@@ -342,17 +342,100 @@ export function evaluateLiveJointEpoch({envelope,excludedSources,scope,sourceSha
   for(const point of catalogue){
     const key=candidateEncodingKey(point), row=audited.get(key)??byKey.get(key), q=row&&recommendationQuality(row,qualityBasis)
     const g=forecasts.get(key)
-    const effort=row?row.encodingDurationMs/1000/row.sampledDurationSeconds:Math.expm1(g?.logEncodeEffort)
-    const rate=row?row.outputBytes/row.sampledDurationSeconds:Math.exp(g?.logRate)*maximumVideoRate
-    const center=[row?q?.mean/100:g?.mean,row?q?.p5/100:g?.p5,
-      1-(rate+retainedBytesPerSecond)*durationSeconds/sourceBytes,
-      ...(envelope.axes.length===4?[Math.max(0,1-effort/selection.effortReference)]:[])]
-    if(!positive(rate)||!center.every(Number.isFinite)||center.some((v,i)=>v>1||(i!==2&&v<0))||
-      (envelope.axes.length===4&&!positive(effort)))return incomplete('missing-or-invalid-coordinate-center')
+    const center=jointCoordinateCenter(row,g,{...options,effortReference:selection.effortReference,
+      includeEffort:envelope.axes.length===4},q)
+    if(!center)return incomplete('missing-or-invalid-coordinate-center')
     centers.push({key,center,measured:Boolean(row),independentlyObserved:audited.has(key),auditPrefix:audited.has(key)})
   }
   return evaluateJointDecisionEnvelope(envelope,{scope,sourceSha256,catalogueKeys:catalogue.map(candidateEncodingKey),
     coordinates:centers,selectedKeys:auditSelectedKeys??selection.keys,numericalError},excludedSources,{provisional:auditRows===undefined})
+}
+
+
+/** Shared normalized center, including signed whole-container savings. */
+function jointCoordinateCenter(row,g,options,q=row&&recommendationQuality(row,options.qualityBasis)){
+  const {sourceBytes,durationSeconds,retainedBytesPerSecond,maximumVideoRate,includeEffort,effortReference}=options
+  const effort=row?row.encodingDurationMs/1000/row.sampledDurationSeconds:Math.expm1(g?.logEncodeEffort)
+  const rate=row?row.outputBytes/row.sampledDurationSeconds:Math.exp(g?.logRate)*maximumVideoRate
+  const center=[row?q?.mean/100:g?.mean,row?q?.p5/100:g?.p5,
+    1-(rate+retainedBytesPerSecond)*durationSeconds/sourceBytes,
+    ...(includeEffort?[Math.max(0,1-effort/effortReference)]:[])]
+  if(!positive(rate)||!center.every(Number.isFinite)||center.some((v,i)=>v>1||(i!==2&&v<0))||
+    (includeEffort&&(!positive(effort)||!positive(effortReference))))return undefined
+  return center
+}
+
+/** Observe the real adaptive policy without passing reference outcomes to it.
+ * Truth is the terminal reserved measurement panel, NOT whole-file truth.
+ * Retain maxima per title and projection, rather than an epoch x catalogue
+ * tensor. A missed eligible epoch prevents a complete receipt. */
+export function createJointReferenceObserver(report,{scope,sourceSha256,catalogue,tuningWindows,auditWindows,options,sameMetricContract}){
+  const p=report?.jointCataloguePanels
+  const keys=catalogue.map(candidateEncodingKey),domain=new Set(keys)
+  const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b)
+  if(!validHash(scope)||!validHash(sourceSha256)||report?.sourceIdentity?.sha256!==sourceSha256||
+    report.jointDecisionScope!==scope||p?.status!=='catalogue-panels-observed'||
+    report.executionMode!=='isolated-search'||report.grainPolicy!=='preserve'||
+    !same(p.catalogue?.map(candidateEncodingKey),keys)||domain.size!==keys.length||!keys.length||
+    !same(p.tuningWindows,tuningWindows)||!same(p.auditWindows,auditWindows)||
+    !['sourceBytes','durationSeconds','retainedBytesPerSecond','maximumVideoRate'].every(k=>p[k]===options[k])||
+    !Array.isArray(p.audit)||p.audit.length!==keys.length||!Array.isArray(report.measurements)||report.measurements.length!==keys.length)
+    throw new Error('Joint reference panel scope, source or coordinate domain mismatch')
+  const truth=new Map(p.audit.map(row=>[candidateEncodingKey(row),row]))
+  const baseline=new Map(report.measurements.map(row=>[candidateEncodingKey(row),row]))
+  if(truth.size!==keys.length||baseline.size!==keys.length||keys.some(k=>!truth.has(k)||!baseline.has(k)||
+    !options.comparable(truth.get(k))||!options.comparable(baseline.get(k))||
+    !sameMetricContract(truth.get(k).metricBasis,baseline.get(k).metricBasis)))
+    throw new Error('Incomplete or incompatible joint reference coordinates')
+  const groups=new Map()
+  let skipped=0
+  const maximum=(target,row)=>row.forEach((v,i)=>{target[i]=Math.max(target[i],v)})
+  return {
+    observe({measured,forecasts,auditRows,effortReference,eligible=true}){
+      if(!eligible){skipped++;return}
+      const set=measuredRecommendationSet(measured,{...options,effortReference})
+      if(!set?.keys.length){skipped++;return}
+      const axes=set.axes,dims=axes.length,key=axes.join(',')
+      const group=groups.get(key)??{axes,epochs:0,missingEpochs:0,auditEpochs:0,
+        panel:Array(dims).fill(0),forecast:Array(dims).fill(0),audit:Array(dims).fill(0),
+        utility:[0,0,0],counts:{panel:0,forecast:0,audit:0,utility:0}}
+      groups.set(key,group);group.epochs++
+      const projection={...options,includeEffort:dims===4,effortReference:set.effortReference}
+      const actual=new Map(measured.filter(options.comparable).map(row=>[candidateEncodingKey(row),row]))
+      const audited=new Map((auditRows??[]).map(row=>[candidateEncodingKey(row),row]))
+      let missing=audited.size!==(auditRows??[]).length||[...actual.keys(),...audited.keys()].some(k=>!domain.has(k))
+      if(auditRows!==undefined)group.auditEpochs++
+      for(const k of keys){
+        const row=audited.get(k)??actual.get(k), target=truth.get(k)
+        const center=jointCoordinateCenter(row,forecasts?.get(k),projection)
+        const expected=jointCoordinateCenter(target,undefined,projection)
+        if(!center||!expected||(row&&(!options.comparable(row)||!sameMetricContract(row.metricBasis,target.metricBasis)))){
+          missing=true;continue
+        }
+        const kind=audited.has(k)?'audit':row?'panel':'forecast'
+        maximum(group[kind],center.map((v,i)=>Math.abs(v-expected[i])))
+        group.counts[kind]++
+      }
+      // Compare utility on the matched revealed domain, with the same
+      // frozen reference. The complete-domain panel residual is captured
+      // separately and may not be substituted for missing trajectory epochs.
+      const panelRows=[...actual.values()].map(row=>audited.get(candidateEncodingKey(row))??row)
+      const panel=matchedRecommendationPanelEvidence(panelRows,panelRows.map(row=>truth.get(candidateEncodingKey(row))),projection)
+      if(!panel)missing=true
+      else {maximum(group.utility,panel.utilityDifferenceUpperEstimates);group.counts.utility++}
+      if(missing)group.missingEpochs++
+    },
+    finish({auditCompleted,interrupted}){
+      return {evidenceKind:'live-joint-reference-trajectory',scope,sourceSha256,
+        target:'terminal-reserved-panel',skipped,liveQualification:false,statisticalCoverage:false,
+        titles:[...groups.values()].map(g=>({
+          sourceSha256,scope,axes:g.axes,complete:!interrupted&&auditCompleted===true&&g.missingEpochs===0&&
+            g.auditEpochs>0&&Object.values(g.counts).every(n=>n>0),
+          panelDifferences:[g.panel],residuals:[g.forecast],auditPrefixResiduals:[g.audit],utilityDifferences:[g.utility],
+          epochs:g.epochs,missingEpochs:g.missingEpochs,auditEpochs:g.auditEpochs,counts:g.counts
+        })) }
+    }
+  }
 }
 
 /** Replay new-coordinate decisions against hidden audit measurements.

@@ -62,7 +62,7 @@ function compactComparisonCheckpointReport(report, catalogue) {
   return compact
 }
 
-import { adaptiveCalibrationScope, adaptiveCatalogueDigest, prepareAdaptiveCalibration, calibrateJointDecisionResolution, evaluateLiveJointEpoch } from './optimstream-adaptive-calibration.mjs'
+import { adaptiveCalibrationScope, adaptiveCatalogueDigest, prepareAdaptiveCalibration, calibrateJointDecisionResolution, evaluateLiveJointEpoch, createJointReferenceObserver } from './optimstream-adaptive-calibration.mjs'
 
 const supportedFileExtensions = new Set(['.mkv', '.mp4', '.webm'])
 
@@ -1715,7 +1715,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         samplePositions,sampleDurationSeconds,adaptiveCatalogueDigest(catalogue)])
       marginalUtilityHistory = await modules.observationStore.readMarginalUtilityHistory(marginalUtilityScope,sourceKey)
     }
-    const jointDecisionScope = optimStreamMeasurementKey(['joint-decision-shadow-v4',policy.MEASUREMENT_VERSION,
+    const jointDecisionScope = optimStreamMeasurementKey(['joint-decision-shadow-v5',policy.MEASUREMENT_VERSION,
       policy.OPTIMIZATION_SEARCH_VERSION,fingerprint,measurementFingerprint,metricBasis,outputExtension,grainPolicy,
       timingMode,adaptiveCatalogueDigest(catalogue),samplePositions,sampleDurationSeconds])
     const jointInput=modules.options.jointCalibrationShadow
@@ -1726,6 +1726,12 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       if(jointEnvelope.scope!==jointDecisionScope||jointExcludedSources.includes(sourceKey)||sourceIdentity.sha256!==sourceKey)
         throw new Error('Joint shadow calibration is incompatible with this source or measurement policy')
     }
+    const referenceObserver=modules.options.jointReference?createJointReferenceObserver(modules.options.jointReference,{
+      scope:jointDecisionScope,sourceSha256:sourceKey,catalogue,tuningWindows:searchWindows,auditWindows:auditPlan?.windows,
+      options:{sourceBytes:Number(input.size),durationSeconds:analysis.durationMs/1000,retainedBytesPerSecond,
+        maximumVideoRate:maximumOutputBytesPerSecond,candidateKey:policy.candidateEncodingKey,
+        comparable:policy.isComparableOptimStreamObservation,qualityBasis:'symmetric-filtered'},
+      sameMetricContract:policy.sameOptimizationMetricContract}):undefined
     const jointForecasts=new Map()
     let lastJointEpoch
     const search = modules.engine.createOptimizationEngine(() => budget.tuningDeadline, modules.options.solverKind)
@@ -1924,21 +1930,23 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
           recommendationQualityBasis: grainPolicy === 'remove' ? 'primary-reference' : 'symmetric-filtered',
           recommendationSource: { sourceRate: Number(input.size) * 1000 / analysis.durationMs, retainedRate: retainedBytesPerSecond },
           economics: qualification || capture ? undefined : policy.optimStreamEconomicSearch(analysis.durationMs / 1000),
-          ...(jointEnvelope?{onForecast:forecast=>jointForecasts.set(policy.candidateEncodingKey(forecast.point),forecast.jointCenter)}:{}) },
+          ...((jointEnvelope||referenceObserver)?{onForecast:forecast=>jointForecasts.set(policy.candidateEncodingKey(forecast.point),forecast.jointCenter)}:{}) },
       onOrderedChoice: point => trace?.('search-choice', { reason: point ? 'capture-order' : 'no-eligible-coordinate', point, attempted: attempted.size }),
       onDecision: choice => {
         trace?.('search-choice', { ...choice, attempted: attempted.size, remainingMs: Math.max(0, budget.tuningDeadline - performance.now()) })
-        if(jointEnvelope){
-          if(choice.acquisitionScope?.stage==='unrestricted'){
+        if(jointEnvelope||referenceObserver){
+          const eligible=choice.acquisitionScope?.stage==='unrestricted'
+          if(eligible){
             lastJointEpoch={forecasts:new Map(jointForecasts),measuredCount:measured.length,attemptedCount:attempted.size}
           }
-          latestJointDecision=evaluateLiveJointEpoch({envelope:jointEnvelope,excludedSources:jointExcludedSources,
+          referenceObserver?.observe({measured,forecasts:jointForecasts,eligible})
+          if(jointEnvelope)latestJointDecision=evaluateLiveJointEpoch({envelope:jointEnvelope,excludedSources:jointExcludedSources,
             scope:jointDecisionScope,sourceSha256:sourceKey,catalogue,measured,forecasts:jointForecasts,
             sourceBytes:Number(input.size),durationSeconds:analysis.durationMs/1000,retainedBytesPerSecond,
             maximumVideoRate:maximumOutputBytesPerSecond,numericalError:jointInput.numericalError,
             comparable:policy.isComparableOptimStreamObservation,qualityBasis:grainPolicy==='remove'?'primary-reference':'symmetric-filtered'})
           jointForecasts.clear()
-          trace?.('joint-shadow-decision',{status:latestJointDecision.status,reason:latestJointDecision.reason,
+          if(jointEnvelope)trace?.('joint-shadow-decision',{status:latestJointDecision.status,reason:latestJointDecision.reason,
             bounds:latestJointDecision.bounds,shadowOnly:true})
         }
       },
@@ -2074,11 +2082,13 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     const recommendationPanel = !modules.options.jointPanelCapture && anchoredSolver && finalistPanel && tuningRecommendationSet
       ? await auditProgressiveRecommendationSet({tuningCandidates:measured,tuningSet:tuningRecommendationSet,
         options:recommendationOptions,windows:auditPlan.windows,signal:budget.validationSignal,includeReplacements:true,
-        onPrefix:jointEnvelope?({rows,set})=>{
+        onPrefix:(jointEnvelope||referenceObserver)?({rows,set})=>{
           // Never reuse a forecast from before the last observation or
           // from a restricted nomination. Audit exposure is adaptive.
           const forecasts=lastJointEpoch?.measuredCount===measured.length&&lastJointEpoch.attemptedCount===attempted.size
             ? lastJointEpoch.forecasts:new Map()
+          referenceObserver?.observe({measured,forecasts,auditRows:rows,effortReference:tuningRecommendationSet.effortReference})
+          if(!jointEnvelope)return undefined
           const evaluation=evaluateLiveJointEpoch({envelope:jointEnvelope,excludedSources:jointExcludedSources,
             scope:jointDecisionScope,sourceSha256:sourceKey,catalogue,measured,forecasts,
             ...recommendationOptions,numericalError:jointInput.numericalError,
@@ -2353,6 +2363,9 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       diagnosticChoices,
       ...(tuningRecommendationSet ? { experimentalRecommendationSet: tuningRecommendationSet,jointDecisionScope } : {}),
       ...(jointInput?{jointCalibrationShadow:latestJointDecision??{status:'not-evaluated',shadowOnly:true}}:{}),
+      ...(referenceObserver?{jointReferenceTrajectory:referenceObserver.finish({
+        auditCompleted:recommendationPanel?.status==='panel-observed'&&recommendationPanel.prefixes.at(-1)?.blocks===auditPlan.windows.length,
+        interrupted:searchTimedOut||budget.validationSignal.aborted})}:{}),
       ...(concurrentProbes ? { concurrentAcquisition: { policy:'distinct-device-adaptive-score-pair-v3', choices:concurrentChoices,batches:concurrentBatches, statisticalCoverage:false } } : {}),
       ...(anchoredSolver ? { recommendationPanel, recommendations: recommendationPanel?.recommendations ?? [],
         recommendationQualification: 'calibrated-qualification-pending',

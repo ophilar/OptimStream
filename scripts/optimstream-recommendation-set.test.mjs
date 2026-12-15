@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { createIndependentFinalistPanel, auditProgressiveRecommendationSet, captureMatchedCataloguePanels, createProgressiveAuditReceiptCache } from '../src/main/services/OptimizationFinalistValidation.mjs'
 import { candidateEncodingKey } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
 import { test } from 'node:test'
-import { evaluateLiveJointEpoch, calibrateJointDecisionResolution, replayJointDecision, replayJointCatalogueTrajectory } from './optimstream-adaptive-calibration.mjs'
+import { createJointReferenceObserver, evaluateLiveJointEpoch, calibrateJointDecisionResolution, replayJointDecision, replayJointCatalogueTrajectory } from './optimstream-adaptive-calibration.mjs'
 import { chooseConcurrentScoreCapacity, accumulatePairedDiscrepancy, widenWithPairedDiscrepancy, evaluateJointActionEconomics, measuredAuditPair, estimateConcurrentRecommendationPair, estimateConcurrentBatchCost, selectRecommendationAction, nominateAuditReplacementPool, measureBatchMarginalUtility, matchedRecommendationPanelEvidence, boundJointRecommendationGap, estimateFidelityAction, matchedFidelityFrameEvidence, measuredFidelityPair, recommendationQuality, selectAnchoredRecommendationSet, measuredRecommendationSet, prepareAnchoredReplacementGain, prepareJointQualityDiscovery, measureMarginalUtility, estimateMarginalUtilityRate, estimateTitleMarginalUtilityRate, estimatedEconomicBound } from '../src/main/services/OptimStreamRecommendationSet.mjs'
 
 const p = (key, mean, p5, savings, effort) => ({ key, mean, p5, savings, effort })
@@ -704,4 +704,34 @@ test('optimistic utility respects feasible quality anchors and bounds exhaustive
    }
    assert.ok(bounds.cardinalityBounds.every((b,i)=>b.upper+1e-12>=maxima[i]&&b.lower<=maxima[i]+1e-12))
  }
+})
+
+test('live reference observer accumulates actual eligible epochs without exposing truth',()=>{
+ const scope='f'.repeat(64), sourceSha256='a'.repeat(64)
+ const make=(quality,bytes)=>({encoder:'x265',preset:'medium',quality,vmafMean:95,vmafP5:92,
+   pooledStructuralVmaf:{frames:10,vmafMean:95,vmafP5:92},outputBytes:bytes,sampledDurationSeconds:1,encodingDurationMs:100})
+ const a=make(20,40),b=make(30,60),catalogue=[a,b]
+ const tuningWindows=[{startSeconds:0,durationSeconds:1}],auditWindows=[{startSeconds:3,durationSeconds:1}]
+ const options={sourceBytes:1000,durationSeconds:10,retainedBytesPerSecond:10,maximumVideoRate:90,
+   comparable:()=>true,candidateKey:candidateEncodingKey,qualityBasis:'symmetric-filtered'}
+ const report={sourceIdentity:{sha256:sourceSha256},jointDecisionScope:scope,executionMode:'isolated-search',grainPolicy:'preserve',
+   measurements:catalogue,jointCataloguePanels:{status:'catalogue-panels-observed',catalogue,tuningWindows,auditWindows,
+   sourceBytes:1000,durationSeconds:10,retainedBytesPerSecond:10,maximumVideoRate:90,audit:catalogue}}
+ const args={scope,sourceSha256,catalogue,tuningWindows,auditWindows,options,sameMetricContract:()=>true}
+ const observer=createJointReferenceObserver(report,args)
+ const forecasts=new Map([[candidateEncodingKey(b),{mean:.94,p5:.9,logRate:Math.log(60/90)}]])
+ observer.observe({measured:[],forecasts:new Map()})
+ observer.observe({measured:[a],forecasts})
+ observer.observe({measured:[a],forecasts,auditRows:[{...a,pooledStructuralVmaf:{frames:10,vmafMean:94,vmafP5:90}}]})
+ const receipt=observer.finish({auditCompleted:true,interrupted:false})
+ assert.equal(receipt.titles[0].complete,true)
+ assert.equal(receipt.titles[0].epochs,2)
+ assert.equal(receipt.skipped,1)
+ assert.ok(Math.abs(receipt.titles[0].residuals[0][1]-.02)<1e-12)
+ assert.ok(Math.abs(receipt.titles[0].auditPrefixResiduals[0][0]-.01)<1e-12)
+ assert.equal(receipt.liveQualification,false)
+ assert.equal(observer.finish({auditCompleted:false}).titles[0].complete,false)
+ observer.observe({measured:[a],forecasts:new Map()})
+ assert.equal(observer.finish({auditCompleted:true}).titles[0].complete,false)
+ assert.throws(()=>createJointReferenceObserver(report,{...args,sourceSha256:'b'.repeat(64)}),/scope, source/)
 })
