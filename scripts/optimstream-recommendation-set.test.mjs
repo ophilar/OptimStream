@@ -3,7 +3,7 @@ import { createIndependentFinalistPanel, auditProgressiveRecommendationSet, capt
 import { candidateEncodingKey } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
 import { test } from 'node:test'
 import { calibratedPanelEconomicHeadroom, evaluateResearchAuditStop, assembleJointReferenceCalibration, usesIsolatedJointEvidence, createJointReferenceObserver, evaluateLiveJointEpoch, calibrateJointDecisionResolution, replayJointDecision, replayJointCatalogueTrajectory } from './optimstream-adaptive-calibration.mjs'
-import { summarizeMeasuredActionDomain, createMeasuredSubsetRefinement, compatibleRefinedKeys, createNestedFidelityProgression, chooseConcurrentScoreCapacity, summarizeConcurrentActionDomain, accumulatePairedDiscrepancy, widenWithPairedDiscrepancy, evaluateJointActionEconomics, jointEconomicStopReceipt, jointSearchCompletion, preferredProbeAcquisition, measuredAuditPair, estimateConcurrentRecommendationPair, planConcurrentQuadratureRefinement, estimateConcurrentBatchCost, selectRecommendationAction, nominateAuditReplacementPool, measureBatchMarginalUtility, matchedRecommendationPanelEvidence, boundJointRecommendationGap, estimateFidelityAction, matchedFidelityFrameEvidence, measuredFidelityPair, recommendationQuality, selectAnchoredRecommendationSet, measuredRecommendationSet, prepareAnchoredReplacementGain, prepareJointQualityDiscovery, measureMarginalUtility, estimateMarginalUtilityRate, estimateTitleMarginalUtilityRate, estimatedEconomicBound } from '../src/main/services/OptimStreamRecommendationSet.mjs'
+import { summarizeMeasuredActionDomain, createMeasuredSubsetRefinement, compatibleRefinedKeys, createNestedFidelityProgression, chooseConcurrentScoreCapacity, summarizeConcurrentActionDomain, accumulatePairedDiscrepancy, widenWithPairedDiscrepancy, evaluateJointActionEconomics, jointEconomicStopReceipt, jointSearchCompletion, preferredProbeAcquisition, measuredAuditPair, estimateConcurrentRecommendationPair, planConcurrentQuadratureRefinement, estimateConcurrentBatchCost, selectRecommendationAction, nominateAuditReplacementPool, measureBatchMarginalUtility, matchedRecommendationPanelEvidence, boundJointRecommendationGap, estimateFidelityAction, matchedFidelityFrameEvidence, measuredFidelityPair, recommendationQuality, recommendationVideoRate, recommendationEncodeEffort, measuredRecommendationPoints, selectAnchoredRecommendationSet, measuredRecommendationSet, prepareAnchoredReplacementGain, prepareJointQualityDiscovery, measureMarginalUtility, estimateMarginalUtilityRate, estimateTitleMarginalUtilityRate, estimatedEconomicBound } from '../src/main/services/OptimStreamRecommendationSet.mjs'
 
 const p = (key, mean, p5, savings, effort) => ({ key, mean, p5, savings, effort })
 const sample = [p('quality', .99, .98, .1, 2), p('compact', .9, .89, .8, 1),
@@ -1073,4 +1073,31 @@ test('posterior pair precision is cost-adaptive and degenerate outcomes are comb
   assert.ok(Number.isFinite(refined.pairGain))
   assert.equal(refined.optimalityCertified,false)
   assert.equal(estimateConcurrentRecommendationPair(points,c,d,{savingsScale:1,quadratureOrder:4}),undefined)
+})
+
+test('weighted tuning projection drives quality, savings and effort while raw audit receipts stay physical',()=>{
+ const base={key:'a',vmafMean:90,vmafP5:80,outputBytes:60,sampledDurationSeconds:1,encodingDurationMs:2000,
+   pooledStructuralVmaf:{frames:20,vmafMean:88,vmafP5:78}}
+ const evidence={target:'declared-finite-panel',estimatedPopulationSeconds:4,statisticalCoverage:false,
+   vmafMean:97,vmafP5:94,structural:{vmafMean:96,vmafP5:93},videoBytesPerSecond:40,encodeSecondsPerSampleSecond:1}
+ const weighted={...base,stratifiedPanelEvidence:evidence}
+ const opts={sourceBytes:100,durationSeconds:1,retainedBytesPerSecond:10,maximumVideoRate:90,candidateKey:r=>r.key,
+   comparable:()=>true,qualityBasis:'symmetric-filtered'}
+ assert.deepEqual(recommendationQuality(weighted,'symmetric-filtered'),{mean:96,p5:93})
+ assert.equal(recommendationVideoRate(weighted),40)
+ assert.equal(recommendationEncodeEffort(weighted),1)
+ assert.deepEqual(measuredRecommendationPoints([weighted],opts),[{key:'a',mean:.96,p5:.93,savings:.5,effort:1}])
+ assert.deepEqual(measuredRecommendationPoints([base],opts),[{key:'a',mean:.88,p5:.78,savings:1-.7,effort:2}])
+ assert.deepEqual(measuredRecommendationPoints([{...weighted,stratifiedPanelEvidence:null}],opts),[])
+ assert.deepEqual(measuredRecommendationPoints([{...weighted,stratifiedPanelEvidence:{...evidence,videoBytesPerSecond:95}}],opts),[])
+ assert.equal(weighted.outputBytes,60)
+ assert.equal(weighted.encodingDurationMs,2000)
+ const pair=measuredAuditPair(weighted,base,{candidateKey:r=>r.key,comparable:()=>true,sameMetricContract:()=>true,
+   qualityBasis:'symmetric-filtered',baselineScope:'weighted',refinedScope:'audit',baselineWallMs:100,refinedWallMs:200})
+ assert.equal(pair.deltaMean,-8)
+ assert.equal(pair.logRateRatio,Math.log(1.5))
+ assert.equal(pair.logEffortRatio,Math.log(2))
+ const estimates=estimateFidelityAction([weighted],weighted,[pair,{...pair,key:'other',deltaMean:1,deltaP5:1}],{...opts,baselineWallMs:100})
+ assert.equal(estimates.scenarios,2)
+ assert.equal(weighted.stratifiedPanelEvidence,evidence)
 })

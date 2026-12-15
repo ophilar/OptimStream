@@ -1433,7 +1433,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
               ...(grainDiagnostic?.structural ? { structural: grainDiagnostic.structural } : {}) })
           }),
           samplePositions: positions, sampleDurationSeconds: durationSeconds, sampleWindows: windows, qualityProfile, retainSamples: retainReview,
-          maximumSampleOutputBytesPerSecond: retainReview ? undefined : maximumSampleRate,
+          maximumSampleOutputBytesPerSecond: retainReview || weightedPanel ? undefined : maximumSampleRate,
           candidates: rows.map(row => ({ ...row, ffmpegArgs: commandFor(row) })),
           onSampleSoftwareDecode: ({ sampleIndex, status, wallMs }) => {
             const window = windows[sampleIndex]
@@ -2180,7 +2180,9 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
             completeProbeMs.push(probeWallMs)
           }
           probeWallMsByCandidate.set(policy.candidateEncodingKey(point), dispatchWallMs)
-          measured.push(...result.candidates.map(row => capture ? { ...row, probeWallMs } : row))
+          measured.push(...result.candidates.map(row => capture ? { ...row, probeWallMs } :
+            contentSampling?.probabilitySampling===true ? {...row,stratifiedPanelEvidence:
+              stratifiedPanelEvidence.get(policy.candidateEncodingKey(row))??null}:row))
           if (collectFidelityFrames) rememberFrames(policy.candidateEncodingKey(point),frames)
           sampledSavingsRejections.push(...result.sampledSavingsRejections ?? [])
           if (measurementKey && sizeRejectionSource && result.sampledSavingsRejections?.length) {

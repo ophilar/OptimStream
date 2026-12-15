@@ -1,6 +1,6 @@
 import { dispatchBudgetBlock as optimStreamDispatchBudgetBlock, paretoEnvelope as sharedParetoEnvelope, paretoCoverGap, normalizedParetoGap, normalCdf, logNormalCdf, boundedExpectedImprovement, logBoundedExpectedImprovement, softWithinGroupSlope, createCovarianceFactor, fitCensoredGaussianSteps, logCostAwareImprovement, prefersAcquisition, type CovarianceFactor, uncoveredParetoBoxes, prepareParetoGain, bayesianProbeValue, twoStepNetUpperBound, positiveGainUpperBound, preparePositiveParetoPayoffBound, twoStepParetoValuesSteps, twoStepParetoRefinementSteps, type ParetoRefinementOptions, type ParetoRefinementResult, type GaussianUtilityAxis } from '@fluxcommon/optimization'
 export { logNormalCdf, lowerBoundGaussianUpdate } from '@fluxcommon/optimization'
-import { prepareAnchoredReplacementGain, prepareJointQualityDiscovery, estimateTitleMarginalUtilityRate, estimatedEconomicBound, widenWithPairedDiscrepancy, recommendationQuality, type PairedDiscrepancy, type RecommendationRefinementReceipt, type RecommendationQualityBasis, type MarginalUtilityReceipt, type MarginalUtilityTrajectory } from './OptimStreamRecommendationSet.mjs'
+import { prepareAnchoredReplacementGain, prepareJointQualityDiscovery, estimateTitleMarginalUtilityRate, estimatedEconomicBound, widenWithPairedDiscrepancy, recommendationQuality, recommendationVideoRate, recommendationEncodeEffort, type PairedDiscrepancy, type RecommendationRefinementReceipt, type RecommendationQualityBasis, type MarginalUtilityReceipt, type MarginalUtilityTrajectory } from './OptimStreamRecommendationSet.mjs'
 import { vmafIncludesCambi } from './OptimizationMetricContract.mjs'
 import { isSourceContentDescriptor, type SourceContentDescriptor } from './transcoding/MeasuredSamplePlan'
 import type { CandidateEncodingParameters, MeasuredCandidate } from './MeasuredOptimizationPolicy'
@@ -551,7 +551,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
   for (const row of measured) {
     const { point, probeMs, rankingP5 } = row
     const g = group(candidateDeviceKey(point)), x = { ...current(point), revealedAt: policy.liveObservationOrder?.get(candidateEncodingKey(point)) }
-    const ratio = point.outputBytes / point.sampledDurationSeconds / cap
+    const ratio = (recommendationBasis ? recommendationVideoRate(point) : point.outputBytes / point.sampledDurationSeconds) / cap
     if (!(ratio > 0 && Number.isFinite(ratio))) continue
     g.rate.push({ ...x, value: Math.log(ratio) })
     const quality = recommendationBasis ? recommendationQuality(point, recommendationBasis) : undefined
@@ -600,7 +600,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
     scope.sourceRate - scope.retainedRate === cap
   const recommendationPoints = policy.recommendationAcquisition && modelEconomics && vmafIncludesCambi(metricModel) && fullCeiling
     ? measured.flatMap(({ point }) => {
-      const rate = point.outputBytes / point.sampledDurationSeconds
+      const rate = recommendationVideoRate(point)
       const quality = recommendationQuality(point, recommendationBasis)
       return rate > 0 && rate < cap && quality
         ? [{ key: candidateEncodingKey(point), mean: quality.mean / 100, p5: quality.p5 / 100, savings: 1 - rate / cap, effort: measuredEncodeEffort(point) }] : []
@@ -618,7 +618,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
     Number.isFinite(utilityScale) && utilityScale > 0
     ? economicEvidence(measured.map(row => row.point), cap, objectives) : []
   const missingEncodeEffortObservations = encodingEffort ? measured.filter(({ point }) =>
-    point.outputBytes / point.sampledDurationSeconds < cap && measuredEncodeEffort(point) === undefined).length : 0
+    recommendationVideoRate(point) < cap && measuredEncodeEffort(point) === undefined).length : 0
   // Use only actual encoding durations, never transfer probe wall time into
   // this terminal objective. The log-time prior uses the existing unit-scale
   // regularization with one prior degree of freedom.
@@ -1335,7 +1335,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
     // Recompute on every decision: a new frontier or widened miss can reopen
     // quality discovery. Restricted seeding never establishes global coverage.
     const missingMeasuredQuality = measured.filter(({ point }) =>
-      point.outputBytes / point.sampledDurationSeconds < cap && !recommendationQuality(point, recommendationBasis)).length
+      (point.stratifiedPanelEvidence!==undefined || recommendationVideoRate(point) < cap) && !recommendationQuality(point, recommendationBasis)).length
     const full = resolvedTrajectory && !policy.coverageOnly && missingMeasuredQuality === 0 && qualityForecasts === forecastPoints.length
     const covered = Boolean(jointQuality && full && qualityBlockers === 0)
     const qualityChoice = !covered && bestQualityRate > 0 ? bestQuality : undefined
@@ -1420,7 +1420,7 @@ function observedComputeOpportunity(measured: readonly MeasuredCandidate[],
 
 /** Actual encoding seconds per media second, excluding search/scoring time. */
 function measuredEncodeEffort(row: MeasuredCandidate): number | undefined {
-  const effort = (row.encodingDurationMs ?? NaN) / 1000 / row.sampledDurationSeconds
+  const effort = recommendationEncodeEffort(row)
   return Number.isFinite(effort) && effort > 0 ? effort : undefined
 }
 

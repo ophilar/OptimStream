@@ -157,9 +157,27 @@ export function compatibleRefinedKeys(points,receipt,selection){
 
 /** One quality basis per decision. Never substitute a raw reference score
  * or a worst-window percentile for missing pooled denoised evidence. */
+/** The decision projection may use weighted finite-panel estimates.
+ * Measured byte counts, durations and output verification stay physical.
+ * A missing weighted receipt is unresolved, not an unweighted observation. */
+function weightedPanel(row) {
+  const p=row.stratifiedPanelEvidence
+  return p?.target==='declared-finite-panel'&&p.statisticalCoverage===false&&
+    Number.isFinite(p.estimatedPopulationSeconds)&&p.estimatedPopulationSeconds>0&&
+    Number.isFinite(p.videoBytesPerSecond)&&p.videoBytesPerSecond>0&&
+    Number.isFinite(p.encodeSecondsPerSampleSecond)&&p.encodeSecondsPerSampleSecond>0?p:undefined
+}
+export function recommendationVideoRate(row) {
+  return row.stratifiedPanelEvidence===undefined?row.outputBytes/row.sampledDurationSeconds:weightedPanel(row)?.videoBytesPerSecond??NaN
+}
+export function recommendationEncodeEffort(row) {
+  return row.stratifiedPanelEvidence===undefined?row.encodingDurationMs/1000/row.sampledDurationSeconds:weightedPanel(row)?.encodeSecondsPerSampleSecond??NaN
+}
 export function recommendationQuality(row, basis = 'primary-reference') {
-  const score = basis === 'symmetric-filtered' ? row.pooledStructuralVmaf : row
-  if (!score || (basis === 'symmetric-filtered' && !(Number.isSafeInteger(score.frames) && score.frames > 0)) ||
+  const weighted=row.stratifiedPanelEvidence!==undefined
+  const p=weighted?weightedPanel(row):row
+  const score=basis==='symmetric-filtered'?(weighted?p?.structural:p?.pooledStructuralVmaf):p
+  if (!score || (!weighted&&basis==='symmetric-filtered' && !(Number.isSafeInteger(score.frames) && score.frames > 0)) ||
       ![score.vmafMean,score.vmafP5].every(v => Number.isFinite(v) && v >= 0 && v <= 100)) return undefined
   return { mean: score.vmafMean, p5: score.vmafP5 }
 }
@@ -174,14 +192,14 @@ export function measuredRecommendationPoints(measurements, { sourceBytes, durati
       Number.isFinite(retainedBytesPerSecond) && retainedBytesPerSecond >= 0 && Number.isFinite(maximumVideoRate) && maximumVideoRate > 0))
     return undefined
   const eligible = measurements.filter(row => comparable(row) &&
-    (includeInfeasible || row.outputBytes / row.sampledDurationSeconds < maximumVideoRate))
+    (includeInfeasible || recommendationVideoRate(row) < maximumVideoRate))
   if (new Set(eligible.map(row => row.metricBasis?.model)).size > 1) throw new Error('Mixed recommendation metric models')
   const points = eligible.flatMap(row => {
-    const outputBytes = (row.outputBytes / row.sampledDurationSeconds + retainedBytesPerSecond) * durationSeconds
+    const outputBytes = (recommendationVideoRate(row) + retainedBytesPerSecond) * durationSeconds
     if (includeInfeasible ? !Number.isFinite(outputBytes) || outputBytes <= 0 : !(outputBytes < sourceBytes)) return []
     const quality = recommendationQuality(row, qualityBasis)
     if (!quality) return []
-    const effort = row.encodingDurationMs / 1000 / row.sampledDurationSeconds
+    const effort = recommendationEncodeEffort(row)
     return [{ key: candidateKey(row), mean: quality.mean / 100, p5: quality.p5 / 100,
       savings: 1 - outputBytes / sourceBytes, effort: includeEffort && Number.isFinite(effort) && effort > 0 ? effort : undefined }]
   })
@@ -493,8 +511,8 @@ function measuredEvidencePair(before, after, options,evidence) {
       !sameMetricContract(before.metricBasis, after.metricBasis) ||
       !(after.sampledDurationSeconds > 0 && before.sampledDurationSeconds > 0)) return undefined
   const a = recommendationQuality(before, qualityBasis), b = recommendationQuality(after, qualityBasis)
-  const rate = row => row.outputBytes / row.sampledDurationSeconds
-  const effort = row => row.encodingDurationMs / 1000 / row.sampledDurationSeconds
+  const rate = recommendationVideoRate
+  const effort = recommendationEncodeEffort
   if (!a || !b || ![rate(before), rate(after)].every(v => Number.isFinite(v) && v > 0)) return undefined
   const timed = v => Number.isFinite(v) && v > 0
   return { key: candidateKey(before), baselineScope, refinedScope, qualityBasis,
@@ -580,7 +598,15 @@ export function estimateFidelityAction(measurements, target, pairs, options) {
     const updated = {...target, outputBytes:target.outputBytes*Math.exp(p.logRateRatio),
       ...(reference===undefined ? {} : {encodingDurationMs:target.encodingDurationMs*Math.exp(p.logEffortRatio)})}
     const q = {vmafMean:clamp(quality.mean+p.deltaMean),vmafP5:clamp(quality.p5+p.deltaP5)}
-    if (basis==='symmetric-filtered') updated.pooledStructuralVmaf={...target.pooledStructuralVmaf,...q}
+    if(target.stratifiedPanelEvidence!==undefined){
+      // Scenario-only projected metrics; the original receipt is untouched.
+      const panel=weightedPanel(target)
+      updated.stratifiedPanelEvidence={...panel,
+        videoBytesPerSecond:panel.videoBytesPerSecond*Math.exp(p.logRateRatio),
+        encodeSecondsPerSampleSecond:reference===undefined?panel.encodeSecondsPerSampleSecond:
+          panel.encodeSecondsPerSampleSecond*Math.exp(p.logEffortRatio),
+        ...(basis==='symmetric-filtered'?{structural:{...panel.structural,...q}}:q)}
+    }else if (basis==='symmetric-filtered') updated.pooledStructuralVmaf={...target.pooledStructuralVmaf,...q}
     else Object.assign(updated,q)
     const rows=measuredRecommendationPoints(measurements.map(row=>options.candidateKey(row)===key?updated:row),projection)
     const set=selectAnchoredRecommendationSet(rows,{effortReference:reference})

@@ -1,5 +1,5 @@
 import { activeOptimStreamSearchCatalogue, candidateEncodingKey, resolvedOptimizationCoordinateKeys, isComparableOptimStreamObservation, type CandidateEncodingParameters, type MeasuredCandidate, type OptimStreamProbeOptions, type createOptimStreamControlVerification } from './MeasuredOptimizationPolicy'
-import { measureMarginalUtility, measureBatchMarginalUtility, estimateConcurrentRecommendationPair, planConcurrentQuadratureRefinement, chooseConcurrentScoreCapacity, summarizeConcurrentActionDomain, recommendationQuality, type MarginalUtilityReceipt, type RecommendationPoint } from './OptimStreamRecommendationSet.mjs'
+import { measureMarginalUtility, measureBatchMarginalUtility, estimateConcurrentRecommendationPair, planConcurrentQuadratureRefinement, chooseConcurrentScoreCapacity, summarizeConcurrentActionDomain, recommendationQuality, recommendationVideoRate, recommendationEncodeEffort, type MarginalUtilityReceipt, type RecommendationPoint } from './OptimStreamRecommendationSet.mjs'
 import { createOptimStreamPosteriorCache, type OptimStreamSizeLowerBound, type OptimStreamForecastResiduals } from './OptimStreamObjective'
 import { runMeasuredSearchRounds, isSampledSavingsImpossible, OptimStreamTerminationError } from './MeasuredOptimizationService'
 import { createOptimizationSolver, type OptimizationSolverContext, type OptimizationSolverKind } from './OptimizationSolver'
@@ -313,8 +313,8 @@ export function createOptimizationEngine(deadline: number | (() => number), solv
         if(!scope||!Number.isFinite(scope.sourceRate)||scope.sourceRate<=0||scope.retainedRate===undefined||
           cap===undefined||cap<=0||scope.sourceRate-scope.retainedRate!==cap)return []
         return rows.flatMap(row=>{
-          const rate=row.outputBytes/row.sampledDurationSeconds, quality=recommendationQuality(row,basis)
-          const effort=(row.encodingDurationMs??NaN)/1000/row.sampledDurationSeconds
+          const rate=recommendationVideoRate(row), quality=recommendationQuality(row,basis)
+          const effort=recommendationEncodeEffort(row)
           return quality&&isComparableOptimStreamObservation(row)&&rate>0&&rate<cap?
             [{key:candidateEncodingKey(row),mean:quality.mean/100,p5:quality.p5/100,savings:(cap-rate)/scope.sourceRate,
               effort:Number.isFinite(effort)&&effort>0?effort:undefined}]:[]
@@ -500,10 +500,10 @@ export function createOptimizationEngine(deadline: number | (() => number), solv
             // Unresolved actions are excluded rather than imputed as zero.
             if (observed || rejected) {
               const toPoints = (rows: readonly MeasuredCandidate[]): RecommendationPoint[] => rows.flatMap(row => {
-                const rate = row.outputBytes / row.sampledDurationSeconds
+                const rate = recommendationVideoRate(row)
                 const quality = recommendationQuality(row, qualityBasis)
                 if (!quality || !isComparableOptimStreamObservation(row) || !(rate > 0 && rate < cap)) return []
-                const effort = (row.encodingDurationMs ?? NaN) / 1000 / row.sampledDurationSeconds
+                const effort = recommendationEncodeEffort(row)
                 return [{ key: candidateEncodingKey(row), mean: quality.mean / 100, p5: quality.p5 / 100,
                   savings: (cap - rate) / scope.sourceRate, effort: Number.isFinite(effort) && effort > 0 ? effort : undefined }]
               })
@@ -524,14 +524,14 @@ export function createOptimizationEngine(deadline: number | (() => number), solv
             if (actual && quality) {
               observedForecasts++
               observedResiduals.logRate = Math.max(observedResiduals.logRate, Math.log(prediction.sizeLowerBytesPerSecond /
-                (actual.outputBytes / actual.sampledDurationSeconds)))
+                recommendationVideoRate(actual)))
               observedResiduals.p5 = Math.max(observedResiduals.p5, quality.p5 / 100 - prediction.qualityUpper)
               if (prediction.meanUpper !== undefined)
                 observedResiduals.mean = Math.max(observedResiduals.mean, quality.mean / 100 - prediction.meanUpper)
               if (prediction.cambiLower !== undefined && Number.isFinite(actual.cambiMean) && actual.cambiMean >= 0)
                 observedResiduals.logCambi = Math.max(observedResiduals.logCambi,
                   Math.log1p(prediction.cambiLower) - Math.log1p(actual.cambiMean))
-              const effort = (actual.encodingDurationMs ?? NaN) / 1000 / actual.sampledDurationSeconds
+              const effort = recommendationEncodeEffort(actual)
               if (prediction.encodeEffortLower !== undefined && Number.isFinite(effort) && effort > 0)
                 observedResiduals.logEncodeEffort = Math.max(observedResiduals.logEncodeEffort ?? 0,
                   Math.log1p(prediction.encodeEffortLower) - Math.log1p(effort))
@@ -554,10 +554,10 @@ export function createOptimizationEngine(deadline: number | (() => number), solv
             if (scope && Number.isFinite(scope.sourceRate) && scope.sourceRate > 0 &&
                 scope.retainedRate !== undefined && cap !== undefined && cap > 0 && scope.sourceRate - scope.retainedRate === cap) {
               const toPoints = (rows: readonly MeasuredCandidate[]): RecommendationPoint[] => rows.flatMap(row => {
-                const rate = row.outputBytes / row.sampledDurationSeconds
+                const rate = recommendationVideoRate(row)
                 const quality = recommendationQuality(row, qualityBasis)
                 if (!quality || !isComparableOptimStreamObservation(row) || !(rate > 0 && rate < cap)) return []
-                const effort = (row.encodingDurationMs ?? NaN) / 1000 / row.sampledDurationSeconds
+                const effort = recommendationEncodeEffort(row)
                 return [{ key: candidateEncodingKey(row), mean: quality.mean / 100, p5: quality.p5 / 100,
                   savings: (cap - rate) / scope.sourceRate, effort: Number.isFinite(effort) && effort > 0 ? effort : undefined }]
               })

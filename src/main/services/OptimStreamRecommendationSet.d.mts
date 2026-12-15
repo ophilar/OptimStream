@@ -34,7 +34,13 @@ export function prepareAnchoredReplacementGain(points: readonly RecommendationPo
   expectedGain(axes: readonly GaussianUtilityAxis[]): number
 } | undefined
 export type RecommendationQualityBasis = 'primary-reference' | 'symmetric-filtered'
-export function recommendationQuality(row: { vmafMean: number; vmafP5: number; pooledStructuralVmaf?: { frames: number; vmafMean: number; vmafP5: number } }, basis?: RecommendationQualityBasis): { mean: number; p5: number } | undefined
+type StratifiedPanelProjection = { target: 'declared-finite-panel'; estimatedPopulationSeconds: number;
+  statisticalCoverage: false; videoBytesPerSecond: number; encodeSecondsPerSampleSecond: number;
+  vmafMean: number; vmafP5: number; structural?: {vmafMean: number; vmafP5: number} }
+type RecommendationProjection = { stratifiedPanelEvidence?: StratifiedPanelProjection | null }
+export function recommendationVideoRate(row: RecommendationProjection & {outputBytes: number; sampledDurationSeconds: number}): number
+export function recommendationEncodeEffort(row: RecommendationProjection & {encodingDurationMs?: number; sampledDurationSeconds: number}): number
+export function recommendationQuality(row: RecommendationProjection & { vmafMean: number; vmafP5: number; pooledStructuralVmaf?: { frames: number; vmafMean: number; vmafP5: number } }, basis?: RecommendationQualityBasis): { mean: number; p5: number } | undefined
 export function measuredRecommendationSet<T>(measurements: readonly T[], options: {
   sourceBytes: number; durationSeconds: number; retainedBytesPerSecond?: number; maximumVideoRate?: number;
   candidateKey: (row: T) => string; comparable: (row: T) => boolean; effortReference?: number; includeEffort?: boolean; qualityBasis?: RecommendationQualityBasis

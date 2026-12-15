@@ -26,7 +26,7 @@ export { decideOptimizationStopping, isOptimizationSearchComplete, optimStreamDi
 export { OPTIMIZATION_QUALITY_PROFILES, type OptimizationQualityProfile } from '../../shared/optimizationQualityProfiles'
 
 export const MEASUREMENT_VERSION = 33
-export const OPTIMIZATION_SEARCH_VERSION = 74
+export const OPTIMIZATION_SEARCH_VERSION = 75
 export const OPTIMSTREAM_DEFAULT_SEARCH_BUDGET_MS = 5 * 60 * 1000
 /** Hard bound on expensive full-sample evaluations in each encoder/preset domain. */
 export const MAX_MEASURED_CANDIDATES_PER_PRESET = 5
@@ -373,6 +373,9 @@ export interface MeasuredQualityWindow {
 }
 
 export interface MeasuredCandidate {
+  /** Run-local weighted tuning projection. Null denotes a missing weighted
+   * receipt; never fall back to the unweighted panel for that coordinate. */
+  stratifiedPanelEvidence?: NonNullable<ReturnType<typeof import('./transcoding/MeasuredSamplePlan').summarizeStratifiedPanel>> | null
   grainDiagnostics?: GrainWindowEvidence[]
   /** Frame-pooled denoised quality over a complete measurement plan. */
   pooledStructuralVmaf?: { frames: number; vmafMean: number; vmafP5: number }
