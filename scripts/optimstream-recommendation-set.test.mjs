@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict'
-import { validateFrozenSamplingPlan, createIndependentFinalistPanel, auditProgressiveRecommendationSet, captureMatchedCataloguePanels, createProgressiveAuditReceiptCache, orderIndependentAuditPlan, selectionApprovalBinding, qualifiedObservationBinding } from '../src/main/services/OptimizationFinalistValidation.mjs'
+import { validateFrozenSamplingPlan, chooseProgressiveAuditBatch, createIndependentFinalistPanel, auditProgressiveRecommendationSet, captureMatchedCataloguePanels, createProgressiveAuditReceiptCache, orderIndependentAuditPlan, selectionApprovalBinding, qualifiedObservationBinding } from '../src/main/services/OptimizationFinalistValidation.mjs'
 import { candidateEncodingKey } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
 import { test } from 'node:test'
-import { calibratedPanelEconomicHeadroom, calibratedFullFileEconomicHeadroom, evaluateFullFileApproval, captureFullFileReference, createFullFileReferenceObserver, assembleFullFileCalibration, evaluateResearchAuditStop, assembleJointReferenceCalibration, usesIsolatedJointEvidence, createJointReferenceObserver, evaluateLiveJointEpoch, calibrateJointDecisionResolution, replayJointDecision, replayJointCatalogueTrajectory } from './optimstream-adaptive-calibration.mjs'
+import { calibratedPanelEconomicHeadroom, calibratedFullFileEconomicHeadroom, evaluateFullFileApproval, captureFullFileReference, createFullFileReferenceObserver, assembleFullFileCalibration, resolveFullFileCalibration, evaluateResearchAuditStop, assembleJointReferenceCalibration, usesIsolatedJointEvidence, createJointReferenceObserver, evaluateLiveJointEpoch, calibrateJointDecisionResolution, replayJointDecision, replayJointCatalogueTrajectory } from './optimstream-adaptive-calibration.mjs'
 import { provisionalRecommendationSet, summarizeRecommendationProjection, summarizeMeasuredActionDomain, createMeasuredSubsetRefinement, compatibleRefinedKeys, createNestedFidelityProgression, chooseConcurrentScoreCapacity, summarizeConcurrentActionDomain, accumulatePairedDiscrepancy, widenWithPairedDiscrepancy, evaluateJointActionEconomics, jointEconomicStopReceipt, jointSearchCompletion, preferredProbeAcquisition, measuredAuditPair, estimateConcurrentRecommendationPair, planConcurrentQuadratureRefinement, estimateConcurrentBatchCost, selectRecommendationAction, nominateAuditReplacementPool, measureBatchMarginalUtility, matchedRecommendationPanelEvidence, boundJointRecommendationGap, estimateFidelityAction, matchedFidelityFrameEvidence, measuredFidelityPair, recommendationQuality, recommendationVideoRate, recommendationEncodeEffort, measuredRecommendationPoints, selectAnchoredRecommendationSet, measuredRecommendationSet, prepareAnchoredReplacementGain, prepareJointQualityDiscovery, measureMarginalUtility, estimateMarginalUtilityRate, estimateTitleMarginalUtilityRate, estimatedEconomicBound } from '../src/main/services/OptimStreamRecommendationSet.mjs'
 
 const p = (key, mean, p5, savings, effort) => ({ key, mean, p5, savings, effort })
@@ -1297,4 +1297,21 @@ test('whole-file assembly preserves explicit title splits and rejects panel-only
   assert.throws(()=>assembleFullFileCalibration({...input,validation:[panel]}),/whole-file trajectory/)
   const miss=title(8);miss.jointReferenceTrajectory.titles[0].residuals=[[.5,.5,.5]]
   assert.equal(assembleFullFileCalibration({...input,validation:[miss]}).qualificationStatus,'insufficient-calibration')
+})
+
+
+test('matched audit batches respect prices, exclusive CPU and operational budget',()=>{
+  const a={candidate:{gpuId:'a'}},b={candidate:{gpuId:'b'}},cpu={candidate:{}},same={candidate:{gpuId:'a'}}
+  const options={price:()=>2,history:new Map(),remainingSeconds:5}
+  assert.deepEqual(chooseProgressiveAuditBatch([a,b],options),[a,b])
+  assert.deepEqual(chooseProgressiveAuditBatch([a,b],{...options,remainingSeconds:3}),[a])
+  assert.deepEqual(chooseProgressiveAuditBatch([a,cpu],{...options,pipelinedPairs:true}),[a])
+  assert.deepEqual(chooseProgressiveAuditBatch([a,same],{...options,pipelinedPairs:true}),[a,same])
+  const slow=new Map([['["a","b"]',[{elapsedMs:5000,predictedMaxMs:2000}]]])
+  assert.deepEqual(chooseProgressiveAuditBatch([a,b],{...options,history:slow}),[a])
+  assert.deepEqual(chooseProgressiveAuditBatch([a,b],{...options,price:()=>undefined}),[a])
+})
+test('configured calibration with a different scope remains explicitly unavailable',()=>{
+  const receipt={evidenceKind:'full-file-joint-calibration-v1',target:'complete-encoded-file',calibration:{scope:'a'.repeat(64)}}
+  assert.equal(resolveFullFileCalibration(receipt,{scope:'b'.repeat(64),sourceKey:'c'.repeat(64)}).reason,'incompatible-full-file-calibration-scope')
 })

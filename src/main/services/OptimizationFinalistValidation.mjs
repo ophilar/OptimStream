@@ -1,4 +1,4 @@
-import { measuredRecommendationSet, recommendationQuality, matchedRecommendationPanelEvidence, nominateAuditReplacementPool } from './OptimStreamRecommendationSet.mjs'
+import { measuredRecommendationSet, recommendationQuality, matchedRecommendationPanelEvidence, nominateAuditReplacementPool, estimateConcurrentBatchCost } from './OptimStreamRecommendationSet.mjs'
 import { candidateEncodingKey } from './transcoding/OptimStreamSourceIdentity.mjs'
 import { OPTIMIZATION_DECISION_MARGINS, sameOptimizationMetricContract, vmafIncludesCambi } from './OptimizationMetricContract.mjs'
 
@@ -446,8 +446,35 @@ export function createProgressiveAuditReceiptCache(measureBlock) {
   }
 }
 
+/** All actions in this matched prefix are required. Choose a pair only
+ * when compatible timing evidence (or an explicit cold GPU-overlap trial)
+ * predicts less elapsed time than serial execution. The shared stage
+ * scheduler, not this estimate, owns resource admission. */
+export function chooseProgressiveAuditBatch(pending,{price,history,remainingSeconds=Infinity,pipelinedPairs=false}){
+  const first=pending[0]
+  if(!first)return []
+  const a=price(first)
+  if(!Number.isFinite(a)||a<=0)return [first]
+  let best
+  for(const other of pending.slice(1)){
+    const b=price(other)
+    if(!Number.isFinite(b)||b<=0)continue
+    const devices=[first.candidate.gpuId??null,other.candidate.gpuId??null].sort()
+    if(devices.every(d=>d===null)||(!pipelinedPairs&&(devices.includes(null)||devices[0]===devices[1])))continue
+    const key=JSON.stringify(devices),samples=history.get(key)??[]
+    if(!samples.length&&devices.includes(null))continue
+    const estimate=estimateConcurrentBatchCost(a,b,samples)
+    if(!estimate||!(estimate.costSeconds<a+b)||estimate.costSeconds>remainingSeconds)continue
+    // A speculative overlap trial must fit even if serialized.
+    if(!samples.length&&a+b>remainingSeconds)continue
+    const gain=a+b-estimate.costSeconds
+    if(!best||gain>best.gain)best={other,gain,key,...estimate,predictedMaxMs:Math.max(a,b)*1000}
+  }
+  return best?[first,best.other]:[first]
+}
+
 export async function auditProgressiveRecommendationSet({tuningCandidates,tuningSet,options,
-  windows,signal,measureBlock,poolBlocks,includeReplacements=false,onPrefix,allowAdaptiveStop=false}) {
+  windows,signal,measureBlock,poolBlocks,includeReplacements=false,onPrefix,allowAdaptiveStop=false,selectBatch,measureBatch}) {
   const observations=[],prefixes=[],replacementEvents=[]
   let replacementPool
   const incomplete=(reason,status='panel-incomplete')=>({status,reason,observations,prefixes,
@@ -472,31 +499,41 @@ export async function auditProgressiveRecommendationSet({tuningCandidates,tuning
   // Adaptive selection is not independent-title calibration.
   for(const [index,window] of windows.entries()){
     for(;;){
-    for(const entry of frozen){
-      if(entry.rejected)continue
-      for(let block=entry.blocks.length;block<=index;block++){
+    for(;;){
+      const pending=frozen.filter(entry=>!entry.rejected&&entry.blocks.length<=index)
+        .map(entry=>({entry,candidate:entry.candidate,block:entry.blocks.length,window:windows[entry.blocks.length]}))
+      if(!pending.length)break
       if(signal.aborted)return incomplete('search-deadline')
-      let result
-      try{result=await measureBlock(entry.candidate,block,windows[block])}
-      catch(error){if(!isAbortFrom(error,signal))throw error;return incomplete('search-deadline')}
+      const batch=selectBatch?selectBatch(pending):pending.slice(0,1)
+      if(!Array.isArray(batch)||!batch.length||new Set(batch).size!==batch.length||batch.some(action=>!pending.includes(action))||
+        (batch.length>1&&!measureBatch))throw new Error('Invalid progressive audit action batch')
+      let results
+      try{
+        results=batch.length>1?await measureBatch(batch):
+          [await measureBlock(batch[0].candidate,batch[0].block,batch[0].window)]
+      }catch(error){if(!isAbortFrom(error,signal))throw error;return incomplete('search-deadline')}
+      if(!Array.isArray(results)||results.length!==batch.length)throw new Error('Incomplete progressive audit batch receipt')
+      let unresolved=false
+      for(const [i,{entry,block}] of batch.entries()){
+        const result=results[i],row=result?.candidate
+        if(row&&(candidateEncodingKey(row)!==entry.key||!sameOptimizationMetricContract(entry.candidate.metricBasis,row.metricBasis)))
+          throw new Error('Progressive finalist coordinate or metric contract mismatch')
+        if(row&&(row.qualityRejectedReason||row.playbackBlockers?.length)){
+          entry.rejected=true
+          observations.push({candidate:auditCoordinate(entry.candidate),block,status:'rejected',
+            reason:row.qualityRejectedReason??row.playbackBlockers.join('; ')})
+          continue
+        }
+        if(!row||!options.comparable(row)||!result.sample||!recommendationQuality(row,options.qualityBasis)){
+          observations.push({candidate:auditCoordinate(entry.candidate),block,status:'insufficient'})
+          unresolved=true
+          continue
+        }
+        entry.blocks.push(result)
+        observations.push({candidate:auditCoordinate(entry.candidate),block,status:'observed',measurement:row})
+      }
       if(signal.aborted)return incomplete('search-deadline')
-      const row=result?.candidate
-      if(row&&(candidateEncodingKey(row)!==entry.key||!sameOptimizationMetricContract(entry.candidate.metricBasis,row.metricBasis)))
-        throw new Error('Progressive finalist coordinate or metric contract mismatch')
-      // One large block does not prove that the complete audit panel is oversized.
-      if(row&&(row.qualityRejectedReason||row.playbackBlockers?.length)){
-        entry.rejected=true
-        observations.push({candidate:auditCoordinate(entry.candidate),block,status:'rejected',
-          reason:row.qualityRejectedReason??row.playbackBlockers.join('; ')})
-        break
-      }
-      if(!row||!options.comparable(row)||!result.sample||!recommendationQuality(row,options.qualityBasis)){
-        observations.push({candidate:auditCoordinate(entry.candidate),block,status:'insufficient'})
-        return incomplete('incomplete-audit-block')
-      }
-      entry.blocks.push(result)
-      observations.push({candidate:auditCoordinate(entry.candidate),block,status:'observed',measurement:row})
-      }
+      if(unresolved)return incomplete('incomplete-audit-block')
     }
     const rows=[]
     for(const entry of frozen.filter(e=>!e.rejected)){

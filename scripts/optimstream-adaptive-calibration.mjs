@@ -646,6 +646,18 @@ export function prepareFullFileQualification(receipt,{scope,sourceKey}){
     fingerprint:digest([receipt.evidenceKind,receipt.identityContract,input,receipt.validation,receipt.numericalError])}
 }
 
+/** A configured calibration may be valid for another metric, container,
+ * device or sampling policy. Keep discovery available with an explicit
+ * incompatible-scope status rather than applying it or aborting the file. */
+export function resolveFullFileCalibration(receipt,{scope,sourceKey}){
+  if(receipt?.evidenceKind!=='full-file-joint-calibration-v1'||receipt.target!=='complete-encoded-file'||
+    !validHash(receipt.calibration?.scope))throw new Error('Invalid configured full-file calibration')
+  if(receipt.calibration.scope!==scope)return {status:'insufficient-calibration',reason:'incompatible-full-file-calibration-scope'}
+  if([...receipt.calibration.training,...receipt.calibration.calibration,...(receipt.validation??[])].some(row=>row.sourceSha256===sourceKey))
+    return {status:'insufficient-calibration',reason:'source-used-for-calibration'}
+  return prepareFullFileQualification(receipt,{scope,sourceKey})
+}
+
 /** Qualification is a different gate from estimated economic stopping.
  * Require actual audited selected rows and simultaneous full-file bounds,
  * including positive savings for every selected member. */
