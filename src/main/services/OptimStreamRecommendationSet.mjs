@@ -196,7 +196,7 @@ export function measuredRecommendationPoints(measurements, { sourceBytes, durati
   if (new Set(eligible.map(row => row.metricBasis?.model)).size > 1) throw new Error('Mixed recommendation metric models')
   const points = eligible.flatMap(row => {
     const outputBytes = (recommendationVideoRate(row) + retainedBytesPerSecond) * durationSeconds
-    if (includeInfeasible ? !Number.isFinite(outputBytes) || outputBytes <= 0 : !(outputBytes < sourceBytes)) return []
+    if (!Number.isFinite(outputBytes) || outputBytes <= 0 || (!includeInfeasible && !(Math.round(outputBytes) < sourceBytes))) return []
     const quality = recommendationQuality(row, qualityBasis)
     if (!quality) return []
     const effort = recommendationEncodeEffort(row)
@@ -212,6 +212,41 @@ export function measuredRecommendationSet(measurements, options) {
     preferredKeysByCardinality:options.preferredKeysByCardinality })
 }
 
+
+/** Preserve measured provisional findings without promoting an interrupted
+ * qualification or reviving an explicitly rejected finalist. Never substitute
+ * tuning evidence for a completed audit which found no feasible candidates. */
+export function provisionalRecommendationSet(measurements, tuningSet, panel, options) {
+  if (!tuningSet?.keys.length || ['panel-observed', 'panel-prefix-observed'].includes(panel?.status)) return undefined
+  const rejected = new Set((panel?.observations ?? []).filter(row => row.status === 'rejected')
+    .map(row => options.candidateKey(row.candidate)))
+  const eligible = measurements.filter(row => !rejected.has(options.candidateKey(row)))
+  const set = rejected.size ? measuredRecommendationSet(eligible, {
+    ...options, effortReference: tuningSet.effortReference, includeEffort: tuningSet.axes.includes('encode-effort'),
+  }) : tuningSet
+  if (!set?.keys.length) return undefined
+  const byKey = new Map(eligible.map(row => [options.candidateKey(row), row]))
+  const recommendations = set.keys.map(key => byKey.get(key))
+  if (recommendations.some(row => !row)) throw new Error('Provisional recommendation lacks measured evidence')
+  return { set, recommendations, reason: panel?.reason ?? 'independent-panel-unavailable' }
+}
+
+/** Project the same weighted evidence used by cardinality-aware selection.
+ * The rounded whole-file size must still demonstrate strictly positive savings.
+ * Final container overhead is not separately measured by this projection. */
+export function summarizeRecommendationProjection(row, options) {
+  const point = measuredRecommendationPoints([row], options)?.[0]
+  if (!point) throw new Error('Recommendation lacks feasible comparable projection')
+  const estimatedOutputBytes = Math.round((recommendationVideoRate(row) + options.retainedBytesPerSecond) * options.durationSeconds)
+  const estimatedSavingsBytes = options.sourceBytes - estimatedOutputBytes
+  const effort = recommendationEncodeEffort(row)
+  const quality = recommendationQuality(row, options.qualityBasis)
+  return { estimatedOutputBytes, estimatedSavingsBytes, estimatedSavingsPercent: 100 * estimatedSavingsBytes / options.sourceBytes,
+    ...(Number.isFinite(effort) && effort > 0 ? { estimatedEncodingSeconds: effort * options.durationSeconds }
+      : { estimatedEncodingSecondsUnavailableReason: 'sample-encoding-duration-unavailable' }),
+    recommendationQuality: { ...quality, basis: options.qualityBasis ?? 'primary-reference' },
+    projectionBasis: 'sample video rate plus retained stream metadata; final mux not measured' }
+}
 
 /** Capture comparable observations on the same frozen coordinate domain.
  * Signed savings retain oversized outputs; missing/rejected measurements

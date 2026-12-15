@@ -294,7 +294,7 @@ The request schema rejects unknown fields. The agreed ownership rule is that the
 
 ### Discovery result
 
-The response includes source identity, source bytes and duration, actual tool/environment identity, the applicable metric contract, measured feasible frontier, up to three distinct recommendations, search cost and stopping/qualification evidence. Legacy profile fields remain existing wire fields pending a qualified result-schema migration. Folder results use the same per-source contract, including explicit failures.
+The response includes source identity, source bytes and duration, actual tool/environment identity, the applicable metric contract, measured feasible frontier, up to three distinct recommendations, search cost and stopping/qualification evidence. Anchored discovery returns `recommendationSet` and `recommendations` from its own measured selector, including projected bytes, savings, measured quality basis, encode effort when available, command template and qualification. An interrupted or unavailable independent panel can return tuning-only provisional recommendations; explicit audit rejections are excluded, and completed empty panels are never replaced by tuning winners. Only an authoritative independently qualified selection receipt permits selected execution. Legacy profile fields remain existing wire fields; anchored discovery marks them unavailable rather than running a competing profile selector. Folder results use the same per-source contract, including explicit failures.
 
 For each available profile:
 

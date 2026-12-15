@@ -1,4 +1,4 @@
-import { measuredRecommendationSet, recommendationQuality, measuredFidelityPair, matchedFidelityFrameEvidence, estimateFidelityAction, measuredAuditPair, nominateAuditReplacementPool, selectRecommendationAction, accumulatePairedDiscrepancy, evaluateJointActionEconomics, jointEconomicStopReceipt, jointSearchCompletion, preferredProbeAcquisition, createNestedFidelityProgression, estimateTitleMarginalUtilityRate, createMeasuredSubsetRefinement, measuredRecommendationPoints, compatibleRefinedKeys, summarizeMeasuredActionDomain } from '../src/main/services/OptimStreamRecommendationSet.mjs'
+import { measuredRecommendationSet, provisionalRecommendationSet, summarizeRecommendationProjection, recommendationQuality, measuredFidelityPair, matchedFidelityFrameEvidence, estimateFidelityAction, measuredAuditPair, nominateAuditReplacementPool, selectRecommendationAction, accumulatePairedDiscrepancy, evaluateJointActionEconomics, jointEconomicStopReceipt, jointSearchCompletion, preferredProbeAcquisition, createNestedFidelityProgression, estimateTitleMarginalUtilityRate, createMeasuredSubsetRefinement, measuredRecommendationPoints, compatibleRefinedKeys, summarizeMeasuredActionDomain } from '../src/main/services/OptimStreamRecommendationSet.mjs'
 import { independentComparisonPlan, independentValidationPlan, orderIndependentAuditPlan, isAbortFrom, createOptimizationTimeBudget, estimateFinalistPanelMs, FINALIST_VALIDATION_POSITIONS, FINALIST_VALIDATION_WINDOW_SECONDS, COMPLETED_OUTPUT_VALIDATION_POSITIONS, createIndependentFinalistPanel, selectIndependentPanelFinalist, evaluateFinalistMeasurement, validateSelectionBindings, selectionApprovalBinding, qualifiedObservationBinding, auditProgressiveRecommendationSet, captureMatchedCataloguePanels, createProgressiveAuditReceiptCache } from '../src/main/services/OptimizationFinalistValidation.mjs'
 import { link, lstat, mkdir, mkdtemp, open, readFile, readdir, stat, statfs } from 'node:fs/promises'
 import { randomInt } from 'node:crypto'
@@ -2466,6 +2466,8 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         async measureBlock(candidate,index) {
           return (await qualificationReceipts.measure(candidate,index,budget.validationSignal)).result
         },poolBlocks:measurement.poolProgressiveAuditCandidate}) : undefined
+    const provisionalSet=anchoredSolver
+      ? provisionalRecommendationSet(measured,tuningRecommendationSet,recommendationPanel,recommendationOptions) : undefined
     const qualifiedOutputPlan=anchoredSolver&&auditPlan?.independent?independentValidationPlan(measurement,analysis.durationMs,
       COMPLETED_OUTPUT_VALIDATION_POSITIONS,modules.config.transcoding.sampleDurationSeconds,
       [...tuningEvidence,...auditPlan.windows.map((w,i)=>({...w,label:'audit-'+i}))]):undefined
@@ -2517,7 +2519,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       // Do not authorize export from an unqualified panel or substitute a legacy winner.
       selected = recommendationPanel?.recommendations[0]
       decision = selected ? recommendationPanel?.status==='panel-prefix-observed'?'research-prefix-relative-recommendation':
-        recommendationPanel?.adaptiveExposure?'adaptively-audited-relative-recommendation':'independently-measured-relative-recommendation' : 'insufficient-validation'
+        recommendationPanel?.adaptiveExposure?'adaptively-audited-relative-recommendation':'independently-measured-relative-recommendation' : provisionalSet ? 'sample-relative-recommendation' : 'insufficient-validation'
       validation = anchoredApproval?.status==='validated'&&selected?
         {status:'validated',winner:selected,qualification:anchoredApproval,observations:recommendationPanel.observations}:
         {status:'insufficient-validation',reason:anchoredApproval?.reason??'anchored-calibrated-qualification-pending',
@@ -2713,7 +2715,8 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     const choiceOptions={candidates:measured,complete:!partialSearch,sourceSize:Number(input.size),
       sourceDurationSeconds:analysis.durationMs/1000,nonVideoBytesPerSecond:retainedBytesPerSecond,
       maximumVideoBytesPerSecond:maximumOutputBytesPerSecond,...(selection?{searchedProfile:qualityProfile}:{})}
-    let qualityChoices=policy.summarizeMeasuredOptimizationQualityChoices(choiceOptions)
+    let qualityChoices=policy.summarizeMeasuredOptimizationQualityChoices(anchoredSolver
+      ? {...choiceOptions,unavailableReason:'cardinality-aware-recommendation-set'} : choiceOptions)
     if(anchoredApproval?.status==='validated'&&!selection&&!output){
       const prepared=[]
       for(const candidate of recommendationPanel.recommendations){
@@ -2817,12 +2820,20 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         interrupted:searchTimedOut||budget.validationSignal.aborted})}:{}),
       ...(concurrentProbes ? { concurrentAcquisition: { policy:'distinct-device-adaptive-score-pair-v3', choices:concurrentChoices,batches:concurrentBatches, statisticalCoverage:false } } : {}),
       ...(anchoredSolver ? { recommendationPanel,
-        recommendations:(recommendationPanel?.recommendations??[]).map(candidate=>{
+        recommendationSet:provisionalSet?.set??recommendationPanel?.set??tuningRecommendationSet,
+        recommendations:(provisionalSet?.recommendations??recommendationPanel?.recommendations??[]).map(candidate=>{
           const receipt=selectionReceipts.find(row=>row.candidateKey===policy.candidateEncodingKey(candidate))
-          return receipt?{...candidate,qualification:receipt.qualification,selectionReceipt:receipt}:candidate
+          return {...observableCandidate(candidate),...summarizeRecommendationProjection(candidate,recommendationOptions),
+            outputContainer:outputExtension.slice(1),ffmpegArgs:commandFor(candidate),
+            qualification:receipt?.qualification??(provisionalSet?'relative-sample-recommendation':
+              recommendationPanel?.status==='panel-prefix-observed'?'research-prefix-relative-recommendation':
+              recommendationPanel?.adaptiveExposure?'adaptively-audited-relative-recommendation':'independently-measured-relative-recommendation'),
+            ...(receipt?{selectionReceipt:receipt}:{}),
+            ...(provisionalSet?{qualificationReason:provisionalSet.reason}:{})}
         }),
         fullFileQualificationScope,anchoredApproval,
         recommendationQualification:anchoredApproval?.status==='validated'?'calibrated-full-file-recommendation':
+          provisionalSet?'relative-sample-recommendation':
           recommendationPanel?.status==='panel-prefix-observed'?'research-prefix-adequate; full qualification pending':'calibrated-qualification-pending',
         fidelityLearning: fidelityLearning ?? { status: 'not-dispatched' }, fidelityHistory,qualificationHistory,modelRefinementHistory:modelRefinementHistory.map(({signature,...row})=>row),
         acquisitionEconomics:latestJointEconomics??{complete:false,reason:'not-evaluated'},

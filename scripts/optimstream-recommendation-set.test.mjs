@@ -3,7 +3,7 @@ import { createIndependentFinalistPanel, auditProgressiveRecommendationSet, capt
 import { candidateEncodingKey } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
 import { test } from 'node:test'
 import { calibratedPanelEconomicHeadroom, evaluateFullFileApproval, captureFullFileReference, evaluateResearchAuditStop, assembleJointReferenceCalibration, usesIsolatedJointEvidence, createJointReferenceObserver, evaluateLiveJointEpoch, calibrateJointDecisionResolution, replayJointDecision, replayJointCatalogueTrajectory } from './optimstream-adaptive-calibration.mjs'
-import { summarizeMeasuredActionDomain, createMeasuredSubsetRefinement, compatibleRefinedKeys, createNestedFidelityProgression, chooseConcurrentScoreCapacity, summarizeConcurrentActionDomain, accumulatePairedDiscrepancy, widenWithPairedDiscrepancy, evaluateJointActionEconomics, jointEconomicStopReceipt, jointSearchCompletion, preferredProbeAcquisition, measuredAuditPair, estimateConcurrentRecommendationPair, planConcurrentQuadratureRefinement, estimateConcurrentBatchCost, selectRecommendationAction, nominateAuditReplacementPool, measureBatchMarginalUtility, matchedRecommendationPanelEvidence, boundJointRecommendationGap, estimateFidelityAction, matchedFidelityFrameEvidence, measuredFidelityPair, recommendationQuality, recommendationVideoRate, recommendationEncodeEffort, measuredRecommendationPoints, selectAnchoredRecommendationSet, measuredRecommendationSet, prepareAnchoredReplacementGain, prepareJointQualityDiscovery, measureMarginalUtility, estimateMarginalUtilityRate, estimateTitleMarginalUtilityRate, estimatedEconomicBound } from '../src/main/services/OptimStreamRecommendationSet.mjs'
+import { provisionalRecommendationSet, summarizeRecommendationProjection, summarizeMeasuredActionDomain, createMeasuredSubsetRefinement, compatibleRefinedKeys, createNestedFidelityProgression, chooseConcurrentScoreCapacity, summarizeConcurrentActionDomain, accumulatePairedDiscrepancy, widenWithPairedDiscrepancy, evaluateJointActionEconomics, jointEconomicStopReceipt, jointSearchCompletion, preferredProbeAcquisition, measuredAuditPair, estimateConcurrentRecommendationPair, planConcurrentQuadratureRefinement, estimateConcurrentBatchCost, selectRecommendationAction, nominateAuditReplacementPool, measureBatchMarginalUtility, matchedRecommendationPanelEvidence, boundJointRecommendationGap, estimateFidelityAction, matchedFidelityFrameEvidence, measuredFidelityPair, recommendationQuality, recommendationVideoRate, recommendationEncodeEffort, measuredRecommendationPoints, selectAnchoredRecommendationSet, measuredRecommendationSet, prepareAnchoredReplacementGain, prepareJointQualityDiscovery, measureMarginalUtility, estimateMarginalUtilityRate, estimateTitleMarginalUtilityRate, estimatedEconomicBound } from '../src/main/services/OptimStreamRecommendationSet.mjs'
 
 const p = (key, mean, p5, savings, effort) => ({ key, mean, p5, savings, effort })
 const sample = [p('quality', .99, .98, .1, 2), p('compact', .9, .89, .8, 1),
@@ -1167,4 +1167,43 @@ test('full-file reference capture retains oversized results and rejects missing 
    catch(error){failed=/Incomplete full-file reference/.test(error.message)}
    assert.equal(failed,true)
  }
+})
+
+
+test('incomplete qualification returns the measured set provisionally and excludes rejected coordinates',()=>{
+  const row=(quality,vmafMean,vmafP5,outputBytes)=>({encoder:'x265',preset:'medium',quality,vmafMean,vmafP5,outputBytes,
+    sampledDurationSeconds:1,encodingDurationMs:100})
+  const rows=[row(20,99,98,80),row(30,90,89,20)]
+  const options={sourceBytes:1000,durationSeconds:10,retainedBytesPerSecond:10,maximumVideoRate:90,
+    candidateKey:candidateEncodingKey,comparable:()=>true}
+  const tuningSet=measuredRecommendationSet(rows,options)
+  const provisional=provisionalRecommendationSet(rows,tuningSet,undefined,options)
+  assert.deepEqual(provisional.set,tuningSet)
+  assert.deepEqual(provisional.recommendations.map(candidateEncodingKey),tuningSet.keys)
+  const afterRejection=provisionalRecommendationSet(rows,tuningSet,{status:'panel-incomplete',reason:'search-deadline',
+    observations:[{candidate:rows[0],status:'rejected'}]},options)
+  assert.deepEqual(afterRejection.recommendations,[rows[1]])
+  assert.equal(afterRejection.reason,'search-deadline')
+  assert.equal(provisionalRecommendationSet(rows,tuningSet,{status:'panel-observed',recommendations:[]},options),undefined)
+  assert.equal(provisionalRecommendationSet(rows,tuningSet,{status:'panel-prefix-observed'},options),undefined)
+  assert.equal(provisionalRecommendationSet(rows,tuningSet,{status:'panel-incomplete',observations:rows.map(candidate=>({candidate,status:'rejected'}))},options),undefined)
+})
+
+test('cardinality-aware recommendation projections match the selected whole-file utility',()=>{
+  const row={encoder:'x265',preset:'medium',quality:24,vmafMean:99,vmafP5:98,outputBytes:80,
+    sampledDurationSeconds:1,encodingDurationMs:100}
+  const options={sourceBytes:1000,durationSeconds:10,retainedBytesPerSecond:10,maximumVideoRate:90,
+    candidateKey:candidateEncodingKey,comparable:()=>true}
+  const result=summarizeRecommendationProjection(row,options)
+  assert.equal(result.estimatedOutputBytes,900)
+  assert.equal(result.estimatedSavingsBytes,100)
+  assert.equal(result.estimatedSavingsPercent,10)
+  assert.equal(result.estimatedEncodingSeconds,1)
+  assert.deepEqual(result.recommendationQuality,{mean:99,p5:98,basis:'primary-reference'})
+  assert.equal(summarizeRecommendationProjection({...row,encodingDurationMs:undefined},options).estimatedEncodingSecondsUnavailableReason,
+    'sample-encoding-duration-unavailable')
+  // Continuous savings less than half a byte would round to the source size.
+  const rounded={...row,outputBytes:8999,sampledDurationSeconds:100}
+  assert.equal(measuredRecommendationPoints([rounded],options).length,0)
+  assert.throws(()=>summarizeRecommendationProjection(rounded,options),/feasible comparable projection/)
 })
