@@ -1,6 +1,6 @@
 import { dispatchBudgetBlock as optimStreamDispatchBudgetBlock, paretoEnvelope as sharedParetoEnvelope, paretoCoverGap, normalizedParetoGap, normalCdf, logNormalCdf, boundedExpectedImprovement, logBoundedExpectedImprovement, softWithinGroupSlope, createCovarianceFactor, fitCensoredGaussianSteps, logCostAwareImprovement, prefersAcquisition, type CovarianceFactor, uncoveredParetoBoxes, prepareParetoGain, bayesianProbeValue, twoStepNetUpperBound, positiveGainUpperBound, preparePositiveParetoPayoffBound, twoStepParetoValuesSteps, twoStepParetoRefinementSteps, type ParetoRefinementOptions, type ParetoRefinementResult, type GaussianUtilityAxis } from '@fluxcommon/optimization'
 export { logNormalCdf, lowerBoundGaussianUpdate } from '@fluxcommon/optimization'
-import { prepareAnchoredReplacementGain, prepareJointQualityDiscovery, estimateTitleMarginalUtilityRate, estimatedEconomicBound, widenWithPairedDiscrepancy, recommendationQuality, type PairedDiscrepancy, type RecommendationQualityBasis, type MarginalUtilityReceipt, type MarginalUtilityTrajectory } from './OptimStreamRecommendationSet.mjs'
+import { prepareAnchoredReplacementGain, prepareJointQualityDiscovery, estimateTitleMarginalUtilityRate, estimatedEconomicBound, widenWithPairedDiscrepancy, recommendationQuality, type PairedDiscrepancy, type RecommendationRefinementReceipt, type RecommendationQualityBasis, type MarginalUtilityReceipt, type MarginalUtilityTrajectory } from './OptimStreamRecommendationSet.mjs'
 import { vmafIncludesCambi } from './OptimizationMetricContract.mjs'
 import { isSourceContentDescriptor, type SourceContentDescriptor } from './transcoding/MeasuredSamplePlan'
 import type { CandidateEncodingParameters, MeasuredCandidate } from './MeasuredOptimizationPolicy'
@@ -130,6 +130,7 @@ export type OptimStreamFeasibilityPolicy = {
   concurrentAcquisition?: boolean
   /** A coordinator owns the decision across probe, fidelity and audit actions. */
   jointActionAcquisition?: boolean
+  recommendationRefinement?: { current?: RecommendationRefinementReceipt }
   fidelityDiscrepancies?: ReadonlyMap<string, PairedDiscrepancy>
   auditDiscrepancies?: ReadonlyMap<string, PairedDiscrepancy>
   marginalUtilityReceipts?: readonly MarginalUtilityReceipt[]
@@ -580,7 +581,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
       return rate > 0 && rate < cap && quality
         ? [{ key: candidateEncodingKey(point), mean: quality.mean / 100, p5: quality.p5 / 100, savings: 1 - rate / cap, effort: measuredEncodeEffort(point) }] : []
     }) : []
-  const replacement = prepareAnchoredReplacementGain(recommendationPoints)
+  const replacement = prepareAnchoredReplacementGain(recommendationPoints,{refinement:policy.recommendationRefinement?.current})
   const jointQuality = prepareJointQualityDiscovery(recommendationPoints)
   let bestQuality: HierarchicalPrediction | undefined, bestQualityRate = -Infinity
   let qualityForecasts = 0, qualityBlockers = 0, pricedRecommendationForecasts = 0

@@ -1,4 +1,4 @@
-import { measuredRecommendationSet, recommendationQuality, measuredFidelityPair, matchedFidelityFrameEvidence, estimateFidelityAction, measuredAuditPair, nominateAuditReplacementPool, selectRecommendationAction, accumulatePairedDiscrepancy, evaluateJointActionEconomics, createNestedFidelityProgression, estimateTitleMarginalUtilityRate } from '../src/main/services/OptimStreamRecommendationSet.mjs'
+import { measuredRecommendationSet, recommendationQuality, measuredFidelityPair, matchedFidelityFrameEvidence, estimateFidelityAction, measuredAuditPair, nominateAuditReplacementPool, selectRecommendationAction, accumulatePairedDiscrepancy, evaluateJointActionEconomics, createNestedFidelityProgression, estimateTitleMarginalUtilityRate, createMeasuredSubsetRefinement, measuredRecommendationPoints, compatibleRefinedKeys } from '../src/main/services/OptimStreamRecommendationSet.mjs'
 import { independentComparisonPlan, independentValidationPlan, isAbortFrom, createOptimizationTimeBudget, estimateFinalistPanelMs, FINALIST_VALIDATION_POSITIONS, FINALIST_VALIDATION_WINDOW_SECONDS, COMPLETED_OUTPUT_VALIDATION_POSITIONS, createIndependentFinalistPanel, selectIndependentPanelFinalist, auditProgressiveRecommendationSet, captureMatchedCataloguePanels, createProgressiveAuditReceiptCache } from '../src/main/services/OptimizationFinalistValidation.mjs'
 import { link, lstat, mkdir, mkdtemp, open, readFile, readdir, stat, statfs } from 'node:fs/promises'
 import { createOptimStreamScratch, cleanOptimStreamScratch } from '../src/main/services/transcoding/OptimStreamScratch.mjs'
@@ -1717,7 +1717,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         samplePositions,sampleDurationSeconds,adaptiveCatalogueDigest(catalogue)])
       marginalUtilityHistory = await modules.observationStore.readMarginalUtilityHistory(marginalUtilityScope,sourceKey)
     }
-    const jointDecisionScope = optimStreamMeasurementKey(['joint-decision-shadow-v8-isolated',policy.MEASUREMENT_VERSION,
+    const jointDecisionScope = optimStreamMeasurementKey(['joint-decision-shadow-v9-isolated',policy.MEASUREMENT_VERSION,
       policy.OPTIMIZATION_SEARCH_VERSION,fingerprint,measurementFingerprint,metricBasis,outputExtension,grainPolicy,
       timingMode,adaptiveCatalogueDigest(catalogue),samplePositions,sampleDurationSeconds])
     const jointInput=modules.options.jointCalibrationShadow
@@ -1749,6 +1749,8 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     // refinement unit. No inferred fidelity benefit or convergence claim.
     // Keep the baseline catalogue and the paired refinement receipt separate.
     let fidelityLearning
+    const recommendationRefinement={},modelRefinementHistory=[]
+    let subsetState,subsetSignature,subsetCostSeconds
     const fidelityHistory = [], baselineFrameReceipts=new Map()
     const rememberFrames=(key,frames)=>{
       baselineFrameReceipts.delete(key)
@@ -1781,8 +1783,19 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       const options = { sourceBytes: Number(input.size), durationSeconds: analysis.durationMs / 1000,
         retainedBytesPerSecond, maximumVideoRate: maximumOutputBytesPerSecond, candidateKey: policy.candidateEncodingKey,
         comparable: policy.isComparableOptimStreamObservation, qualityBasis }
-      const set = measuredRecommendationSet(measured, options)
-      if(!set?.keys.length)return false
+      const modelStarted=performance.now()
+      const points=measuredRecommendationPoints(measured,options)
+      const initialSet=measuredRecommendationSet(measured, options)
+      if(!initialSet?.keys.length||!points)return false
+      const signature=JSON.stringify(points)
+      if(subsetSignature!==signature){
+        subsetSignature=signature
+        subsetState=undefined
+        recommendationRefinement.current=undefined
+      }
+      const preferredKeys=compatibleRefinedKeys(points,recommendationRefinement.current,initialSet)
+      const set=preferredKeys?measuredRecommendationSet(measured,{...options,preferredKeysByCardinality:preferredKeys}):initialSet
+      const selectorSeconds=(performance.now()-modelStarted)/1000
       const pool=nominateAuditReplacementPool(measured,set,options)
       const alternatives=(pool?.keys??set.keys).map(key=>measured.find(row=>policy.candidateEncodingKey(row)===key)).filter(Boolean)
       const candidates=alternatives.map(row=>fidelityProgress.read(row,probeWallMsByCandidate.get(policy.candidateEncodingKey(row))))
@@ -1839,7 +1852,17 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         new Set(auditPairs(candidate).map(pair=>pair.key)).size<2)
         .map(({row,block,baseline,baselineWallMs})=>({kind:'qualify',row,block,costSeconds:baselineWallMs/1000*
           progressiveBlocks[block].windows[0].durationSeconds/baseline.sampledDurationSeconds,evidence:'cold-start-audit-learning'}))
-      const coldActions=[...cold,...qualificationCold].sort((a,b)=>a.costSeconds-b.costSeconds)
+      const modelSnapshot=subsetState?.snapshot()
+      const numericalGap=Math.max(...(modelSnapshot?.bounds??set.bounds).map(b=>b.gap))
+      const modelCost=subsetCostSeconds??selectorSeconds
+      const previousModel=modelRefinementHistory.filter(row=>row.signature===signature)
+      const modelGain=previousModel.length?previousModel.reduce((sum,row)=>sum+row.gain,0)/previousModel.length:undefined
+      const modelAction=comparablePhase&&projectionMatches&&numericalGap>0&&Number.isFinite(modelCost)&&modelCost>0&&
+        !modelSnapshot?.complete&&(!Number.isFinite(opportunityRate)||numericalGap>opportunityRate*modelCost)
+        ?{kind:'model-refinement',costSeconds:modelCost,gainPerSecond:modelGain===undefined?undefined:Math.min(numericalGap,modelGain)/modelCost}:undefined
+      const modelPriced=modelAction&&Number.isFinite(modelAction.gainPerSecond)?[modelAction]:[]
+      const modelCold=modelAction&&modelAction.gainPerSecond===undefined?[modelAction]:[]
+      const coldActions=[...cold,...qualificationCold,...modelCold].sort((a,b)=>a.costSeconds-b.costSeconds)
       const pricing=decision?.recommendationPhase?.probePricing
       const remainingUtility=latestJointDecision?.replayComplete?latestJointDecision.gapWithNumericalError:
         decision?.recommendationPhase?.economicBound?.remainingUtility
@@ -1851,13 +1874,29 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         {kind:'fidelity',complete:false,pending:candidates.length,priced:estimates.length},
         {kind:'qualification',complete:false,pending:qualificationCandidates.length,priced:qualificationEstimates.length},
         {kind:'concurrent',complete:!concurrentProbes,pending:concurrentProbes?undefined:0,priced:concurrentProbes?undefined:0},
-        {kind:'model-refinement',complete:false},
+        {kind:'model-refinement',complete:modelSnapshot?.complete===true||numericalGap===0,
+          pending:modelSnapshot?.complete===true||numericalGap===0?0:undefined,priced:modelSnapshot?.complete===true||numericalGap===0?0:undefined},
       ]})
       // Existing cold-start probes are still needed to learn the discrepancy
       // model. Use explicit unpriced learning only before a comparable
       // positive forecast is available, never label it expected improvement.
-      const choice=selectRecommendationAction({probe,refinements:estimates,qualification:qualificationEstimates,
+      const choice=selectRecommendationAction({probe,refinements:estimates,qualification:qualificationEstimates,modelRefinement:modelPriced,
         cold:coldActions,remainingSeconds,opportunityRate})
+      if(choice?.kind==='model-refinement'){
+        const started=performance.now()
+        subsetState??=createMeasuredSubsetRefinement(points,{effortReference:set.effortReference})
+        const before=subsetState.snapshot(),after=subsetState.step()
+        const costSeconds=(performance.now()-started)/1000
+        subsetCostSeconds=costSeconds>0?costSeconds:undefined
+        recommendationRefinement.current={coordinateKeys:points.map(row=>row.key),axes:after.axes,
+          effortReference:after.effortReference,keysByCardinality:after.keysByCardinality}
+        const gain=Math.max(...after.bounds.map((b,i)=>b.lower-before.bounds[i].lower))
+        const receipt={signature,units:after.units,costSeconds,gain,complete:after.complete,
+          bounds:after.bounds,evidence:after.evidence,optimalityCertified:false}
+        modelRefinementHistory.push(receipt)
+        trace?.('model-refinement',{...receipt,signature:undefined})
+        return true
+      }
       if(choice?.kind==='qualify'){
         const candidate=choice.row,key=policy.candidateEncodingKey(candidate),block=choice.block
         const previous=qualificationCandidates.find(row=>policy.candidateEncodingKey(row.row)===key&&row.block===block)
@@ -1973,7 +2012,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       feasibilityPolicy: calibrationPath
         ? calibratedPolicy
         : { history: transferHistory, metricModel: metricBasis?.model, sourceContent, marginalUtilityHistory,
-          fidelityDiscrepancies,auditDiscrepancies,
+          fidelityDiscrepancies,auditDiscrepancies,recommendationRefinement,
           recommendationQualityBasis: grainPolicy === 'remove' ? 'primary-reference' : 'symmetric-filtered',
           recommendationSource: { sourceRate: Number(input.size) * 1000 / analysis.durationMs, retainedRate: retainedBytesPerSecond },
           economics: qualification || capture ? undefined : policy.optimStreamEconomicSearch(analysis.durationMs / 1000),
@@ -2113,8 +2152,12 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       retainedBytesPerSecond, maximumVideoRate: maximumOutputBytesPerSecond,
       candidateKey: policy.candidateEncodingKey, comparable: policy.isComparableOptimStreamObservation,
       qualityBasis: grainPolicy === 'remove' ? 'primary-reference' : 'symmetric-filtered' }
-    const tuningRecommendationSet = !capture && metricBasis?.model === 'vmaf_v1.0.16_3d0h'
+    const initialTuningSet = !capture && metricBasis?.model === 'vmaf_v1.0.16_3d0h'
       ? measuredRecommendationSet(measured, recommendationOptions) : undefined
+    const finalPoints=initialTuningSet&&measuredRecommendationPoints(measured,recommendationOptions)
+    const finalRefinedKeys=finalPoints&&compatibleRefinedKeys(finalPoints,recommendationRefinement.current,initialTuningSet)
+    const tuningRecommendationSet=finalRefinedKeys?measuredRecommendationSet(measured,{...recommendationOptions,
+      preferredKeysByCardinality:finalRefinedKeys}):initialTuningSet
     // Reuse run-local full block receipts; adaptive exposure is disclosed.
     const jointCataloguePanels = modules.options.jointPanelCapture
       ? await captureMatchedCataloguePanels({catalogue,tuning:measured,options:recommendationOptions,
@@ -2438,7 +2481,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       ...(concurrentProbes ? { concurrentAcquisition: { policy:'distinct-device-adaptive-score-pair-v3', choices:concurrentChoices,batches:concurrentBatches, statisticalCoverage:false } } : {}),
       ...(anchoredSolver ? { recommendationPanel, recommendations: recommendationPanel?.recommendations ?? [],
         recommendationQualification: recommendationPanel?.status==='panel-prefix-observed'?'research-prefix-adequate; full qualification pending':'calibrated-qualification-pending',
-        fidelityLearning: fidelityLearning ?? { status: 'not-dispatched' }, fidelityHistory,qualificationHistory,
+        fidelityLearning: fidelityLearning ?? { status: 'not-dispatched' }, fidelityHistory,qualificationHistory,modelRefinementHistory:modelRefinementHistory.map(({signature,...row})=>row),
         acquisitionEconomics:latestJointEconomics??{complete:false,reason:'not-evaluated'},
         newCoordinateEconomicStop:search.newCoordinateEconomicStop,
         pairedDiscrepancyEvidence:{fidelity:[...fidelityDiscrepancies],audit:[...auditDiscrepancies]} } : {}),

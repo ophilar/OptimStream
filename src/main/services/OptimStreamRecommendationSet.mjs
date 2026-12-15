@@ -15,7 +15,7 @@ function marginal(point, boxes) {
  * A frozen effort reference is derived from observed extent, not a nonlinear
  * speed preference. Equal or incomplete timings use an explicit 3-axis projection.
  * This is not independent qualification or a statistical convergence certificate. */
-export function selectAnchoredRecommendationSet(points, { effortReference } = {}) {
+export function selectAnchoredRecommendationSet(points, { effortReference, preferredKeysByCardinality } = {}) {
   const seen = new Set()
   for (const point of points) {
     if (typeof point.key !== 'string' || !point.key || seen.has(point.key) ||
@@ -73,12 +73,86 @@ export function selectAnchoredRecommendationSet(points, { effortReference } = {}
       selected.push(row); selectedKeys.add(row.key); utility = Math.min(1, utility + gain)
     }
   }
+  // A numerical refinement may supply better measured-domain subsets.
+  // Validate each against the same coordinates, frozen axes and anchor.
+  if(preferredKeysByCardinality){
+    const byKey=new Map(rows.map(row=>[row.key,row])), anchorKeys=new Set(anchors.map(row=>row.key))
+    for(const bound of bounds){
+      const keys=preferredKeysByCardinality[bound.k-1]
+      if(!Array.isArray(keys)||!keys.length||keys.length>bound.k||new Set(keys).size!==keys.length||
+        keys.some(key=>!byKey.has(key))||!keys.some(key=>anchorKeys.has(key)))continue
+      const vectors=keys.map(key=>byKey.get(key).values)
+      const lower=vectors.reduce((sum,v,i)=>sum+marginal(v,uncoveredParetoBoxes(vectors.slice(0,i),dimensions)),0)
+      if(lower>bound.lower){
+        bound.keys=[...keys];bound.lower=lower;bound.upper=Math.max(lower,bound.upper);bound.gap=bound.upper-lower
+      }
+    }
+  }
   // Real-arithmetic bounds on the observed domain only; floating-point
   // error is not outward-rounded. Do not claim a certified gap or use it
   // as a stopping condition. No empirical utility resolution is assumed.
-  return { axes, effortReference: reference, keys: selected.map(row => row.key),
+  return { axes, effortReference: reference, keys: [...bounds.at(-1).keys],
     qualityAnchorKeys: anchors.map(row => row.key).sort(), bounds,
     evidence: 'measured-domain-only', optimalityCertified: false }
+}
+
+
+/** Incremental measured-domain cardinality refinement. One unit visits one
+ * unordered pair and its admissible third coordinates, so the coordinator
+ * can price another unit without allocating a cubic candidate tensor.
+ * The exact-domain result is still ordinary floating-point arithmetic. */
+export function createMeasuredSubsetRefinement(points,{effortReference}={}){
+  const initial=selectAnchoredRecommendationSet(points,{effortReference})
+  const anchors=new Set(initial.qualityAnchorKeys)
+  const rows=[...points].sort(keyOrder).map(row=>({...row,values:[row.mean,row.p5,row.savings,
+    ...(initial.effortReference===undefined?[]:[Math.max(0,1-row.effort/initial.effortReference)])]}))
+  const dims=initial.axes.length
+  const best=initial.bounds.map(b=>({...b,keys:[...b.keys]}))
+  let i=0,j=1,units=0
+  const done=()=>rows.length<2||i>=rows.length-1||best.every(b=>b.gap===0)
+  const update=(set,value)=>{
+    const keys=set.map(row=>row.key)
+    for(let k=set.length;k<=3;k++){
+      const b=best[k-1]
+      if(value>b.lower||(value===b.lower&&keys.length<b.keys.length)){
+        b.keys=keys;b.lower=value;b.upper=Math.max(value,b.upper);b.gap=b.upper-value
+      }
+    }
+  }
+  const snapshot=()=>({axes:initial.axes,effortReference:initial.effortReference,
+    bounds:best.map(b=>({...b,keys:[...b.keys],...(done()?{upper:b.lower,gap:0}:{})})),
+    keysByCardinality:best.map(b=>[...b.keys]),complete:done(),units,
+    optimalityCertified:false,evidence:'measured-subset-enumeration'})
+  return {snapshot,step(){
+    if(done())return snapshot()
+    const a=rows[i],b=rows[j], pair=[a,b]
+    const anchored=anchors.has(a.key)||anchors.has(b.key)
+    const pairUtility=volume(a.values)+marginal(b.values,uncoveredParetoBoxes([a.values],dims))
+    if(anchored)update(pair,pairUtility)
+    const boxes=uncoveredParetoBoxes(pair.map(row=>row.values),dims)
+    for(let k=j+1;k<rows.length;k++){
+      const c=rows[k]
+      if(!anchored&&!anchors.has(c.key))continue
+      const gain=marginal(c.values,boxes)
+      update([...pair,c],Math.min(1,pairUtility+gain))
+    }
+    units++
+    j++
+    if(j>=rows.length){i++;j=i+1}
+    return snapshot()
+  }}
+}
+
+/** Only reuse numerical refinement when its exact measured coordinates and
+ * frozen projection agree. The objective's video-rate savings are a common
+ * positive rescaling of the whole-container savings axis. */
+export function compatibleRefinedKeys(points,receipt,selection){
+  if(!receipt||receipt.effortReference!==selection.effortReference||
+    JSON.stringify(receipt.axes)!==JSON.stringify(selection.axes)||
+    points.length!==receipt.coordinateKeys.length)return undefined
+  const keys=new Set(points.map(row=>row.key))
+  if(keys.size!==points.length||receipt.coordinateKeys.some(key=>!keys.has(key)))return undefined
+  return receipt.keysByCardinality
 }
 
 /** One quality basis per decision. Never substitute a raw reference score
@@ -93,7 +167,7 @@ export function recommendationQuality(row, basis = 'primary-reference') {
 /** Adapt existing measured observations without changing approval or cache
  * ownership. Use source container bytes, retained rate and video-rate cap
  * separately; the cap itself is not the normalization denominator. */
-function measuredRecommendationPoints(measurements, { sourceBytes, durationSeconds, retainedBytesPerSecond,
+export function measuredRecommendationPoints(measurements, { sourceBytes, durationSeconds, retainedBytesPerSecond,
   maximumVideoRate, candidateKey, comparable, effortReference, includeEffort = true, qualityBasis = 'primary-reference',
   includeInfeasible = false }) {
   if (!(Number.isFinite(sourceBytes) && sourceBytes > 0 && Number.isFinite(durationSeconds) && durationSeconds > 0 &&
@@ -116,7 +190,8 @@ function measuredRecommendationPoints(measurements, { sourceBytes, durationSecon
 
 export function measuredRecommendationSet(measurements, options) {
   const points = measuredRecommendationPoints(measurements, options)
-  return points && selectAnchoredRecommendationSet(points, { effortReference: options.effortReference })
+  return points && selectAnchoredRecommendationSet(points, { effortReference: options.effortReference,
+    preferredKeysByCardinality:options.preferredKeysByCardinality })
 }
 
 
@@ -216,7 +291,9 @@ export function prepareJointQualityDiscovery(points) {
  * Fixed retained subsets give a lower estimate of modeled replacement gain,
  * not global reoptimization or a statistical stopping bound. */
 export function prepareAnchoredReplacementGain(points, options = {}) {
-  const selection = selectAnchoredRecommendationSet(points, options)
+  const baselineSelection=selectAnchoredRecommendationSet(points,options)
+  const preferredKeysByCardinality=compatibleRefinedKeys(points,options.refinement,baselineSelection)
+  const selection=preferredKeysByCardinality?selectAnchoredRecommendationSet(points,{...options,preferredKeysByCardinality}):baselineSelection
   if (!selection.keys.length) return undefined
   const { effortReference, axes } = selection
   const dimensions = axes.length
@@ -644,10 +721,10 @@ export function evaluateJointActionEconomics({remainingUtility,valuation,domains
 /** Compare priced actions on one frozen recommendation projection.
  * Cold actions are unpriced learning, not infinite expected utility.
  * All estimates remain research estimates, not stopping certificates. */
-export function selectRecommendationAction({probe, refinements=[], qualification=[], cold=[], remainingSeconds=Infinity, opportunityRate}) {
+export function selectRecommendationAction({probe, refinements=[], qualification=[], modelRefinement=[], cold=[], remainingSeconds=Infinity, opportunityRate}) {
   const fits=a=>a&&Number.isFinite(a.costSeconds)&&a.costSeconds>0&&a.costSeconds<=remainingSeconds
   const priced=a=>fits(a)&&Number.isFinite(a.gainPerSecond)&&a.gainPerSecond>0
-  const choices=[probe,...refinements,...qualification].filter(priced).sort((a,b)=>b.gainPerSecond-a.gainPerSecond)
+  const choices=[probe,...refinements,...qualification,...modelRefinement].filter(priced).sort((a,b)=>b.gainPerSecond-a.gainPerSecond)
   const best=choices[0]
   if(best&&(!Number.isFinite(opportunityRate)||best.gainPerSecond>opportunityRate))return best
   // Do not use absence of a priced action as a convergence claim.

@@ -16,14 +16,17 @@ export interface RecommendationSet {
   evidence: 'measured-domain-only'
   optimalityCertified: false
 }
-export function selectAnchoredRecommendationSet(points: readonly RecommendationPoint[], options?: { effortReference?: number }): RecommendationSet
+export interface RecommendationRefinementReceipt {
+  coordinateKeys: readonly string[]; axes: readonly string[]; effortReference?: number; keysByCardinality: readonly (readonly string[])[]
+}
+export function selectAnchoredRecommendationSet(points: readonly RecommendationPoint[], options?: { effortReference?: number; preferredKeysByCardinality?: readonly (readonly string[])[] }): RecommendationSet
 export function prepareJointQualityDiscovery(points: readonly { mean: number; p5: number }[]): {
   frontier: { x: number; y: number }[]
   baseline: number
   covers(meanUpper: number, p5Upper: number): boolean
   expectedGain(mean: { mean: number; sd: number }, p5: { mean: number; sd: number }, logRate: { mean: number; sd: number }): number | undefined
 } | undefined
-export function prepareAnchoredReplacementGain(points: readonly RecommendationPoint[], options?: { effortReference?: number }): {
+export function prepareAnchoredReplacementGain(points: readonly RecommendationPoint[], options?: { effortReference?: number; refinement?: RecommendationRefinementReceipt }): {
   keys: string[]
   baseline: number
   axes: string[]

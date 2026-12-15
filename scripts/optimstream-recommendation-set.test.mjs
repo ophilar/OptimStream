@@ -3,7 +3,7 @@ import { createIndependentFinalistPanel, auditProgressiveRecommendationSet, capt
 import { candidateEncodingKey } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
 import { test } from 'node:test'
 import { evaluateResearchAuditStop, assembleJointReferenceCalibration, usesIsolatedJointEvidence, createJointReferenceObserver, evaluateLiveJointEpoch, calibrateJointDecisionResolution, replayJointDecision, replayJointCatalogueTrajectory } from './optimstream-adaptive-calibration.mjs'
-import { createNestedFidelityProgression, chooseConcurrentScoreCapacity, accumulatePairedDiscrepancy, widenWithPairedDiscrepancy, evaluateJointActionEconomics, measuredAuditPair, estimateConcurrentRecommendationPair, estimateConcurrentBatchCost, selectRecommendationAction, nominateAuditReplacementPool, measureBatchMarginalUtility, matchedRecommendationPanelEvidence, boundJointRecommendationGap, estimateFidelityAction, matchedFidelityFrameEvidence, measuredFidelityPair, recommendationQuality, selectAnchoredRecommendationSet, measuredRecommendationSet, prepareAnchoredReplacementGain, prepareJointQualityDiscovery, measureMarginalUtility, estimateMarginalUtilityRate, estimateTitleMarginalUtilityRate, estimatedEconomicBound } from '../src/main/services/OptimStreamRecommendationSet.mjs'
+import { createMeasuredSubsetRefinement, compatibleRefinedKeys, createNestedFidelityProgression, chooseConcurrentScoreCapacity, accumulatePairedDiscrepancy, widenWithPairedDiscrepancy, evaluateJointActionEconomics, measuredAuditPair, estimateConcurrentRecommendationPair, estimateConcurrentBatchCost, selectRecommendationAction, nominateAuditReplacementPool, measureBatchMarginalUtility, matchedRecommendationPanelEvidence, boundJointRecommendationGap, estimateFidelityAction, matchedFidelityFrameEvidence, measuredFidelityPair, recommendationQuality, selectAnchoredRecommendationSet, measuredRecommendationSet, prepareAnchoredReplacementGain, prepareJointQualityDiscovery, measureMarginalUtility, estimateMarginalUtilityRate, estimateTitleMarginalUtilityRate, estimatedEconomicBound } from '../src/main/services/OptimStreamRecommendationSet.mjs'
 
 const p = (key, mean, p5, savings, effort) => ({ key, mean, p5, savings, effort })
 const sample = [p('quality', .99, .98, .1, 2), p('compact', .9, .89, .8, 1),
@@ -840,4 +840,37 @@ test('research audit early exit requires statistical and economic evidence and e
  assert.equal(active.qualification,'research-prefix-adequate')
  assert.equal(active.statisticalCoverage,false)
  assert.equal(active.recommendations.length,1)
+})
+
+test('incremental measured subset refinement uses the same anchored utility and exact finite domain',()=>{
+ const points=[{key:'a',mean:.98,p5:.8,savings:.2},{key:'b',mean:.8,p5:.98,savings:.21},
+ {key:'c',mean:.79,p5:.79,savings:.9},{key:'d',mean:.92,p5:.91,savings:.3},{key:'e',mean:.88,p5:.89,savings:.5}]
+ const state=createMeasuredSubsetRefinement(points)
+ const initial=state.snapshot()
+ let after=initial
+ while(!after.complete)after=state.step()
+ assert.ok(after.units<=10)
+ assert.equal(after.optimalityCertified,false)
+ assert.ok(after.bounds.every(b=>b.lower>=initial.bounds[b.k-1].lower&&b.gap===0))
+ const selected=selectAnchoredRecommendationSet(points,{preferredKeysByCardinality:after.keysByCardinality})
+ assert.ok(Math.abs(selected.bounds[2].lower-after.bounds[2].lower)<1e-12)
+ const receipt={coordinateKeys:points.map(p=>p.key),axes:after.axes,effortReference:after.effortReference,keysByCardinality:after.keysByCardinality}
+ assert.equal(compatibleRefinedKeys(points,receipt,selected),receipt.keysByCardinality)
+ assert.equal(compatibleRefinedKeys(points.slice(1),receipt,selected),undefined)
+ const action={kind:'model-refinement',costSeconds:1,gainPerSecond:.4}
+ assert.equal(selectRecommendationAction({probe:{kind:'probe',costSeconds:2,gainPerSecond:.2},modelRefinement:[action]}),action)
+ // Exhaustive inclusion-exclusion check of all three cardinalities.
+ const anchors=new Set(selected.qualityAnchorKeys), maxima=[0,0,0]
+ for(let mask=1;mask<2**points.length;mask++){
+   const chosen=points.filter((_,i)=>mask&(1<<i))
+   if(chosen.length>3||!chosen.some(p=>anchors.has(p.key)))continue
+   let u=0
+   for(let m=1;m<2**chosen.length;m++){
+     const s=chosen.filter((_,i)=>m&(1<<i))
+     const v=['mean','p5','savings'].reduce((p,k)=>p*Math.min(...s.map(row=>row[k])),1)
+     u+=(s.length%2?1:-1)*v
+   }
+   for(let k=chosen.length;k<=3;k++)maxima[k-1]=Math.max(maxima[k-1],u)
+ }
+ assert.ok(after.bounds.every((b,i)=>Math.abs(b.lower-maxima[i])<1e-12))
 })
