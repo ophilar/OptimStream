@@ -1141,3 +1141,25 @@ it('compares aligned pooled denoised output independently of window percentiles'
   expect(comparePooledStructuralOutput(approved,undefined)).toBe('unavailable')
   expect(comparePooledStructuralOutput(approved,{...approved,vmafP5:NaN})).toBe('unavailable')
 })
+
+it('pooled progressive evidence has an order-bound response identity and distinct grain window indices',async()=>{
+  const {poolProgressiveAuditCandidate}=await import('@main/services/MeasuredOptimizationService')
+  const metricBasis={model:'vmaf_v1.0.16_3d0h',domain:'sdr',vmafMaximum:100,qualityContract:'uncalibrated',
+    colorEvidence:'embedded',rangeEvidence:'embedded'} as const
+  const make=(score:number)=>{
+    const candidate={encoder:'x265',preset:'medium',quality:22,metricBasis,outputBytes:100,
+      sampledDurationSeconds:1,encodingDurationMs:100,vmafMean:score,vmafP5:score,cambiMean:1,
+      incompleteMeasurement:false,grainDiagnostics:[{sampleIndex:0,source:{status:'measured' as const,
+        sourceRemoved:{frames:1,bitDepth:8 as const,normalizedRms:{y:.01,u:.01,v:.01}}},
+        structural:{frames:1,vmafMean:score,vmafP5:score,cambiMean:1},acceptanceEvaluated:false as const}]}
+    return {candidate,sample:{...candidate,sampleIndex:0,samplePath:'unused',vmafScores:[score],cambiScores:[1],
+      structuralVmafScores:[score],grainDiagnostic:candidate.grainDiagnostics[0]}}
+  }
+  const a=make(90),b=make(92)
+  const pooled=poolProgressiveAuditCandidate([a,b])
+  expect(pooled?.sampleResponseFingerprint).toMatch(/^[a-f0-9]{64}$/)
+  expect(pooled?.sampleResponseFingerprint).toBe(poolProgressiveAuditCandidate([a,b])?.sampleResponseFingerprint)
+  expect(pooled?.sampleResponseFingerprint).not.toBe(poolProgressiveAuditCandidate([b,a])?.sampleResponseFingerprint)
+  expect(pooled?.grainDiagnostics?.map(row=>row.sampleIndex)).toEqual([0,1])
+  expect(a.candidate.grainDiagnostics[0].sampleIndex).toBe(0)
+})

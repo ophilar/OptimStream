@@ -235,6 +235,14 @@ export function poolMeasuredStructuralVmaf(samples: readonly MeasuredCandidateSa
 
 /** Pool completed single-window audit receipts with the existing frame scorer.
  * Individual sample paths and response fingerprints do not identify the prefix. */
+/** Same raw-score identity for native and pooled progressive panels. */
+function samplePanelResponseFingerprint(samples: readonly MeasuredCandidateSample[], model: string | undefined) {
+  return createHash('sha256').update(JSON.stringify(samples.map(sample => [
+    model, sample.sampleIndex, sample.sampledDurationSeconds, sample.outputBytes, sample.screeningOnly ?? false,
+    sample.vmafScores, sample.cambiScores,
+  ]))).digest('hex')
+}
+
 export function poolProgressiveAuditCandidate(blocks: readonly { candidate: MeasuredCandidate; sample: MeasuredCandidateSample }[]): MeasuredCandidate | undefined {
   if (!blocks.length) return undefined
   const first=blocks[0].candidate
@@ -250,11 +258,12 @@ export function poolProgressiveAuditCandidate(blocks: readonly { candidate: Meas
   const structural=poolMeasuredStructuralVmaf(samples,samples.map(row=>row.vmafScores.length))
   const {samplePaths:_paths,sampleResponseFingerprint:_fingerprint,pooledStructuralVmaf:_structural,
     qualityWindows:_windows,grainDiagnostics:_grain,...base}=first
-  return {...base,...scores,...(structural?{pooledStructuralVmaf:structural}:{}),
+  return {...base,...scores,sampleResponseFingerprint:samplePanelResponseFingerprint(samples,first.metricBasis?.model),
+    ...(structural?{pooledStructuralVmaf:structural}:{}),
     outputBytes:samples.reduce((sum,row)=>sum+row.outputBytes,0),
     sampledDurationSeconds:samples.reduce((sum,row)=>sum+row.sampledDurationSeconds,0),
     encodingDurationMs:samples.reduce((sum,row)=>sum+row.encodingDurationMs,0),
-    grainDiagnostics:blocks.flatMap(({candidate})=>candidate.grainDiagnostics??[]),
+    grainDiagnostics:blocks.flatMap(({candidate},sampleIndex)=>(candidate.grainDiagnostics??[]).map(window=>({...window,sampleIndex}))),
     qualityWindows:blocks.flatMap(({candidate})=>candidate.qualityWindows??[]),
     ...poolSourceControlMetrics(samples.map(row=>({frames:row.vmafScores.length,
       sourceSelfVmaf:row.sourceSelfVmaf,sourceCambiMean:row.sourceCambiMean}))),
@@ -1714,10 +1723,7 @@ export class MeasuredOptimizationService {
         const scores = candidateSamples.flatMap(sample => sample.vmafScores)
         const banding = candidateSamples.flatMap(sample => sample.cambiScores)
         const pooledScores = summarizeFrameScores(scores, banding)
-        const sampleResponseFingerprint = createHash('sha256').update(JSON.stringify(candidateSamples.map(sample => [
-          metricBasis?.model, sample.sampleIndex, sample.sampledDurationSeconds, sample.outputBytes, sample.screeningOnly ?? false,
-          sample.vmafScores, sample.cambiScores,
-        ]))).digest('hex')
+        const sampleResponseFingerprint = samplePanelResponseFingerprint(candidateSamples,metricBasis?.model)
         const grainDiagnostics = candidateSamples.flatMap(sample => sample.grainDiagnostic ? [sample.grainDiagnostic] : [])
         const pooledStructuralVmaf = poolMeasuredStructuralVmaf(candidateSamples, referenceSamples.map(sample => sample.frames))
         const qualityWindows = request.captureQualityWindows ? candidateSamples.filter(sample => !sample.screeningOnly).map(sample => ({
