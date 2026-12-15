@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { validateFrozenSamplingPlan, chooseProgressiveAuditBatch, createIndependentFinalistPanel, auditProgressiveRecommendationSet, captureMatchedCataloguePanels, createProgressiveAuditReceiptCache, orderIndependentAuditPlan, selectionApprovalBinding, qualifiedObservationBinding } from '../src/main/services/OptimizationFinalistValidation.mjs'
 import { candidateEncodingKey } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
 import { test } from 'node:test'
-import { fullFileCalibrationPolicyScope, boundFullFileQualificationScope, installFullFileCalibration, registerFullFileCalibrationPlan, collectFullFileCalibrationTrajectory, calibratedPanelEconomicHeadroom, calibratedFullFileEconomicHeadroom, evaluateFullFileApproval, evaluateAuditedStagingApproval, resolveCalibratedCardinality, applyCalibratedCardinality, captureFullFileReference, createFullFileReferenceObserver, assembleFullFileCalibration, resolveFullFileCalibration, canonicalPriorSourceKeys, assertReferenceTrainingContext, evaluateResearchAuditStop, assembleJointReferenceCalibration, usesIsolatedJointEvidence, createJointReferenceObserver, evaluateLiveJointEpoch, evaluateJointDecisionEnvelope, calibrateJointDecisionResolution, replayJointDecision, replayJointCatalogueTrajectory } from './optimstream-adaptive-calibration.mjs'
+import { pairTemporalContextTrial, fullFileCalibrationPolicyScope, boundFullFileQualificationScope, installFullFileCalibration, registerFullFileCalibrationPlan, collectFullFileCalibrationTrajectory, calibratedPanelEconomicHeadroom, calibratedFullFileEconomicHeadroom, evaluateFullFileApproval, evaluateAuditedStagingApproval, resolveCalibratedCardinality, applyCalibratedCardinality, captureFullFileReference, createFullFileReferenceObserver, assembleFullFileCalibration, resolveFullFileCalibration, canonicalPriorSourceKeys, assertReferenceTrainingContext, evaluateResearchAuditStop, assembleJointReferenceCalibration, usesIsolatedJointEvidence, createJointReferenceObserver, evaluateLiveJointEpoch, evaluateJointDecisionEnvelope, calibrateJointDecisionResolution, replayJointDecision, replayJointCatalogueTrajectory } from './optimstream-adaptive-calibration.mjs'
 import { matchedOutputContextPairs, provisionalRecommendationSet, isFeasibleAnchoredRecommendation, summarizeRecommendationProjection, summarizeMeasuredActionDomain, createMeasuredSubsetRefinement, compatibleRefinedKeys, createNestedFidelityProgression, chooseConcurrentScoreCapacity, summarizeConcurrentActionDomain, accumulatePairedDiscrepancy, completedOutputDiscrepancies, widenWithPairedDiscrepancy, evaluateJointActionEconomics, jointEconomicStopReceipt, jointSearchCompletion, preferredProbeAcquisition, measuredAuditPair, estimateConcurrentRecommendationPair, planConcurrentQuadratureRefinement, estimateConcurrentBatchCost, selectRecommendationAction, nominateAuditReplacementPool, measureBatchMarginalUtility, matchedRecommendationPanelEvidence, boundJointRecommendationGap, estimateFidelityAction, estimateJointFidelityAction, nominateConcurrentRefinement, buildMixedMeasuredActionPanel, summarizeMixedConcurrentDomain, summarizeProbeMeasuredConcurrentDomain, combineConcurrentActionDomains, matchedFidelityFrameEvidence, measuredFidelityPair, recommendationQuality, recommendationVideoRate, recommendationEncodeEffort, measuredRecommendationPoints, selectAnchoredRecommendationSet, measuredRecommendationSet, prepareAnchoredReplacementGain, prepareJointQualityDiscovery, measureMarginalUtility, estimateMarginalUtilityRate, estimateTitleMarginalUtilityRate, estimatedEconomicBound } from '../src/main/services/OptimStreamRecommendationSet.mjs'
 
 const p = (key, mean, p5, savings, effort) => ({ key, mean, p5, savings, effort })
@@ -1892,4 +1892,70 @@ test('matched full-file context pairs retain outcomes and exclude legacy and hel
       metricBasis:'metric-v1',sameMetricContract:(a,b)=>a===b})
   assert.deepEqual(pairs.map(row=>[row.outcome,row.deltaMean,row.deltaP5,row.encodeWallMs]),
     [['verified',1,1,3000],['rejected',-1,-1,4000]])
+})
+
+function temporalContextFixture(){
+  const h=x=>x.repeat(64)
+  const base={contentSha256:h('1'),candidateKey:'candidate',commandFingerprint:h('2'),
+    metricFingerprint:h('3'),scorerContextFingerprint:h('4'),timeBase:[1,1000],
+    windows:[{startSeconds:2,durationSeconds:1,frames:[[2010,h('a')],[2050,h('b')]]}]}
+  const parent={...base,scope:h('5'),denoised:{mean:94,p5:91}}
+  const child={...base,scope:h('6'),denoised:{mean:93,p5:90}}
+  const full={...base,denoised:{mean:92,p5:89},sourceBytes:100,actualOutputBytes:80,byteStatus:'complete',outcome:'verified'}
+  const cost={timingMode:'isolated',reused:false,incrementalProbeWallMs:430}
+  return {trial:{parent,child,full,kind:'context-extension',cost},
+    split:{trainingSources:[h('1')],heldOutSources:[h('9')],reservedAuditWindows:[{startSeconds:6,durationSeconds:1}]}}
+}
+
+test('exact temporal context triplets measure signed denoised prediction error at incremental probe cost',()=>{
+  const {trial,split}=temporalContextFixture()
+  const result=pairTemporalContextTrial(trial,split)
+  assert.deepEqual(result.predictionError,{short:{mean:2,p5:2},refined:{mean:1,p5:1}})
+  assert.equal(result.incrementalProbeWallMs,430)
+  assert.equal(result.actualBytesSaved,20)
+  assert.equal(result.publicationQualified,false)
+  assert.equal(result.fitEligible,true)
+  const rejected=pairTemporalContextTrial({...trial,full:{...trial.full,outcome:'rejected',actualOutputBytes:105}},split)
+  assert.equal(rejected.outcome,'rejected')
+  assert.equal(rejected.fitEligible,true)
+  assert.equal(rejected.actualBytesSaved,-5)
+  assert.deepEqual(rejected.predictionError,result.predictionError)
+})
+
+test('temporal context pairing rejects different frames, measurement conditions, audit overlap and missing costs',()=>{
+  const {trial,split}=temporalContextFixture()
+  const {parent,child,full,cost}=trial
+  const [center]=parent.windows
+  for(const change of [
+    {windows:[{...center,frames:[[2010,'b'.repeat(64)],[2050,'a'.repeat(64)]]}]},
+    {windows:[{...center,frames:[[2011,'a'.repeat(64)],[2050,'b'.repeat(64)]]}]},
+    {windows:[{...center,startSeconds:2.01}]},
+    {timeBase:[1,90000]},
+    {scorerContextFingerprint:'7'.repeat(64)},
+    {metricFingerprint:'7'.repeat(64)},
+    {commandFingerprint:'7'.repeat(64)},
+    {denoised:undefined},
+  ]){
+    assert.equal(pairTemporalContextTrial({...trial,child:{...child,...change}},split),undefined)
+    assert.equal(pairTemporalContextTrial({...trial,full:{...full,...change}},split),undefined)
+  }
+  for(const change of [{incrementalProbeWallMs:undefined},{incrementalProbeWallMs:0},{reused:true},{timingMode:'parallel'}])
+    assert.equal(pairTemporalContextTrial({...trial,cost:{...cost,...change}},split),undefined)
+  assert.equal(pairTemporalContextTrial(trial,{...split,reservedAuditWindows:[{startSeconds:2.9,durationSeconds:1}]}),undefined)
+  assert.equal(pairTemporalContextTrial(trial,{...split,trainingSources:[],heldOutSources:[parent.contentSha256]}),undefined)
+  assert.throws(()=>pairTemporalContextTrial(trial,{...split,heldOutSources:[parent.contentSha256]}),/Overlapping/)
+})
+
+test('size-censored temporal attempts retain only a lower bound and never become fit data',()=>{
+  const {trial,split}=temporalContextFixture()
+  const full={...trial.full,outcome:'rejected',byteStatus:'size-censored',
+    lowerBoundBytes:100,actualOutputBytes:undefined,denoised:undefined}
+  const result=pairTemporalContextTrial({...trial,full},split)
+  assert.equal(result.outcome,'rejected')
+  assert.equal(result.fitEligible,false)
+  assert.equal(result.lowerBoundBytes,100)
+  assert.equal(result.actualOutputBytes,undefined)
+  assert.equal(result.predictionError,undefined)
+  assert.equal(pairTemporalContextTrial({...trial,full:{...full,lowerBoundBytes:99}},split),undefined)
+  assert.equal(pairTemporalContextTrial({...trial,full:{...full,denoised:trial.full.denoised}},split),undefined)
 })

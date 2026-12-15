@@ -6,6 +6,74 @@ const digest = value => createHash('sha256').update(JSON.stringify(value)).diges
 const validHash = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value)
 const positive = value => Number.isFinite(value) && value > 0
 
+
+/** Match complete, already-scored tuning centers for one transition. Exact
+ * panel identity is deliberately stronger than equal durations or counts.
+ * The result is candidate research evidence, not an approval or a prior. */
+export function pairTemporalContextTrial({parent,child,full,kind,cost},{
+  trainingSources,heldOutSources,reservedAuditWindows
+}){
+  const training=new Set(canonicalPriorSourceKeys(trainingSources))
+  const heldOut=canonicalPriorSourceKeys(heldOutSources)
+  if(heldOut.some(key=>training.has(key)))throw new Error('Overlapping context training and held-out titles')
+  const validWindow=w=>w&&Number.isFinite(w.startSeconds)&&w.startSeconds>=0&&
+    positive(w.durationSeconds)&&Number.isFinite(w.startSeconds+w.durationSeconds)
+  if(!Array.isArray(reservedAuditWindows)||!reservedAuditWindows.every(validWindow))
+    throw new Error('Require frozen reserved audit windows')
+  const sameSourceAndCommand=(a,b)=>b&&a.contentSha256===b.contentSha256&&
+    a.candidateKey===b.candidateKey&&a.commandFingerprint===b.commandFingerprint
+  if(!parent||!child||!full||!training.has(parent.contentSha256)||
+     typeof parent.candidateKey!=='string'||!parent.candidateKey||!validHash(parent.commandFingerprint)||
+     !sameSourceAndCommand(parent,child)||!sameSourceAndCommand(parent,full)||
+     ![parent.scope,child.scope].every(validHash)||parent.scope===child.scope||
+     !['context-extension','temporal-expansion'].includes(kind)||
+     cost?.timingMode!=='isolated'||cost.reused!==false||!positive(cost.incrementalProbeWallMs))return undefined
+
+  const overlaps=(a,b)=>a.startSeconds<b.startSeconds+b.durationSeconds&&b.startSeconds<a.startSeconds+a.durationSeconds
+  const center=arm=>{
+    const { metricFingerprint,scorerContextFingerprint,timeBase,windows,denoised }=arm
+    if(!validHash(metricFingerprint)||!validHash(scorerContextFingerprint)||
+      !Array.isArray(timeBase)||timeBase.length!==2||!timeBase.every(n=>Number.isSafeInteger(n)&&n>0)||
+      !Array.isArray(windows)||!windows.length||
+      ![denoised?.mean,denoised?.p5].every(score=>Number.isFinite(score)&&score>=0&&score<=100))return undefined
+    if(!windows.every((w,i)=>validWindow(w)&&!reservedAuditWindows.some(a=>overlaps(a,w))&&
+      !windows.slice(0,i).some(a=>overlaps(a,w))&&Array.isArray(w.frames)&&w.frames.length&&
+      w.frames.every((frame,j)=>Array.isArray(frame)&&frame.length===2&&Number.isSafeInteger(frame[0])&&
+        validHash(frame[1])&&(!j||frame[0]>w.frames[j-1][0]))))return undefined
+    // A canonical scalar/array encoding avoids digest differences from
+    // object property order and retains exact signed source-clock ticks.
+    return digest(['tuning-center-v1',metricFingerprint,scorerContextFingerprint,timeBase,
+      windows.map(w=>[w.startSeconds,w.durationSeconds,w.frames])])
+  }
+  const scoredPanelFingerprint=center(parent)
+  if(!scoredPanelFingerprint||center(child)!==scoredPanelFingerprint||
+     !Number.isSafeInteger(full.sourceBytes)||full.sourceBytes<=0)return undefined
+  const receipt={
+    evidenceKind:'matched-context-transition-v1',contentSha256:parent.contentSha256,
+    candidateKey:parent.candidateKey,commandFingerprint:parent.commandFingerprint,kind,
+    parentScope:parent.scope,childScope:child.scope,scoredPanelFingerprint,
+    frames:parent.windows.reduce((n,w)=>n+w.frames.length,0),
+    timingMode:cost.timingMode,incrementalProbeWallMs:cost.incrementalProbeWallMs,
+    short:{mean:parent.denoised.mean,p5:parent.denoised.p5},
+    refined:{mean:child.denoised.mean,p5:child.denoised.p5},
+    sourceBytes:full.sourceBytes,publicationQualified:false
+  }
+  if(full.byteStatus==='size-censored'){
+    if(full.outcome!=='rejected'||!Number.isSafeInteger(full.lowerBoundBytes)||full.lowerBoundBytes<full.sourceBytes||
+       full.actualOutputBytes!==undefined||full.denoised!==undefined)return undefined
+    return {...receipt,outcome:'rejected',byteStatus:full.byteStatus,lowerBoundBytes:full.lowerBoundBytes,fitEligible:false}
+  }
+  if(full.byteStatus!=='complete'||!['verified','rejected'].includes(full.outcome)||
+     !Number.isSafeInteger(full.actualOutputBytes)||full.actualOutputBytes<=0||full.lowerBoundBytes!==undefined||
+     (full.outcome==='verified'&&full.actualOutputBytes>=full.sourceBytes)||center(full)!==scoredPanelFingerprint)return undefined
+  const truth={mean:full.denoised.mean,p5:full.denoised.p5}
+  const error=score=>({mean:score.mean-truth.mean,p5:score.p5-truth.p5})
+  return {...receipt,outcome:full.outcome,byteStatus:full.byteStatus,actualOutputBytes:full.actualOutputBytes,
+    actualBytesSaved:full.sourceBytes-full.actualOutputBytes,continuous:truth,
+    predictionError:{short:error(receipt.short),refined:error(receipt.refined)},fitEligible:true}
+}
+
+
 /** Split-conformal upper order statistic. Insufficient independent titles
  * produce no finite bound, never an extrapolated empirical quantile. */
 export function independentTitleUpperQuantile(values, alpha) {
