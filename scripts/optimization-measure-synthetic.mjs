@@ -1,5 +1,5 @@
 import { measuredRecommendationSet, recommendationQuality, measuredFidelityPair, matchedFidelityFrameEvidence, estimateFidelityAction, measuredAuditPair, nominateAuditReplacementPool, selectRecommendationAction, accumulatePairedDiscrepancy, evaluateJointActionEconomics, jointEconomicStopReceipt, jointSearchCompletion, preferredProbeAcquisition, createNestedFidelityProgression, estimateTitleMarginalUtilityRate, createMeasuredSubsetRefinement, measuredRecommendationPoints, compatibleRefinedKeys, summarizeMeasuredActionDomain } from '../src/main/services/OptimStreamRecommendationSet.mjs'
-import { independentComparisonPlan, independentValidationPlan, orderIndependentAuditPlan, isAbortFrom, createOptimizationTimeBudget, estimateFinalistPanelMs, FINALIST_VALIDATION_POSITIONS, FINALIST_VALIDATION_WINDOW_SECONDS, COMPLETED_OUTPUT_VALIDATION_POSITIONS, createIndependentFinalistPanel, selectIndependentPanelFinalist, evaluateFinalistMeasurement, validateSelectionBindings, auditProgressiveRecommendationSet, captureMatchedCataloguePanels, createProgressiveAuditReceiptCache } from '../src/main/services/OptimizationFinalistValidation.mjs'
+import { independentComparisonPlan, independentValidationPlan, orderIndependentAuditPlan, isAbortFrom, createOptimizationTimeBudget, estimateFinalistPanelMs, FINALIST_VALIDATION_POSITIONS, FINALIST_VALIDATION_WINDOW_SECONDS, COMPLETED_OUTPUT_VALIDATION_POSITIONS, createIndependentFinalistPanel, selectIndependentPanelFinalist, evaluateFinalistMeasurement, validateSelectionBindings, selectionApprovalBinding, auditProgressiveRecommendationSet, captureMatchedCataloguePanels, createProgressiveAuditReceiptCache } from '../src/main/services/OptimizationFinalistValidation.mjs'
 import { link, lstat, mkdir, mkdtemp, open, readFile, readdir, stat, statfs } from 'node:fs/promises'
 import { randomInt } from 'node:crypto'
 import { createOptimStreamScratch, cleanOptimStreamScratch } from '../src/main/services/transcoding/OptimStreamScratch.mjs'
@@ -63,7 +63,7 @@ function compactComparisonCheckpointReport(report, catalogue) {
   return compact
 }
 
-import { adaptiveCalibrationScope, adaptiveCatalogueDigest, prepareAdaptiveCalibration, calibrateJointDecisionResolution, evaluateLiveJointEpoch, createJointReferenceObserver, usesIsolatedJointEvidence, calibratedPanelEconomicHeadroom, evaluateResearchAuditStop } from './optimstream-adaptive-calibration.mjs'
+import { adaptiveCalibrationScope, adaptiveCatalogueDigest, prepareAdaptiveCalibration, calibrateJointDecisionResolution, evaluateLiveJointEpoch, createJointReferenceObserver, usesIsolatedJointEvidence, calibratedPanelEconomicHeadroom, prepareFullFileQualification, evaluateFullFileApproval, evaluateResearchAuditStop } from './optimstream-adaptive-calibration.mjs'
 
 const supportedFileExtensions = new Set(['.mkv', '.mp4', '.webm'])
 
@@ -1033,6 +1033,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
   const sourceUnchanged = async () => sameOptimStreamSourceStat(input, await lstat(sourcePath, { bigint: true }))
   const output = modules.options.encodeTo
   const selection = modules.options.selectedExecution
+  const anchoredSelection=selection?.qualification==='calibrated-full-file-recommendation'
   const reviewRoot = modules.options.reviewDirectory
   if (reviewRoot && (output || !path.isAbsolute(reviewRoot) || !(await lstat(reviewRoot)).isDirectory() ||
       !modules.options.targetCodec || !modules.options.expectedSourceKey || !Number.isFinite(modules.options.videoRateCeiling) ||
@@ -1672,21 +1673,32 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     if (modules.options.replaySeedOnly) return { decision: 'replay-seed-only', catalogueSize: catalogue.length, initialMeasurements: measured.length }
     const requiresIndependentValidation = !capture && !qualification
     const tuningEvidence = searchWindows.map((window, i) => ({ ...window, label: `tuning-${i + 1}` }))
+    const anchoredAudit=anchoredSelection||modules.options.solverKind==='anchored-replacement-experimental'
+    const reservedOutputWindows=anchoredAudit?measurement.planMeasuredSampleWindows(analysis.durationMs,
+      COMPLETED_OUTPUT_VALIDATION_POSITIONS,modules.config.transcoding.sampleDurationSeconds).map((w,i)=>({...w,label:'output-'+i})):[]
     const reservedAuditPlan = !capture && !qualification ? contentAuditPlan ?? session?.auditPlan ??
-      (modules.options.solverKind==='anchored-replacement-experimental'?independentComparisonPlan:independentValidationPlan)(
-        measurement, analysis.durationMs, FINALIST_VALIDATION_POSITIONS, FINALIST_VALIDATION_WINDOW_SECONDS, tuningEvidence,
+      (anchoredAudit?independentComparisonPlan:independentValidationPlan)(
+        measurement, analysis.durationMs, FINALIST_VALIDATION_POSITIONS, FINALIST_VALIDATION_WINDOW_SECONDS,
+        [...tuningEvidence,...reservedOutputWindows],
       ) : undefined
     // Draw once before any live tuning/audit dispatch. The reference replay
     // uses the geometry-only order frozen in the capture, never its outcomes.
-    const auditPlan=modules.options.solverKind==='anchored-replacement-experimental'?
-      orderIndependentAuditPlan(reservedAuditPlan,size=>randomInt(size),modules.options.jointReference?.jointCataloguePanels?.auditWindows):
+    const auditPlan=anchoredAudit?
+      orderIndependentAuditPlan(reservedAuditPlan,size=>randomInt(size),anchoredSelection?selection.auditPlan.windows:
+        modules.options.jointReference?.jointCataloguePanels?.auditWindows):
       reservedAuditPlan
     const currentFrontier = () => policy.getNonDominatedMeasuredCandidates(qualityProfile, measured, maximumOutputBytesPerSecond)
     const auditPreparation = { samples: [] }
-    const auditMeasurementScope = auditPlan?.independent ? scopeForWindows(auditPlan.windows, 'finalist-audit') : undefined
-    const selectionBinding=(candidate,tuning,profile=qualityProfile)=>{
+    const auditMeasurementScope = auditPlan?.independent ? scopeForWindows(auditPlan.windows,
+      anchoredAudit?'anchored-qualified-audit-v1':'finalist-audit') : undefined
+    const exactQualificationObservation=(candidate,tuning)=>optimStreamMeasurementKey(['qualified-observations-v1',
+      ...[candidate,tuning].map(row=>[row.sampleResponseFingerprint,row.metricBasis,row.outputBytes,row.sampledDurationSeconds,
+        row.encodingDurationMs,row.vmafMean,row.vmafP5,row.cambiMean,row.pooledStructuralVmaf,row.qualityWindows,row.grainDiagnostics])])
+    const selectionBinding=(candidate,tuning,profile=qualityProfile,approval)=>{
       const {targetCodec}=modules.options
-      return {version:1,qualification:'independently-measured-relative-recommendation',
+      return {version:1,qualification:approval?'calibrated-full-file-recommendation':'independently-measured-relative-recommendation',
+        ...(approval?{qualificationScope:approval.scope,calibrationFingerprint:approval.calibrationFingerprint,
+          qualificationObservationFingerprint:exactQualificationObservation(candidate,tuning)}:{}),
         sourceKey,measurementScope,auditScope:auditMeasurementScope,measurementVersion:policy.MEASUREMENT_VERSION,
         searchVersion:policy.OPTIMIZATION_SEARCH_VERSION,capabilityFingerprint:fingerprint,measurementFingerprint,
         candidateKey:policy.candidateEncodingKey(candidate),commandFingerprint:optimStreamCommandFingerprint(commandFor(candidate)),
@@ -1704,7 +1716,11 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         maximumOutputBytesPerSecond,commandFor,new Set(),row=>row.sampleResponseFingerprint===selection.auditResponseFingerprint)
       selectedAudit=cached.measurements[0]?.candidate
       if(!selectedAudit)throw new Error('Authoritative selected audit observation is missing; renew qualification')
-      validateSelectionBindings(selection,selectionBinding(selectedAudit,measured[0]))
+      validateSelectionBindings(selection,selectionBinding(selectedAudit,measured[0],qualityProfile,
+        anchoredSelection?{scope:selection.qualificationScope,calibrationFingerprint:selection.calibrationFingerprint}:undefined))
+      if(anchoredSelection&&!await modules.observationStore.hasSelectionApproval(
+        optimStreamMeasurementKey(selectionApprovalBinding(selection))))
+        throw new Error('Selected anchored configuration has no authoritative local calibrated approval')
       const admission=evaluateFinalistMeasurement(policy,qualityProfile,maximumOutputBytesPerSecond,{candidates:[selectedAudit]})
       if(admission.status!=='passed')throw new Error('Selected audit observation no longer passes finalist policy')
       if(!await sourceUnchanged())throw new Error('Source changed before selected execution')
@@ -1775,6 +1791,20 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     const jointDecisionScope = optimStreamMeasurementKey(['joint-decision-shadow-v11-randomized-audit',policy.MEASUREMENT_VERSION,
       policy.OPTIMIZATION_SEARCH_VERSION,fingerprint,measurementFingerprint,metricBasis,outputExtension,grainPolicy,
       timingMode,adaptiveCatalogueDigest(catalogue),samplePositions,sampleDurationSeconds])
+    // Qualification evidence is configured by the local host, not by the
+    // public discovery request. The research panel envelope is not approval.
+    const fullFileQualificationScope=optimStreamMeasurementKey(['full-file-qualification-v1',jointDecisionScope,
+      encoderPolicy,modules.options.targetCodec??null,qualityProfile,modules.options.videoRateCeiling??null])
+    let fullFileCalibration,fullFileEvaluation
+    const calibrationFile=process.env.OPTIMSTREAM_FULL_FILE_CALIBRATION
+    if(calibrationFile&&anchoredAudit&&!selection&&!modules.options.anchoredSearch&&!modules.options.jointPanelCapture&&
+      !modules.options.jointReference&&!experimentalMeasurement&&!session&&!capture&&sourceIdentity.kind==='filesystem-v1'){
+      if(!path.isAbsolute(calibrationFile))throw new Error('OPTIMSTREAM_FULL_FILE_CALIBRATION requires an absolute local path')
+      const info=await lstat(calibrationFile)
+      if(!info.isFile()||info.size>64*1024*1024)throw new Error('Invalid local full-file calibration artifact')
+      fullFileCalibration=prepareFullFileQualification(JSON.parse(await readFile(calibrationFile,'utf8')),
+        {scope:fullFileQualificationScope,sourceKey})
+    }
     const jointInput=modules.options.jointCalibrationShadow
     let jointEnvelope, jointExcludedSources, latestJointDecision, latestJointPanelDecision
     if(jointInput){
@@ -1818,7 +1848,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       async planNext(previous){
         const windowSeconds=previous[0].durationSeconds*2
         const reserved=[...auditPlan.windows]
-        if(output)reserved.push(...measurement.planMeasuredSampleWindows(analysis.durationMs,
+        if(output||anchoredAudit)reserved.push(...measurement.planMeasuredSampleWindows(analysis.durationMs,
           COMPLETED_OUTPUT_VALIDATION_POSITIONS,modules.config.transcoding.sampleDurationSeconds))
         const request={inputPath:sourcePath,durationMs:analysis.durationMs,
           positions:previous.map(w=>(w.startSeconds+w.durationSeconds/2)*1000/analysis.durationMs),
@@ -2157,11 +2187,12 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
           recommendationQualityBasis: grainPolicy === 'remove' ? 'primary-reference' : 'symmetric-filtered',
           recommendationSource: { sourceRate: Number(input.size) * 1000 / analysis.durationMs, retainedRate: retainedBytesPerSecond },
           economics: qualification || capture ? undefined : policy.optimStreamEconomicSearch(analysis.durationMs / 1000),
-          ...((jointEnvelope||referenceObserver)?{onForecast:forecast=>jointForecasts.set(policy.candidateEncodingKey(forecast.point),forecast.jointCenter)}:{}) },
+          ...((jointEnvelope||referenceObserver||fullFileCalibration?.status==='available')?
+            {onForecast:forecast=>jointForecasts.set(policy.candidateEncodingKey(forecast.point),forecast.jointCenter)}:{}) },
       onOrderedChoice: point => trace?.('search-choice', { reason: point ? 'capture-order' : 'no-eligible-coordinate', point, attempted: attempted.size }),
       onDecision: choice => {
         trace?.('search-choice', { ...choice, attempted: attempted.size, remainingMs: Math.max(0, budget.tuningDeadline - performance.now()) })
-        if(jointEnvelope||referenceObserver){
+        if(jointEnvelope||referenceObserver||fullFileCalibration?.status==='available'){
           const eligible=!choice.restrictedNomination&&choice.acquisitionScope?.stage==='unrestricted'
           if(eligible){
             lastJointEpoch={forecasts:new Map(jointForecasts),measuredCount:measured.length,attemptedCount:attempted.size}
@@ -2319,12 +2350,18 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       ? await auditProgressiveRecommendationSet({tuningCandidates:measured,tuningSet:tuningRecommendationSet,
         options:recommendationOptions,windows:auditPlan.windows,signal:budget.validationSignal,includeReplacements:true,
         allowAdaptiveStop:modules.options.jointAuditStop===true,
-        onPrefix:(jointEnvelope||referenceObserver)?({rows,set})=>{
+        onPrefix:(jointEnvelope||referenceObserver||fullFileCalibration?.status==='available')?({rows,set})=>{
           // Never reuse a forecast from before the last observation or
           // from a restricted nomination. Audit exposure is adaptive.
           const forecasts=lastJointEpoch?.measuredCount===measured.length&&lastJointEpoch.attemptedCount===attempted.size
             ? lastJointEpoch.forecasts:new Map()
           referenceObserver?.observe({measured,forecasts,auditRows:rows,effortReference:tuningRecommendationSet.effortReference})
+          if(fullFileCalibration?.status==='available'){
+            fullFileEvaluation=evaluateLiveJointEpoch({envelope:fullFileCalibration.envelope,
+              excludedSources:fullFileCalibration.excludedSources,scope:fullFileQualificationScope,sourceSha256:sourceKey,
+              catalogue,measured,forecasts,...recommendationOptions,numericalError:fullFileCalibration.numericalError,
+              auditRows:rows,auditSelectedKeys:set.keys,effortReference:tuningRecommendationSet.effortReference})
+          }
           if(!jointEnvelope)return undefined
           const evaluation=evaluateLiveJointEpoch({envelope:jointEnvelope,excludedSources:jointExcludedSources,
             scope:jointDecisionScope,sourceSha256:sourceKey,catalogue,measured,forecasts,
@@ -2357,6 +2394,16 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         async measureBlock(candidate,index) {
           return (await qualificationReceipts.measure(candidate,index,budget.validationSignal)).result
         },poolBlocks:measurement.poolProgressiveAuditCandidate}) : undefined
+    const qualifiedOutputPlan=anchoredSolver&&auditPlan?.independent?independentValidationPlan(measurement,analysis.durationMs,
+      COMPLETED_OUTPUT_VALIDATION_POSITIONS,modules.config.transcoding.sampleDurationSeconds,
+      [...tuningEvidence,...auditPlan.windows.map((w,i)=>({...w,label:'audit-'+i}))]):undefined
+    let anchoredApproval=anchoredSolver?evaluateFullFileApproval(fullFileCalibration,fullFileEvaluation,
+      recommendationPanel?.set?.keys??[],{
+        auditComplete:recommendationPanel?.status==='panel-observed'&&recommendationPanel.prefixes.at(-1)?.blocks===auditPlan?.windows.length,
+        outputPlanIndependent:qualifiedOutputPlan?.independent===true}):undefined
+    if(anchoredApproval?.status==='validated'&&(metricBasis?.model!=='vmaf_v1.0.16_3d0h'||!measurementKey||
+      modules.options.videoRateCeiling!==undefined||retainedStreams.some(s=>!['audio','subtitle'].includes(s.codec_type))))
+      anchoredApproval={status:'insufficient-validation',reason:'unsupported-selected-execution-contract',liveQualification:false}
     if(recommendationPanel&&qualificationHistory.length){
       recommendationPanel.adaptiveExposure=true
       if(recommendationPanel.qualification==='independent-panel-measured')recommendationPanel.qualification='adaptive-panel-measured'
@@ -2399,8 +2446,11 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       selected = recommendationPanel?.recommendations[0]
       decision = selected ? recommendationPanel?.status==='panel-prefix-observed'?'research-prefix-relative-recommendation':
         recommendationPanel?.adaptiveExposure?'adaptively-audited-relative-recommendation':'independently-measured-relative-recommendation' : 'insufficient-validation'
-      validation = { status: 'insufficient-validation', reason: 'anchored-calibrated-qualification-pending',
-        observations: recommendationPanel?.observations ?? [] }
+      validation = anchoredApproval?.status==='validated'&&selected?
+        {status:'validated',winner:selected,qualification:anchoredApproval,observations:recommendationPanel.observations}:
+        {status:'insufficient-validation',reason:anchoredApproval?.reason??'anchored-calibrated-qualification-pending',
+          observations:recommendationPanel?.observations??[]}
+      if(validation.status==='validated')decision='calibrated-full-file-recommendation'
     } else if (requiresIndependentValidation && auditPlan) {
       validation = !observedBest ? { status: 'not-started-no-observed-qualifier', observations: [] }
         : !auditPlan.independent ? { status: 'insufficient-validation', reason: 'audit-windows-overlap', observations: [] }
@@ -2592,6 +2642,31 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       sourceDurationSeconds:analysis.durationMs/1000,nonVideoBytesPerSecond:retainedBytesPerSecond,
       maximumVideoBytesPerSecond:maximumOutputBytesPerSecond,...(selection?{searchedProfile:qualityProfile}:{})}
     let qualityChoices=policy.summarizeMeasuredOptimizationQualityChoices(choiceOptions)
+    if(anchoredApproval?.status==='validated'&&!selection&&!output){
+      const prepared=[]
+      for(const candidate of recommendationPanel.recommendations){
+        const key=policy.candidateEncodingKey(candidate)
+        const tuning=measured.find(row=>policy.candidateEncodingKey(row)===key)
+        const progress=qualificationReceipts.progress(candidate,progressiveBlocks.length,measurement.poolProgressiveAuditCandidate)
+        if(!tuning?.sampleResponseFingerprint||!candidate.sampleResponseFingerprint||!progress.complete||
+          progress.pooled?.sampleResponseFingerprint!==candidate.sampleResponseFingerprint||
+          evaluateFinalistMeasurement(policy,qualityProfile,maximumOutputBytesPerSecond,{candidates:[candidate]}).status!=='passed')continue
+        if(!await sourceUnchanged())throw new Error('Source changed before persisting qualified audit')
+        const saved=await modules.observationStore.upsertMeasured(auditMeasurementScope,candidate,
+          {probeWallMs:progress.elapsedMs,timingMode},()=>commandFor(candidate))
+        if(saved)prepared.push(selectionBinding(candidate,tuning,qualityProfile,anchoredApproval))
+      }
+      if(prepared.length===anchoredApproval.keys.length){
+        for(const receipt of prepared){
+          await modules.observationStore.recordSelectionApproval(optimStreamMeasurementKey(selectionApprovalBinding(receipt)))
+          selectionReceipts.push(receipt)
+        }
+      }else{
+        anchoredApproval={status:'insufficient-validation',reason:'qualified-selection-receipt-unavailable',liveQualification:false}
+        validation={status:'insufficient-validation',reason:anchoredApproval.reason,observations:recommendationPanel.observations}
+        decision='insufficient-validation'
+      }
+    }
     // Each profile winner must come from the existing shared independent
     // panel. Do not run three independent searches or present its tuning
     // winner as an approved configuration when the held-out winner differs.
@@ -2662,8 +2737,14 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         auditCompleted:recommendationPanel?.status==='panel-observed'&&recommendationPanel.prefixes.at(-1)?.blocks===auditPlan.windows.length,
         interrupted:searchTimedOut||budget.validationSignal.aborted})}:{}),
       ...(concurrentProbes ? { concurrentAcquisition: { policy:'distinct-device-adaptive-score-pair-v3', choices:concurrentChoices,batches:concurrentBatches, statisticalCoverage:false } } : {}),
-      ...(anchoredSolver ? { recommendationPanel, recommendations: recommendationPanel?.recommendations ?? [],
-        recommendationQualification: recommendationPanel?.status==='panel-prefix-observed'?'research-prefix-adequate; full qualification pending':'calibrated-qualification-pending',
+      ...(anchoredSolver ? { recommendationPanel,
+        recommendations:(recommendationPanel?.recommendations??[]).map(candidate=>{
+          const receipt=selectionReceipts.find(row=>row.candidateKey===policy.candidateEncodingKey(candidate))
+          return receipt?{...candidate,qualification:receipt.qualification,selectionReceipt:receipt}:candidate
+        }),
+        fullFileQualificationScope,anchoredApproval,
+        recommendationQualification:anchoredApproval?.status==='validated'?'calibrated-full-file-recommendation':
+          recommendationPanel?.status==='panel-prefix-observed'?'research-prefix-adequate; full qualification pending':'calibrated-qualification-pending',
         fidelityLearning: fidelityLearning ?? { status: 'not-dispatched' }, fidelityHistory,qualificationHistory,modelRefinementHistory:modelRefinementHistory.map(({signature,...row})=>row),
         acquisitionEconomics:latestJointEconomics??{complete:false,reason:'not-evaluated'},
         newCoordinateEconomicStop:search.newCoordinateEconomicStop,

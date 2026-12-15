@@ -118,11 +118,11 @@ export const selectionReceipt = z.strictObject({
     overlaps: z.array(z.strictObject({windowIndex:z.number().int().nonnegative(),with:z.string()})).length(0),
   }),
   qualification: z.enum(['independently-measured-relative-recommendation','calibrated-full-file-recommendation']),
-  qualificationScope: digest.optional(), calibrationFingerprint: digest.optional(),
+  qualificationScope: digest.optional(), calibrationFingerprint: digest.optional(), qualificationObservationFingerprint:digest.optional(),
 }).superRefine((receipt,ctx)=>{
   const calibrated=receipt.qualification==='calibrated-full-file-recommendation'
-  if(calibrated!==Boolean(receipt.qualificationScope&&receipt.calibrationFingerprint)||
-    (!calibrated&&(receipt.qualificationScope||receipt.calibrationFingerprint)))
+  if(calibrated!==Boolean(receipt.qualificationScope&&receipt.calibrationFingerprint&&receipt.qualificationObservationFingerprint)||
+    (!calibrated&&(receipt.qualificationScope||receipt.calibrationFingerprint||receipt.qualificationObservationFingerprint)))
     ctx.addIssue({code:'custom',message:'Calibrated selections require a complete calibration binding'})
 })
 export const encodeSelectionRequest = z.strictObject({
