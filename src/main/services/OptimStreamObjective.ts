@@ -1,4 +1,4 @@
-import { dispatchBudgetBlock as optimStreamDispatchBudgetBlock, paretoEnvelope as sharedParetoEnvelope, paretoCoverGap, normalizedParetoGap, normalCdf, logNormalCdf, boundedExpectedImprovement, logBoundedExpectedImprovement, softWithinGroupSlope, createCovarianceFactor, fitCensoredGaussianSteps, logCostAwareImprovement, prefersAcquisition, type CovarianceFactor, uncoveredParetoBoxes, prepareParetoGain, bayesianProbeValue, twoStepNetUpperBound, positiveGainUpperBound, preparePositiveParetoPayoffBound, twoStepParetoValuesSteps, twoStepParetoRefinementSteps, type ParetoRefinementOptions, type ParetoRefinementResult, type GaussianUtilityAxis } from '@fluxcommon/optimization'
+import { dispatchBudgetBlock as optimStreamDispatchBudgetBlock, paretoEnvelope as sharedParetoEnvelope, paretoCoverGap, normalizedParetoGap, normalCdf, logNormalCdf, conditionalGaussian, boundedExpectedImprovement, logBoundedExpectedImprovement, softWithinGroupSlope, createCovarianceFactor, fitCensoredGaussianSteps, logCostAwareImprovement, prefersAcquisition, type CovarianceFactor, uncoveredParetoBoxes, prepareParetoGain, bayesianProbeValue, twoStepNetUpperBound, positiveGainUpperBound, preparePositiveParetoPayoffBound, twoStepParetoValuesSteps, twoStepParetoRefinementSteps, type ParetoRefinementOptions, type ParetoRefinementResult, type GaussianUtilityAxis } from '@fluxcommon/optimization'
 export { logNormalCdf, lowerBoundGaussianUpdate } from '@fluxcommon/optimization'
 import { prepareAnchoredReplacementGain, prepareJointQualityDiscovery, estimateTitleMarginalUtilityRate, estimatedEconomicBound, widenWithPairedDiscrepancy, recommendationQuality, recommendationVideoRate, recommendationEncodeEffort, type PairedDiscrepancy, type RecommendationRefinementReceipt, type RecommendationQualityBasis, type MarginalUtilityReceipt, type MarginalUtilityTrajectory } from './OptimStreamRecommendationSet.mjs'
 import { vmafIncludesCambi } from './OptimizationMetricContract.mjs'
@@ -366,6 +366,30 @@ export function transferPredictiveLogScore(prediction: Gaussian, value: number, 
   return Number.isFinite(score) ? score : undefined
 }
 
+/** Score an entire simultaneously revealed pair against the same frozen
+ * predictive distribution. For a mixed exact/censored pair use the exact
+ * marginal density and conditional survival probability. Two correlated
+ * censored outcomes require a bivariate tail integral: abstain rather than
+ * substitute independent probabilities. */
+export function transferPairPredictiveLogScore(first: Gaussian, second: Gaussian,
+  covariance: number, a: number, b: number, noiseVariance: number, censoredA = false, censoredB = false): number | undefined {
+  if (![first.mean,first.sd,second.mean,second.sd,covariance,a,b,noiseVariance].every(Number.isFinite) ||
+      first.sd<0 || second.sd<0 || noiseVariance<0) return undefined
+  const x={mean:first.mean,sd:Math.sqrt(first.sd**2+noiseVariance)}
+  const y={mean:second.mean,sd:Math.sqrt(second.sd**2+noiseVariance)}
+  if (!(x.sd>0 && y.sd>0) || Math.abs(covariance)>=x.sd*y.sd) return undefined
+  if(covariance===0){
+    const u=transferPredictiveLogScore(x,a,0,censoredA),v=transferPredictiveLogScore(y,b,0,censoredB)
+    return u===undefined||v===undefined?undefined:u+v
+  }
+  if(censoredA&&censoredB)return undefined
+  const known=censoredA?y:x, other=censoredA?x:y, observed=censoredA?b:a, outcome=censoredA?a:b
+  const marginal=transferPredictiveLogScore(known,observed,0)
+  const conditional=conditionalGaussian(other,known,covariance,observed,undefined)
+  const remaining=transferPredictiveLogScore(conditional,outcome,0,censoredA||censoredB)
+  return marginal===undefined||remaining===undefined?undefined:marginal+remaining
+}
+
 /** Equal initial model odds, updated by strictly prequential log scores.
  * The numeric floor preserves both experts, not a user-tuned mixing threshold. */
 export function transferModelWeight(logOdds: number): number {
@@ -402,7 +426,9 @@ function* guardedHierarchicalChannel(rows: HierarchicalRow[], channel: Parameter
   const key=JSON.stringify([channel,parameters,historical.map(transferRowSignature),baseline.map(transferRowSignature)])
   const signature=live.map(transferRowSignature)
   let receipt=cache.transferScores.get(key)
-  if (!receipt || receipt.prefix.length>signature.length || receipt.prefix.some((v,i)=>v!==signature[i]))
+  if (!receipt || receipt.prefix.length>signature.length || receipt.prefix.some((v,i)=>v!==signature[i]) ||
+      (receipt.prefix.length>0&&receipt.prefix.length<live.length&&
+        live[receipt.prefix.length-1].revealedAt===live[receipt.prefix.length].revealedAt))
     receipt={prefix:[],logOdds:0,scored:0,fitBuilds:0,fitReuses:0}
   const scoreReceipt=receipt
   // The final pair of experts at epoch n is exactly the pair required to
@@ -425,24 +451,30 @@ function* guardedHierarchicalChannel(rows: HierarchicalRow[], channel: Parameter
   // Score only genuinely revealed live outcomes, including censored probes,
   // against predictions conditioned on earlier evidence. Unknown chronology
   // (e.g. imported cache rows) remains conditioning-only evidence.
-  for(let i=receipt.prefix.length;i<live.length;i++){
+  for(let i=receipt.prefix.length;i<live.length;){
     yield
-    const next=live[i]
-    // Concurrent outcomes share a frozen reveal epoch. Avoid scoring one
-    // conditional on another outcome that was hidden at dispatch time.
-    // A joint predictive likelihood for the group remains to be qualified.
-    if(live[i-1]?.revealedAt===next.revealedAt||live[i+1]?.revealedAt===next.revealedAt){
-      receipt.prefix.push(signature[i]);cache.transferScores.set(key,receipt);continue
+    let end=i+1
+    while(end<live.length&&live[end].revealedAt===live[i].revealedAt)end++
+    const group=live.slice(i,end)
+    // The scheduler admits at most two simultaneous probes. Larger groups
+    // and unsupported correlated censoring remain conditioning-only.
+    if(group.length<=2){
+      const {targetFit,transferFit}=yield* fitPair(i)
+      const score=(fit:RawHierarchicalFit)=>{
+        const [first,second]=group
+        return second?transferPairPredictiveLogScore(fit.predict(first),fit.predict(second),
+          fit.posteriorCovariance(first,second),first.value,second.value,fit.noiseVariance,first.censored,second.censored):
+          transferPredictiveLogScore(fit.predict(first),first.value,fit.noiseVariance,first.censored)
+      }
+      const a=score(targetFit),b=score(transferFit)
+      if(a!==undefined&&b!==undefined&&Number.isFinite(receipt.logOdds+b-a)){
+        receipt.logOdds+=b-a
+        receipt.scored+=group.length
+      }
     }
-    const {targetFit,transferFit}=yield* fitPair(i)
-    const a=transferPredictiveLogScore(targetFit.predict(next),next.value,targetFit.noiseVariance,next.censored)
-    const b=transferPredictiveLogScore(transferFit.predict(next),next.value,transferFit.noiseVariance,next.censored)
-    if(a!==undefined&&b!==undefined&&Number.isFinite(receipt.logOdds+b-a)){
-      receipt.logOdds+=b-a
-      receipt.scored++
-    }
-    receipt.prefix.push(signature[i])
+    receipt.prefix.push(...signature.slice(i,end))
     cache.transferScores.set(key,receipt)
+    i=end
   }
   const weight=transferModelWeight(receipt.logOdds)
   const {targetFit,transferFit}=yield* fitPair(live.length)

@@ -991,3 +991,18 @@ it('fits the anchored posterior to weighted projections without substituting phy
   expect(raw.outputBytes).toBe(80)
   expect(raw.encodingDurationMs).toBe(3000)
 })
+
+
+it('scores frozen simultaneous outcomes by joint density and conditional censoring',async()=>{
+  const {transferPairPredictiveLogScore:pair,transferPredictiveLogScore:single}=await import('@main/services/OptimStreamObjective')
+  const x={mean:0,sd:1},y={mean:0,sd:2}
+  expect(pair(x,y,0,1,2,0)).toBeCloseTo(single(x,1,0)!+single(y,2,0)!,12)
+  const expected=-Math.log(2*Math.PI)-.5*Math.log(3)-.5*(4+4-4)/3
+  expect(pair(x,y,1,1,2,0)).toBeCloseTo(expected,12)
+  expect(pair(y,x,1,2,1,0)).toBeCloseTo(expected,12)
+  expect(pair(x,y,1,1,1,0,false,true)).toBeCloseTo(single(x,1,0)!+Math.log(.5),6)
+  expect(pair(y,x,1,1,1,0,true,false)).toBeCloseTo(single(x,1,0)!+Math.log(.5),6)
+  expect(pair(x,y,1,1,1,0,true,true)).toBeUndefined()
+  expect(pair(x,y,2,1,1,0)).toBeUndefined()
+  expect(pair(x,y,0,1,1,0,true,true)).toBeCloseTo(single(x,1,0,true)!+single(y,1,0,true)!,12)
+})
