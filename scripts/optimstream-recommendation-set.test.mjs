@@ -638,3 +638,19 @@ test('catalogue capture pools audit prefixes once and identifies terminal panel 
  const missing=await captureMatchedCataloguePanels({...args,measureAuditBlock:async()=>undefined})
  assert.equal(missing.reason,'incomplete-audit-prefix-block')
 })
+
+test('joint decision bounds preserve the quality anchor at every recommendation cardinality',()=>{
+ const row=(key,v)=>({key,lower:v,upper:v,measured:true,qualified:true})
+ const intervals=[row('anchor',[.99,.99,.1]),row('savings',[.8,.8,.9]),row('middle',[.9,.9,.4])]
+ const result=boundJointRecommendationGap({catalogueKeys:intervals.map(r=>r.key),intervals,selectedKeys:intervals.map(r=>r.key),qualityResolution:[0,0]})
+ assert.equal(result.anchored,true)
+ assert.deepEqual(result.cardinalityBounds.map(r=>r.k),[1,2,3])
+ assert.deepEqual(result.cardinalityBounds[0].keys,['anchor'])
+ assert.ok(result.cardinalityBounds.every(r=>r.lower<=r.upper&&r.keys.length<=r.k))
+ assert.ok(result.cardinalityBounds[1].lower>result.cardinalityBounds[0].lower)
+ assert.ok(result.cardinalityBounds[2].lower>result.cardinalityBounds[1].lower)
+ assert.equal(result.maximumCardinalityGap,Math.max(...result.cardinalityBounds.map(r=>r.gap)))
+ assert.equal(result.gap,result.cardinalityBounds[2].gap)
+ const only=boundJointRecommendationGap({catalogueKeys:['anchor'],intervals:intervals.slice(0,1),selectedKeys:['anchor'],qualityResolution:[0,0]})
+ assert.equal(only.maximumCardinalityGap,0)
+})

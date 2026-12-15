@@ -627,19 +627,36 @@ export function boundJointRecommendationGap({catalogueKeys, intervals, selectedK
   // An admitted lower-bound set must contain an anchor that cannot be
   // dominated beyond the declared joint resolution by any possible point.
   // This is deliberately sufficient, not necessary.
-  const anchored=selected.some(p=>possible.every(row=>row.key===p.key||
+  const anchorKeys=new Set(selected.filter(p=>possible.every(row=>row.key===p.key||
     row.upper[0]<p.lower[0]||row.upper[1]<p.lower[1]||
-    (row.upper[0]<=p.lower[0]+qualityResolution[0]&&row.upper[1]<=p.lower[1]+qualityResolution[1])))
-  const vectors=anchored?selected.map(row=>row.lower):[]
-  const lower=vectors.reduce((sum,v,i)=>sum+marginal(v,uncoveredParetoBoxes(vectors.slice(0,i),dims)),0)
-  const boxes=uncoveredParetoBoxes(vectors,dims)
+    (row.upper[0]<=p.lower[0]+qualityResolution[0]&&row.upper[1]<=p.lower[1]+qualityResolution[1]))).map(p=>p.key))
+  const anchored=anchorKeys.size>0
+  const utility=vectors=>vectors.reduce((sum,v,i)=>sum+marginal(v,uncoveredParetoBoxes(vectors.slice(0,i),dims)),0)
   const optimistic=possible.map(row=>row.upper)
-  const top3=values=>values.sort((a,b)=>b-a).slice(0,3).reduce((sum,v)=>sum+v,0)
-  // Ignore the anchor constraint in the optimistic problem, which can only
-  // increase its optimum. Submodularity bounds any three-point set by the
-  // lower set plus the three largest residual gains, including omitted keys.
-  const upper=Math.max(lower,Math.min(1,top3(optimistic.map(volume)),lower+top3(optimistic.map(v=>marginal(v,boxes)))))
-  return {dimensions:dims,covered,anchored,lower,upper,gap:Math.max(0,upper-lower),
+  // Enumerate only subsets of the <=3 returned coordinates. For each k,
+  // the lower utility must have its own supported quality anchor.
+  const subsets=[{keys:[],vectors:[],lower:0}]
+  for(let mask=1;mask<2**selected.length;mask++){
+    const rows=selected.filter((_,i)=>mask&(1<<i))
+    if(!rows.some(row=>anchorKeys.has(row.key)))continue
+    const vectors=rows.map(row=>row.lower)
+    subsets.push({keys:rows.map(row=>row.key),vectors,lower:utility(vectors)})
+  }
+  const top=(values,k)=>values.sort((a,b)=>b-a).slice(0,k).reduce((sum,v)=>sum+v,0)
+  const singletonVolumes=optimistic.map(volume)
+  const cardinalityBounds=[1,2,3].map(k=>{
+    const chosen=subsets.filter(s=>s.keys.length<=k).reduce((best,row)=>row.lower>best.lower?row:best)
+    const boxes=uncoveredParetoBoxes(chosen.vectors,dims)
+    // Ignoring the optimistic anchor restriction can only enlarge H_k.
+    // Bound every omitted coordinate via submodularity, without
+    // enumerating the entire catalogue's pairs or triples.
+    const upper=Math.max(chosen.lower,Math.min(1,top([...singletonVolumes],k),
+      chosen.lower+top(optimistic.map(v=>marginal(v,boxes)),k)))
+    return {k,keys:chosen.keys,lower:chosen.lower,upper,gap:Math.max(0,upper-chosen.lower)}
+  })
+  const {lower,upper,gap}=cardinalityBounds[2]
+  return {dimensions:dims,covered,anchored,lower,upper,gap,cardinalityBounds,
+    maximumCardinalityGap:Math.max(...cardinalityBounds.map(row=>row.gap)),
     feasibleMeasured:measured.length,possiblyFeasible:possible.length,
     evidence:'supplied-simultaneous-intervals',optimalityCertified:false}
 }
