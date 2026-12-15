@@ -73,6 +73,26 @@ export function createOptimizationTimeBudget(totalMs, { reserveFinalist = true, 
   }
 }
 
+/** Check only producer bindings here; never trust caller-supplied quality
+ * values. The caller must retrieve both exact rows from the canonical store
+ * and apply the existing finalist policy before invoking the encoder. */
+export function validateSelectionBindings(receipt, actual) {
+  const fields=['sourceKey','measurementScope','auditScope','measurementVersion','searchVersion',
+    'capabilityFingerprint','measurementFingerprint','candidateKey','commandFingerprint',
+    'qualityProfile','grainPolicy','outputContainer','encoderPolicy','gpuId','targetCodec','sampleDurationSeconds']
+  if(receipt?.version!==1||receipt.qualification!=='independently-measured-relative-recommendation')
+    throw new Error('Unsupported selection receipt')
+  for(const field of fields)if(receipt[field]!==actual[field])throw new Error('Stale selection binding: '+field)
+  const plan=r=>[r?.independent,r?.positions,r?.windows?.map(w=>[w.startSeconds,w.durationSeconds]),r?.overlaps?.length]
+  if(!actual.auditPlan?.independent||JSON.stringify(plan(receipt.auditPlan))!==JSON.stringify(plan(actual.auditPlan))||
+      JSON.stringify(receipt.samplePositions)!==JSON.stringify(actual.samplePositions))
+    throw new Error('Stale selection sampling or audit plan')
+  for(const field of ['tuningResponseFingerprint','auditResponseFingerprint'])
+    if(!/^[a-f0-9]{64}$/.test(receipt[field]??'')||receipt[field]!==actual[field])
+      throw new Error('Missing or changed authoritative selection observation: '+field)
+  return true
+}
+
 /** Translate measured evidence using the same acceptance policy as search. */
 export function evaluateFinalistMeasurement(policy, profile, maximumOutputBytesPerSecond, result) {
   if (!result) return { status: 'insufficient', reason: 'finalist-could-not-be-measured' }

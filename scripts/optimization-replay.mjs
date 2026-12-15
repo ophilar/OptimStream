@@ -480,7 +480,17 @@ async function main() {
         process.exitCode = result.error ? 1 : 0
         return
       }
-      const { sourcePath, outputPath, protocolVersion: version, ...options } = request
+      const { sourcePath, outputPath, protocolVersion: version, ...requestOptions } = request
+      const selection = request.operation==='encode-selection'?request.selection:undefined
+      const options = selection ? {
+        expectedSourceKey:request.expectedSourceKey, ffmpegPath:request.ffmpegPath, ffprobePath:request.ffprobePath,
+        measurementVersion:selection.measurementVersion, searchVersion:selection.searchVersion,
+        expectedCapabilityFingerprint:selection.capabilityFingerprint, expectedMeasurementFingerprint:selection.measurementFingerprint,
+        targetCodec:selection.targetCodec, encoderPolicy:selection.encoderPolicy, gpuId:selection.gpuId,
+        grainPolicy:selection.grainPolicy, outputContainer:selection.outputContainer, qualityProfile:selection.qualityProfile,
+        samplePositions:selection.samplePositions, sampleDurationSeconds:selection.sampleDurationSeconds,
+        selectedExecution:selection,
+      } : requestOptions
       const reviewEvent = options.reviewDirectory ? async event => {
         supervisor?.signal.throwIfAborted()
         const sequence = ++reviewSequence
@@ -528,7 +538,7 @@ async function main() {
             plan: finalistValidation.plan, status: finalistValidation.status,
           }, validatedWinner, probeFailureCount: probeFailures?.length ?? 0,
         } }))
-      } else console.log(JSON.stringify({ protocolVersion: version, report }))
+      } else console.log(JSON.stringify({ protocolVersion: version, ...(selection?{operation:'encode-selection'}:{}), report }))
       process.exitCode = optimizationResultExitCode(report)
     } finally {
       reviewAcknowledgements?.close()

@@ -63,3 +63,20 @@ test('explicit solver discovery preserves the production identity and publicatio
   assert.equal(productionRequest.safeParse({...minimal,solverKind:'unknown'}).success,false)
   assert.equal(productionRequest.safeParse({...minimal,solverKind:'hybrid-adaptive-lexicographic',outputPath:path.resolve('output.mkv')}).success,true)
 })
+
+
+test('selected execution has a strict producer receipt and rejects incompatible requests',()=>{
+  const h='a'.repeat(64),selection={version:1,sourceKey:h,measurementScope:h,auditScope:h,
+    measurementVersion:33,searchVersion:76,capabilityFingerprint:h,measurementFingerprint:h,commandFingerprint:h,
+    candidateKey:'candidate',tuningResponseFingerprint:h,auditResponseFingerprint:h,qualityProfile:'balanced',
+    grainPolicy:'preserve',outputContainer:'mkv',encoderPolicy:'automatic',samplePositions:[.1],sampleDurationSeconds:1,
+    auditPlan:{independent:true,positions:[.5],windows:[{startSeconds:4,durationSeconds:1}],overlaps:[]},
+    qualification:'independently-measured-relative-recommendation'}
+  const request={...minimal,operation:'encode-selection',expectedSourceKey:h,outputPath:path.resolve('output.mkv'),selection}
+  assert.deepEqual(productionRequest.parse(request),request)
+  for(const invalid of [{...request,expectedSourceKey:'b'.repeat(64)},
+    {...request,outputPath:path.resolve('output.mp4')},{...request,selection:{...selection,ffmpegArgs:['-y']}},
+    {...request,selection:{...selection,qualification:'provisional'}},{...request,selection:{...selection,gpuId:'x'}},
+    {...request,selection:{...selection,auditPlan:{...selection.auditPlan,independent:false}}}])
+    assert.equal(productionRequest.safeParse(invalid).success,false)
+})

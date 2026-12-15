@@ -1,7 +1,7 @@
 import { buildLocalSearchCatalogue, resolveBenchmarkCapturePoints, packReplayCatalogue, unpackReplayCatalogue, summarizeSolverDomains, withComparisonCheckpoint, compactComparisonReport } from './optimization-measure-synthetic.mjs'
 import { candidateDeviceKey, candidateFamilyKey, candidateEncodingKey, optimStreamMeasurementKey, optimStreamMeasurementScope, optimStreamCommandFingerprint, optimStreamObservationMatches, hashOptimStreamSourceIdentity, resolveOptimStreamSourceIdentity, optimStreamSourceKey, sameOptimStreamSourceStat } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
 import { summarizeSoftwareDecodeChecks } from './optimization-measure-synthetic.mjs'
-import { auditRankedFinalists, independentComparisonPlan, independentValidationPlan, finalistValidationReserveMs, createOptimizationTimeBudget, estimateFinalistPanelMs, evaluateFinalistMeasurement, createIndependentFinalistPanel, selectIndependentPanelFinalist } from '../src/main/services/OptimizationFinalistValidation.mjs'
+import { auditRankedFinalists, independentComparisonPlan, independentValidationPlan, finalistValidationReserveMs, createOptimizationTimeBudget, estimateFinalistPanelMs, evaluateFinalistMeasurement, validateSelectionBindings, createIndependentFinalistPanel, selectIndependentPanelFinalist } from '../src/main/services/OptimizationFinalistValidation.mjs'
 import { optimStreamReportBinding, projectedVideoRateCeiling } from './optimization-measure-synthetic.mjs'
 import { spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, rmdirSync, writeFileSync, statSync, symlinkSync } from 'node:fs'
@@ -1716,4 +1716,21 @@ test('standalone anchored learning route rejects publication and incompatible ev
   assert.notEqual(legacy.status,0)
   assert.match(legacy.stderr,/--anchored-search requires standalone measurement-only search/)
   assert.match(runStandalone(['--help']).stdout,/--anchored-search/)
+})
+
+test('selected execution binds source, exact stored outcomes, tools and independent geometry',()=>{
+  const h='a'.repeat(64),receipt={version:1,qualification:'independently-measured-relative-recommendation',
+    sourceKey:h,measurementScope:h,auditScope:h,measurementVersion:33,searchVersion:76,
+    capabilityFingerprint:h,measurementFingerprint:h,candidateKey:'candidate',commandFingerprint:h,
+    qualityProfile:'balanced',grainPolicy:'preserve',outputContainer:'mkv',encoderPolicy:'automatic',
+    samplePositions:[.1,.9],sampleDurationSeconds:1,tuningResponseFingerprint:h,auditResponseFingerprint:h,
+    auditPlan:{independent:true,positions:[.5],windows:[{startSeconds:4,durationSeconds:1}],overlaps:[]}}
+  assert.equal(validateSelectionBindings(receipt,receipt),true)
+  for(const field of ['sourceKey','measurementScope','auditScope','capabilityFingerprint','measurementFingerprint','candidateKey','commandFingerprint',
+    'tuningResponseFingerprint','auditResponseFingerprint','grainPolicy','outputContainer','qualityProfile','searchVersion','measurementVersion'])
+    assert.throws(()=>validateSelectionBindings(receipt,{...receipt,[field]:'changed'}),/selection/i)
+  assert.throws(()=>validateSelectionBindings(receipt,{...receipt,auditPlan:{...receipt.auditPlan,independent:false}}),/audit plan/)
+  assert.throws(()=>validateSelectionBindings(receipt,{...receipt,samplePositions:[.2]}),/sampling/)
+  assert.throws(()=>validateSelectionBindings({...receipt,qualification:'provisional'},receipt),/Unsupported/)
+  assert.throws(()=>validateSelectionBindings(receipt,{...receipt,auditResponseFingerprint:undefined}),/authoritative/)
 })

@@ -1,11 +1,11 @@
 import { measuredRecommendationSet, recommendationQuality, measuredFidelityPair, matchedFidelityFrameEvidence, estimateFidelityAction, measuredAuditPair, nominateAuditReplacementPool, selectRecommendationAction, accumulatePairedDiscrepancy, evaluateJointActionEconomics, jointEconomicStopReceipt, jointSearchCompletion, preferredProbeAcquisition, createNestedFidelityProgression, estimateTitleMarginalUtilityRate, createMeasuredSubsetRefinement, measuredRecommendationPoints, compatibleRefinedKeys, summarizeMeasuredActionDomain } from '../src/main/services/OptimStreamRecommendationSet.mjs'
-import { independentComparisonPlan, independentValidationPlan, isAbortFrom, createOptimizationTimeBudget, estimateFinalistPanelMs, FINALIST_VALIDATION_POSITIONS, FINALIST_VALIDATION_WINDOW_SECONDS, COMPLETED_OUTPUT_VALIDATION_POSITIONS, createIndependentFinalistPanel, selectIndependentPanelFinalist, auditProgressiveRecommendationSet, captureMatchedCataloguePanels, createProgressiveAuditReceiptCache } from '../src/main/services/OptimizationFinalistValidation.mjs'
+import { independentComparisonPlan, independentValidationPlan, isAbortFrom, createOptimizationTimeBudget, estimateFinalistPanelMs, FINALIST_VALIDATION_POSITIONS, FINALIST_VALIDATION_WINDOW_SECONDS, COMPLETED_OUTPUT_VALIDATION_POSITIONS, createIndependentFinalistPanel, selectIndependentPanelFinalist, evaluateFinalistMeasurement, validateSelectionBindings, auditProgressiveRecommendationSet, captureMatchedCataloguePanels, createProgressiveAuditReceiptCache } from '../src/main/services/OptimizationFinalistValidation.mjs'
 import { link, lstat, mkdir, mkdtemp, open, readFile, readdir, stat, statfs } from 'node:fs/promises'
 import { createOptimStreamScratch, cleanOptimStreamScratch } from '../src/main/services/transcoding/OptimStreamScratch.mjs'
 import path from 'node:path'
 import { admitCompletedReviewCheckpoint } from './optimstream-review-resume.mjs'
 import { protocolVersion } from '../src/shared/optimstream-protocol.mjs'
-import { hashOptimStreamSourceIdentity, resolveOptimStreamSourceIdentity, optimStreamSourceKey, sameOptimStreamSourceStat, optimStreamMeasurementKey, optimStreamMeasurementScope } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
+import { hashOptimStreamSourceIdentity, resolveOptimStreamSourceIdentity, optimStreamSourceKey, sameOptimStreamSourceStat, optimStreamMeasurementKey, optimStreamMeasurementScope, optimStreamCommandFingerprint } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
 
 /** Metadata-based video-rate projection, not a full-container size certificate. */
 export function projectedVideoRateCeiling(sourceBytes, durationMs, retainedBytesPerSecond, requestedCeiling = Infinity) {
@@ -1031,6 +1031,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
   if (!input.isFile()) throw new Error('The input must be an existing regular file, not a link or directory')
   const sourceUnchanged = async () => sameOptimStreamSourceStat(input, await lstat(sourcePath, { bigint: true }))
   const output = modules.options.encodeTo
+  const selection = modules.options.selectedExecution
   const reviewRoot = modules.options.reviewDirectory
   if (reviewRoot && (output || !path.isAbsolute(reviewRoot) || !(await lstat(reviewRoot)).isDirectory() ||
       !modules.options.targetCodec || !modules.options.expectedSourceKey || !Number.isFinite(modules.options.videoRateCeiling) ||
@@ -1147,6 +1148,14 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
   let catalogue = buildLocalSearchCatalogue(policy, modules, { targetCodecs, snapshot, fingerprint,
     encoderPolicy, selectedGpuId, nativeBitDepth, metricDomain: metricBasis?.domain, grainPolicy, legacyCapture })
   if (capture) catalogue = resolveBenchmarkCapturePoints(policy, catalogue, capture.points, nativeBitDepth)
+  if(selection){
+    if(!output||sourceIdentity.kind!=='filesystem-v1'||modules.options.solverKind==='anchored-replacement-experimental')
+      throw new Error('Selected execution requires local qualified evidence and a distinct output')
+    const point=catalogue.find(row=>policy.candidateEncodingKey(row)===selection.candidateKey)
+    if(!point)throw new Error('Selected configuration is unavailable in the current capability catalogue')
+    // A selected execution can never discover or fall back to another coordinate.
+    catalogue=[point]
+  }
   const concurrentProbes = Boolean(modules.options.parallelSearch && new Set(catalogue.flatMap(row => row.gpuId === undefined ? [] : [row.gpuId])).size > 1)
   if (concurrentProbes) {
     modules = { ...modules, deviceScheduler: modules.engine.createOptimizationDeviceScheduler(2) }
@@ -1668,6 +1677,30 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     const currentFrontier = () => policy.getNonDominatedMeasuredCandidates(qualityProfile, measured, maximumOutputBytesPerSecond)
     const auditPreparation = { samples: [] }
     const auditMeasurementScope = auditPlan?.independent ? scopeForWindows(auditPlan.windows, 'finalist-audit') : undefined
+    const selectionBinding=(candidate,tuning)=>{
+      const {targetCodec}=modules.options
+      return {version:1,qualification:'independently-measured-relative-recommendation',
+        sourceKey,measurementScope,auditScope:auditMeasurementScope,measurementVersion:policy.MEASUREMENT_VERSION,
+        searchVersion:policy.OPTIMIZATION_SEARCH_VERSION,capabilityFingerprint:fingerprint,measurementFingerprint,
+        candidateKey:policy.candidateEncodingKey(candidate),commandFingerprint:optimStreamCommandFingerprint(commandFor(candidate)),
+        tuningResponseFingerprint:tuning?.sampleResponseFingerprint,auditResponseFingerprint:candidate.sampleResponseFingerprint,
+        qualityProfile,grainPolicy,outputContainer:outputExtension.slice(1),targetCodec,encoderPolicy,
+        ...(encoderPolicy==='hardware'?{gpuId:selectedGpuId}:{}),samplePositions:[...samplePositions],sampleDurationSeconds,auditPlan}
+    }
+    let selectedAudit
+    if(selection){
+      if(!measurementKey||!auditMeasurementScope||!(maximumOutputBytesPerSecond>0)||measured.length!==1)
+        throw new Error('Selected execution requires exact tuning and independent audit observations')
+      const cached=await modules.observationStore.readExact(auditMeasurementScope,catalogue,metricBasis,timingMode,
+        maximumOutputBytesPerSecond,commandFor,new Set(),row=>row.sampleResponseFingerprint===selection.auditResponseFingerprint)
+      selectedAudit=cached.measurements[0]?.candidate
+      if(!selectedAudit)throw new Error('Authoritative selected audit observation is missing; renew qualification')
+      validateSelectionBindings(selection,selectionBinding(selectedAudit,measured[0]))
+      const admission=evaluateFinalistMeasurement(policy,qualityProfile,maximumOutputBytesPerSecond,{candidates:[selectedAudit]})
+      if(admission.status!=='passed')throw new Error('Selected audit observation no longer passes finalist policy')
+      if(!await sourceUnchanged())throw new Error('Source changed before selected execution')
+      trace?.('selection-admitted',{candidate:selection.candidateKey,measurementScope,auditMeasurementScope})
+    }
     const auditCache = { saved: 0 }
     const measureFinalist = async (candidate, auditSignal, block) => {
           const measure = async () => {
@@ -2097,7 +2130,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         matchedFrameStatus:matchedFrames?'observed':'unavailable-or-ambiguous',baselineScope:state.scope,refinedScope},refined)
     }
     const concurrentBatches = [],concurrentChoices=[]
-    await search.run({
+    if(!selection)await search.run({
       deviceScheduler: modules.deviceScheduler, concurrentProbes,
       onConcurrentBatch: receipt => { concurrentBatches.push(receipt); trace?.('concurrent-batch', receipt) },
       onConcurrentChoice: receipt => { concurrentChoices.push(receipt); trace?.('concurrent-choice',receipt) },
@@ -2319,14 +2352,16 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       recommendationPanel.adaptiveExposure=true
       if(recommendationPanel.qualification==='independent-panel-measured')recommendationPanel.qualification='adaptive-panel-measured'
     }
-    const diagnosticChoices = capture || anchoredSolver ? undefined : policy.inBudgetOptimStreamChoices(measured, maximumOutputBytesPerSecond, economics)
+    const diagnosticChoices = capture || anchoredSolver || selection ? undefined : policy.inBudgetOptimStreamChoices(measured, maximumOutputBytesPerSecond, economics)
     const diagnostics = finalistPanel && diagnosticChoices ? await finalistPanel.auditProfiles(
       policy, maximumOutputBytesPerSecond, economics, measured, diagnosticChoices) : undefined
     const profileValidation = diagnostics?.panel
     const heldOutChoices = diagnostics?.heldOutChoices
     if (profileValidation) trace?.('profile-validation', { ...profileValidation, heldOutChoices })
-    const ranked = audit && !anchoredSolver ? policy.rankAlternativeMeasuredFinalists(measured, maximumOutputBytesPerSecond, qualityProfile, economics) : []
-    const auditOutcome = anchoredSolver ? undefined : await finalistPanel?.qualify(policy, qualityProfile, maximumOutputBytesPerSecond, economics,
+    const ranked = audit && !anchoredSolver && !selection ? policy.rankAlternativeMeasuredFinalists(measured, maximumOutputBytesPerSecond, qualityProfile, economics) : []
+    const auditOutcome = selectedAudit ? {status:'validated',winner:selectedAudit,observations:[{
+      candidate:catalogue[0],status:'passed',measurement:selectedAudit}]} :
+      anchoredSolver ? undefined : await finalistPanel?.qualify(policy, qualityProfile, maximumOutputBytesPerSecond, economics,
       profileValidation, () => ranked.length ? ranked : undefined)
     parentSignal?.throwIfAborted()
     const elapsedMs = Math.round(performance.now() - startedAt)
@@ -2512,6 +2547,10 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
             if (!(error instanceof measurement.FullOutputQualityRegressionError)) throw error
             outputRejections.push({ coordinate, reason: error.message })
             trace?.('export-candidate-rejected', outputRejections.at(-1))
+            if(selection){
+              encoding={status:'no-verified-output',reason:error.message}
+              break
+            }
           } finally {
             if (!terminationUnconfirmed) await cleanMeasurementDirectory(encodeScratch)
           }
@@ -2537,6 +2576,17 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       }
     }
     if ((measurementKey || contentSha256 || experimentalMeasurement || session) && !await sourceUnchanged()) throw new Error('The input changed during benchmark measurement')
+    // Only producer-observed, independently admitted results may issue a
+    // portable receipt. The local store remains the authority at execution.
+    const selectionReceipts=[]
+    if(!selection&&!output&&!reviewDirectory&&!capture&&!experimentalMeasurement&&!anchoredSolver&&
+      sourceIdentity.kind==='filesystem-v1'&&measurementKey&&auditPlan?.independent&&
+      validation?.status==='validated'&&modules.options.videoRateCeiling===undefined){
+      const candidate=validation.winner
+      const tuning=measured.find(row=>policy.candidateEncodingKey(row)===policy.candidateEncodingKey(candidate))
+      if(tuning?.sampleResponseFingerprint&&candidate.sampleResponseFingerprint)
+        selectionReceipts.push(selectionBinding(candidate,tuning))
+    }
     trace?.('file-result', { decision, qualityAcceptanceEvaluated: !absoluteQualityUnestablished,
       finalistStatus: validation?.status, encodingStatus: encoding?.status, searchComplete: !partialSearch, stopping })
     return {
@@ -2548,6 +2598,8 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       targetCodecs: [...new Set(catalogue.map(row => modules.registry.ENCODER_PROBES[row.encoder].codec))],
       encoderPolicy, ...(encoderPolicy === 'hardware' ? { gpuId: selectedGpuId } : {}), hardwareSnapshotFingerprint: fingerprint, hardwareCapabilityQueries: modules.capabilityQueries(), hardwareCapabilityRechecks: modules.capabilityRechecks(),
       qualityProfile, elapsedMs, measurements: measured, selected, decision, encoding, partial: partialSearch,
+      ...(selection?{selectedExecution:{candidateKey:selection.candidateKey,discoveryRepeated:false,qualificationReused:true}}:{}),
+      ...(selectionReceipts.length?{selectionReceipts}:{}),
       ...(reviewDirectory ? { reviewArtifacts: { directory: reviewDirectory, sampleCount: reviewSampleCount,
         playbackScope: 'software decode and target codec only; application playback qualification required' } } : {}),
       searchCompleteness: jointCompletion?.status??(partialSearch ? 'incomplete' : stopping.optimalityCertified ? 'calibrated' : 'catalogue-exhausted'),
@@ -2558,7 +2610,9 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         sourceDurationSeconds: analysis.durationMs / 1000, nonVideoBytesPerSecond: retainedBytesPerSecond,
         maximumVideoBytesPerSecond: maximumOutputBytesPerSecond,
       }).map(choice => choice.candidate ? { ...choice, outputContainer: outputExtension.slice(1),
-        ffmpegArgs: commandFor(choice.candidate), projectionBasis: 'sample video rate plus retained stream metadata; final mux not measured' } : choice),
+        ffmpegArgs: commandFor(choice.candidate), projectionBasis: 'sample video rate plus retained stream metadata; final mux not measured',
+        ...(selectionReceipts.find(row=>row.qualityProfile===choice.profile&&row.candidateKey===policy.candidateEncodingKey(choice.candidate))?
+          {selectionReceipt:selectionReceipts.find(row=>row.qualityProfile===choice.profile&&row.candidateKey===policy.candidateEncodingKey(choice.candidate))}:{}) } : choice),
       ...(capture ? { benchmarkCapture: catalogue, benchmarkCaptureMetric: capture.metric } : {}),
       ...(adaptiveQualification ? { adaptiveQualification: { ...adaptiveQualification, catalogue } } : {}),
       ...(jointCataloguePanels ? { jointCataloguePanels: { ...jointCataloguePanels, catalogue, tuningWindows:searchWindows,

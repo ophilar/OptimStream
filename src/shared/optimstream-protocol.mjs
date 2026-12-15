@@ -96,5 +96,44 @@ export const identifySourceRequest = z.strictObject({
   sourcePath: absoluteLocalPath,
   expectedSourceKey: z.string().regex(/^[a-f0-9]{64}$/).optional(),
 })
-export const productionRequest = z.union([optimizeRequest, verifyOutputRequest, identifySourceRequest])
+/** Selected execution consumes producer evidence, not executable arguments.
+ * The engine re-resolves every binding and loads exact authoritative rows. */
+const digest = z.string().regex(/^[a-f0-9]{64}$/)
+export const selectionReceipt = z.strictObject({
+  version: z.literal(1),
+  sourceKey: digest, measurementScope: digest, auditScope: digest,
+  measurementVersion: z.number().int().positive(), searchVersion: z.number().int().positive(),
+  capabilityFingerprint: digest, measurementFingerprint: digest, commandFingerprint: digest,
+  candidateKey: z.string().min(1).max(2048), tuningResponseFingerprint: digest, auditResponseFingerprint: digest,
+  qualityProfile: z.enum(['transparent','balanced','maximum_savings']),
+  grainPolicy: z.enum(['preserve','remove']), outputContainer: z.enum(['mkv','mp4']),
+  targetCodec: codec.optional(), encoderPolicy: z.enum(['automatic','hardware','software']),
+  gpuId: z.string().min(1).optional(),
+  samplePositions: z.array(z.number().min(0).max(1)).min(1),
+  sampleDurationSeconds: z.number().finite().positive(),
+  auditPlan: z.strictObject({
+    independent: z.literal(true),
+    positions: z.array(z.number().min(0).max(1)).min(1),
+    windows: z.array(z.strictObject({startSeconds:z.number().finite().nonnegative(),durationSeconds:z.number().finite().positive()})).min(1),
+    overlaps: z.array(z.strictObject({windowIndex:z.number().int().nonnegative(),with:z.string()})).length(0),
+  }),
+  qualification: z.literal('independently-measured-relative-recommendation'),
+})
+export const encodeSelectionRequest = z.strictObject({
+  protocolVersion: z.literal(protocolVersion), operation: z.literal('encode-selection'),
+  sourcePath: absoluteLocalPath, outputPath: absoluteLocalPath, expectedSourceKey: digest,
+  selection: selectionReceipt,
+  ffmpegPath: z.union([absoluteLocalPath,z.literal('ffmpeg')]).optional(),
+  ffprobePath: z.union([absoluteLocalPath,z.literal('ffprobe')]).optional(),
+}).superRefine((request,ctx)=>{
+  if(request.expectedSourceKey!==request.selection.sourceKey)
+    ctx.addIssue({code:'custom',message:'Selection source identity mismatch'})
+  if(path.extname(request.outputPath).toLowerCase()!=='.'+request.selection.outputContainer)
+    ctx.addIssue({code:'custom',message:'Selected output container mismatch'})
+  if(request.selection.gpuId&&request.selection.encoderPolicy!=='hardware')
+    ctx.addIssue({code:'custom',message:'Selected GPU requires hardware encoder policy'})
+  if(Boolean(request.ffmpegPath)!==Boolean(request.ffprobePath))
+    ctx.addIssue({code:'custom',message:'FFmpeg and FFprobe paths must be supplied together'})
+})
+export const productionRequest = z.union([optimizeRequest, verifyOutputRequest, identifySourceRequest, encodeSelectionRequest])
 
