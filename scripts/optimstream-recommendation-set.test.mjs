@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { createIndependentFinalistPanel, auditProgressiveRecommendationSet, captureMatchedCataloguePanels, createProgressiveAuditReceiptCache } from '../src/main/services/OptimizationFinalistValidation.mjs'
+import { createIndependentFinalistPanel, auditProgressiveRecommendationSet, captureMatchedCataloguePanels, createProgressiveAuditReceiptCache, orderIndependentAuditPlan } from '../src/main/services/OptimizationFinalistValidation.mjs'
 import { candidateEncodingKey } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
 import { test } from 'node:test'
 import { calibratedPanelEconomicHeadroom, evaluateResearchAuditStop, assembleJointReferenceCalibration, usesIsolatedJointEvidence, createJointReferenceObserver, evaluateLiveJointEpoch, calibrateJointDecisionResolution, replayJointDecision, replayJointCatalogueTrajectory } from './optimstream-adaptive-calibration.mjs'
@@ -1100,4 +1100,20 @@ test('weighted tuning projection drives quality, savings and effort while raw au
  const estimates=estimateFidelityAction([weighted],weighted,[pair,{...pair,key:'other',deltaMean:1,deltaP5:1}],{...opts,baselineWallMs:100})
  assert.equal(estimates.scenarios,2)
  assert.equal(weighted.stratifiedPanelEvidence,evidence)
+})
+
+test('audit order is drawn once and replays only the exact reserved panel',()=>{
+  const windows=[{startSeconds:1,durationSeconds:1},{startSeconds:4,durationSeconds:1},{startSeconds:7,durationSeconds:1}]
+  const plan={independent:true,windows,positions:[.15,.45,.75],overlaps:[]}
+  const ordered=orderIndependentAuditPlan(plan,()=>0)
+  assert.deepEqual(ordered.windows,[windows[1],windows[2],windows[0]])
+  assert.deepEqual(ordered.positions,[.45,.75,.15])
+  assert.deepEqual(plan.windows,windows)
+  assert.deepEqual(orderIndependentAuditPlan(plan,()=>{throw Error('no new random draw')},ordered.windows),ordered)
+  assert.throws(()=>orderIndependentAuditPlan(plan,()=>0,[windows[0],windows[0],windows[2]]),/reserved panel/)
+  assert.throws(()=>orderIndependentAuditPlan(plan,()=>0,[windows[0]]),/reserved panel/)
+  assert.throws(()=>orderIndependentAuditPlan(plan,size=>size),/random draw/)
+  assert.equal(orderIndependentAuditPlan(undefined,()=>0),undefined)
+  const unavailable={...plan,independent:false}
+  assert.equal(orderIndependentAuditPlan(unavailable,()=>0),unavailable)
 })

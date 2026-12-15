@@ -157,6 +157,33 @@ export function independentComparisonPlan(measurement, durationMs, positions, wi
   return plan.independent ? plan : preferred
 }
 
+/** Freeze a uniformly randomized order of the already reserved blocks.
+ * Replay may supply the original ordered windows but cannot change the
+ * declared panel membership, positions, or qualification scope. */
+export function orderIndependentAuditPlan(plan,draw,replayWindows){
+  if(!plan?.independent)return plan
+  if(!Array.isArray(plan.windows)||!plan.windows.length||plan.positions?.length!==plan.windows.length)
+    throw new Error('Invalid independent audit plan')
+  const entries=plan.windows.map((window,index)=>({window,position:plan.positions[index]}))
+  if(replayWindows!==undefined){
+    if(!Array.isArray(replayWindows)||replayWindows.length!==entries.length)
+      throw new Error('Replay audit order differs from reserved panel')
+    const unused=[...entries]
+    const ordered=replayWindows.map(window=>{
+      const index=unused.findIndex(row=>row.window.startSeconds===window.startSeconds&&row.window.durationSeconds===window.durationSeconds)
+      if(index<0)throw new Error('Replay audit order differs from reserved panel')
+      return unused.splice(index,1)[0]
+    })
+    return {...plan,windows:ordered.map(row=>row.window),positions:ordered.map(row=>row.position)}
+  }
+  for(let i=entries.length-1;i>0;i--){
+    const j=draw(i+1)
+    if(!Number.isSafeInteger(j)||j<0||j>i)throw new Error('Invalid audit random draw')
+    ;[entries[i],entries[j]]=[entries[j],entries[i]]
+  }
+  return {...plan,windows:entries.map(row=>row.window),positions:entries.map(row=>row.position)}
+}
+
 export function isAbortFrom(error, signal) {
   return signal.aborted && (error === signal.reason || error?.name === 'AbortError' || error?.name === 'TimeoutError')
 }
