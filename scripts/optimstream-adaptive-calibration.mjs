@@ -565,6 +565,26 @@ export function createFullFileReferenceObserver(report,{scope,sourceKey,contentS
   return createReferenceTrajectory({scope,sourceSha256:sourceKey,keys,truth,options,truthOptions,sameMetricContract,fullFileEvidence:p})
 }
 
+/** One frozen historical-prior corpus is shared by all reference titles
+ * and live calibrated use. Empty corpus explicitly means target-only. */
+export function canonicalPriorSourceKeys(keys){
+  if(!Array.isArray(keys)||keys.some(key=>!validHash(key))||new Set(keys).size!==keys.length)
+    throw new Error('Invalid or duplicate training prior source identity')
+  return [...keys].sort()
+}
+export function validReferencePriorEvidence(evidence){
+  return evidence?.contract==='training-prior-corpus-v1'&&validHash(evidence.fingerprint)&&
+    JSON.stringify(canonicalPriorSourceKeys(evidence.sourceKeys))===JSON.stringify(evidence.sourceKeys)
+}
+export function assertReferenceTrainingContext(expected,actual){
+  if(!validReferencePriorEvidence(expected?.referencePriorEvidence)||!validReferencePriorEvidence(actual?.referencePriorEvidence)||
+    !['cold','cache'].includes(expected.referenceSeedPolicy)||expected.referenceSeedPolicy!==actual.referenceSeedPolicy||
+    JSON.stringify(expected.referencePriorEvidence)!==JSON.stringify(actual.referencePriorEvidence)||
+    !validHash(expected.referenceInitialEvidenceFingerprint)||
+    expected.referenceInitialEvidenceFingerprint!==actual.referenceInitialEvidenceFingerprint)
+    throw new Error('Reference prior corpus or exact initial evidence changed')
+}
+
 /** Fit once from explicitly assigned training/calibration titles, then check
  * the frozen envelope against independent validation titles. No automatic
  * selection of favorable residuals or promotion of a panel-only receipt. */
@@ -572,8 +592,14 @@ export function assembleFullFileCalibration({training,calibration,validation,axe
   if(!Array.isArray(training)||training.length<2||!Array.isArray(calibration)||!Array.isArray(validation)||!validation.length||
     !Array.isArray(axes)||!Number.isFinite(numericalError)||numericalError<0)
     throw new Error('Require separate full-file training, calibration, validation and numerical error evidence')
-  let scope
+  let scope,priorEvidence,seedPolicy
   const extract=report=>{
+    if(!validReferencePriorEvidence(report?.referencePriorEvidence)||!['cold','cache'].includes(report.referenceSeedPolicy)||
+      !validHash(report.referenceInitialEvidenceFingerprint))throw new Error('Missing frozen reference prior and initial evidence')
+    priorEvidence??=report.referencePriorEvidence
+    seedPolicy??=report.referenceSeedPolicy
+    if(JSON.stringify(priorEvidence)!==JSON.stringify(report.referencePriorEvidence)||seedPolicy!==report.referenceSeedPolicy)
+      throw new Error('Incompatible reference prior corpus or seed policy')
     const trajectory=report?.jointReferenceTrajectory
     if(trajectory?.evidenceKind!=='live-joint-reference-trajectory'||trajectory.target!=='complete-encoded-file'||
       trajectory.liveQualification!==false||trajectory.statisticalCoverage!==false||
@@ -592,7 +618,7 @@ export function assembleFullFileCalibration({training,calibration,validation,axe
   input.scope=scope
   const receipt={evidenceKind:'full-file-joint-calibration-v1',target:'complete-encoded-file',
     identityContract:'local-filesystem-source-v1',numericalErrorEvidence:'supplied-bound',numericalError,
-    calibration:input,validation:validationTitles}
+    calibration:input,validation:validationTitles,priorEvidence,seedPolicy}
   // Use a synthetic *exclusion-check key*, never a data row or source
   // observation. This key is only needed to invoke the shared validator.
   const reserved=new Set([...input.training,...input.calibration,...validationTitles].map(t=>t.sourceSha256))
@@ -630,6 +656,11 @@ export function prepareFullFileQualification(receipt,{scope,sourceKey}){
       throw new Error('Incomplete, overlapping or incompatible full-file reference trajectory')
     seen.add(title.sourceSha256);contentSeen.add(proof.contentSha256)
   }
+  if(receipt.priorEvidence!==undefined){
+    if(!validReferencePriorEvidence(receipt.priorEvidence)||!['cold','cache'].includes(receipt.seedPolicy)||
+      receipt.priorEvidence.sourceKeys.some(key=>seen.has(key)||key===sourceKey))
+      throw new Error('Training prior corpus overlaps reference or evaluation titles')
+  }
   const envelope=calibrateJointDecisionResolution(input)
   if(envelope.status!=='finite-joint-decision-envelope'||!envelope.auditWidths)
     return {status:'insufficient-calibration',reason:envelope.status}
@@ -643,7 +674,8 @@ export function prepareFullFileQualification(receipt,{scope,sourceKey}){
   if(validation.some(row=>!row.covered))return {status:'insufficient-calibration',reason:'held-out-full-file-coverage-failed',validation}
   return {status:'available',target:receipt.target,envelope,excludedSources:[...seen],
     numericalError:receipt.numericalError,validation,
-    fingerprint:digest([receipt.evidenceKind,receipt.identityContract,input,receipt.validation,receipt.numericalError])}
+    fingerprint:digest([receipt.evidenceKind,receipt.identityContract,input,receipt.validation,receipt.numericalError,
+      ...(receipt.priorEvidence!==undefined?[receipt.priorEvidence,receipt.seedPolicy]:[])])}
 }
 
 /** A configured calibration may be valid for another metric, container,
@@ -653,6 +685,9 @@ export function resolveFullFileCalibration(receipt,{scope,sourceKey}){
   if(receipt?.evidenceKind!=='full-file-joint-calibration-v1'||receipt.target!=='complete-encoded-file'||
     !validHash(receipt.calibration?.scope))throw new Error('Invalid configured full-file calibration')
   if(receipt.calibration.scope!==scope)return {status:'insufficient-calibration',reason:'incompatible-full-file-calibration-scope'}
+  if(!receipt.priorEvidence||!validReferencePriorEvidence(receipt.priorEvidence)||!['cold','cache'].includes(receipt.seedPolicy))
+    return {status:'insufficient-calibration',reason:'missing-frozen-training-prior-provenance'}
+  if(receipt.priorEvidence.sourceKeys.includes(sourceKey))return {status:'insufficient-calibration',reason:'source-used-for-training-prior'}
   if([...receipt.calibration.training,...receipt.calibration.calibration,...(receipt.validation??[])].some(row=>row.sourceSha256===sourceKey))
     return {status:'insufficient-calibration',reason:'source-used-for-calibration'}
   return prepareFullFileQualification(receipt,{scope,sourceKey})

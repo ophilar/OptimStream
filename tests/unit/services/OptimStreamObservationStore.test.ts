@@ -544,3 +544,24 @@ it('keeps one frozen target mux evidence receipt in the canonical store',async()
     expect(await b.readMuxProjection(identity)).toEqual(receipts[0])
   }finally{await rm(directory,{recursive:true,force:true})}
 })
+
+
+test('frozen training corpus filters priors before limits and fingerprints only admitted history',async()=>{
+  const directory=await mkdtemp(path.join(os.tmpdir(),'optimstream-training-priors-'))
+  try{
+    const store=createOptimStreamObservationStore(directory)
+    const a='b'.repeat(64),b='c'.repeat(64),current='d'.repeat(64),compatibility='e'.repeat(64)
+    const warmSource={sourceSha256:a,compatibility,maximumVideoRate:500}
+    const command=()=>['-c:v','hevc_nvenc']
+    const empty=await store.trainingPriorFingerprint([a])
+    await store.upsertMeasured(identity,candidate,{probeWallMs:42,timingMode:'isolated',warmSource},command)
+    const frozen=await store.trainingPriorFingerprint([a])
+    expect(frozen).not.toEqual(empty)
+    await store.upsertMeasured('f'.repeat(64),candidate,{probeWallMs:42,timingMode:'isolated',warmSource:{...warmSource,sourceSha256:b}},command)
+    expect(await store.trainingPriorFingerprint([a])).toEqual(frozen)
+    const transfer=await store.readTransferObservations({...warmSource,sourceSha256:current},'isolated',500,[a])
+    expect(transfer.map(row=>row.sourceSha256)).toEqual([a])
+    expect(await store.readTransferObservations({...warmSource,sourceSha256:current},'isolated',500,[])).toEqual([])
+    await expect(store.trainingPriorFingerprint([a,a])).rejects.toThrow('Duplicate')
+  }finally{await rm(directory,{recursive:true,force:true})}
+})

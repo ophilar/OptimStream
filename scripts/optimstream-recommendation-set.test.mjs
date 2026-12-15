@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { validateFrozenSamplingPlan, chooseProgressiveAuditBatch, createIndependentFinalistPanel, auditProgressiveRecommendationSet, captureMatchedCataloguePanels, createProgressiveAuditReceiptCache, orderIndependentAuditPlan, selectionApprovalBinding, qualifiedObservationBinding } from '../src/main/services/OptimizationFinalistValidation.mjs'
 import { candidateEncodingKey } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
 import { test } from 'node:test'
-import { calibratedPanelEconomicHeadroom, calibratedFullFileEconomicHeadroom, evaluateFullFileApproval, captureFullFileReference, createFullFileReferenceObserver, assembleFullFileCalibration, resolveFullFileCalibration, evaluateResearchAuditStop, assembleJointReferenceCalibration, usesIsolatedJointEvidence, createJointReferenceObserver, evaluateLiveJointEpoch, calibrateJointDecisionResolution, replayJointDecision, replayJointCatalogueTrajectory } from './optimstream-adaptive-calibration.mjs'
+import { calibratedPanelEconomicHeadroom, calibratedFullFileEconomicHeadroom, evaluateFullFileApproval, captureFullFileReference, createFullFileReferenceObserver, assembleFullFileCalibration, resolveFullFileCalibration, canonicalPriorSourceKeys, assertReferenceTrainingContext, evaluateResearchAuditStop, assembleJointReferenceCalibration, usesIsolatedJointEvidence, createJointReferenceObserver, evaluateLiveJointEpoch, calibrateJointDecisionResolution, replayJointDecision, replayJointCatalogueTrajectory } from './optimstream-adaptive-calibration.mjs'
 import { provisionalRecommendationSet, isFeasibleAnchoredRecommendation, summarizeRecommendationProjection, summarizeMeasuredActionDomain, createMeasuredSubsetRefinement, compatibleRefinedKeys, createNestedFidelityProgression, chooseConcurrentScoreCapacity, summarizeConcurrentActionDomain, accumulatePairedDiscrepancy, widenWithPairedDiscrepancy, evaluateJointActionEconomics, jointEconomicStopReceipt, jointSearchCompletion, preferredProbeAcquisition, measuredAuditPair, estimateConcurrentRecommendationPair, planConcurrentQuadratureRefinement, estimateConcurrentBatchCost, selectRecommendationAction, nominateAuditReplacementPool, measureBatchMarginalUtility, matchedRecommendationPanelEvidence, boundJointRecommendationGap, estimateFidelityAction, estimateJointFidelityAction, nominateConcurrentRefinement, combineConcurrentActionDomains, matchedFidelityFrameEvidence, measuredFidelityPair, recommendationQuality, recommendationVideoRate, recommendationEncodeEffort, measuredRecommendationPoints, selectAnchoredRecommendationSet, measuredRecommendationSet, prepareAnchoredReplacementGain, prepareJointQualityDiscovery, measureMarginalUtility, estimateMarginalUtilityRate, estimateTitleMarginalUtilityRate, estimatedEconomicBound } from '../src/main/services/OptimStreamRecommendationSet.mjs'
 
 const p = (key, mean, p5, savings, effort) => ({ key, mean, p5, savings, effort })
@@ -1282,7 +1282,9 @@ test('whole-file assembly preserves explicit title splits and rejects panel-only
   const scope='a'.repeat(64),axes=['mean','p5','savings']
   const title=i=>{
     const key=i.toString(16).padStart(64,'0')
-    return {sourceIdentity:{kind:'filesystem-v1',key},fullFileQualificationScope:scope,jointReferenceTrajectory:{
+    return {sourceIdentity:{kind:'filesystem-v1',key},fullFileQualificationScope:scope,
+      referencePriorEvidence:{contract:'training-prior-corpus-v1',sourceKeys:[],fingerprint:'c'.repeat(64)},
+      referenceSeedPolicy:'cold',referenceInitialEvidenceFingerprint:key,jointReferenceTrajectory:{
       evidenceKind:'live-joint-reference-trajectory',target:'complete-encoded-file',liveQualification:false,statisticalCoverage:false,
       scope,sourceSha256:key,titles:[{sourceSha256:key,scope,axes,complete:true,epochs:3,missingEpochs:0,auditEpochs:1,
         counts:{panel:1,forecast:1,audit:1,utility:1},panelDifferences:[[.01,.01,.01]],residuals:[[.02,.02,.02]],
@@ -1296,6 +1298,8 @@ test('whole-file assembly preserves explicit title splits and rejects panel-only
   const receipt=assembleFullFileCalibration(input)
   assert.equal(receipt.qualificationStatus,'available')
   assert.equal(receipt.calibration.scope,scope)
+  assert.equal(receipt.seedPolicy,'cold')
+  assert.deepEqual(receipt.priorEvidence.sourceKeys,[])
   assert.equal(receipt.validation[0].sourceSha256,title(8).sourceIdentity.key)
   assert.throws(()=>assembleFullFileCalibration({...input,validation:[title(1)]}),/overlapping/)
   const panel=title(8);panel.jointReferenceTrajectory.target='terminal-reserved-panel'
@@ -1366,4 +1370,17 @@ test('anchored receipt feasibility is the selector projection, not a legacy prof
   assert.equal(isFeasibleAnchoredRecommendation({...row,pooledStructuralVmaf:undefined},options),false)
   assert.equal(isFeasibleAnchoredRecommendation({...row,outputBytes:8999,sampledDurationSeconds:100},options),false)
   assert.equal(isFeasibleAnchoredRecommendation(row,{...options,retainedBytesPerSecond:undefined}),false)
+})
+
+
+test('full-file reference replay requires identical frozen corpus and initial cache evidence',()=>{
+  const a='a'.repeat(64),b='b'.repeat(64)
+  assert.deepEqual(canonicalPriorSourceKeys([b,a]),[a,b])
+  assert.throws(()=>canonicalPriorSourceKeys([a,a]),/duplicate/)
+  const referencePriorEvidence={contract:'training-prior-corpus-v1',sourceKeys:[a,b],fingerprint:a}
+  const context={referencePriorEvidence,referenceSeedPolicy:'cache',referenceInitialEvidenceFingerprint:b}
+  assertReferenceTrainingContext(context,structuredClone(context))
+  assert.throws(()=>assertReferenceTrainingContext(context,{...context,referenceSeedPolicy:'cold'}),/changed/)
+  assert.throws(()=>assertReferenceTrainingContext(context,{...context,referenceInitialEvidenceFingerprint:a}),/changed/)
+  assert.throws(()=>assertReferenceTrainingContext(context,{...context,referencePriorEvidence:{...referencePriorEvidence,fingerprint:b}}),/changed/)
 })

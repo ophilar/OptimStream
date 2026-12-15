@@ -130,7 +130,7 @@ function compactComparisonCheckpointReport(report, catalogue) {
   return compact
 }
 
-import { adaptiveCalibrationScope, adaptiveCatalogueDigest, prepareAdaptiveCalibration, calibrateJointDecisionResolution, evaluateLiveJointEpoch, createJointReferenceObserver, usesIsolatedJointEvidence, calibratedPanelEconomicHeadroom, calibratedFullFileEconomicHeadroom, resolveFullFileCalibration, evaluateFullFileApproval, captureFullFileReference, createFullFileReferenceObserver, evaluateResearchAuditStop } from './optimstream-adaptive-calibration.mjs'
+import { adaptiveCalibrationScope, adaptiveCatalogueDigest, prepareAdaptiveCalibration, calibrateJointDecisionResolution, evaluateLiveJointEpoch, createJointReferenceObserver, usesIsolatedJointEvidence, calibratedPanelEconomicHeadroom, calibratedFullFileEconomicHeadroom, resolveFullFileCalibration, evaluateFullFileApproval, captureFullFileReference, createFullFileReferenceObserver, canonicalPriorSourceKeys, assertReferenceTrainingContext, evaluateResearchAuditStop } from './optimstream-adaptive-calibration.mjs'
 
 const supportedFileExtensions = new Set(['.mkv', '.mp4', '.webm'])
 
@@ -1744,6 +1744,26 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     const weightedSampling = contentSampling?.probabilitySampling === true
     const measurementScope = weightedSampling ? optimStreamMeasurementKey([nativeMeasurementScope,
       'stratified-tuning-v1',contentSampling.candidateWindows,contentSampling.strata]) : nativeMeasurementScope
+    const referenceRun=Boolean(modules.options.fullFileReferenceCapture||modules.options.fullFileReference)
+    const declaredReferenceSeedPolicy=modules.options.referenceSeedPolicy??modules.options.fullFileReference?.referenceSeedPolicy??'cold'
+    if(referenceRun&&!['cold','cache'].includes(declaredReferenceSeedPolicy))throw new Error('Invalid reference seed policy')
+    const freshReference=referenceRun&&declaredReferenceSeedPolicy==='cold'
+    const calibrationFile=process.env.OPTIMSTREAM_FULL_FILE_CALIBRATION
+    let configuredFullFileCalibration
+    if(calibrationFile&&!referenceRun&&!selection&&modules.options.solverKind==='anchored-replacement-experimental'&&
+      !modules.options.anchoredSearch&&!modules.options.jointPanelCapture&&!modules.options.jointReference&&
+      !experimentalMeasurement&&!session&&!capture&&sourceIdentity.kind==='filesystem-v1'){
+      if(!path.isAbsolute(calibrationFile))throw new Error('OPTIMSTREAM_FULL_FILE_CALIBRATION requires an absolute local path')
+      const info=await lstat(calibrationFile)
+      if(!info.isFile()||info.size>64*1024*1024)throw new Error('Invalid local full-file calibration artifact')
+      configuredFullFileCalibration=JSON.parse(await readFile(calibrationFile,'utf8'))
+    }
+    const trainingSources=referenceRun?canonicalPriorSourceKeys(modules.options.referencePriorSources??
+      modules.options.fullFileReference?.referencePriorEvidence?.sourceKeys??[]):
+      configuredFullFileCalibration?.priorEvidence?canonicalPriorSourceKeys(configuredFullFileCalibration.priorEvidence.sourceKeys):undefined
+    if(referenceRun&&trainingSources.includes(sourceKey))throw new Error('Reference title belongs to training prior corpus')
+    const referencePriorEvidence=trainingSources===undefined?undefined:{contract:'training-prior-corpus-v1',sourceKeys:trainingSources,
+      fingerprint:await modules.observationStore.trainingPriorFingerprint(trainingSources)}
     const reviewEvent = (event, details) => modules.options.reviewEvent({
       protocolVersion, event, sourceIdentity, measurementScope, measurementVersion: policy.MEASUREMENT_VERSION,
       searchVersion: policy.OPTIMIZATION_SEARCH_VERSION, directory: reviewDirectory, ...details,
@@ -1819,7 +1839,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       // substitute for a retained review artifact. Reuse their same-source
       // priors below, and remeasure coordinates that need actual samples.
       const exact = reviewDirectory ? { measurements: [], sizeLowerBounds: [], insufficientEvidence: 0 }
-        : modules.options.fullFileReference?{measurements:[],sizeLowerBounds:[],insufficientEvidence:0}
+        : freshReference?{measurements:[],sizeLowerBounds:[],insufficientEvidence:0}
         : await modules.observationStore.readExact(measurementKey, catalogue, metricBasis, evidenceTimingMode,
           weightedSampling ? undefined : maximumOutputBytesPerSecond, commandFor, new Set(), row=>acceptsSeedEvidence(row)&&
             (!selection||row.sampleResponseFingerprint===selection.tuningResponseFingerprint)).catch(error => {
@@ -1838,14 +1858,14 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         sampledSavingsRejections.push(bound)
         attempted.add(policy.candidateEncodingKey(bound))
       }
-      if (maximumOutputBytesPerSecond > 0&&!modules.options.fullFileReference) {
+      if (maximumOutputBytesPerSecond > 0&&!freshReference) {
         warmStarts = await modules.observationStore.readSameSourceWarmStarts(sourceKey,
           maximumOutputBytesPerSecond)
       }
       // Ordinary adaptive search admits only same-source warm starts.
       // Other titles enter the hierarchical posterior through transfer evidence.
       if (warmSource && maximumOutputBytesPerSecond > 0)
-        transferHistory = await modules.observationStore.readTransferObservations(warmSource, timingMode, maximumOutputBytesPerSecond)
+        transferHistory = await modules.observationStore.readTransferObservations(warmSource, timingMode, maximumOutputBytesPerSecond, trainingSources)
       if (nativeComparison) {
         const seed = { measured, sizeLowerBounds: sampledSavingsRejections, costs: [...probeWallMsByCandidate], warmStarts, transferHistory, cache: measurementCache }
         const key = optimStreamMeasurementKey([measurementScope, seed])
@@ -2044,15 +2064,24 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       marginalUtilityScope = optimStreamMeasurementKey(['marginal-utility-title-prefix-v4',identityContract,warmSource.compatibility,
         policy.OPTIMIZATION_SEARCH_VERSION, timingMode, samplingPlanKey?'frozen-stratified-content-panel-v1':modules.options.experiment?.sampling ?? 'native',
         samplePositions,sampleDurationSeconds,adaptiveCatalogueDigest(catalogue)])
-      marginalUtilityHistory = await modules.observationStore.readMarginalUtilityHistory(marginalUtilityScope,sourceKey)
+      marginalUtilityHistory = await modules.observationStore.readMarginalUtilityHistory(marginalUtilityScope,sourceKey,trainingSources)
     }
+    const referenceSeedPolicy=referenceRun?declaredReferenceSeedPolicy:
+      measured.length||sampledSavingsRejections.length||warmStarts.length?'cache':'cold'
+    const referenceInitialEvidenceFingerprint=optimStreamMeasurementKey(['initial-reference-evidence-v1',measured,
+      sampledSavingsRejections,[...probeWallMsByCandidate],warmStarts])
+    const priorSnapshotStable=referencePriorEvidence===undefined||
+      referencePriorEvidence.fingerprint===await modules.observationStore.trainingPriorFingerprint(trainingSources)
+    if(referenceRun&&!priorSnapshotStable)throw new Error('Training prior corpus changed while reading evidence')
+    const referenceTrainingContext={referencePriorEvidence,referenceSeedPolicy,referenceInitialEvidenceFingerprint}
+    if(modules.options.fullFileReference)assertReferenceTrainingContext(modules.options.fullFileReference,referenceTrainingContext)
     const jointDecisionScope = optimStreamMeasurementKey(['joint-decision-shadow-v13-measured-action-pairs',policy.MEASUREMENT_VERSION,
       policy.OPTIMIZATION_SEARCH_VERSION,fingerprint,measurementFingerprint,metricBasis,outputExtension,grainPolicy,
       timingMode,adaptiveCatalogueDigest(catalogue),samplePositions,sampleDurationSeconds,
       ...(weightedSampling?[samplingPlanKey?'frozen-stratified-content-panel-v1':'research-stratified-content-panel-v1']:[])])
     // Qualification evidence is configured by the local host, not by the
     // public discovery request. The research panel envelope is not approval.
-    const fullFileQualificationScope=optimStreamMeasurementKey(['full-file-qualification-v3-packet-budget',jointDecisionScope,
+    const fullFileQualificationScope=optimStreamMeasurementKey(['full-file-qualification-v4-training-corpus',jointDecisionScope,referencePriorEvidence??'unrestricted-priors',referenceSeedPolicy,
       sourceSizeProjection?.muxEvidence??(packetAccounting?'packet-budget-unavailable-or-video-only':'legacy-stream-metadata'),
       encoderPolicy,modules.options.targetCodec??null,qualityProfile,modules.options.videoRateCeiling??null])
     let fullFileCalibration,fullFileEvaluation
@@ -2123,20 +2152,16 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
           }finally{if(!terminationUnconfirmed)await cleanMeasurementDirectory(scratch)}
         }})
       if(!await sourceUnchanged())throw new Error('Source changed during full-file reference capture')
-      return {evidenceKind:'full-file-reference-capture-v1',sourceIdentity,fullFileQualificationScope,
+      return {evidenceKind:'full-file-reference-capture-v1',sourceIdentity,fullFileQualificationScope,...referenceTrainingContext,
         reference,sourceBytes:Number(input.size),durationSeconds:analysis.durationMs/1000,
         retainedBytesPerSecond,maximumVideoRate:maximumOutputBytesPerSecond,measurementFingerprint,
         capabilityFingerprint:fingerprint,tuningWindows:searchWindows,auditWindows:auditPlan.windows,
         publicationQualified:false}
     }
-    const calibrationFile=process.env.OPTIMSTREAM_FULL_FILE_CALIBRATION
-    if(calibrationFile&&anchoredAudit&&!selection&&!modules.options.fullFileReference&&!modules.options.anchoredSearch&&!modules.options.jointPanelCapture&&
-      !modules.options.jointReference&&!experimentalMeasurement&&!session&&!capture&&sourceIdentity.kind==='filesystem-v1'){
-      if(!path.isAbsolute(calibrationFile))throw new Error('OPTIMSTREAM_FULL_FILE_CALIBRATION requires an absolute local path')
-      const info=await lstat(calibrationFile)
-      if(!info.isFile()||info.size>64*1024*1024)throw new Error('Invalid local full-file calibration artifact')
-      fullFileCalibration=resolveFullFileCalibration(JSON.parse(await readFile(calibrationFile,'utf8')),
-        {scope:fullFileQualificationScope,sourceKey})
+    if(configuredFullFileCalibration){
+      fullFileCalibration=priorSnapshotStable?
+        resolveFullFileCalibration(configuredFullFileCalibration,{scope:fullFileQualificationScope,sourceKey}):
+        {status:'insufficient-calibration',reason:'training-prior-corpus-changed-during-read'}
     }
     const jointInput=modules.options.jointCalibrationShadow
     let jointEnvelope, jointExcludedSources, latestJointDecision, latestJointPanelDecision
@@ -2516,7 +2541,8 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       const started = performance.now()
       let refined, refinedWallMs, reused = false
       const refinedFrames = []
-      if (measurementKey && !session && !isolatedJointEvidence&&!modules.options.fullFileReference) {
+      if (measurementKey && !session && !isolatedJointEvidence&&!freshReference&&
+        !(fullFileCalibration?.status==='available'&&referenceSeedPolicy==='cold')) {
         const cached = await modules.observationStore.readExact(refinedScope, [anchor], metricBasis, timingMode,
           maximumOutputBytesPerSecond, commandFor, new Set(), row => Boolean(recommendationQuality(row, qualityBasis)))
         refined = cached.measurements[0]?.candidate
@@ -3200,6 +3226,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       ...(tuningRecommendationSet ? { experimentalRecommendationSet: tuningRecommendationSet,jointDecisionScope } : {}),
       ...(jointInput?{jointCalibrationShadow:latestJointDecision??{status:'not-evaluated',shadowOnly:true},
         jointAdaptivePanelDecision:latestJointPanelDecision??{status:'not-evaluated',liveQualification:false}}:{}),
+      ...(referenceRun?referenceTrainingContext:{}),
       ...(referenceObserver?{jointReferenceTrajectory:referenceObserver.finish({
         auditCompleted:recommendationPanel?.status==='panel-observed'&&recommendationPanel.prefixes.at(-1)?.blocks===auditPlan.windows.length,
         interrupted:searchTimedOut||budget.validationSignal.aborted})}:{}),

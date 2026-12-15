@@ -534,7 +534,7 @@ export function createOptimStreamObservationStore(directory: string, options: Op
   }
 
   const readWarmStarts = (source: OptimStreamWarmSource, timingMode: NonNullable<OptimStreamObservation['timingMode']> = 'isolated') => withDatabase(db => {
-    const rows = db.prepare<{ compatibility: string; sourceSha256: string; rate: number; limit: number; timingMode: string },
+    const rows = db.prepare<{ compatibility: string; sourceSha256: string; rate: number; limit: number; timingMode: string; trainingKeys: string },
       { payload: string }>(`
       WITH compatible AS (
         SELECT seq, payload,
@@ -636,18 +636,21 @@ export function createOptimStreamObservationStore(directory: string, options: Op
   /** Both feasible and oversized scored evidence, excluding the current title. */
   const readTransferObservations = (source: OptimStreamWarmSource,
     timingMode: NonNullable<OptimStreamObservation['timingMode']> = 'isolated',
-    currentVideoCap = source.maximumVideoRate): Promise<OptimStreamTransferObservation[]> => withDatabase(db => {
+    currentVideoCap = source.maximumVideoRate, trainingSources?: readonly string[]): Promise<OptimStreamTransferObservation[]> => withDatabase(db => {
+    trainingSources?.forEach(assertIdentity)
+    const trainingKeys=JSON.stringify(trainingSources??null)
     if (!isFinitePositive(currentVideoCap)) throw new Error('Invalid current video cap for OptimStream transfer evidence')
-    const rows = db.prepare<{ compatibility: string; sourceSha256: string; rate: number; limit: number; timingMode: string },
+    const rows = db.prepare<{ compatibility: string; sourceSha256: string; rate: number; limit: number; timingMode: string; trainingKeys: string },
       { payload: string }>(`
       SELECT payload FROM observations
       WHERE json_extract(payload, '$.warmSource.compatibility') = @compatibility
         AND json_extract(payload, '$.warmSource.sourceSha256') <> @sourceSha256
         AND coalesce(json_extract(payload, '$.timingMode'), 'isolated') = @timingMode
+        AND (@trainingKeys='null' OR json_extract(payload, '$.warmSource.sourceSha256') IN (SELECT value FROM json_each(@trainingKeys)))
       ORDER BY max(json_extract(payload, '$.warmSource.maximumVideoRate') / @rate,
         @rate / json_extract(payload, '$.warmSource.maximumVideoRate')), seq DESC LIMIT @limit`)
       .all({ compatibility: source.compatibility, sourceSha256: source.sourceSha256,
-        rate: source.maximumVideoRate, limit: Math.min(maxEntries, DEFAULT_WARM_START_LIMIT), timingMode })
+        rate: source.maximumVideoRate, limit: Math.min(maxEntries, DEFAULT_WARM_START_LIMIT), timingMode, trainingKeys })
     const seen = new Set<string>()
     const scored: OptimStreamTransferObservation[] = rows.flatMap(({ payload }) => {
       const value: unknown = JSON.parse(payload)
@@ -672,12 +675,13 @@ export function createOptimStreamObservationStore(directory: string, options: Op
         ...(isFinitePositive(encodeEffort) ? { encodeSecondsPerSampleSecond: encodeEffort } : {}),
         ...(dispatchWallMs === undefined ? {} : { probeSecondsPerSampleSecond: dispatchWallMs / 1000 / candidate.sampledDurationSeconds }) }]
     })
-    const rejected = db.prepare<{ compatibility: string; sourceSha256: string; rate: number; limit: number; timingMode: string },
+    const rejected = db.prepare<{ compatibility: string; sourceSha256: string; rate: number; limit: number; timingMode: string; trainingKeys: string },
       IndexedSizeRejection>(`SELECT identity,candidate_key,timing_mode,compatibility,source_sha256,source_rate,payload FROM size_rejections WHERE compatibility=@compatibility
       AND source_sha256<>@sourceSha256 AND timing_mode=@timingMode
+      AND (@trainingKeys='null' OR source_sha256 IN (SELECT value FROM json_each(@trainingKeys)))
       ORDER BY max(source_rate/@rate,@rate/source_rate), identity,candidate_key LIMIT @limit`)
       .all({ compatibility: source.compatibility, sourceSha256: source.sourceSha256, rate: source.maximumVideoRate,
-        limit: Math.min(maxEntries, DEFAULT_WARM_START_LIMIT), timingMode })
+        limit: Math.min(maxEntries, DEFAULT_WARM_START_LIMIT), timingMode, trainingKeys })
     for (const row of rejected) {
       const { value, ratio } = decodeIndexedSizeRejection(row)
       const { bound, source: previous } = value
@@ -713,15 +717,42 @@ export function createOptimStreamObservationStore(directory: string, options: Op
         .run(scope,row.sourceKey,Number(row.complete),row.receipts.length,JSON.stringify(row))
     })
   }
-  const readMarginalUtilityHistory = (scope: string, sourceKey: string): Promise<MarginalUtilityTrajectory[]> => {
+  const readMarginalUtilityHistory = (scope: string, sourceKey: string, trainingSources?: readonly string[]): Promise<MarginalUtilityTrajectory[]> => {
+    trainingSources?.forEach(assertIdentity)
     if (!SHA256.test(scope) || !SHA256.test(sourceKey)) throw new Error('Invalid marginal utility scope')
-    return withDatabase(db => db.prepare<[string,string,number], { payload: string; source_key: string }>(
-      'SELECT payload,source_key FROM marginal_utility_trajectories WHERE scope=? AND source_key<>? ORDER BY source_key LIMIT ?')
-      .all(scope,sourceKey,Math.min(maxEntries,DEFAULT_WARM_START_LIMIT)).map(({payload,source_key}) => {
+    return withDatabase(db => db.prepare<[string,string,string,string,number], { payload: string; source_key: string }>(
+      "SELECT payload,source_key FROM marginal_utility_trajectories WHERE scope=? AND source_key<>? AND (?='null' OR source_key IN (SELECT value FROM json_each(?))) ORDER BY source_key LIMIT ?")
+      .all(scope,sourceKey,JSON.stringify(trainingSources??null),JSON.stringify(trainingSources??null),Math.min(maxEntries,DEFAULT_WARM_START_LIMIT)).map(({payload,source_key}) => {
         const row: MarginalUtilityTrajectory = JSON.parse(payload)
         if (!validTrajectory(row) || row.sourceKey !== source_key) throw new Error('Invalid stored marginal utility trajectory')
         return row
       }))
+  }
+
+  /** Fingerprint the exact training corpus, including retrieval order and
+   * caps, without copying evidence into a second database. All three
+   * evidence families are read in one SQLite snapshot. */
+  const trainingPriorFingerprint = async (sources: readonly string[]): Promise<string> => {
+    sources.forEach(assertIdentity)
+    const keys=[...new Set(sources)].sort()
+    if(keys.length!==sources.length)throw new Error('Duplicate training prior source')
+    const json=JSON.stringify(keys)
+    return withDatabase(db=>db.transaction(()=>{
+      const hash=createHash('sha256').update(JSON.stringify(['training-prior-corpus-v1',keys,Math.min(maxEntries,DEFAULT_WARM_START_LIMIT)]))
+      if(keys.length){
+        const queries=[
+          "SELECT identity,candidate_key,payload FROM observations WHERE json_extract(payload, '$.warmSource.sourceSha256') IN (SELECT value FROM json_each(?)) ORDER BY seq",
+          "SELECT identity,candidate_key,timing_mode,payload FROM size_rejections WHERE source_sha256 IN (SELECT value FROM json_each(?)) ORDER BY identity,candidate_key,timing_mode",
+          "SELECT scope,source_key,payload FROM marginal_utility_trajectories WHERE source_key IN (SELECT value FROM json_each(?)) ORDER BY scope,source_key",
+        ]
+        for(const [index,query] of queries.entries()){
+          hash.update(JSON.stringify(['family',index])+'\n')
+          for(const row of db.prepare<[string],Record<string,unknown>>(query).iterate(json))
+            hash.update(JSON.stringify(row)+'\n')
+        }
+      }
+      return hash.digest('hex')
+    })())
   }
 
   const archivedObservationCount = () => withDatabase(db => db.prepare<[], { count: number }>(
@@ -808,5 +839,5 @@ export function createOptimStreamObservationStore(directory: string, options: Op
     }).immediate())
   }
 
-  return { readMuxProjection, recordMuxProjection, readSourcePacketMetrics, recordSourcePacketMetrics, readSamplingPlan, recordSamplingPlan, recordSelectionApprovals, hasSelectionApproval, read, readExact, upsert, upsertMany, upsertMeasured, readWarmStarts, readSameSourceWarmStarts, readTransferObservations, upsertSizeRejection, readSizeRejections, archivedObservationCount, upsertMarginalUtilityTrajectory, readMarginalUtilityHistory }
+  return { trainingPriorFingerprint, readMuxProjection, recordMuxProjection, readSourcePacketMetrics, recordSourcePacketMetrics, readSamplingPlan, recordSamplingPlan, recordSelectionApprovals, hasSelectionApproval, read, readExact, upsert, upsertMany, upsertMeasured, readWarmStarts, readSameSourceWarmStarts, readTransferObservations, upsertSizeRejection, readSizeRejections, archivedObservationCount, upsertMarginalUtilityTrajectory, readMarginalUtilityHistory }
 }
