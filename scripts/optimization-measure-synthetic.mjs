@@ -1755,7 +1755,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     const weightedSampling = contentSampling?.probabilitySampling === true
     const measurementScope = weightedSampling ? optimStreamMeasurementKey([nativeMeasurementScope,
       'stratified-tuning-v1',contentSampling.candidateWindows,contentSampling.strata]) : nativeMeasurementScope
-    const jointDecisionScope = optimStreamMeasurementKey(['joint-decision-shadow-v27-measured-action-utility',policy.MEASUREMENT_VERSION,
+    const jointDecisionScope = optimStreamMeasurementKey(['joint-decision-shadow-v28-audit-retry',policy.MEASUREMENT_VERSION,
       policy.OPTIMIZATION_SEARCH_VERSION,fingerprint,measurementFingerprint,metricBasis,outputExtension,grainPolicy,
       timingMode,adaptiveCatalogueDigest(catalogue),samplePositions,sampleDurationSeconds,
       ...(weightedSampling?[samplingPlanKey?'frozen-stratified-content-panel-v1':'research-stratified-content-panel-v1']:[])])
@@ -2106,7 +2106,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       if(!previous||!recommendationQuality(previous.result.candidate,grainPolicy==='remove'?'primary-reference':'symmetric-filtered'))return undefined
       auditCache.reused=(auditCache.reused??0)+1
       return previous
-    })
+    },measurement.poolProgressiveAuditCandidate)
     const qualificationHistory=[], qualificationAttempted=new Set()
     const fidelityDiscrepancies=new Map(),auditDiscrepancies=new Map()
     let latestJointEconomics

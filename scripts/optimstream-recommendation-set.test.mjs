@@ -325,6 +325,31 @@ test('marginal utility retains loss of the last feasible recommendation',()=>{
  assert.equal(receipt.gainPerSecond,-receipt.before/2)
 })
 
+test('progressive audit retries incomplete and unpoolable blocks without marking a prefix complete',async()=>{
+ const candidate={encoder:'x265',preset:'medium',quality:20}
+ const result={candidate,sample:{vmafScores:[90]}}
+ let dispatches=0
+ const cache=createProgressiveAuditReceiptCache(async()=>{
+   dispatches++
+   if(dispatches===1)return {...result,candidate:{...candidate,incompleteMeasurement:true}}
+   if(dispatches===2)return {...result,sample:{vmafScores:[]}}
+   return result
+ },async()=>({result:{...result,candidate:{...candidate,incompleteMeasurement:true}},elapsedMs:20}),
+ blocks=>blocks.every(b=>b.sample.vmafScores.length)?candidate:undefined)
+ const signal=new AbortController().signal
+ for(let i=0;i<2;i++){
+   assert.equal((await cache.measure(candidate,0,signal)).reused,false)
+   assert.equal(cache.progress(candidate,1,()=>undefined).nextBlock,0)
+   assert.equal(cache.progress(candidate,1,()=>undefined).complete,false)
+ }
+ await cache.measure(candidate,0,signal)
+ assert.equal(dispatches,3)
+ assert.equal(cache.progress(candidate,1,()=>undefined).complete,false)
+ assert.equal(cache.progress(candidate,1,()=>candidate).complete,true)
+ assert.equal((await cache.measure(candidate,0,signal)).reused,true)
+ assert.equal(dispatches,3)
+})
+
 test('progressive audit cache rehydrates exact persisted blocks before dispatch',async()=>{
  const candidate={encoder:'x265',preset:'medium',quality:20}
  const result={candidate,sample:{vmafScores:[90]}}

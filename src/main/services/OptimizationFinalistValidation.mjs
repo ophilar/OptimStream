@@ -394,9 +394,16 @@ export function selectIndependentPanelFinalist(policy, profile, cap, economics, 
 
 /** One run-local receipt owner for reserved audit blocks. Retain complete
  * frame vectors for exact pooling; no disk-cache summary can replace them.
- * Failed attempts are not accepted as reusable observations. */
-export function createProgressiveAuditReceiptCache(measureBlock, readBlock) {
+ * Incomplete or unpoolable attempts must not poison later retries. */
+export function createProgressiveAuditReceiptCache(measureBlock, readBlock, poolBlocks) {
   const receipts=new Map()
+  const rejected=row=>Boolean(row?.qualityRejectedReason||row?.playbackBlockers?.length)
+  const usable=(result,candidate)=>{
+    const row=result?.candidate
+    return Boolean(row&&candidateEncodingKey(row)===candidateEncodingKey(candidate)&&
+      (rejected(row)||(!row.incompleteMeasurement&&result.sample&&!result.sample.screeningOnly&&
+        (!poolBlocks||poolBlocks([result])))))
+  }
   return {
     async measure(candidate,index,signal){
       const key=JSON.stringify([candidateEncodingKey(candidate),index])
@@ -404,7 +411,7 @@ export function createProgressiveAuditReceiptCache(measureBlock, readBlock) {
       const pending=(async()=>{
         signal?.throwIfAborted?.()
         const previous=await readBlock?.(candidate,index,signal)
-        if(previous)return {...previous,reused:true}
+        if(previous&&usable(previous.result,candidate)&&!rejected(previous.result.candidate))return {...previous,reused:true}
         const started=performance.now()
         const result=await measureBlock(candidate,index,signal)
         return {result,elapsedMs:performance.now()-started,reused:false}
@@ -413,9 +420,7 @@ export function createProgressiveAuditReceiptCache(measureBlock, readBlock) {
       receipts.set(key,entry)
       try{
         const receipt=await pending
-        const row=receipt.result?.candidate
-        if(!row||(!receipt.result.sample&&!row.qualityRejectedReason&&!row.playbackBlockers?.length))
-          receipts.delete(key)
+        if(!usable(receipt.result,candidate))receipts.delete(key)
         else entry.receipt=receipt
         return receipt
       }catch(error){receipts.delete(key);throw error}
@@ -443,7 +448,7 @@ export function createProgressiveAuditReceiptCache(measureBlock, readBlock) {
         elapsedMs+=receipt.elapsedMs
       }
       const pooled=blocks.length?poolBlocks(blocks):undefined
-      return {nextBlock:blocks.length,pooled,elapsedMs,rejected,complete:!rejected&&blocks.length===blockCount,
+      return {nextBlock:blocks.length,pooled,elapsedMs,rejected,complete:!rejected&&blocks.length===blockCount&&(blocks.length===0||Boolean(pooled)),
         usable:blocks.length===0||Boolean(pooled)}
     },
   }
