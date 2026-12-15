@@ -483,6 +483,36 @@ export function assembleJointReferenceCalibration({training,calibration,axes,alp
 }
 
 
+/** Collect a complete frozen coordinate domain, including oversized encodes.
+ * A failed or unaligned coordinate cannot become an invented numeric target. */
+export async function captureFullFileReference({catalogue,sourceFrames,scope,sourceKey,contentSha256,measure,signal}){
+  if(!validHash(scope)||!validHash(sourceKey)||!validHash(contentSha256)||
+    !Number.isSafeInteger(sourceFrames)||sourceFrames<1||!Array.isArray(catalogue)||!catalogue.length)
+    throw new Error('Invalid full-file reference domain')
+  const keys=catalogue.map(candidateEncodingKey)
+  if(new Set(keys).size!==keys.length)throw new Error('Duplicate full-file reference coordinate')
+  const rows=[]
+  for(const [index,point] of catalogue.entries()){
+    signal?.throwIfAborted()
+    const row=await measure(point)
+    signal?.throwIfAborted()
+    const q=row?.pooledStructuralVmaf
+    if(!row||candidateEncodingKey(row)!==keys[index]||!positive(row.actualOutputBytes)||
+      !Number.isSafeInteger(row.actualOutputBytes)||!positive(row.actualEncodeWallMs)||
+      row.frameCount!==sourceFrames||row.outputFrameCount!==sourceFrames||q?.frames!==sourceFrames||
+      ![row.vmafMean,row.vmafP5,q?.vmafMean,q?.vmafP5].every(v=>Number.isFinite(v)&&v>=0&&v<=100)||
+      !Number.isFinite(row.cambiMean)||row.cambiMean<0||row.streamsVerified!==true||
+      !validHash(row.commandFingerprint)||!row.metricBasis)
+      throw new Error('Incomplete full-file reference coordinate: '+keys[index])
+    rows.push(row)
+  }
+  const referenceFingerprint=digest(['optimstream-full-file-reference-v1',scope,sourceKey,contentSha256,sourceFrames,keys,rows])
+  return {status:'catalogue-full-files-observed',scope,sourceKey,rows,sourceFrames,keys,
+    fullFileEvidence:{target:'complete-encoded-file',coverage:'all-aligned-frames',rateBasis:'actual-container-bytes',
+      effortBasis:'actual-full-encode-wall-time',catalogueComplete:true,coordinateCount:rows.length,contentSha256,referenceFingerprint},
+    publicationQualified:false}
+}
+
 /** Validate a full-file-targeted calibration assembled from separate
  * training, calibration and validation title trajectories. The caller owns
  * reference collection and title independence; no panel-only receipt is

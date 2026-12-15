@@ -53,3 +53,6 @@ Cutover acceptance:
 3. Compare desktop and standalone on identical source/command/window contracts, including cache reuse and failure paths. Then remove the superseded desktop optimizer and its standalone scripts. Until those checks pass, the existing desktop review route remains the active one.
 
 No new algorithm or data store is required for the migration.
+
+
+For explicit, potentially expensive full-file calibration reference collection, run `node scripts/optimization-replay.mjs --measure-file <absolute-video-path> --full-file-reference-capture`. This visits the entire frozen catalogue, one private encode at a time, with actual container byte counts, complete aligned frame scores (including pooled denoised VMAF), encode wall time and stream checks. Oversized reference encodes are retained as signed-savings evidence in the report, not published media. Any missing coordinate or frame coverage prevents a complete reference receipt. Collection can be very costly; the source stays read-only and temporary encodes are removed after confirmed termination. This is reference capture, not calibration or release approval.

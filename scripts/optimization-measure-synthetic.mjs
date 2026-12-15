@@ -63,7 +63,7 @@ function compactComparisonCheckpointReport(report, catalogue) {
   return compact
 }
 
-import { adaptiveCalibrationScope, adaptiveCatalogueDigest, prepareAdaptiveCalibration, calibrateJointDecisionResolution, evaluateLiveJointEpoch, createJointReferenceObserver, usesIsolatedJointEvidence, calibratedPanelEconomicHeadroom, prepareFullFileQualification, evaluateFullFileApproval, evaluateResearchAuditStop } from './optimstream-adaptive-calibration.mjs'
+import { adaptiveCalibrationScope, adaptiveCatalogueDigest, prepareAdaptiveCalibration, calibrateJointDecisionResolution, evaluateLiveJointEpoch, createJointReferenceObserver, usesIsolatedJointEvidence, calibratedPanelEconomicHeadroom, prepareFullFileQualification, evaluateFullFileApproval, captureFullFileReference, evaluateResearchAuditStop } from './optimstream-adaptive-calibration.mjs'
 
 const supportedFileExtensions = new Set(['.mkv', '.mp4', '.webm'])
 
@@ -1795,6 +1795,79 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     const fullFileQualificationScope=optimStreamMeasurementKey(['full-file-qualification-v1',jointDecisionScope,
       encoderPolicy,modules.options.targetCodec??null,qualityProfile,modules.options.videoRateCeiling??null])
     let fullFileCalibration,fullFileEvaluation
+    if(modules.options.fullFileReferenceCapture){
+      if(sourceIdentity.kind!=='filesystem-v1'||metricBasis?.model!=='vmaf_v1.0.16_3d0h'||grainPolicy!=='preserve'||
+        !auditPlan?.independent||!(maximumOutputBytesPerSecond>0)||retainedStreams.some(stream=>!['audio','subtitle'].includes(stream.codec_type)))
+        throw new Error('Full-file reference capture requires supported SDR, known retention rates and an independent audit plan')
+      const referenceSignal=parentSignal
+      const content=await hashOptimStreamSourceIdentity(sourcePath,input,referenceSignal)
+      const countFrames=async file=>{
+        const info=await readProbeMetadata(measurement,modules.ffprobe,
+          ['-v','error',...localInput,'-count_frames','-select_streams','v:0','-show_streams','-of','json',file],referenceSignal)
+        const count=Number(info.streams?.[0]?.nb_read_frames)
+        if(!Number.isSafeInteger(count)||count<1)throw new Error('Full-frame count unavailable')
+        return count
+      }
+      const sourceFrames=await countFrames(sourcePath)
+      const completeAnalysis=async(file,metadataAnalysis)=>modules.packetScanner.applyPacketMetricsToAnalysis(metadataAnalysis,
+        await modules.packetScanner.scanFFprobePacketMetrics(modules.ffprobe,file,{signal:referenceSignal,inputArgs:localInput}))
+      const timingAnalysis=await completeAnalysis(sourcePath,analysis)
+      const copyHash=file=>runner.run(modules.ffmpeg,['-v','error','-i',file,'-map','0:a?','-map','0:s?','-c','copy','-f','streamhash','-hash','sha256','-'],referenceSignal)
+      const sourceCopyHash=retainedStreams.length?(await copyHash(sourcePath)).trim():undefined
+      const dispositionSignature=streams=>streams.filter(stream=>['audio','subtitle'].includes(stream.codec_type))
+        .map(stream=>[stream.codec_type,Object.keys(stream.disposition??{}).filter(flag=>stream.disposition[flag]===1).sort()])
+      // One private full encode at a time. Do not prune oversized reference
+      // coordinates, since their signed savings are part of the truth domain.
+      const reference=await captureFullFileReference({catalogue,sourceFrames,scope:fullFileQualificationScope,sourceKey,
+        contentSha256:content.sha256,signal:referenceSignal,async measure(point){
+          referenceSignal?.throwIfAborted()
+          if(!await sourceUnchanged())throw new Error('Source changed before full-file reference encoding')
+          const scratch=await mkdtemp(path.join(directory,'full-reference-'))
+          try{
+            const staged=path.join(scratch,'reference'+outputExtension)
+            const options=optionsFor(point),template=commandFor(point)
+            const started=performance.now()
+            const encoded=await modules.fullFileEncoder.encode({binary:modules.ffmpeg,inputPath:sourcePath,outputPath:staged,
+              template,outputMode:'new',inputArgs:localInput,durationMs:analysis.durationMs,signal:referenceSignal})
+            const actualEncodeWallMs=performance.now()-started
+            if(!encoded)throw new Error('Incomplete full-file reference encoding')
+            const actualOutputBytes=Number((await stat(staged,{bigint:true})).size)
+            const outputFrameCount=await countFrames(staged)
+            // A single whole-source interval pools actual aligned frames,
+            // rather than extrapolating held-out sample quality.
+            const quality=await service.assessOutputQuality({sourcePath,outputPath:staged,outputDirectory:scratch,
+              durationMs:analysis.durationMs,samplePositions:[.5],qualityProfile,signal:referenceSignal},
+              analysis.durationMs/1000,true)
+            if(!policy.sameOptimizationMetricContract(metricBasis,quality.metricBasis))
+              throw new Error('Full-file reference metric contract changed')
+            const stagedMetadata=await readProbeMetadata(measurement,modules.ffprobe,
+              ['-v','error',...localInput,'-show_format','-show_streams','-of','json',staged],referenceSignal)
+            const outputAnalysis=await completeAnalysis(staged,modules.parser.parseFFprobeOutput(staged,stagedMetadata))
+            await modules.verify.verifyCompletedOutputStreams({sourceAnalysis:analysis,timingAnalysis,outputAnalysis,options,
+              params:{encoder:point.encoder,expectedAudioCount:analysis.audioTracks.length,
+                expectedSubtitleCount:analysis.subtitleTracks.length,sourceHdrFormat:analysis.video?.hdrFormat},
+              runner,binary:modules.ffmpeg,outputPath:staged,signal:referenceSignal})
+            if(retainedStreams.length&&(JSON.stringify(dispositionSignature(metadata.streams))!==JSON.stringify(dispositionSignature(stagedMetadata.streams))||
+              sourceCopyHash!==(await copyHash(staged)).trim()))throw new Error('Retained stream evidence differs in full-file reference')
+            if(!await sourceUnchanged())throw new Error('Source changed during full-file reference')
+            const row={...point,metricBasis:quality.metricBasis,actualOutputBytes,actualEncodeWallMs,
+              frameCount:quality.frameCount,outputFrameCount,vmafMean:quality.vmafMean,vmafP5:quality.vmafP5,
+              cambiMean:quality.cambiMean,pooledStructuralVmaf:quality.pooledStructuralVmaf,
+              streamsVerified:true,commandFingerprint:optimStreamCommandFingerprint(template)}
+            trace?.('full-file-reference-coordinate',row)
+            return row
+          }catch(error){
+            terminationUnconfirmed ||= error instanceof measurement.OptimStreamTerminationError
+            throw error
+          }finally{if(!terminationUnconfirmed)await cleanMeasurementDirectory(scratch)}
+        }})
+      if(!await sourceUnchanged())throw new Error('Source changed during full-file reference capture')
+      return {evidenceKind:'full-file-reference-capture-v1',sourceIdentity,fullFileQualificationScope,
+        reference,sourceBytes:Number(input.size),durationSeconds:analysis.durationMs/1000,
+        retainedBytesPerSecond,maximumVideoRate:maximumOutputBytesPerSecond,measurementFingerprint,
+        capabilityFingerprint:fingerprint,tuningWindows:searchWindows,auditWindows:auditPlan.windows,
+        publicationQualified:false}
+    }
     const calibrationFile=process.env.OPTIMSTREAM_FULL_FILE_CALIBRATION
     if(calibrationFile&&anchoredAudit&&!selection&&!modules.options.anchoredSearch&&!modules.options.jointPanelCapture&&
       !modules.options.jointReference&&!experimentalMeasurement&&!session&&!capture&&sourceIdentity.kind==='filesystem-v1'){

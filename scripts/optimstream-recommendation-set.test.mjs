@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { createIndependentFinalistPanel, auditProgressiveRecommendationSet, captureMatchedCataloguePanels, createProgressiveAuditReceiptCache, orderIndependentAuditPlan, selectionApprovalBinding, qualifiedObservationBinding } from '../src/main/services/OptimizationFinalistValidation.mjs'
 import { candidateEncodingKey } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
 import { test } from 'node:test'
-import { calibratedPanelEconomicHeadroom, evaluateFullFileApproval, evaluateResearchAuditStop, assembleJointReferenceCalibration, usesIsolatedJointEvidence, createJointReferenceObserver, evaluateLiveJointEpoch, calibrateJointDecisionResolution, replayJointDecision, replayJointCatalogueTrajectory } from './optimstream-adaptive-calibration.mjs'
+import { calibratedPanelEconomicHeadroom, evaluateFullFileApproval, captureFullFileReference, evaluateResearchAuditStop, assembleJointReferenceCalibration, usesIsolatedJointEvidence, createJointReferenceObserver, evaluateLiveJointEpoch, calibrateJointDecisionResolution, replayJointDecision, replayJointCatalogueTrajectory } from './optimstream-adaptive-calibration.mjs'
 import { summarizeMeasuredActionDomain, createMeasuredSubsetRefinement, compatibleRefinedKeys, createNestedFidelityProgression, chooseConcurrentScoreCapacity, summarizeConcurrentActionDomain, accumulatePairedDiscrepancy, widenWithPairedDiscrepancy, evaluateJointActionEconomics, jointEconomicStopReceipt, jointSearchCompletion, preferredProbeAcquisition, measuredAuditPair, estimateConcurrentRecommendationPair, planConcurrentQuadratureRefinement, estimateConcurrentBatchCost, selectRecommendationAction, nominateAuditReplacementPool, measureBatchMarginalUtility, matchedRecommendationPanelEvidence, boundJointRecommendationGap, estimateFidelityAction, matchedFidelityFrameEvidence, measuredFidelityPair, recommendationQuality, recommendationVideoRate, recommendationEncodeEffort, measuredRecommendationPoints, selectAnchoredRecommendationSet, measuredRecommendationSet, prepareAnchoredReplacementGain, prepareJointQualityDiscovery, measureMarginalUtility, estimateMarginalUtilityRate, estimateTitleMarginalUtilityRate, estimatedEconomicBound } from '../src/main/services/OptimStreamRecommendationSet.mjs'
 
 const p = (key, mean, p5, savings, effort) => ({ key, mean, p5, savings, effort })
@@ -1147,4 +1147,24 @@ test('qualification observation binding survives diagnostic compaction but detec
  assert.deepEqual(qualifiedObservationBinding(row),qualifiedObservationBinding(compact))
  assert.ok(JSON.stringify(qualifiedObservationBinding(row))!==JSON.stringify(qualifiedObservationBinding({...compact,encodingDurationMs:21})))
  assert.ok(JSON.stringify(qualifiedObservationBinding(row))!==JSON.stringify(qualifiedObservationBinding({...compact,pooledStructuralVmaf:{...row.pooledStructuralVmaf,vmafP5:92}})))
+})
+
+test('full-file reference capture retains oversized results and rejects missing aligned evidence',async()=>{
+ const h='a'.repeat(64),catalogue=[{encoder:'x265',preset:'medium',quality:20},{encoder:'x265',preset:'medium',quality:21}]
+ const row=point=>({...point,actualOutputBytes:point.quality===20?200:80,actualEncodeWallMs:100,frameCount:10,outputFrameCount:10,
+   vmafMean:98,vmafP5:95,cambiMean:1,pooledStructuralVmaf:{frames:10,vmafMean:97,vmafP5:94},
+   streamsVerified:true,commandFingerprint:h,metricBasis:{model:'vmaf_v1.0.16_3d0h'}})
+ const args={catalogue,sourceFrames:10,scope:h,sourceKey:h,contentSha256:h,measure:async point=>row(point)}
+ const result=await captureFullFileReference(args)
+ assert.equal(result.status,'catalogue-full-files-observed')
+ assert.deepEqual(result.rows.map(x=>x.actualOutputBytes),[200,80])
+ assert.equal(result.fullFileEvidence.coordinateCount,2)
+ assert.equal(result.fullFileEvidence.coverage,'all-aligned-frames')
+ assert.equal(result.publicationQualified,false)
+ for(const change of [{frameCount:9},{outputFrameCount:9},{streamsVerified:false},{pooledStructuralVmaf:undefined},{actualEncodeWallMs:0}]){
+   let failed=false
+   try{await captureFullFileReference({...args,measure:async point=>({...row(point),...change})})}
+   catch(error){failed=/Incomplete full-file reference/.test(error.message)}
+   assert.equal(failed,true)
+ }
 })
