@@ -3,7 +3,7 @@ import { validateFrozenSamplingPlan, chooseProgressiveAuditBatch, createIndepend
 import { candidateEncodingKey } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
 import { test } from 'node:test'
 import { calibratedPanelEconomicHeadroom, calibratedFullFileEconomicHeadroom, evaluateFullFileApproval, resolveCalibratedCardinality, applyCalibratedCardinality, captureFullFileReference, createFullFileReferenceObserver, assembleFullFileCalibration, resolveFullFileCalibration, canonicalPriorSourceKeys, assertReferenceTrainingContext, evaluateResearchAuditStop, assembleJointReferenceCalibration, usesIsolatedJointEvidence, createJointReferenceObserver, evaluateLiveJointEpoch, calibrateJointDecisionResolution, replayJointDecision, replayJointCatalogueTrajectory } from './optimstream-adaptive-calibration.mjs'
-import { provisionalRecommendationSet, isFeasibleAnchoredRecommendation, summarizeRecommendationProjection, summarizeMeasuredActionDomain, createMeasuredSubsetRefinement, compatibleRefinedKeys, createNestedFidelityProgression, chooseConcurrentScoreCapacity, summarizeConcurrentActionDomain, accumulatePairedDiscrepancy, widenWithPairedDiscrepancy, evaluateJointActionEconomics, jointEconomicStopReceipt, jointSearchCompletion, preferredProbeAcquisition, measuredAuditPair, estimateConcurrentRecommendationPair, planConcurrentQuadratureRefinement, estimateConcurrentBatchCost, selectRecommendationAction, nominateAuditReplacementPool, measureBatchMarginalUtility, matchedRecommendationPanelEvidence, boundJointRecommendationGap, estimateFidelityAction, estimateJointFidelityAction, nominateConcurrentRefinement, buildMixedMeasuredActionPanel, summarizeMixedConcurrentDomain, combineConcurrentActionDomains, matchedFidelityFrameEvidence, measuredFidelityPair, recommendationQuality, recommendationVideoRate, recommendationEncodeEffort, measuredRecommendationPoints, selectAnchoredRecommendationSet, measuredRecommendationSet, prepareAnchoredReplacementGain, prepareJointQualityDiscovery, measureMarginalUtility, estimateMarginalUtilityRate, estimateTitleMarginalUtilityRate, estimatedEconomicBound } from '../src/main/services/OptimStreamRecommendationSet.mjs'
+import { provisionalRecommendationSet, isFeasibleAnchoredRecommendation, summarizeRecommendationProjection, summarizeMeasuredActionDomain, createMeasuredSubsetRefinement, compatibleRefinedKeys, createNestedFidelityProgression, chooseConcurrentScoreCapacity, summarizeConcurrentActionDomain, accumulatePairedDiscrepancy, widenWithPairedDiscrepancy, evaluateJointActionEconomics, jointEconomicStopReceipt, jointSearchCompletion, preferredProbeAcquisition, measuredAuditPair, estimateConcurrentRecommendationPair, planConcurrentQuadratureRefinement, estimateConcurrentBatchCost, selectRecommendationAction, nominateAuditReplacementPool, measureBatchMarginalUtility, matchedRecommendationPanelEvidence, boundJointRecommendationGap, estimateFidelityAction, estimateJointFidelityAction, nominateConcurrentRefinement, buildMixedMeasuredActionPanel, summarizeMixedConcurrentDomain, summarizeProbeMeasuredConcurrentDomain, combineConcurrentActionDomains, matchedFidelityFrameEvidence, measuredFidelityPair, recommendationQuality, recommendationVideoRate, recommendationEncodeEffort, measuredRecommendationPoints, selectAnchoredRecommendationSet, measuredRecommendationSet, prepareAnchoredReplacementGain, prepareJointQualityDiscovery, measureMarginalUtility, estimateMarginalUtilityRate, estimateTitleMarginalUtilityRate, estimatedEconomicBound } from '../src/main/services/OptimStreamRecommendationSet.mjs'
 
 const p = (key, mean, p5, savings, effort) => ({ key, mean, p5, savings, effort })
 const sample = [p('quality', .99, .98, .1, 2), p('compact', .9, .89, .8, 1),
@@ -1445,4 +1445,36 @@ test('mixed refinement and qualification use exact baselines and distinct coordi
  assert.equal(priced.minimumCostSeconds,3)
  assert.equal(summarizeMixedConcurrentDomain(left,right,history,1,true,false).pending,0)
  assert.equal(summarizeMixedConcurrentDomain(left,[{...right[1],costSeconds:undefined}],history,1,true,true).complete,false)
+})
+
+
+test('mixed probe and measured action use weighted joint outcomes without pre-observation access to the probe',()=>{
+ const rows=[{key:'a',vmafMean:90,vmafP5:85,sampledDurationSeconds:1,outputBytes:40,encodingDurationMs:100},
+   {key:'b',vmafMean:80,vmafP5:75,sampledDurationSeconds:1,outputBytes:20,encodingDurationMs:100}]
+ const options={sourceBytes:1000,durationSeconds:10,retainedBytesPerSecond:10,maximumVideoRate:90,
+   candidateKey:r=>r.key,comparable:()=>true,expectedAxes:['mean','p5','savings']}
+ const probe={key:'new',costSeconds:1,channels:[{mean:.99,sd:0},{mean:.98,sd:0},{mean:Math.log(.2),sd:0}]}
+ const value=estimateJointFidelityAction(rows,[],{...options,newProbe:probe})
+ assert.ok(value.gain>0)
+ assert.equal(value.scenarios,1)
+ assert.equal(value.costSeconds,1)
+ const p={key:'x',qualityBasis:'primary-reference',deltaMean:0,deltaP5:0,logRateRatio:0,baselineWallMs:100,refinedWallMs:100}
+ const actions=[{target:rows[0],pairs:[p,{...p,key:'y',deltaMean:-20,deltaP5:-20}],baselineWallMs:100}]
+ const joint=estimateJointFidelityAction(rows,actions,{...options,newProbe:probe,batchCostSeconds:1})
+ assert.equal(joint.scenarios,2)
+ assert.equal(joint.costSeconds,1)
+ assert.ok(joint.gain>0)
+ assert.equal(joint.statisticalCoverage,false)
+ assert.equal(estimateJointFidelityAction(rows,actions,{...options,newProbe:{...probe,key:'a'}}),undefined)
+ assert.equal(estimateJointFidelityAction(rows,actions,{...options,newProbe:probe,canContinue:()=>false}),undefined)
+ const history=new Map([['["g","g"]',[{elapsedMs:1500,predictedMaxMs:1000,scoreCapacity:1}]]])
+ const probes=[{gpuId:'g',pending:10,priced:10,minimumCostSeconds:1}]
+ const measured=[{key:'a',gpuId:'g',costSeconds:2},{key:'b',gpuId:'g',costSeconds:3}]
+ const domain=summarizeProbeMeasuredConcurrentDomain(probes,measured,history,1,true,true)
+ assert.equal(domain.pending,20)
+ assert.equal(domain.priced,20)
+ assert.equal(domain.minimumCostSeconds,3)
+ assert.equal(domain.complete,true)
+ assert.equal(summarizeProbeMeasuredConcurrentDomain(probes,measured,new Map(),1,true,true).complete,false)
+ assert.equal(summarizeProbeMeasuredConcurrentDomain(probes,measured,history,1,true,false).pending,0)
 })

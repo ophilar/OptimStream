@@ -633,9 +633,11 @@ export function estimateFidelityAction(measurements,target,pairs,options){
  * Independent product resampling is a model assumption, not calibration.
  * Stop numerical evaluation when its caller's economic work budget expires. */
 export function estimateJointFidelityAction(measurements,actions,options){
-  if(!Array.isArray(actions)||!actions.length||actions.length>2)return undefined
+  const probe=options.newProbe
+  if(!Array.isArray(actions)||!actions.length&&!probe||actions.length+(probe?1:0)>2)return undefined
   const basis=options.qualityBasis??'primary-reference',canContinue=options.canContinue??(()=>true)
-  const base=measuredRecommendationPoints(measurements,{...options,includeInfeasible:false})
+  const base=measuredRecommendationPoints(measurements,{...options,includeInfeasible:false,
+    includeEffort:options.expectedAxes?.length!==3})
   if(!base?.length)return undefined
   const selection=selectAnchoredRecommendationSet(base,{effortReference:options.effortReference}),reference=selection.effortReference
   if(options.expectedAxes&&JSON.stringify(selection.axes)!==JSON.stringify(options.expectedAxes))return undefined
@@ -676,6 +678,12 @@ export function estimateJointFidelityAction(measurements,actions,options){
     }
     models.push({key,costSeconds,outcomes})
   }
+  const probeOutcomes=probe?gaussianRecommendationOutcomes(probe,{effortReference:reference,
+    savingsScale:options.maximumVideoRate*options.durationSeconds/options.sourceBytes}):[{rows:[],weight:1}]
+  if(!probeOutcomes||probe&&(measurements.some(row=>options.candidateKey(row)===probe.key)||
+    !Number.isFinite(probe.costSeconds)||probe.costSeconds<=0||
+    Math.abs((options.maximumVideoRate+options.retainedBytesPerSecond)*options.durationSeconds/options.sourceBytes-1)>1e-12))return undefined
+  if(probe)keys.add(probe.key)
   const scenarios=[],decisions=new Map([[JSON.stringify([...selection.keys].sort()),selection.keys],['[]',[]]])
   const replacements=new Map()
   function visit(index){
@@ -687,15 +695,25 @@ export function estimateJointFidelityAction(measurements,actions,options){
     }
     const rows=measuredRecommendationPoints(measurements.map(row=>replacements.get(options.candidateKey(row))??row),projection)
     if(!rows)return false
-    const set=selectAnchoredRecommendationSet(rows,{effortReference:reference})
-    if(set.keys.length&&JSON.stringify(set.axes)!==JSON.stringify(selection.axes))return false
-    scenarios.push({rows,set});decisions.set(JSON.stringify([...set.keys].sort()),set.keys)
+    // Newly measured coordinates are unavailable to the pre-dispatch
+    // decision, but may enter the post-dispatch anchored set.
+    const existing=selectAnchoredRecommendationSet(rows,{effortReference:reference})
+    if(existing.keys.length&&JSON.stringify(existing.axes)!==JSON.stringify(selection.axes))return false
+    decisions.set(JSON.stringify([...existing.keys].sort()),existing.keys)
+    for(const outcome of probeOutcomes){
+      if(!canContinue())return false
+      const realized=[...rows,...outcome.rows]
+      const set=selectAnchoredRecommendationSet(realized,{effortReference:reference})
+      if(set.keys.length&&JSON.stringify(set.axes)!==JSON.stringify(selection.axes))return false
+      scenarios.push({rows:realized,set,weight:outcome.weight})
+    }
     return true
   }
   if(!visit(0))return undefined
   const choices=[...decisions.values()],totals=Array(choices.length).fill(0)
-  let informed=0
-  for(const {rows,set} of scenarios){
+  let informed=0,mass=0
+  for(const {rows,set,weight} of scenarios){
+    mass+=weight
     if(!canContinue())return undefined
     let best=0
     for(const [i,choice] of choices.entries()){
@@ -706,15 +724,18 @@ export function estimateJointFidelityAction(measurements,actions,options){
       if(!selected.some(row=>set.qualityAnchorKeys.includes(row.key)))continue
       const values=selected.map(row=>[row.mean,row.p5,row.savings,...(reference===undefined?[]:[Math.max(0,1-row.effort/reference)])])
       const utility=values.reduce((sum,row,j)=>sum+marginal(row,uncoveredParetoBoxes(values.slice(0,j),reference===undefined?3:4)),0)
-      totals[i]+=utility;best=Math.max(best,utility)
+      totals[i]+=utility*weight;best=Math.max(best,utility)
     }
-    informed+=best
+    // A fixed pre-dispatch decision cannot contain the new coordinate.
+    // In the revealed state, the candidate may improve the anchored set.
+    if(probe)best=Math.max(best,set.bounds.at(-1)?.lower??0)
+    informed+=best*weight
   }
-  const gain=Math.max(0,informed/scenarios.length-Math.max(...totals)/scenarios.length)
-  const costSeconds=options.batchCostSeconds??models.reduce((sum,row)=>sum+row.costSeconds,0)
+  const gain=Math.max(0,(informed-Math.max(...totals))/mass)
+  const costSeconds=options.batchCostSeconds??models.reduce((sum,row)=>sum+row.costSeconds,probe?.costSeconds??0)
   if(!Number.isFinite(costSeconds)||costSeconds<=0)return undefined
   return {keys:[...keys],gain,costSeconds,gainPerSecond:gain/costSeconds,scenarios:scenarios.length,axes:selection.axes,
-    effortReference:reference,evidence:'restricted-empirical-product-information-value',statisticalCoverage:false,optimalityCertified:false}
+    effortReference:reference,evidence:probe?'gaussian-empirical-product-information-value':'restricted-empirical-product-information-value',statisticalCoverage:false,optimalityCertified:false}
 }
 
 /** Shortlist by physical lane; evaluate joint value separately. */
@@ -804,6 +825,42 @@ export function summarizeMixedConcurrentDomain(first,second,history,maxCapacity,
     ...(Number.isFinite(minimumCostSeconds)?{minimumCostSeconds}:{}),unresolved}
 }
 
+/** Probe pricing is already grouped by physical lane. Measured and
+ * unattempted coordinate domains are disjoint. Cross-stage prices use
+ * only timings of the matching action kind, not isolated proxy costs. */
+export function summarizeProbeMeasuredConcurrentDomain(probes,measured,history,maxCapacity,enabled,pipelinedPairs=false){
+  const result={kind:'concurrent',complete:true,pending:0,priced:0}
+  if(!enabled||!measured.length)return result
+  if(!Array.isArray(probes)||![1,2].includes(maxCapacity))return {...result,complete:false}
+  const lanes=new Map(),seen=new Set()
+  for(const row of measured){
+    if(seen.has(row.key))return {...result,complete:false}
+    seen.add(row.key)
+    const d=lanes.get(row.gpuId)??{pending:0,priced:0,minimum:Infinity}
+    d.pending++
+    if(Number.isFinite(row.costSeconds)&&row.costSeconds>0){d.priced++;d.minimum=Math.min(d.minimum,row.costSeconds)}
+    lanes.set(row.gpuId,d)
+  }
+  let minimum=Infinity
+  const unresolved=[]
+  for(const a of probes)for(const [b,d] of lanes){
+    if(a.gpuId===null&&b===null||!pipelinedPairs&&(a.gpuId===null||b===null||a.gpuId===b))continue
+    const count=a.pending*d.pending
+    if(!Number.isSafeInteger(count)||count<0||!Number.isSafeInteger(result.pending+count*maxCapacity))return {...result,complete:false}
+    if(!count)continue
+    for(let scoreCapacity=1;scoreCapacity<=maxCapacity;scoreCapacity++){
+      result.pending+=count
+      const key=JSON.stringify([a.gpuId,b].sort())
+      const cost=a.priced===a.pending&&d.priced===d.pending?estimateConcurrentBatchCost(a.minimumCostSeconds,d.minimum,
+        (history.get(key)??[]).filter(r=>r.scoreCapacity===scoreCapacity)):undefined
+      if(!cost?.samples){unresolved.push({devices:[a.gpuId,b],scoreCapacity,reason:'missing-probe-measured-batch-price'});continue}
+      result.priced+=count;minimum=Math.min(minimum,cost.costSeconds)
+    }
+  }
+  return {...result,complete:result.pending===result.priced,
+    ...(Number.isFinite(minimum)?{minimumCostSeconds:minimum}:{}),unresolved}
+}
+
 export function combineConcurrentActionDomains(domains){
   const pending=domains.reduce((sum,row)=>sum+(row?.pending??0),0),priced=domains.reduce((sum,row)=>sum+(row?.priced??0),0)
   const minimumCostSeconds=Math.min(...domains.filter(row=>row?.pending>0&&row?.minimumCostSeconds>0).map(row=>row.minimumCostSeconds))
@@ -817,19 +874,11 @@ export function combineConcurrentActionDomains(domains){
  * moments, not tail probabilities. Across-device independence is an
  * experimental approximation; this is not a calibrated joint posterior.
  * Evaluate only the shortlisted pair, with no continuation double-count. */
-export function estimateConcurrentRecommendationPair(points, first, second, {effortReference,savingsScale,quadratureOrder=2}) {
+function gaussianRecommendationOutcomes(action,{effortReference,savingsScale,quadratureOrder=2}){
   const dims=effortReference===undefined?3:4
-  if(!(Number.isFinite(savingsScale)&&savingsScale>0&&savingsScale<=1)||
-    ![2,3].includes(quadratureOrder)||!first||!second||first.key===second.key||
-    points.some(p=>p.key===first.key||p.key===second.key)||
-    (dims===4&&(!(Number.isFinite(effortReference)&&effortReference>0)||points.some(p=>p.effort===undefined))))return undefined
-  const valid=a=>a.channels?.length===dims&&a.channels.every(g=>Number.isFinite(g.mean)&&Number.isFinite(g.sd)&&g.sd>=0)
-  if(!valid(first)||!valid(second))return undefined
-  const project=rows=>dims===3?rows.map(({effort,...row})=>row):rows
-  const base=project(points)
-  const utility=rows=>selectAnchoredRecommendationSet(rows,{effortReference}).bounds.at(-1)?.lower??0
-  if(!base.length)return undefined
-  const baseline=utility(base)
+  if(![2,3].includes(quadratureOrder)||!Number.isFinite(savingsScale)||savingsScale<=0||savingsScale>1||
+    !action?.channels||action.channels.length!==dims||
+    !action.channels.every(g=>Number.isFinite(g.mean)&&Number.isFinite(g.sd)&&g.sd>=0))return undefined
   const clip=x=>Math.max(0,Math.min(1,x))
   const nodes=quadratureOrder===2?[[-1,.5],[1,.5]]:[[-Math.sqrt(3),1/6],[0,2/3],[Math.sqrt(3),1/6]]
   // Combine identical projected outcomes, including degenerate Gaussian
@@ -854,6 +903,23 @@ export function estimateConcurrentRecommendationPair(points, first, second, {eff
     visit([],1)
     return [...unique.values()]
   }
+  return outcomes(action)
+}
+
+export function estimateConcurrentRecommendationPair(points, first, second, {effortReference,savingsScale,quadratureOrder=2}) {
+  const dims=effortReference===undefined?3:4
+  if(!(Number.isFinite(savingsScale)&&savingsScale>0&&savingsScale<=1)||
+    ![2,3].includes(quadratureOrder)||!first||!second||first.key===second.key||
+    points.some(p=>p.key===first.key||p.key===second.key)||
+    (dims===4&&(!(Number.isFinite(effortReference)&&effortReference>0)||points.some(p=>p.effort===undefined))))return undefined
+  const valid=a=>a.channels?.length===dims&&a.channels.every(g=>Number.isFinite(g.mean)&&Number.isFinite(g.sd)&&g.sd>=0)
+  if(!valid(first)||!valid(second))return undefined
+  const project=rows=>dims===3?rows.map(({effort,...row})=>row):rows
+  const base=project(points)
+  const utility=rows=>selectAnchoredRecommendationSet(rows,{effortReference}).bounds.at(-1)?.lower??0
+  if(!base.length)return undefined
+  const baseline=utility(base)
+  const outcomes=action=>gaussianRecommendationOutcomes(action,{effortReference,savingsScale,quadratureOrder})
   const a=outcomes(first),b=outcomes(second)
   let firstGain=0,secondGain=0,pairGain=0
   for(const x of a)firstGain+=(utility([...base,...x.rows])-baseline)*x.weight

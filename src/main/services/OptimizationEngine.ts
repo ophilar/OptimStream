@@ -142,6 +142,12 @@ export async function runOptimizationProbeBatch<T>(points: readonly T[], measure
   if (failure) throw failure.reason
 }
 
+export interface MixedProbeCompanion {
+  probeKey: string
+  execute: () => Promise<boolean>
+  settle: (result: {probeResolved: boolean; companionCompleted: boolean; elapsedMs: number}) => Promise<void>
+}
+
 export interface OptimizationEngineRun {
   concurrentProbes?: boolean
   pipelinedPairs?: boolean
@@ -168,7 +174,7 @@ export interface OptimizationEngineRun {
   onAdmissionRejected?: (point: CandidateEncodingParameters, status: 'unsupported' | 'unverified') => void
   measure: (point: CandidateEncodingParameters, dispatchStartedAt: number) => Promise<void>
   /** One alternative measurement action before dispatching the proposed new coordinate. */
-  refineBeforeProbe?: (decision: Parameters<NonNullable<OptimStreamProbeOptions['onDecision']>>[0] | undefined) => Promise<boolean>
+  refineBeforeProbe?: (decision: Parameters<NonNullable<OptimStreamProbeOptions['onDecision']>>[0] | undefined) => Promise<boolean | MixedProbeCompanion>
   /** Whole-action-domain economic receipt from the current decision epoch. */
   jointEconomicStop?: () => NonNullable<Parameters<NonNullable<OptimStreamProbeOptions['onDecision']>>[0]['economicStop']> | undefined
   initialConcurrentBatchCosts?: ReadonlyMap<string, readonly { elapsedMs: number; predictedMaxMs: number; scoreCapacity: number }[]>
@@ -311,6 +317,7 @@ export function createOptimizationEngine(deadline: number | (() => number), solv
       const batchCosts = new Map<string, { elapsedMs: number; predictedMaxMs: number; scoreCapacity: number }[]>(
         Array.from(options.initialConcurrentBatchCosts ?? [], ([key,rows])=>[key,[...rows]] as const))
       let nextScoreCapacity=1
+      let mixedCompanion: MixedProbeCompanion | undefined
       const devicePair = (points: readonly CandidateEncodingParameters[]) => JSON.stringify(points.map(p=>p.gpuId??null).sort())
       const recommendationPoints = (rows: readonly MeasuredCandidate[]): RecommendationPoint[] => {
         const scope=options.feasibilityPolicy?.recommendationSource, cap=maximumOutputBytesPerSecond
@@ -433,8 +440,16 @@ export function createOptimizationEngine(deadline: number | (() => number), solv
             return [first, extra]
           }
           const dispatchPoints = await nominateConcurrent()
-          if (solver.kind !== 'anchored-replacement-experimental' || !options.refineBeforeProbe ||
-              !await options.refineBeforeProbe(latestDecision)) {
+          const alternative=solver.kind==='anchored-replacement-experimental'&&options.refineBeforeProbe?
+            await options.refineBeforeProbe(latestDecision):false
+          if(typeof alternative==='object'){
+            if(!concurrent||!proposed[0]||alternative.probeKey!==candidateEncodingKey(proposed[0]))
+              throw new Error('Mixed action lost its admitted probe nomination')
+            mixedCompanion=alternative
+            nextScoreCapacity=1
+            return [proposed[0]]
+          }
+          if (!alternative) {
             if (options.refineBeforeProbe && solver.kind === 'anchored-replacement-experimental') {
               const jointStop = !noProbeFits ? options.jointEconomicStop?.() : undefined
               if (jointStop) {
@@ -455,6 +470,10 @@ export function createOptimizationEngine(deadline: number | (() => number), solv
           }
         },
         async measureRound(points) {
+          const companion=mixedCompanion
+          mixedCompanion=undefined
+          if(companion&&(points.length!==1||candidateEncodingKey(points[0])!==companion.probeKey))
+            throw new Error('Mixed action dispatch changed its frozen coordinate')
           if(concurrent)options.deviceScheduler!.setScoreCapacity(points.length>1?nextScoreCapacity:1)
           const batchStartedAt = performance.now()
           const beforeBatch = [...measurements]
@@ -498,7 +517,7 @@ export function createOptimizationEngine(deadline: number | (() => number), solv
           const phase = receipt ? receipt.decision?.recommendationPhase?.phase : lastRecommendationPhase?.phase
           const scope = options.feasibilityPolicy?.recommendationSource
           const cap = maximumOutputBytesPerSecond
-          if (points.length === 1 && solver.kind === 'anchored-replacement-experimental' &&
+          if (!companion && points.length === 1 && solver.kind === 'anchored-replacement-experimental' &&
               (phase === 'quality-discovery' || phase === 'recommendation-search') &&
               scope && Number.isFinite(scope.sourceRate) && scope.sourceRate > 0 &&
               scope.retainedRate !== undefined && cap !== undefined && cap > 0 &&
@@ -555,9 +574,22 @@ export function createOptimizationEngine(deadline: number | (() => number), solv
           // The measurement service owns stage leases; never nest a
           // whole-probe lease around preparation, encode or scoring.
           let completed = false
-          await runOptimizationProbeBatch(points, async point => {
-            if (await dispatch(point)) { completed = true; completedKeys.add(candidateEncodingKey(point)) }
-          })
+          const runProbe=async(point: CandidateEncodingParameters)=>{
+            if(await dispatch(point)){completed=true;completedKeys.add(candidateEncodingKey(point))}
+          }
+          if(companion){
+            let companionCompleted=false
+            await runOptimizationProbeBatch([()=>runProbe(points[0]),async()=>{companionCompleted=await companion.execute()}],run=>run())
+            const key=companion.probeKey,cap=maximumOutputBytesPerSecond
+            const basis=options.feasibilityPolicy?.recommendationQualityBasis??'symmetric-filtered'
+            const observed=measurements.slice(beforeBatch.length).some(row=>candidateEncodingKey(row)===key&&
+              isComparableOptimStreamObservation(row)&&recommendationQuality(row,basis))
+            const rejected=cap!==undefined&&options.sizeLowerBounds?.some(row=>candidateEncodingKey(row)===key&&
+              isSampledSavingsImpossible(row.prefixOutputBytes,row.plannedSampleDurationSeconds,cap))
+            await companion.settle({probeResolved:completedKeys.has(key)&&Boolean(observed||rejected),companionCompleted,
+              elapsedMs:performance.now()-batchStartedAt})
+            completed ||= companionCompleted
+          }else await runOptimizationProbeBatch(points,runProbe)
           if (points.length > 1) {
             const elapsedMs = performance.now() - batchStartedAt
             const scope = options.feasibilityPolicy?.recommendationSource
