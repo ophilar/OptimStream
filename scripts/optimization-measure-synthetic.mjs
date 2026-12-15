@@ -960,6 +960,10 @@ export async function withComparisonCheckpoint(file, work, contract) {
   }
 }
 
+export function canPersistComparisonTuning(measurementKey, matchedMux) {
+  return Boolean(measurementKey && !matchedMux)
+}
+
 export function matchedMuxArms(order) {
   if (order !== 'adaptive-first' && order !== 'anchored-first') throw new Error('Invalid matched mux comparison order')
   const kinds = ['current-adaptive', 'anchored-replacement-experimental']
@@ -1623,7 +1627,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     }
     const matchedMuxEvidence = comparisonMux ? { packet: session.packet ?? null, mux: session.mux ?? null,
       projectionKey: optimStreamMeasurementKey([sourceKey,authoritativeSourceKey,measurementFingerprint,modules.ffprobe,
-        outputExtension,localInput,retainedStreams.map(r=>[r.index,r.codec_type]),searchWindows,sourceSizeProjection??null,
+        outputExtension,localInput,retainedStreams.map(r=>[r.index,r.codec_type]),searchWindows,session.auditPlan?.windows??null,sourceSizeProjection??null,
         retainedRateEvidence,retainedBytesPerSecond??null,maximumOutputBytesPerSecond??null]) } : undefined
     if (matchedMuxEvidence) {
       if (session.projectionKey && session.projectionKey !== matchedMuxEvidence.projectionKey)
@@ -2052,7 +2056,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       ) : undefined
     // Draw once before any live tuning/audit dispatch. The reference replay
     // uses the geometry-only order frozen in the capture, never its outcomes.
-    const auditPlan=anchoredAudit?
+    const auditPlan=anchoredAudit&&!comparisonMux?
       orderIndependentAuditPlan(reservedAuditPlan,size=>randomInt(size),anchoredSelection?selection.auditPlan.windows:
         samplingPlanKey?contentAuditPlan.windows:modules.options.fullFileReference?.auditWindows??modules.options.jointReference?.jointCataloguePanels?.auditWindows):
       reservedAuditPlan
@@ -2977,7 +2981,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
           measured.push(...result.candidates.map(row => capture ? { ...row, probeWallMs } : row))
           if (collectFidelityFrames) rememberFrames(policy.candidateEncodingKey(point),frames)
           sampledSavingsRejections.push(...result.sampledSavingsRejections ?? [])
-          if (measurementKey && sizeRejectionSource && result.sampledSavingsRejections?.length) {
+          if (canPersistComparisonTuning(measurementKey,comparisonMux) && sizeRejectionSource && result.sampledSavingsRejections?.length) {
             if (!await sourceUnchanged()) throw new Error('Source changed before persisting size rejections')
             for (const rejection of result.sampledSavingsRejections) {
               // A cutoff under a stricter export cap is valid for this job, but
@@ -2989,10 +2993,10 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
             }
           }
           traceScores('tuning', point, result, probeWallMs, dispatchWallMs)
-          if (measurementKey && result.candidates.length && !await sourceUnchanged()) {
+          if (canPersistComparisonTuning(measurementKey,comparisonMux) && result.candidates.length && !await sourceUnchanged()) {
             throw new Error('The input changed before OptimStream could store measurements')
           }
-          if (measurementKey) for (const candidate of result.candidates) {
+          if (canPersistComparisonTuning(measurementKey,comparisonMux)) for (const candidate of result.candidates) {
             try {
               if (await modules.observationStore.upsertMeasured(measurementKey, candidate, { probeWallMs, dispatchWallMs, timingMode, warmSource,stageTimings:result.stageTimings },
                 () => commandFor(candidate))) measurementCache.saved++
@@ -3561,7 +3565,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         row.stratifiedPanelEvidence?[{key:policy.candidateEncodingKey(row),...row.stratifiedPanelEvidence}]:[])}:{}),
       retainedRateEvidence,
       ...(sourceSizeProjection?{sourceSizeProjection}:{}),
-      ...(matchedMuxEvidence ? { matchedMuxEvidence, matchedMuxPreflightMs } : {}),
+      ...(matchedMuxEvidence ? { matchedMuxEvidence, matchedMuxPreflightMs, matchedAuditWindows:auditPlan?.windows, tuningElapsedMs } : {}),
       savingsBasis: sourceSizeProjection?.status==='observed-packet-budget'?
         'sample video-only container rate plus measured retained packet payload and declared mux allowance; actual bytes require verified output':capture ? 'video-only benchmark ceiling; retained streams not included' : maximumOutputBytesPerSecond === undefined ? 'unknown; retained streams and final mux not measured' : 'sample video rate plus retained stream metadata; final mux not measured; actual savings require verified output',
       maximumOutputBytesPerSecond,

@@ -1,4 +1,4 @@
-import { sampleProjectionCutoff, buildLocalSearchCatalogue, resolveBenchmarkCapturePoints, packReplayCatalogue, unpackReplayCatalogue, summarizeSolverDomains, withComparisonCheckpoint, compactComparisonReport, matchedMuxArms, readFrozenComparisonEvidence, freezeComparisonEvidence } from './optimization-measure-synthetic.mjs'
+import { sampleProjectionCutoff, buildLocalSearchCatalogue, resolveBenchmarkCapturePoints, packReplayCatalogue, unpackReplayCatalogue, summarizeSolverDomains, withComparisonCheckpoint, compactComparisonReport, matchedMuxArms, canPersistComparisonTuning, readFrozenComparisonEvidence, freezeComparisonEvidence } from './optimization-measure-synthetic.mjs'
 import { candidateDeviceKey, candidateFamilyKey, candidateEncodingKey, optimStreamMeasurementKey, optimStreamMeasurementScope, optimStreamCommandFingerprint, optimStreamObservationMatches, hashOptimStreamSourceIdentity, resolveOptimStreamSourceIdentity, optimStreamSourceKey, sameOptimStreamSourceStat } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
 import { summarizeSoftwareDecodeChecks } from './optimization-measure-synthetic.mjs'
 import { auditRankedFinalists, independentComparisonPlan, independentValidationPlan, finalistValidationReserveMs, createOptimizationTimeBudget, estimateFinalistPanelMs, evaluateFinalistMeasurement, validateSelectionBindings, createIndependentFinalistPanel, selectIndependentPanelFinalist } from '../src/main/services/OptimizationFinalistValidation.mjs'
@@ -1865,6 +1865,9 @@ test('matched mux comparison reverses exactly two native arms and isolates its f
   assert.deepEqual(forward, [{solverKind:'current-adaptive',sampling:'native'},
     {solverKind:'anchored-replacement-experimental',sampling:'native'}])
   assert.deepEqual(matchedMuxArms('anchored-first'), forward.toReversed())
+  assert.equal(canPersistComparisonTuning('known-authoritative-scope', {seedPolicy:'cold'}),false)
+  assert.equal(canPersistComparisonTuning('known-authoritative-scope', {seedPolicy:'cache'}),false)
+  assert.equal(canPersistComparisonTuning('known-authoritative-scope', undefined),true)
   assert.throws(() => matchedMuxArms('whatever'), /order/)
   const value = { pairs:[{videoOnly:{bytes:100}}] }
   const frozen = freezeComparisonEvidence('bound-geometry',value)
