@@ -409,7 +409,7 @@ Persist completed measurements independently of recommendation, optional export 
 
 ### OptimStream-owned cache
 
-**Target storage contract (implementation pending).** The engine automatically resolves one private per-user OS-native cache directory, independent of Totality, the working directory and the input video. Default locations:
+**Target storage contract.** New installations automatically use one private per-user OS-native cache directory, independent of Totality, the working directory and the input video. During cutover the resolver binds the sole existing observation directory (including legacy JSON evidence) directly, rather than cloning it through a live profile import. Multiple distinct existing roots require coordinated reconciliation or an explicit authoritative binding. Alias paths to the same directory count once. Physical relocation requires confirmed writer quiescence and verification on the deployment host. Default locations:
 
 | Platform | Cache directory |
 | --- | --- |

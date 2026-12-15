@@ -1781,7 +1781,11 @@ test('one cache root is resolved without losing legacy observations or silently 
     assert.deepEqual(resolveOptimStreamStorage(legacy, profile, native), { directory: native, ownership: 'native' })
     mkdirSync(profile)
     writeFileSync(path.join(profile, database), 'existing')
-    assert.deepEqual(resolveOptimStreamStorage(legacy, profile, native), { directory: legacy, ownership: 'legacy', legacyProfileDirectory: profile })
+    assert.deepEqual(resolveOptimStreamStorage(legacy, profile, native), { directory: profile, ownership: 'legacy' })
+    mkdirSync(legacy)
+    writeFileSync(path.join(legacy, database), 'another legacy store')
+    assert.throws(() => resolveOptimStreamStorage(legacy, profile, native), /cache conflict/)
+    rmSync(legacy, { recursive: true })
     mkdirSync(native)
     writeFileSync(path.join(native, database), 'other')
     assert.throws(() => resolveOptimStreamStorage(legacy, profile, native), /cache conflict/)
@@ -1789,6 +1793,12 @@ test('one cache root is resolved without losing legacy observations or silently 
     assert.deepEqual(resolveOptimStreamStorage(legacy, profile, native), { directory: profile, ownership: 'explicit' })
     assert.equal(readFileSync(path.join(profile, database), 'utf8'), 'existing')
     assert.equal(readFileSync(path.join(native, database), 'utf8'), 'other')
+    delete process.env.TOTALITY_OPTIMSTREAM_DATA_DIR
+    rmSync(native, { recursive: true })
+    rmSync(profile, { recursive: true })
+    mkdirSync(profile)
+    writeFileSync(path.join(profile, 'observations-' + 'a'.repeat(64) + '.json'), 'historical')
+    assert.deepEqual(resolveOptimStreamStorage(legacy, profile, native), { directory: profile, ownership: 'legacy' })
   } finally {
     if (previous === undefined) delete process.env.TOTALITY_OPTIMSTREAM_DATA_DIR
     else process.env.TOTALITY_OPTIMSTREAM_DATA_DIR = previous
