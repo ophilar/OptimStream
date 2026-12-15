@@ -13,7 +13,7 @@ import { replayJointDecision, replayJointCatalogueTrajectory, assembleJointRefer
 import { benchmarkPrefixScoring } from './optimization-screening-benchmark.mjs'
 import { compareExternalOutputs } from './optimstream-external-comparison.mjs'
 import { buildAliases } from '../buildAliases.mts'
-import { codec, protocolVersion, productionRequest, requestErrorEnvelope } from '../src/shared/optimstream-protocol.mjs'
+import { codec, protocolVersion, productionRequest, requestErrorEnvelope, validateAnchoredDiscoveryReport } from '../src/shared/optimstream-protocol.mjs'
 import { resolveOptimStreamStorage } from '../src/main/services/transcoding/OptimStreamDataDirectory.mjs'
 
 const root = path.resolve(import.meta.dirname, '..')
@@ -546,6 +546,8 @@ async function main() {
           process.exitCode = 1
           return
         }
+        if(!selection&&options.solverKind==='anchored-replacement-experimental')
+          validateAnchoredDiscoveryReport(report,options.expectedSourceKey)
         if (acknowledgements) {
           // Detailed tuning receipts have already been acknowledged. Keep
           // the terminal IPC payload bounded to the final decision and binding.

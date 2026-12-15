@@ -1194,6 +1194,8 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       return {
         evidenceKind: 'local-file-samples', decision: 'unsupported-scoring-domain', scoringEligibility: error.reason,
       sourceIdentity, ...(sourceNoise ? { sourceNoise } : {}), qualityAcceptance: { evaluated: false }, measurements: [],
+        ...(modules.options.solverKind==='anchored-replacement-experimental'?{sourceBytes:Number(input.size),durationSeconds:analysis.durationMs/1000,
+          recommendations:[],recommendationUnavailableReason:error.reason.code}:{}),
         qualityChoices: policy.summarizeMeasuredOptimizationQualityChoices({
           candidates: [], complete: false, unavailableReason: 'unsupported-scoring-domain',
         }),
@@ -3202,11 +3204,14 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         auditCompleted:recommendationPanel?.status==='panel-observed'&&recommendationPanel.prefixes.at(-1)?.blocks===auditPlan.windows.length,
         interrupted:searchTimedOut||budget.validationSignal.aborted})}:{}),
       ...(concurrentProbes ? { concurrentAcquisition: { policy:automaticPipeline?'stage-pipeline-adaptive-pair-v1':'distinct-device-adaptive-score-pair-v3', choices:concurrentChoices,batches:concurrentBatches,auditBatches,measuredActionBatches, statisticalCoverage:false } } : {}),
-      ...(anchoredSolver ? { recommendationPanel,
+      ...(anchoredSolver ? { sourceBytes:Number(input.size),durationSeconds:analysis.durationMs/1000,recommendationPanel,
+        ...((provisionalSet?.recommendations??recommendationPanel?.recommendations??[]).length?{}:{
+          recommendationUnavailableReason:recommendationPanel?.reason??anchoredApproval?.reason??
+            (maximumOutputBytesPerSecond===undefined?'unknown-source-size-ceiling':'no-feasible-measured-recommendation')}),
         recommendationSet:provisionalSet?.set??recommendationPanel?.set,
         recommendations:(provisionalSet?.recommendations??recommendationPanel?.recommendations??[]).map(candidate=>{
           const receipt=selectionReceipts.find(row=>row.candidateKey===policy.candidateEncodingKey(candidate))
-          return {...observableCandidate(candidate),...summarizeRecommendationProjection(candidate,{...recommendationOptions,
+          return {...observableCandidate(candidate),candidateKey:policy.candidateEncodingKey(candidate),...summarizeRecommendationProjection(candidate,{...recommendationOptions,
               projectionBasis:sourceSizeProjection?.status==='observed-packet-budget'?
                 'sample video-only container rate plus measured retained payload; '+sourceSizeProjection.muxEvidence:undefined}),
             ...(sourceSizeProjection?.status==='observed-packet-budget'?{retainedPayloadBytes:sourceSizeProjection.retainedPayloadBytes,

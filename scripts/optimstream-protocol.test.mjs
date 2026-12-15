@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import path from 'node:path'
-import { protocolVersion, productionRequest, requestErrorEnvelope } from '../src/shared/optimstream-protocol.mjs'
+import { protocolVersion, productionRequest, requestErrorEnvelope, validateAnchoredDiscoveryReport } from '../src/shared/optimstream-protocol.mjs'
 
 const minimal = { protocolVersion, sourcePath: path.resolve('input.mkv') }
 
@@ -116,4 +116,36 @@ test('terminal error envelopes reject unknown operations and kinds', () => {
     { ...receipt, error: { ...receipt.error, message: '' } },
     { ...receipt, report: {} },
   ]) assert.equal(requestErrorEnvelope.safeParse(invalid).success, false)
+})
+
+
+test('anchored discovery validates bounded recommendations, projection, source and receipt bindings',()=>{
+  const h='a'.repeat(64),metricBasis={model:'vmaf_v1.0.16_3d0h',domain:'sdr',vmafMaximum:100,qualityContract:'uncalibrated',
+    colorEvidence:'embedded',rangeEvidence:'embedded'}
+  const candidate={candidateKey:'["x265",null,"medium",24]',encoder:'x265',preset:'medium',quality:24,metricBasis,
+    outputBytes:80,sampledDurationSeconds:1,vmafMean:97,vmafP5:95,cambiMean:0,estimatedOutputBytes:900,estimatedSavingsBytes:100,
+    estimatedSavingsPercent:10,estimatedEncodingSeconds:1,projectionBasis:'sample estimate',
+    recommendationQuality:{mean:98,p5:96,basis:'symmetric-filtered'},outputContainer:'mkv',ffmpegArgs:['-i','<input>','<output>'],
+    qualification:'relative-sample-recommendation',qualificationReason:'incomplete-panel'}
+  const report={sourceIdentity:{kind:'filesystem-v1',key:h,bytes:'1000'},sourceBytes:1000,durationSeconds:10,
+    qualityChoices:['transparent','balanced','maximum_savings'].map(profile=>({profile,status:'measurement_incomplete',reason:'cardinality-aware-recommendation-set'})),
+    solverKind:'anchored-replacement-experimental',searchCompleteness:'incomplete',partial:true,decision:'sample-relative-recommendation',
+    measurementScope:h,measurementFingerprint:h,hardwareSnapshotFingerprint:h,measurementVersion:1,searchVersion:1,scoringEvidence:metricBasis,
+    recommendations:[candidate],recommendationSet:{keys:[candidate.candidateKey],axes:['mean','p5','savings'],
+      bounds:[1,2,3].map(k=>({k,lower:.1,upper:.1,gap:0}))},recommendationQualification:'relative-sample-recommendation'}
+  assert.equal(validateAnchoredDiscoveryReport(report,h),report)
+  const modify=fields=>({...report,recommendations:[{...candidate,...fields}]})
+  assert.throws(()=>validateAnchoredDiscoveryReport(modify({estimatedSavingsBytes:99})),/whole-file projection/)
+  assert.throws(()=>validateAnchoredDiscoveryReport(modify({candidateKey:'stale'})),/candidate coordinate/)
+  assert.throws(()=>validateAnchoredDiscoveryReport(modify({estimatedEncodingSeconds:undefined})),/encoding time/)
+  assert.throws(()=>validateAnchoredDiscoveryReport(modify({selectionReceipt:{}})),/unqualified/)
+  assert.throws(()=>validateAnchoredDiscoveryReport({...report,recommendations:[candidate,candidate]}),/candidate coordinate/)
+  assert.throws(()=>validateAnchoredDiscoveryReport({...report,recommendationSet:undefined}),/lack measured set/)
+  assert.throws(()=>validateAnchoredDiscoveryReport(report,'b'.repeat(64)),/source identity/)
+  const empty={...report,recommendations:[],recommendationSet:undefined,recommendationUnavailableReason:'unknown-source-size-ceiling',
+    recommendationQualification:'calibrated-qualification-pending'}
+  assert.equal(validateAnchoredDiscoveryReport(empty),empty)
+  assert.throws(()=>validateAnchoredDiscoveryReport({...empty,recommendationUnavailableReason:undefined}),/availability/)
+  const unsupported={...empty,decision:'unsupported-scoring-domain',scoringEligibility:{code:'unsupported-hlg',message:'HLG requires a separate domain'}}
+  assert.equal(validateAnchoredDiscoveryReport(unsupported),unsupported)
 })

@@ -1,5 +1,7 @@
 import path from 'node:path'
 import { z } from 'zod'
+import { candidateEncodingKey, optimStreamCommandFingerprint } from '../main/services/transcoding/OptimStreamSourceIdentity.mjs'
+import { isOptimizationMetricBasis, sameOptimizationMetricContract } from '../main/services/OptimizationMetricContract.mjs'
 
 /** Authoritative public executable request contract. Keep runtime validation here. */
 export const codec = z.enum(['hevc', 'av1'])
@@ -168,3 +170,97 @@ export const requestErrorEnvelope = z.strictObject({
     message: z.string().min(1),
   }),
 })
+
+/** Stable anchored discovery result. Validate public fields and cross-field
+ * evidence bindings without parsing large diagnostic arrays or duplicating
+ * the existing producer-issued selection receipt schema. */
+export function validateAnchoredDiscoveryReport(report,expectedSourceKey){
+  const fail=reason=>{throw new Error('Invalid anchored discovery report: '+reason)}
+  const hash=value=>typeof value==='string'&&/^[a-f0-9]{64}$/.test(value)
+  const positive=value=>Number.isFinite(value)&&value>0
+  const nonempty=value=>typeof value==='string'&&value.length>0
+  const quality=value=>Number.isFinite(value)&&value>=0&&value<=100
+  if(report?.sourceIdentity?.kind!=='filesystem-v1'||!hash(report.sourceIdentity.key)||
+    expectedSourceKey!==undefined&&report.sourceIdentity.key!==expectedSourceKey||
+    !Number.isSafeInteger(report.sourceBytes)||report.sourceBytes<=0||
+    String(report.sourceBytes)!==report.sourceIdentity.bytes||!positive(report.durationSeconds))fail('source identity or dimensions')
+  if(!Array.isArray(report.recommendations)||report.recommendations.length>3)fail('recommendation cardinality')
+  const profiles=['transparent','balanced','maximum_savings']
+  if(!Array.isArray(report.qualityChoices)||report.qualityChoices.length!==profiles.length||
+    report.qualityChoices.some((choice,i)=>choice?.profile!==profiles[i]||choice.status!=='measurement_incomplete'||
+      !nonempty(choice.reason)||choice.candidate!==undefined||choice.selectionReceipt!==undefined))fail('legacy profile exclusion')
+  const receipts=report.selectionReceipts??[]
+  if(!Array.isArray(receipts)||receipts.length>3)fail('selection receipts')
+  if(report.decision==='unsupported-scoring-domain'){
+    if(!nonempty(report.scoringEligibility?.code)||!nonempty(report.scoringEligibility?.message)||
+      report.recommendations.length||receipts.length||report.recommendationSet!==undefined||
+      !nonempty(report.recommendationUnavailableReason))fail('unsupported scoring outcome')
+    return report
+  }
+  if(report.solverKind!=='anchored-replacement-experimental'||
+    !['incomplete','catalogue-exhausted','estimated-convergence','calibrated-convergence'].includes(report.searchCompleteness)||
+    typeof report.partial!=='boolean'||report.partial!==(report.searchCompleteness==='incomplete')||
+    !nonempty(report.decision)||!hash(report.measurementScope)||!hash(report.measurementFingerprint)||
+    !hash(report.hardwareSnapshotFingerprint)||!Number.isSafeInteger(report.measurementVersion)||report.measurementVersion<=0||
+    !Number.isSafeInteger(report.searchVersion)||report.searchVersion<=0||!isOptimizationMetricBasis(report.scoringEvidence))
+    fail('search or measurement scope')
+  const keys=new Set(),qualified=[]
+  const allowed=['relative-sample-recommendation','research-prefix-relative-recommendation',
+    'adaptively-audited-relative-recommendation','independently-measured-relative-recommendation','calibrated-full-file-recommendation']
+  for(const row of report.recommendations){
+    const key=row?.candidateKey
+    if(!nonempty(row?.encoder)||!nonempty(row?.preset)||!Number.isFinite(row?.quality)||
+      !nonempty(key)||key!==candidateEncodingKey(row)||keys.has(key)||!sameOptimizationMetricContract(report.scoringEvidence,row.metricBasis)||
+      !positive(row.outputBytes)||!positive(row.sampledDurationSeconds)||!quality(row.vmafMean)||!quality(row.vmafP5)||
+      !Number.isFinite(row.cambiMean)||row.cambiMean<0||row.incompleteMeasurement===true||row.qualityRejectedReason||row.playbackBlockers?.length)
+      fail('candidate coordinate or scoring evidence')
+    keys.add(key)
+    if(!Number.isSafeInteger(row.estimatedOutputBytes)||row.estimatedOutputBytes<=0||
+      !Number.isSafeInteger(row.estimatedSavingsBytes)||row.estimatedSavingsBytes<=0||
+      row.estimatedOutputBytes+row.estimatedSavingsBytes!==report.sourceBytes||
+      row.estimatedSavingsPercent!==100*row.estimatedSavingsBytes/report.sourceBytes||
+      !nonempty(row.projectionBasis)||!quality(row.recommendationQuality?.mean)||!quality(row.recommendationQuality?.p5)||
+      !['primary-reference','symmetric-filtered'].includes(row.recommendationQuality?.basis))
+      fail('whole-file projection')
+    if(row.estimatedEncodingSeconds===undefined?!nonempty(row.estimatedEncodingSecondsUnavailableReason):
+      !positive(row.estimatedEncodingSeconds)||row.estimatedEncodingSecondsUnavailableReason!==undefined)
+      fail('encoding time availability')
+    if(!['mkv','mp4'].includes(row.outputContainer)||!Array.isArray(row.ffmpegArgs)||
+      row.ffmpegArgs.some(arg=>typeof arg!=='string')||row.ffmpegArgs.filter(arg=>arg==='<input>').length!==1||
+      row.ffmpegArgs.at(-1)!=='<output>'||!allowed.includes(row.qualification))
+      fail('command or qualification')
+    if(row.qualification==='calibrated-full-file-recommendation'){
+      const receipt=selectionReceipt.parse(row.selectionReceipt)
+      if(receipt.qualification!==row.qualification||receipt.sourceKey!==report.sourceIdentity.key||
+        receipt.measurementScope!==report.measurementScope||receipt.measurementFingerprint!==report.measurementFingerprint||
+        receipt.capabilityFingerprint!==report.hardwareSnapshotFingerprint||receipt.measurementVersion!==report.measurementVersion||
+        receipt.searchVersion!==report.searchVersion||receipt.candidateKey!==key||receipt.outputContainer!==row.outputContainer||
+        receipt.auditResponseFingerprint!==row.sampleResponseFingerprint||
+        receipt.commandFingerprint!==optimStreamCommandFingerprint(row.ffmpegArgs)||
+        receipt.qualificationScope!==report.fullFileQualificationScope)
+        fail('calibrated selection receipt binding')
+      qualified.push(row.selectionReceipt)
+    }else if(row.selectionReceipt!==undefined)fail('unqualified candidate contains an execution receipt')
+    if(row.qualification==='relative-sample-recommendation'&&!nonempty(row.qualificationReason))
+      fail('provisional reason')
+  }
+  const set=report.recommendationSet
+  if(set!==undefined){
+    if(!Array.isArray(set.keys)||JSON.stringify(set.keys)!==JSON.stringify([...keys])||
+      ![['mean','p5','savings'],['mean','p5','savings','encode-effort']].some(axes=>JSON.stringify(axes)===JSON.stringify(set.axes))||
+      (set.axes.length===4?!positive(set.effortReference):set.effortReference!==undefined)||
+      !Array.isArray(set.bounds)||set.bounds.length!==(set.keys.length?3:0)||
+      set.bounds.some((b,i)=>b.k!==i+1||![b.lower,b.upper,b.gap].every(Number.isFinite)||
+        b.lower<0||b.upper>1+Number.EPSILON*16||b.upper<b.lower||b.gap!==b.upper-b.lower))
+      fail('measured recommendation set binding')
+  }else if(keys.size)fail('recommendations lack measured set')
+  if(keys.size?report.recommendationUnavailableReason!==undefined:!nonempty(report.recommendationUnavailableReason))
+    fail('recommendation availability')
+  const calibrated=report.recommendationQualification==='calibrated-full-file-recommendation'
+  if(!['calibrated-full-file-recommendation','relative-sample-recommendation',
+    'research-prefix-adequate; full qualification pending','calibrated-qualification-pending'].includes(report.recommendationQualification)||
+    calibrated!==(keys.size>0&&qualified.length===keys.size)||
+    (!calibrated&&qualified.length)||JSON.stringify(receipts)!==JSON.stringify(qualified))
+    fail('report qualification or selection receipt list')
+  return report
+}
