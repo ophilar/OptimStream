@@ -1,7 +1,7 @@
 import { measuredRecommendationSet, isFeasibleAnchoredRecommendation, provisionalRecommendationSet, summarizeRecommendationProjection, recommendationQuality, measuredFidelityPair, matchedFidelityFrameEvidence, estimateFidelityAction, estimateJointFidelityAction, nominateConcurrentRefinement, combineConcurrentActionDomains, summarizeConcurrentActionDomain, measuredAuditPair, nominateAuditReplacementPool, selectRecommendationAction, accumulatePairedDiscrepancy, evaluateJointActionEconomics, jointEconomicStopReceipt, jointSearchCompletion, preferredProbeAcquisition, createNestedFidelityProgression, estimateTitleMarginalUtilityRate, createMeasuredSubsetRefinement, measuredRecommendationPoints, compatibleRefinedKeys, summarizeMeasuredActionDomain } from '../src/main/services/OptimStreamRecommendationSet.mjs'
 import { independentComparisonPlan, independentValidationPlan, validateFrozenSamplingPlan, orderIndependentAuditPlan, isAbortFrom, createOptimizationTimeBudget, estimateFinalistPanelMs, FINALIST_VALIDATION_POSITIONS, FINALIST_VALIDATION_WINDOW_SECONDS, COMPLETED_OUTPUT_VALIDATION_POSITIONS, createIndependentFinalistPanel, selectIndependentPanelFinalist, evaluateFinalistMeasurement, validateSelectionBindings, selectionApprovalBinding, qualifiedObservationBinding, chooseProgressiveAuditBatch, auditProgressiveRecommendationSet, captureMatchedCataloguePanels, createProgressiveAuditReceiptCache } from '../src/main/services/OptimizationFinalistValidation.mjs'
 import { link, lstat, mkdir, mkdtemp, open, readFile, readdir, stat, statfs } from 'node:fs/promises'
-import { randomInt } from 'node:crypto'
+import { randomInt, randomUUID } from 'node:crypto'
 import { createOptimStreamScratch, cleanOptimStreamScratch } from '../src/main/services/transcoding/OptimStreamScratch.mjs'
 import path from 'node:path'
 import { admitCompletedReviewCheckpoint } from './optimstream-review-resume.mjs'
@@ -1960,6 +1960,28 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     const auditPreparation = { samples: [] }
     const auditMeasurementScope = auditPlan?.independent ? scopeForWindows(auditPlan.windows,
       anchoredAudit?'anchored-qualified-audit-v1':'finalist-audit') : undefined
+    const batchCostScope=concurrentProbes&&measurementKey&&!isolatedJointEvidence?
+      optimStreamMeasurementKey(['concurrent-batch-cost-v1',measurementScope,auditMeasurementScope??null,
+        timingMode,adaptiveCatalogueDigest(catalogue),modules.deviceScheduler.maxScoreCapacity]):undefined
+    const initialBatchCosts=batchCostScope&&!freshReference?
+      await modules.observationStore.readConcurrentBatchCosts(batchCostScope):[]
+    const historyForKind=kind=>{
+      const history=new Map()
+      for(const row of initialBatchCosts.filter(row=>row.kind===kind)){
+        const key=JSON.stringify([...row.deviceIds].sort())
+        const rows=history.get(key)??[]
+        rows.push(row);history.set(key,rows)
+      }
+      return history
+    }
+    const persistBatchCost=async(kind,receipt)=>{
+      if(!batchCostScope)return
+      if(!await sourceUnchanged())throw new Error('Source changed before recording concurrent timing')
+      const {keys,deviceIds,elapsedMs,predictedMaxMs,individualPredictedMs,scoreCapacity}=receipt
+      await modules.observationStore.recordConcurrentBatchCost(batchCostScope,
+        optimStreamMeasurementKey(['batch-replicate-v1',randomUUID()]),
+        {kind,keys,deviceIds,elapsedMs,predictedMaxMs,individualPredictedMs,scoreCapacity})
+    }
     const exactQualificationObservation=(candidate,tuning)=>optimStreamMeasurementKey(['qualified-observations-v1',
       ...[candidate,tuning].map(qualifiedObservationBinding)])
     const selectionBinding=(candidate,tuning,profile=qualityProfile,approval)=>{
@@ -2067,15 +2089,15 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       marginalUtilityHistory = await modules.observationStore.readMarginalUtilityHistory(marginalUtilityScope,sourceKey,trainingSources)
     }
     const referenceSeedPolicy=referenceRun?declaredReferenceSeedPolicy:
-      measured.length||sampledSavingsRejections.length||warmStarts.length?'cache':'cold'
-    const referenceInitialEvidenceFingerprint=optimStreamMeasurementKey(['initial-reference-evidence-v1',measured,
-      sampledSavingsRejections,[...probeWallMsByCandidate],warmStarts])
+      measured.length||sampledSavingsRejections.length||warmStarts.length||initialBatchCosts.length?'cache':'cold'
+    const referenceInitialEvidenceFingerprint=optimStreamMeasurementKey(['initial-reference-evidence-v2',measured,
+      sampledSavingsRejections,[...probeWallMsByCandidate],warmStarts,initialBatchCosts])
     const priorSnapshotStable=referencePriorEvidence===undefined||
       referencePriorEvidence.fingerprint===await modules.observationStore.trainingPriorFingerprint(trainingSources)
     if(referenceRun&&!priorSnapshotStable)throw new Error('Training prior corpus changed while reading evidence')
     const referenceTrainingContext={referencePriorEvidence,referenceSeedPolicy,referenceInitialEvidenceFingerprint}
     if(modules.options.fullFileReference)assertReferenceTrainingContext(modules.options.fullFileReference,referenceTrainingContext)
-    const jointDecisionScope = optimStreamMeasurementKey(['joint-decision-shadow-v13-measured-action-pairs',policy.MEASUREMENT_VERSION,
+    const jointDecisionScope = optimStreamMeasurementKey(['joint-decision-shadow-v14-durable-batch-costs',policy.MEASUREMENT_VERSION,
       policy.OPTIMIZATION_SEARCH_VERSION,fingerprint,measurementFingerprint,metricBasis,outputExtension,grainPolicy,
       timingMode,adaptiveCatalogueDigest(catalogue),samplePositions,sampleDurationSeconds,
       ...(weightedSampling?[samplingPlanKey?'frozen-stratified-content-panel-v1':'research-stratified-content-panel-v1']:[])])
@@ -2203,7 +2225,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     const recommendationRefinement={},modelRefinementHistory=[]
     let subsetState,subsetSignature,subsetCostSeconds
     const fidelityHistory = [], baselineFrameReceipts=new Map()
-    const measuredBatchHistory={refine:new Map(),qualify:new Map()},measuredActionBatches=[]
+    const measuredBatchHistory={refine:historyForKind('refine'),qualify:historyForKind('qualify')},measuredActionBatches=[]
     const rememberFrames=(key,frames)=>{
       baselineFrameReceipts.delete(key)
       baselineFrameReceipts.set(key,frames)
@@ -2607,12 +2629,14 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       const elapsedMs=performance.now()-started,receipts=history.slice(before)
       const usable=results.every(Boolean)&&receipts.length===choice.actions.length&&receipts.every(row=>row.status==='paired'&&!row.reused)
       const receipt={actionKind:choice.actionKind,keys:choice.actions.map(a=>policy.candidateEncodingKey(a.row)),
+        deviceIds:choice.actions.map(a=>a.row.gpuId??null),individualPredictedMs:choice.actions.map(a=>a.costSeconds*1000),
         elapsedMs,predictedMaxMs:choice.predictedMaxMs,scoreCapacity:choice.scoreCapacity,
         planningCostSeconds:choice.planningCostSeconds,estimatedJointGain:choice.gain,
         scenarios:choice.scenarios,compatibleTiming:usable,statisticalCoverage:false}
       if(usable){
         const rows=measuredBatchHistory[choice.actionKind].get(choice.key)??[]
         rows.push(receipt);measuredBatchHistory[choice.actionKind].set(choice.key,rows)
+        await persistBatchCost(choice.actionKind,receipt)
       }
       measuredActionBatches.push(receipt);trace?.('concurrent-measured-action-batch',receipt)
       return results.some(Boolean)
@@ -2620,7 +2644,11 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     const concurrentBatches = [],concurrentChoices=[]
     if(!selection)await search.run({
       deviceScheduler: modules.deviceScheduler, concurrentProbes, pipelinedPairs:automaticPipeline,
-      onConcurrentBatch: receipt => { concurrentBatches.push(receipt); trace?.('concurrent-batch', receipt) },
+      initialConcurrentBatchCosts:historyForKind('probe'),
+      onConcurrentBatch: async receipt => {
+        concurrentBatches.push(receipt);trace?.('concurrent-batch',receipt)
+        if(receipt.utility&&receipt.predictedMaxMs!==undefined)await persistBatchCost('probe',receipt)
+      },
       onConcurrentChoice: receipt => { concurrentChoices.push(receipt); trace?.('concurrent-choice',receipt) },
       catalogue, measurements: measured, attempted, admission: probeAdmission,
       profile: qualityProfile, maximumOutputBytesPerSecond, nativeBitDepth,
@@ -2794,7 +2822,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
             onScoredSample:row=>{sample=row}})
           return {candidate:result?.candidates[0],sample}
         },poolBlocks:measurement.poolProgressiveAuditCandidate}) : undefined
-    const auditBatchHistory=new Map(),auditBatches=[]
+    const auditBatchHistory=historyForKind('audit'),auditBatches=[]
     const auditActionPrice=action=>{
       const progress=qualificationReceipts.progress(action.candidate,progressiveBlocks.length,measurement.poolProgressiveAuditCandidate)
       if(progress.rejected||progress.nextBlock>action.block)return undefined // replay existing receipt first
@@ -2826,6 +2854,9 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
             }
             const receipt={keys:actions.map(a=>policy.candidateEncodingKey(a.candidate)),blocks:actions.map(a=>a.block),
               elapsedMs,predictedMaxMs,compatibleTiming:usable,statisticalCoverage:false}
+            if(usable&&Number.isFinite(predictedMaxMs)&&predictedMaxMs>0)
+              await persistBatchCost('audit',{...receipt,deviceIds:actions.map(a=>a.candidate.gpuId??null),
+                individualPredictedMs:prices.map(price=>price*1000),scoreCapacity:1})
             auditBatches.push(receipt);trace?.('audit-batch',receipt)
             return receipts.map(r=>r.result)
           }}:{}),

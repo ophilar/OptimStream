@@ -565,3 +565,23 @@ test('frozen training corpus filters priors before limits and fingerprints only 
     await expect(store.trainingPriorFingerprint([a,a])).rejects.toThrow('Duplicate')
   }finally{await rm(directory,{recursive:true,force:true})}
 })
+
+
+it('persists exact scoped pair timings without conflating replicates or action kinds',async()=>{
+  const directory=await mkdtemp(path.join(os.tmpdir(),'optimstream-batch-cost-'))
+  try{
+    const a=createOptimStreamObservationStore(directory),b=createOptimStreamObservationStore(directory)
+    const receipt={kind:'probe' as const,keys:['a','b'],deviceIds:['gpu',null],elapsedMs:120,
+      predictedMaxMs:100,individualPredictedMs:[100,80],scoreCapacity:1}
+    const replicate='b'.repeat(64),other='c'.repeat(64)
+    expect(await a.readConcurrentBatchCosts(identity)).toEqual([])
+    await a.recordConcurrentBatchCost(identity,replicate,receipt)
+    await b.recordConcurrentBatchCost(identity,replicate,receipt)
+    await b.recordConcurrentBatchCost(identity,other,{...receipt,kind:'audit'})
+    expect(await a.readConcurrentBatchCosts(identity)).toEqual([receipt,{...receipt,kind:'audit'}])
+    expect(await a.readConcurrentBatchCosts('d'.repeat(64))).toEqual([])
+    await expect(a.recordConcurrentBatchCost(identity,replicate,{...receipt,elapsedMs:130})).rejects.toThrow('Conflicting')
+    await expect(a.recordConcurrentBatchCost(identity,'d'.repeat(64),{...receipt,keys:['a','a']})).rejects.toThrow('Invalid')
+    await expect(a.recordConcurrentBatchCost(identity,'d'.repeat(64),{...receipt,predictedMaxMs:99})).rejects.toThrow('Invalid')
+  }finally{await rm(directory,{recursive:true,force:true})}
+})

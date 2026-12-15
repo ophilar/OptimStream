@@ -171,7 +171,8 @@ export interface OptimizationEngineRun {
   refineBeforeProbe?: (decision: Parameters<NonNullable<OptimStreamProbeOptions['onDecision']>>[0] | undefined) => Promise<boolean>
   /** Whole-action-domain economic receipt from the current decision epoch. */
   jointEconomicStop?: () => NonNullable<Parameters<NonNullable<OptimStreamProbeOptions['onDecision']>>[0]['economicStop']> | undefined
-  onConcurrentBatch?: (receipt: { keys: string[]; elapsedMs: number; predictedMaxMs?: number; scoreCapacity: number; utility?: MarginalUtilityReceipt }) => void
+  initialConcurrentBatchCosts?: ReadonlyMap<string, readonly { elapsedMs: number; predictedMaxMs: number; scoreCapacity: number }[]>
+  onConcurrentBatch?: (receipt: { keys: string[]; deviceIds: (string | null)[]; individualPredictedMs: (number | undefined)[]; elapsedMs: number; predictedMaxMs?: number; scoreCapacity: number; utility?: MarginalUtilityReceipt }) => unknown
   onConcurrentChoice?: (receipt: { keys: string[]; selected: boolean; estimatedBatchSeconds: number; costEvidence: string;
     costSamples: number; scoreCapacity: number; capacityTrial: boolean; firstGain: number; secondGain: number; pairGain: number; scenarios: number;
     inferenceMs?: number; quadratureOrder?: number; evaluations?: number; numericalChange?: number;
@@ -307,7 +308,8 @@ export function createOptimizationEngine(deadline: number | (() => number), solv
       type Decision = Parameters<NonNullable<OptimStreamProbeOptions['onDecision']>>[0]
       let latestDecision: Decision | undefined
       const batchDecisions = new Map<string, { decision: Decision | undefined; estimateMs: number | undefined; selectionMs: number | undefined }>()
-      const batchCosts = new Map<string, { elapsedMs: number; predictedMaxMs: number; scoreCapacity: number }[]>()
+      const batchCosts = new Map<string, { elapsedMs: number; predictedMaxMs: number; scoreCapacity: number }[]>(
+        Array.from(options.initialConcurrentBatchCosts ?? [], ([key,rows])=>[key,[...rows]] as const))
       let nextScoreCapacity=1
       const devicePair = (points: readonly CandidateEncodingParameters[]) => JSON.stringify(points.map(p=>p.gpuId??null).sort())
       const recommendationPoints = (rows: readonly MeasuredCandidate[]): RecommendationPoint[] => {
@@ -593,7 +595,8 @@ export function createOptimizationEngine(deadline: number | (() => number), solv
               history.push({elapsedMs,predictedMaxMs,scoreCapacity:nextScoreCapacity})
               batchCosts.set(key,history)
             }
-            options.onConcurrentBatch?.({ keys: points.map(candidateEncodingKey), elapsedMs, predictedMaxMs, scoreCapacity:nextScoreCapacity, utility })
+            await options.onConcurrentBatch?.({ keys: points.map(candidateEncodingKey), deviceIds:points.map(point=>point.gpuId??null),
+              individualPredictedMs:estimates,elapsedMs,predictedMaxMs,scoreCapacity:nextScoreCapacity,utility })
           }
           if(concurrent)options.deviceScheduler!.setScoreCapacity(1)
           if (completed) await options.afterMeasurement?.()

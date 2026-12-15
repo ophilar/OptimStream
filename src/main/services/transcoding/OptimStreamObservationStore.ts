@@ -18,6 +18,28 @@ import { isSourceContentDescriptor, type SourceContentDescriptor } from './Measu
  * run-local implementation details and must never become a cache identity. */
 export type CachedOptimStreamCandidate = Omit<MeasuredCandidate, 'samplePaths'>
 
+export interface ConcurrentBatchCostReceipt {
+  kind: 'probe' | 'refine' | 'qualify' | 'audit'
+  keys: string[]
+  deviceIds: (string | null)[]
+  elapsedMs: number
+  predictedMaxMs: number
+  individualPredictedMs: number[]
+  scoreCapacity: number
+}
+
+function validConcurrentBatchCost(row: ConcurrentBatchCostReceipt): boolean {
+  return Boolean(row && ['probe','refine','qualify','audit'].includes(row.kind) &&
+    Array.isArray(row.keys) && row.keys.length===2 && row.keys.every(key=>typeof key==='string'&&key.length>0) &&
+    new Set(row.keys).size===2 && Array.isArray(row.deviceIds) && row.deviceIds.length===2 &&
+    row.deviceIds.every(id=>id===null||(typeof id==='string'&&id.length>0)) && row.deviceIds.some(id=>id!==null) &&
+    Number.isFinite(row.elapsedMs) && row.elapsedMs>0 &&
+    Array.isArray(row.individualPredictedMs) && row.individualPredictedMs.length===2 &&
+    row.individualPredictedMs.every(ms=>Number.isFinite(ms)&&ms>0) &&
+    row.predictedMaxMs===Math.max(...row.individualPredictedMs) &&
+    Number.isInteger(row.scoreCapacity) && row.scoreCapacity>0)
+}
+
 export interface OptimStreamWarmSource {
   sourceSha256: string
   compatibility: string
@@ -365,6 +387,11 @@ export function createOptimStreamObservationStore(directory: string, options: Op
       CREATE TABLE IF NOT EXISTS sampling_plans (identity TEXT PRIMARY KEY, payload TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS source_packet_metrics (identity TEXT PRIMARY KEY, payload TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS mux_projections (identity TEXT PRIMARY KEY, payload TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS concurrent_batch_costs (
+        seq INTEGER PRIMARY KEY, scope TEXT NOT NULL, replicate TEXT NOT NULL, payload TEXT NOT NULL,
+        UNIQUE(scope, replicate)
+      );
+      CREATE INDEX IF NOT EXISTS concurrent_batch_cost_scope ON concurrent_batch_costs(scope, seq);
       CREATE TABLE IF NOT EXISTS marginal_utility_trajectories (
         scope TEXT NOT NULL, source_key TEXT NOT NULL, complete INTEGER NOT NULL,
         receipt_count INTEGER NOT NULL, payload TEXT NOT NULL, PRIMARY KEY(scope, source_key)
@@ -839,5 +866,29 @@ export function createOptimStreamObservationStore(directory: string, options: Op
     }).immediate())
   }
 
-  return { trainingPriorFingerprint, readMuxProjection, recordMuxProjection, readSourcePacketMetrics, recordSourcePacketMetrics, readSamplingPlan, recordSamplingPlan, recordSelectionApprovals, hasSelectionApproval, read, readExact, upsert, upsertMany, upsertMeasured, readWarmStarts, readSameSourceWarmStarts, readTransferObservations, upsertSizeRejection, readSizeRejections, archivedObservationCount, upsertMarginalUtilityTrajectory, readMarginalUtilityHistory }
+  // A pair's wall time is a joint observation, not two independent timings.
+  // Retain replicate identities and exact measurement/resource scope.
+  const readConcurrentBatchCosts = async (scope: string): Promise<ConcurrentBatchCostReceipt[]> => {
+    assertIdentity(scope)
+    return withDatabase(db=>db.prepare<[string,number],{payload:string}>(
+      'SELECT payload FROM concurrent_batch_costs WHERE scope=? ORDER BY seq DESC LIMIT ?'
+    ).all(scope,Math.min(maxEntries,DEFAULT_WARM_START_LIMIT)).reverse().map(({payload})=>{
+      const row=JSON.parse(payload) as ConcurrentBatchCostReceipt
+      if(!validConcurrentBatchCost(row))throw new Error('Invalid stored concurrent batch cost')
+      return row
+    }))
+  }
+  const recordConcurrentBatchCost = async (scope: string, replicate: string, receipt: ConcurrentBatchCostReceipt): Promise<void> => {
+    assertIdentity(scope)
+    assertIdentity(replicate)
+    if(!validConcurrentBatchCost(receipt))throw new Error('Invalid concurrent batch cost')
+    const payload=JSON.stringify(receipt)
+    await withDatabase(db=>db.transaction(()=>{
+      db.prepare('INSERT OR IGNORE INTO concurrent_batch_costs(scope,replicate,payload) VALUES (?,?,?)').run(scope,replicate,payload)
+      const row=db.prepare<[string,string],{payload:string}>('SELECT payload FROM concurrent_batch_costs WHERE scope=? AND replicate=?').get(scope,replicate)
+      if(row?.payload!==payload)throw new Error('Conflicting concurrent batch replicate')
+    }).immediate())
+  }
+
+  return { readConcurrentBatchCosts, recordConcurrentBatchCost, trainingPriorFingerprint, readMuxProjection, recordMuxProjection, readSourcePacketMetrics, recordSourcePacketMetrics, readSamplingPlan, recordSamplingPlan, recordSelectionApprovals, hasSelectionApproval, read, readExact, upsert, upsertMany, upsertMeasured, readWarmStarts, readSameSourceWarmStarts, readTransferObservations, upsertSizeRejection, readSizeRejections, archivedObservationCount, upsertMarginalUtilityTrajectory, readMarginalUtilityHistory }
 }
