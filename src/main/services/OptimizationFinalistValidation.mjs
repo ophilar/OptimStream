@@ -1,4 +1,4 @@
-import { measuredRecommendationSet, recommendationQuality, matchedRecommendationPanelEvidence, nominateAuditReplacementPool, estimateConcurrentBatchCost } from './OptimStreamRecommendationSet.mjs'
+import { measuredRecommendationSet, isFeasibleAnchoredRecommendation, recommendationQuality, matchedRecommendationPanelEvidence, nominateAuditReplacementPool, estimateConcurrentBatchCost } from './OptimStreamRecommendationSet.mjs'
 import { candidateEncodingKey } from './transcoding/OptimStreamSourceIdentity.mjs'
 import { OPTIMIZATION_DECISION_MARGINS, sameOptimizationMetricContract, vmafIncludesCambi } from './OptimizationMetricContract.mjs'
 
@@ -419,7 +419,7 @@ export function selectIndependentPanelFinalist(policy, profile, cap, economics, 
  * frame vectors for exact pooling; no disk-cache summary can replace them.
  * Incomplete or unpoolable attempts must not poison later retries. */
 export function createProgressiveAuditReceiptCache(measureBlock, readBlock, poolBlocks) {
-  const receipts=new Map()
+  const receipts=new Map(),prefixes=new Map()
   const rejected=row=>Boolean(row?.qualityRejectedReason||row?.playbackBlockers?.length)
   const usable=(result,candidate)=>{
     const row=result?.candidate
@@ -429,7 +429,7 @@ export function createProgressiveAuditReceiptCache(measureBlock, readBlock, pool
   }
   return {
     async measure(candidate,index,signal){
-      const key=JSON.stringify([candidateEncodingKey(candidate),index])
+      const coordinate=candidateEncodingKey(candidate),key=JSON.stringify([coordinate,index])
       if(receipts.has(key))return {...await receipts.get(key).pending,reused:true}
       const pending=(async()=>{
         signal?.throwIfAborted?.()
@@ -444,7 +444,10 @@ export function createProgressiveAuditReceiptCache(measureBlock, readBlock, pool
       try{
         const receipt=await pending
         if(!usable(receipt.result,candidate))receipts.delete(key)
-        else entry.receipt=receipt
+        else {
+          entry.receipt=receipt
+          prefixes.delete(coordinate)
+        }
         return receipt
       }catch(error){receipts.delete(key);throw error}
     },
@@ -460,10 +463,12 @@ export function createProgressiveAuditReceiptCache(measureBlock, readBlock, pool
      * prefixes. A missing block cannot be replaced by a later block. */
     progress(candidate,blockCount,poolBlocks){
       if(!Number.isSafeInteger(blockCount)||blockCount<0)throw new Error('Invalid audit block count')
+      const coordinate=candidateEncodingKey(candidate),cached=prefixes.get(coordinate)
+      if(cached?.blockCount===blockCount&&cached.poolBlocks===poolBlocks)return {...cached.progress}
       const blocks=[]
       let elapsedMs=0,rejected=false
       for(let index=0;index<blockCount;index++){
-        const receipt=receipts.get(JSON.stringify([candidateEncodingKey(candidate),index]))?.receipt
+        const receipt=receipts.get(JSON.stringify([coordinate,index]))?.receipt
         if(!receipt)break
         const row=receipt.result.candidate
         if(row.qualityRejectedReason||row.playbackBlockers?.length){rejected=true;break}
@@ -471,8 +476,10 @@ export function createProgressiveAuditReceiptCache(measureBlock, readBlock, pool
         elapsedMs+=receipt.elapsedMs
       }
       const pooled=blocks.length?poolBlocks(blocks):undefined
-      return {nextBlock:blocks.length,pooled,elapsedMs,rejected,complete:!rejected&&blocks.length===blockCount&&(blocks.length===0||Boolean(pooled)),
+      const progress={nextBlock:blocks.length,pooled,elapsedMs,rejected,complete:!rejected&&blocks.length===blockCount&&(blocks.length===0||Boolean(pooled)),
         usable:blocks.length===0||Boolean(pooled)}
+      if(blocks.length||rejected)prefixes.set(coordinate,{blockCount,poolBlocks,progress})
+      return {...progress}
     },
   }
 }
@@ -587,10 +594,7 @@ export async function auditProgressiveRecommendationSet({tuningCandidates,nomina
       // A partial prefix's size estimate cannot reject the full panel.
       const excluded=new Set(frozen.filter(entry=>entry.rejected).map(entry=>entry.key))
       if(index===windows.length-1) for(const row of rows){
-        const rate=row.outputBytes/row.sampledDurationSeconds
-        if(rate>=options.maximumVideoRate||
-          (rate+options.retainedBytesPerSecond)*options.durationSeconds>=options.sourceBytes)
-          excluded.add(candidateEncodingKey(row))
+        if(!isFeasibleAnchoredRecommendation(row,projection))excluded.add(candidateEncodingKey(row))
       }
       if(excluded.size){
         const remaining=nominationCandidates.filter(row=>!excluded.has(candidateEncodingKey(row)))

@@ -2544,3 +2544,37 @@ test('successful refinement reuses the existing paired receipt and repeated runs
  assert.equal(history.length,2)
  assert.deepEqual(history.map(x=>x.scenarioWeight),[1,1])
 })
+
+test('progressive audit cache reuses pooled frames until a coordinate receives new evidence',async()=>{
+ const candidate={encoder:'x265',preset:'medium',quality:20},other={...candidate,quality:30}
+ const result=row=>({candidate:row,sample:{vmafScores:[90]}})
+ let calls=0
+ const pool=blocks=>{calls++;return {...blocks[0].candidate,frames:blocks.length}}
+ const cache=createProgressiveAuditReceiptCache(async(row,index)=>({ ...result(row),
+  candidate:index===2?{...row,qualityRejectedReason:'quality'}:row}))
+ const signal=new AbortController().signal
+ await cache.measure(candidate,0,signal)
+ const initial=cache.progress(candidate,3,pool)
+ assert.equal(initial.pooled.frames,1)
+ assert.deepEqual(cache.progress(candidate,3,pool),initial)
+ assert.equal(calls,1)
+ await cache.measure(other,0,signal)
+ assert.deepEqual(cache.progress(candidate,3,pool),initial)
+ assert.equal(calls,1)
+ await cache.measure(candidate,1,signal)
+ assert.equal(cache.progress(candidate,3,pool).pooled.frames,2)
+ assert.equal(calls,2)
+ assert.equal(cache.progress(candidate,1,pool).pooled.frames,1)
+ assert.equal(calls,3)
+ assert.equal(cache.progress(candidate,3,pool).pooled.frames,2)
+ assert.equal(calls,4)
+ assert.equal(cache.progress(candidate,3,()=>undefined).complete,false)
+ assert.equal(cache.progress(candidate,3,pool).pooled.frames,2)
+ await cache.measure(candidate,2,signal)
+ const rejected=cache.progress(candidate,3,pool)
+ assert.equal(rejected.rejected,true)
+ assert.equal(rejected.complete,false)
+ assert.equal(rejected.pooled.frames,2)
+ assert.deepEqual(cache.progress(candidate,3,pool),rejected)
+ assert.equal(calls,6)
+})
