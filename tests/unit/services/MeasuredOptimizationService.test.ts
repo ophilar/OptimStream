@@ -759,7 +759,7 @@ it('scores a short overlapping window plan once and rejects overlap beyond the a
     inspectWindow: (...args: unknown[]) => Promise<typeof video>
     measureFrameMetrics: (...args: unknown[]) => Promise<{ vmafScores: number[]; cambiScores: number[] }>
   }
-  vi.spyOn(internal, 'getFilterListing').mockResolvedValue(' ... libvmaf VV->V')
+  vi.spyOn(internal, 'getFilterListing').mockResolvedValue(' ... libvmaf VV->V\n T.. vaguedenoiser V->V')
   vi.spyOn(internal, 'inspectWindow').mockResolvedValue(video)
   const score = vi.spyOn(internal, 'measureFrameMetrics').mockResolvedValue({ vmafScores: [95, 95], cambiScores: [1, 1] })
   vi.spyOn(service, 'getMeasurementFingerprint').mockResolvedValue('fixture')
@@ -770,6 +770,14 @@ it('scores a short overlapping window plan once and rejects overlap beyond the a
     expect(result).toMatchObject({ windowCoverage: 'full-short-clip', frameCount: 2, sampleCount: 1 })
     expect(score).toHaveBeenCalledTimes(1)
     expect(result.windows[0]).toMatchObject({ startSeconds: 0, durationSeconds: 1 })
+    const combined=await service.assessOutputQuality(request,1,true)
+    score.mockClear()
+    const structural=await service.assessStructuralOutputQuality(request,1)
+    expect(structural).toMatchObject({pooledStructuralVmaf:combined.pooledStructuralVmaf,
+      metricBasis:combined.metricBasis,measurementFingerprint:combined.measurementFingerprint,frameCount:2})
+    expect(structural).not.toHaveProperty('vmafMean')
+    expect(score).toHaveBeenCalledTimes(1)
+    expect(score.mock.calls[0]?.[9]).toBe(GRAIN_REMOVAL_FILTER)
     await expect(service.assessOutputQuality({ ...request, durationMs: 10000, samplePositions: [.1, .1] }, 1)).rejects.toThrow('overlap')
     score.mockResolvedValueOnce({ vmafScores: [95], cambiScores: [1] })
     await expect(service.assessOutputQuality(request, 1)).rejects.toThrow('one score per aligned frame')

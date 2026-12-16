@@ -2049,6 +2049,28 @@ test('nonpublishing context study clears scratch and keeps censored and interrup
     assert.equal(partial.receipt.refinedDenoised.mean,94)
     assert.equal((await captureLocalTemporalContext(sampleReq)).reused,true)
     assert.equal(sampleCalls,2)
+    const pair=previous
+    let matchedScoringCalls=0
+    const resume={...completeReq,resumeContinuous:true,
+      measureRows:async()=>assert.fail('continuous resume must never rerun the sample probes'),
+      scoreCenter:async(...args)=>{matchedScoringCalls++;return completeReq.scoreCenter(...args)},
+      checkpoint:{read:async()=>pair,write:async(_key,receipt)=>receipt}}
+    const resumed=await captureLocalTemporalContext(resume)
+    assert.equal(resumed.status,'observed')
+    assert.equal(resumed.receipt.reusedExactSamplePair,true)
+    assert.equal(resumed.receipt.wholeFileQualityAccepted,false)
+    assert.equal(resumed.receipt.fitEligible,false)
+    assert.equal(resumed.receipt.outcome,'rejected')
+    assert.deepEqual(resumed.receipt.predictionError,completed.receipt.predictionError)
+    assert.equal(matchedScoringCalls,1)
+    const mismatch=await captureLocalTemporalContext({...resume,
+      measureFrames:async()=>({timeBase:[1,25],sequence:[[1,'e'.repeat(64)],[2,'f'.repeat(64)]]}),
+      encodeFull:async()=>assert.fail('source-clock mismatch must stop before encoding')})
+    assert.equal(mismatch.reason,'persisted-sample-source-identity-mismatch')
+    const nonmatching=await captureLocalTemporalContext({...resume,
+      checkpoint:{read:async()=>({...pair,commandFingerprint:'4'.repeat(64)})},
+      encodeFull:async()=>assert.fail('command mismatch must stop before encoding')})
+    assert.equal(nonmatching.reason,'missing-exact-sample-pair')
     assert.equal(fullCalls,0)
     const rightEdge={...sampleReq,
       trial:{...sampleReq.trial,childWindows:[{startSeconds:0,durationSeconds:2}]},

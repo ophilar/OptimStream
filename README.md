@@ -29,6 +29,32 @@ Normally the engine automatically resolves its cache. For an explicit migration 
 
 ## Anchored design research
 
+The temporal-context study is nonpublishing. Capture exact short/extended windows with
+`--capture-context-evidence`, then rerun with `--resume-context-continuous` to compare the
+saved scores with a continuous encode of the same configuration on the same source
+frames. Both use `--measure-file`, `--anchored-search` and an explicit
+`--timeout-seconds` research ceiling. The resume path does not re-encode or rescore the
+samples. A size-capped encode records only a lower bound; a completed encode records
+actual container bytes and the three center scores. Neither result approves publication
+or calibrates production on its own.
+
+Dec 16 2026, Storos, one Babylon 5 scoring window (24 exact source frames),
+AV1 NVENC P7 CQ32.5 10-bit, center-reset denoised VMAF:
+
+| Arm | Mean | P5 | Measured time |
+| --- | ---: | ---: | ---: |
+| Isolated sample | 98.3940 | 94.0172 | 29.69 s probe |
+| Left-extended sample | 98.6838 | 94.5663 | 45.95 s probe |
+| Continuous full-file encode | 98.6538 | 93.9137 | 266.73 s encode |
+
+Extended minus continuous error: +0.0300 mean / +0.6526 P5, versus
+−0.2598 / +0.1035 for isolated. Extra probe wall time was 16.26 s.
+Preparation 16.40 → 22.57 s and scoring 9.93 → 19.48 s dominated.
+The continuous container was 1,361,641,543 bytes vs 5,073,196,686 source bytes.
+The center P5 fell below the isolated sample; the rejected result is retained,
+not an accepted export or evidence that either sampler is generally superior.
+Whole-file quality and held-out extrapolation remain unqualified.
+
 Run the native measurement path with the anchored strategy and durable historical learning:
 
 ```sh

@@ -1099,6 +1099,16 @@ export class MeasuredOptimizationService {
   /** Read-only, independently selected completed-output measurements. A score is
    * evidence, not a calibrated publication contract or proof of grain fidelity. */
   async assessOutputQuality(request: OutputQualityVerificationRequest, sampleDurationSeconds = APP_CONFIG.transcoding.sampleDurationSeconds, structural = false) {
+    const { assessment,vmaf,cambi,windows,structuralWindows }=await this.assessCompletedOutput(request,sampleDurationSeconds,structural,true)
+    return {...assessment,...summarizeFrameScores(vmaf,cambi),windows,...(structural?{structuralWindows}:{})}
+  }
+
+  /** Research callers that use only symmetric denoised quality must not score raw video twice. */
+  async assessStructuralOutputQuality(request: OutputQualityVerificationRequest, sampleDurationSeconds: number) {
+    return (await this.assessCompletedOutput(request,sampleDurationSeconds,true,false)).assessment
+  }
+
+  private async assessCompletedOutput(request: OutputQualityVerificationRequest, sampleDurationSeconds: number, structural: boolean, raw: boolean) {
     if (structural && (request.referenceFilter || request.referenceInputArgs?.length)) throw new Error('Structural verification requires an untransformed source')
     request.signal?.throwIfAborted()
     const binary = await this.environment.getFFmpegPath()
@@ -1112,6 +1122,7 @@ export class MeasuredOptimizationService {
     const evidence = []
     const structuralWindows: Array<{ frames: number } & QualityScores> = []
     const structuralScores: number[] = []
+    let alignedFrames=0
     let basis: OptimizationMetricBasis | undefined
     // A private child directory avoids deleting or overwriting caller-owned logs.
     await fs.mkdir(request.outputDirectory, { recursive: true })
@@ -1130,15 +1141,18 @@ export class MeasuredOptimizationService {
           throw new Error('Final output windows do not share one reference metric basis')
         }
         basis = current
-        const scores = await this.measureFrameMetrics(binary, request.outputPath, request.sourcePath, path.join(directory, `window-${index}.json`),
-          reference.frames, window, request.signal, undefined, window.startSeconds, request.referenceFilter, request.referenceInputArgs,
-          fullWindowScorer(current, reference))
-        if (scores.vmafScores.length !== reference.frames || scores.cambiScores.length !== reference.frames) {
-          throw new Error('Completed-output assessment requires one score per aligned frame')
+        alignedFrames+=reference.frames
+        if(raw){
+          const scores = await this.measureFrameMetrics(binary, request.outputPath, request.sourcePath, path.join(directory, `window-${index}.json`),
+            reference.frames, window, request.signal, undefined, window.startSeconds, request.referenceFilter, request.referenceInputArgs,
+            fullWindowScorer(current, reference))
+          if (scores.vmafScores.length !== reference.frames || scores.cambiScores.length !== reference.frames) {
+            throw new Error('Completed-output assessment requires one score per aligned frame')
+          }
+          vmaf.push(...scores.vmafScores)
+          cambi.push(...scores.cambiScores)
+          evidence.push({ ...window, frames: reference.frames, ...summarizeFrameScores(scores.vmafScores, scores.cambiScores) })
         }
-        vmaf.push(...scores.vmafScores)
-        cambi.push(...scores.cambiScores)
-        evidence.push({ ...window, frames: reference.frames, ...summarizeFrameScores(scores.vmafScores, scores.cambiScores) })
         if (structural) {
           const filtered = await this.measureFrameMetrics(binary, request.outputPath, request.sourcePath, path.join(directory, `structural-${index}.json`),
             reference.frames, window, request.signal, undefined, window.startSeconds, GRAIN_REMOVAL_FILTER, [],
@@ -1149,13 +1163,13 @@ export class MeasuredOptimizationService {
           structuralWindows.push({ frames: reference.frames, ...summarizeFrameScores(filtered.vmafScores, filtered.cambiScores) })
         }
       }
-      const pooledStructuralVmaf=structural&&structuralScores.length===vmaf.length&&structuralScores.length>0
+      const pooledStructuralVmaf=structural&&structuralScores.length===alignedFrames&&alignedFrames>0
         ? summarizePooledStructuralScores(structuralScores):undefined
-      return { evidenceKind: 'completed-output-assessment' as const, metricBasis: basis!, referenceFilter: request.referenceFilter,
-        ...summarizeFrameScores(vmaf, cambi), sampleCount: evidence.length, frameCount: vmaf.length, windows: evidence,
-        ...(structural ? { structuralWindows, pooledStructuralVmaf } : {}),
-        measurementFingerprint: await this.getMeasurementFingerprint(request.signal), acceptanceEvaluated: false as const,
-        publicationQualified: false as const, windowCoverage }
+      return {vmaf,cambi,windows:evidence,structuralWindows,assessment:{
+        evidenceKind:'completed-output-assessment' as const,metricBasis:basis!,referenceFilter:request.referenceFilter,
+        sampleCount:windows.length,frameCount:alignedFrames,...(structural?{pooledStructuralVmaf}:{}),
+        measurementFingerprint:await this.getMeasurementFingerprint(request.signal),acceptanceEvaluated:false as const,
+        publicationQualified:false as const,windowCoverage}}
     } catch (error) {
       terminationUnconfirmed = error instanceof OptimStreamTerminationError
       throw error
