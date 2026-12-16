@@ -235,6 +235,41 @@ it('coalesces in-flight exact score requests and does not retain failed measurem
   }
 })
 
+
+it('shares both outputs of a combined scoring dispatch atomically', async () => {
+  const directory = await mkdtemp(resolve(tmpdir(), 'optimstream-score-pair-'))
+  const cache = createMeasurementReferenceCache(directory)
+  try {
+    const pair = { primary: { vmafScores: [95], cambiScores: [1] },
+      structural: { vmafScores: [97], cambiScores: [2] } }
+    let calls = 0
+    let release!: () => void
+    const gate = new Promise<void>(resolve => { release = resolve })
+    const measure = async () => { calls++; await gate; return pair }
+    const first = cache.score('window', 'artifact', 'paired', measure)
+    const second = cache.score('window', 'artifact', 'paired', measure)
+    release()
+    const [a, b] = await Promise.all([first, second])
+    expect(calls).toBe(1)
+    expect(a).toEqual({ scores: pair, reused: false })
+    expect(b).toEqual({ scores: pair, reused: true })
+    a.scores.structural.vmafScores[0] = 0
+    expect((await cache.score('window', 'artifact', 'paired', measure)).scores).toEqual(pair)
+    const fail = async () => { calls++; throw new Error('structural validation failed') }
+    const failed = await Promise.allSettled([
+      cache.score('window', 'other', 'paired', fail),
+      cache.score('window', 'other', 'paired', fail),
+    ])
+    expect(failed.map(result => result.status)).toEqual(['rejected', 'rejected'])
+    expect(calls).toBe(2)
+    expect(await cache.score('window', 'other', 'paired', measure)).toEqual({ scores: pair, reused: false })
+    expect(calls).toBe(3)
+  } finally {
+    await cache.dispose()
+    await rm(directory, { recursive: true, force: true })
+  }
+})
+
 describe('replaceable tuning-window plans', () => {
   it('places equal-budget windows with equal gaps, including at the source boundaries', async () => {
     const request = { inputPath: 'source.mkv', durationMs: 10000, positions: [0.25, 0.75], windowSeconds: 2 }

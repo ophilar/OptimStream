@@ -46,13 +46,19 @@ export class ChildProcessMeasurementRunner implements MeasurementProcessRunner {
 
 /** Ephemeral per-file reference cache; never serialize paths into observations.
  * A failed equivalence check is also memoized for this operation. */
+type FrameScores = Awaited<ReturnType<FrameMetricScorer['score']>>
+type MeasurementScoreKinds = {
+  primary: FrameScores
+  structural: FrameScores
+  paired: { primary: FrameScores; structural: FrameScores }
+}
+
 export function createMeasurementReferenceCache(root: string) {
   const directories = new Set<string>()
   const entries = new Map<string, Promise<{ file: string; identity: import('node:fs').BigIntStats } | undefined>>()
-  type FrameScores = Awaited<ReturnType<FrameMetricScorer['score']>>
   // Scores belong to this operation's exact, verified reference windows, not
   // candidate coordinates. Never use a response fingerprint as content proof.
-  const scores = new Map<string, Promise<FrameScores>>()
+  const scores = new Map<string, Promise<MeasurementScoreKinds[keyof MeasurementScoreKinds]>>()
   return {
     async get(key: string, prepare: (file: string) => Promise<boolean>): Promise<string | undefined> {
       let entry = entries.get(key)
@@ -73,10 +79,10 @@ export function createMeasurementReferenceCache(root: string) {
       }
       return result.file
     },
-    async score(referenceKey: string, artifactSha256: string, kind: 'primary' | 'structural',
-      measure: () => Promise<FrameScores>): Promise<{ scores: FrameScores; reused: boolean }> {
+    async score<K extends keyof MeasurementScoreKinds>(referenceKey: string, artifactSha256: string, kind: K,
+      measure: () => Promise<MeasurementScoreKinds[K]>): Promise<{ scores: MeasurementScoreKinds[K]; reused: boolean }> {
       const key = JSON.stringify([referenceKey, artifactSha256, kind])
-      const existing = scores.get(key)
+      const existing = scores.get(key) as Promise<MeasurementScoreKinds[K]> | undefined
       if (existing) return { scores: structuredClone(await existing), reused: true }
       // Claim the cache key before any scoring work starts. Concurrent
       // consumers await the same validated result; failures remain retryable.
@@ -1612,12 +1618,12 @@ export class MeasuredOptimizationService {
               if (artifactStat && !sameOptimStreamSourceStat(artifactStat, await fs.lstat(outputPath, { bigint: true })))
                 throw new Error('Encoded sample changed during scoring')
             }
-            const scoreWindow = async (kind: 'primary' | 'structural', metricLogPath: string,
-              measure: () => ReturnType<FrameMetricScorer['score']>) => {
+            const scoreWindow = async <K extends keyof MeasurementScoreKinds>(kind: K, metricLogPaths: readonly string[],
+              measure: () => Promise<MeasurementScoreKinds[K]>) => {
               const fresh = async () => {
                 const scores = await stage('score', undefined, measure)
                 await verifyArtifact()
-                await fs.unlink(metricLogPath)
+                for (const metricLogPath of metricLogPaths) await fs.unlink(metricLogPath)
                 return scores
               }
               if (!scoreCache || !artifactIdentity) return fresh()
@@ -1631,33 +1637,40 @@ export class MeasuredOptimizationService {
             }
             const grainSource = grainSources[index]
             const grainLog = path.join(request.outputDirectory, stem + '.structural.json')
-            let pairedStructural: Awaited<ReturnType<FrameMetricScorer['score']>> | undefined
-            const { vmafScores, cambiScores } = metrics ?? await scoreWindow('primary', logPath, async () => {
-              const expectedFrames = referenceSamples[index].frames
-              const metric = fullWindowScorer(metricBasis!, referenceSamples[index])
-              // Windows FFmpeg smoke test matched every primary
-              // and structural VMAF/CAMBI value against separate invocations.
-              if (!legacyAudit && !screeningOnly && grainSource.status === 'measured' &&
-                  !validationFilter && !request.referenceInputArgs?.length &&
-                  !this.experiment.frameMetricScorer && this.frameMetricScorer instanceof FfmpegFrameMetricScorer) {
-                ownedPaths.add(grainLog)
-                const primaryRequest = { binary, distortedPath: outputPath, referencePath: scoringReference,
-                  logPath, expectedFrames, window: scoringWindow, signal: request.signal, distortedStartSeconds: 0,
-                  referenceInputArgs: [], distortedInputArgs: [], metric }
+            const expectedFrames = referenceSamples[index].frames
+            const metric = fullWindowScorer(metricBasis!, referenceSamples[index])
+            let pairedStructural: FrameScores | undefined
+            let primary = metrics
+            // A combined scoring dispatch produces two inseparable cache
+            // results. Claim both before dispatch, so a follower cannot
+            // recompute the structural branch while the producer resumes.
+            if (!primary && !legacyAudit && !screeningOnly && grainSource.status === 'measured' &&
+                !validationFilter && !request.referenceInputArgs?.length &&
+                !this.experiment.frameMetricScorer && this.frameMetricScorer instanceof FfmpegFrameMetricScorer) {
+              ownedPaths.add(grainLog)
+              const scorer = this.frameMetricScorer
+              const primaryRequest = { binary, distortedPath: outputPath, referencePath: scoringReference,
+                logPath, expectedFrames, window: scoringWindow, signal: request.signal, distortedStartSeconds: 0,
+                referenceInputArgs: [], distortedInputArgs: [], metric }
+              const pair = await scoreWindow('paired', [logPath, grainLog], async () => {
                 const started = performance.now()
-                const [primary, structural] = await this.frameMetricScorer.scoreMany([primaryRequest, {
+                const [raw, structural] = await scorer.scoreMany([primaryRequest, {
                   ...primaryRequest, logPath: grainLog, referenceFilter: GRAIN_REMOVAL_FILTER, distortedFilter: GRAIN_REMOVAL_FILTER,
                 }])
-                pairedStructural = this.validateFrameScores(structural, expectedFrames)
+                const validated = { primary: this.validateFrameScores(raw, expectedFrames),
+                  structural: this.validateFrameScores(structural, expectedFrames) }
                 this.environment.log?.debug('[MeasuredOptimization]', 'Combined primary and structural scoring timing', {
                   encoder: candidate.encoder, gpuId: candidate.gpuId, preset: candidate.preset, quality: candidate.quality,
                   sampleIndex: index, wallMs: Math.round(performance.now() - started),
                 })
-                return this.validateFrameScores(primary, expectedFrames)
-              }
-              return this.measureFrameMetrics(binary, outputPath, scoringReference, logPath, expectedFrames, scoringWindow,
-                request.signal, undefined, 0, validationFilter, request.referenceInputArgs, metric)
-            })
+                return validated
+              })
+              primary = pair.primary
+              pairedStructural = pair.structural
+            }
+            const { vmafScores, cambiScores } = primary ?? await scoreWindow('primary', [logPath], () =>
+              this.measureFrameMetrics(binary, outputPath, scoringReference, logPath, expectedFrames, scoringWindow,
+                request.signal, undefined, 0, validationFilter, request.referenceInputArgs, metric))
             this.environment.log?.debug('[MeasuredOptimization]', 'Primary scoring timing', {
               encoder: candidate.encoder, gpuId: candidate.gpuId, preset: candidate.preset, quality: candidate.quality,
               sampleIndex: index, screeningOnly, combined: pairedStructural !== undefined, referenceClip: Boolean(scoringReferences[index]),
@@ -1670,8 +1683,8 @@ export class MeasuredOptimizationService {
             } else if (!screeningOnly) {
               ownedPaths.add(grainLog)
               const structuralStartedAt = performance.now()
-              const structural = await scoreWindow('structural', grainLog, async () =>
-                pairedStructural ?? await this.measureFrameMetrics(binary, outputPath, scoringReference, grainLog,
+              const structural = pairedStructural ?? await scoreWindow('structural', [grainLog], () =>
+                this.measureFrameMetrics(binary, outputPath, scoringReference, grainLog,
                   referenceSamples[index].frames, scoringWindow,
                   request.signal, undefined, 0, GRAIN_REMOVAL_FILTER, [],
                   fullWindowScorer(metricBasis!, referenceSamples[index]), [], GRAIN_REMOVAL_FILTER))
