@@ -432,6 +432,10 @@ export function createOptimStreamObservationStore(directory: string, options: Op
       CREATE TABLE IF NOT EXISTS full_file_reference_coordinates (identity TEXT PRIMARY KEY, payload TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS verified_output_feedback (scope TEXT NOT NULL, identity TEXT NOT NULL, payload TEXT NOT NULL, PRIMARY KEY(scope,identity));
       CREATE TABLE IF NOT EXISTS rejected_output_feedback (scope TEXT NOT NULL, identity TEXT NOT NULL, payload TEXT NOT NULL, PRIMARY KEY(scope,identity));
+      CREATE TABLE IF NOT EXISTS fidelity_transition_receipts (
+        scope TEXT NOT NULL, identity TEXT NOT NULL, source_key TEXT NOT NULL, payload TEXT NOT NULL,
+        PRIMARY KEY(scope,identity)
+      );
       CREATE TABLE IF NOT EXISTS concurrent_batch_costs (
         seq INTEGER PRIMARY KEY, scope TEXT NOT NULL, replicate TEXT NOT NULL, payload TEXT NOT NULL,
         UNIQUE(scope, replicate)
@@ -971,6 +975,34 @@ export function createOptimStreamObservationStore(directory: string, options: Op
     }).immediate())
   }
 
+  // Compact derived relations between already durable measurements. Keep
+  // timing/metric/geometry scope separate from exact sample observations.
+  type FidelityTransitionReceipt = {
+    identity:string; sourceKey:string; candidateKey:string; geometry:string;
+    pair:{key:string;baselineScope:string;refinedScope:string;qualityBasis:string;
+      baselineSeconds:number;refinedSeconds:number;baselineWallMs:number;refinedWallMs:number;
+      deltaMean:number;deltaP5:number;logRateRatio:number;logEffortRatio?:number;evidence:string}
+  }
+  const recordFidelityTransition=async(scope:string,row:FidelityTransitionReceipt)=>{
+    for(const key of [scope,row.identity,row.sourceKey,row.pair.baselineScope,row.pair.refinedScope])assertIdentity(key)
+    const p=row.pair
+    if(!row.geometry||!row.candidateKey||p.key!==row.candidateKey||p.baselineScope===p.refinedScope||
+      p.evidence!=='paired-panel-aggregate'||!['primary-reference','symmetric-filtered'].includes(p.qualityBasis)||
+      ![p.baselineSeconds,p.refinedSeconds,p.baselineWallMs,p.refinedWallMs].every(isFinitePositive)||
+      p.refinedSeconds<=p.baselineSeconds||![p.deltaMean,p.deltaP5,p.logRateRatio].every(Number.isFinite)||
+      Math.abs(p.deltaMean)>100||Math.abs(p.deltaP5)>100||
+      (p.logEffortRatio!==undefined&&!Number.isFinite(p.logEffortRatio)))throw new Error('Invalid fidelity transition receipt')
+    await withDatabase(db=>{
+      db.prepare('INSERT OR IGNORE INTO fidelity_transition_receipts VALUES (?,?,?,?)').run(scope,row.identity,row.sourceKey,JSON.stringify(row))
+    })
+  }
+  const readFidelityTransitions=async(scope:string,sourceKey:string):Promise<FidelityTransitionReceipt[]>=>{
+    assertIdentity(scope);assertIdentity(sourceKey)
+    return withDatabase(db=>db.prepare<[string,string,number],{payload:string}>(
+      'SELECT payload FROM fidelity_transition_receipts WHERE scope=? AND source_key<>? ORDER BY rowid DESC LIMIT ?'
+    ).all(scope,sourceKey,Math.min(maxEntries,DEFAULT_WARM_START_LIMIT)).map(row=>JSON.parse(row.payload)))
+  }
+
   type MatchedOutputAuditEvidence = import('../MeasuredOptimizationService').MatchedOutputAuditEvidence
   const validMatchedOutputAudit = (quality: MatchedOutputAuditEvidence) => {
     const scoreValid = (score: MatchedOutputAuditEvidence['primary']) => Number.isSafeInteger(score.frames) && score.frames > 0 &&
@@ -1198,5 +1230,5 @@ export function createOptimStreamObservationStore(directory: string, options: Op
     }).immediate())
   }
 
-  return { readVerifiedOutputFeedback, recordVerifiedOutputFeedback, readRejectedOutputFeedback, recordRejectedOutputFeedback, registerFullFileCalibrationPlan, readFullFileCalibrationPlan, recordFullFileCalibrationTrajectory, rejectFullFileCalibrationPlan, readActiveFullFileCalibration, activateFullFileCalibration, readFullFileReferenceCoordinate, readContextPairByNomination, readMatchedContextShadowCorpus, recordFullFileReferenceCoordinate, readConcurrentBatchCosts, recordConcurrentBatchCost, trainingPriorFingerprint, readMuxProjection, recordMuxProjection, readSourcePacketMetrics, recordSourcePacketMetrics, readSamplingPlan, recordSamplingPlan, recordSelectionApprovals, hasSelectionApproval, read, readExact, readProgressiveAuditBlock, upsert, upsertMany, upsertMeasured, readWarmStarts, readSameSourceWarmStarts, readTransferObservations, upsertSizeRejection, readSizeRejections, archivedObservationCount, upsertMarginalUtilityTrajectory, readMarginalUtilityHistory }
+  return { recordFidelityTransition, readFidelityTransitions, readVerifiedOutputFeedback, recordVerifiedOutputFeedback, readRejectedOutputFeedback, recordRejectedOutputFeedback, registerFullFileCalibrationPlan, readFullFileCalibrationPlan, recordFullFileCalibrationTrajectory, rejectFullFileCalibrationPlan, readActiveFullFileCalibration, activateFullFileCalibration, readFullFileReferenceCoordinate, readContextPairByNomination, readMatchedContextShadowCorpus, recordFullFileReferenceCoordinate, readConcurrentBatchCosts, recordConcurrentBatchCost, trainingPriorFingerprint, readMuxProjection, recordMuxProjection, readSourcePacketMetrics, recordSourcePacketMetrics, readSamplingPlan, recordSamplingPlan, recordSelectionApprovals, hasSelectionApproval, read, readExact, readProgressiveAuditBlock, upsert, upsertMany, upsertMeasured, readWarmStarts, readSameSourceWarmStarts, readTransferObservations, upsertSizeRejection, readSizeRejections, archivedObservationCount, upsertMarginalUtilityTrajectory, readMarginalUtilityHistory }
 }

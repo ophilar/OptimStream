@@ -663,6 +663,40 @@ export function matchedFidelityFrameEvidence(baseline, refined, diagnose) {
  * the value of revealing one coordinate's longer-panel outcome, not a
  * confidence bound, or the value of upgrading an entire common panel.
  * Never treat a singleton scenario as evidence of zero uncertainty. */
+/** Transfer only matching relative panel geometry; absolute timestamps and
+ * source-bound scopes remain in the original receipts. No rounding can
+ * silently turn different window arrangements into the same transition. */
+export function fidelityTransferGeometry(state,plan){
+  if(!state?.windows?.length||!plan?.windows?.length||
+    !['context-extension','temporal-expansion'].includes(plan.kind))return undefined
+  const start=state.windows[0].startSeconds
+  const normalize=windows=>windows.map(w=>[w.startSeconds-start,w.durationSeconds])
+  const parent=normalize(state.windows),child=normalize(plan.windows)
+  if(![...parent,...child].every(w=>w.every(Number.isFinite)&&w[1]>0))return undefined
+  return JSON.stringify([plan.kind,parent,child,Boolean(state.row?.stratifiedPanelEvidence)])
+}
+
+export function fidelityPairSupport(pairs){
+  return new Set(pairs.map(p=>JSON.stringify([p.supportSource??null,p.key]))).size
+}
+
+/** Historical exact-coordinate pairs are weighted by source, not probe
+ * count. Use existing within-run evidence preferentially when sufficient. */
+export function historicalFidelityPairs(history,{sourceKey,candidateKey,geometry}){
+  if(!geometry)return []
+  const groups=new Map(),seen=new Set()
+  for(const receipt of history){
+    if(receipt.sourceKey===sourceKey||receipt.candidateKey!==candidateKey||receipt.geometry!==geometry||
+      !receipt.pair||seen.has(receipt.identity))continue
+    seen.add(receipt.identity)
+    const rows=groups.get(receipt.sourceKey)??[]
+    rows.push(receipt.pair)
+    groups.set(receipt.sourceKey,rows)
+  }
+  if(groups.size<2)return []
+  return [...groups].flatMap(([supportSource,rows])=>rows.map(pair=>({...pair,supportSource,scenarioWeight:1/rows.length})))
+}
+
 export function estimateFidelityAction(measurements,target,pairs,options){
   const result=estimateJointFidelityAction(measurements,[{target,pairs,baselineWallMs:options.baselineWallMs}],options)
   return result&&{...result,key:options.candidateKey(target),evidence:options.coldQualityDiscovery?result.evidence:'restricted-empirical-information-value'}
@@ -692,10 +726,12 @@ export function estimateJointFidelityAction(measurements,actions,options){
     const usable=pairs.filter(p=>p.qualityBasis===basis&&
       [p.deltaMean,p.deltaP5,p.logRateRatio,p.refinedWallMs,p.baselineWallMs].every(Number.isFinite)&&
       p.refinedWallMs>0&&p.baselineWallMs>0)
-    if(!targetPoint||new Set(usable.map(p=>p.key)).size<2||
+    if(!targetPoint||fidelityPairSupport(usable)<2||
       (reference!==undefined&&(targetPoint.effort===undefined||usable.some(p=>!Number.isFinite(p.logEffortRatio)))))return undefined
     keys.add(key)
-    const costSeconds=baselineWallMs*usable.reduce((sum,p)=>sum+p.refinedWallMs/p.baselineWallMs,0)/usable.length/1000
+    const weight=p=>Number.isFinite(p.scenarioWeight)&&p.scenarioWeight>0?p.scenarioWeight:1
+    const totalWeight=usable.reduce((sum,p)=>sum+weight(p),0)
+    const costSeconds=baselineWallMs*usable.reduce((sum,p)=>sum+weight(p)*p.refinedWallMs/p.baselineWallMs,0)/totalWeight/1000
     if(!Number.isFinite(costSeconds)||costSeconds<=0)return undefined
     const outcomes=[]
     for(const p of usable){
@@ -714,7 +750,7 @@ export function estimateJointFidelityAction(measurements,actions,options){
         ...(basis==='symmetric-filtered'?{structural:{...panel.structural,...q}}:q)}
     }else if (basis==='symmetric-filtered') updated.pooledStructuralVmaf={...target.pooledStructuralVmaf,...q}
     else Object.assign(updated,q)
-      outcomes.push(updated)
+      outcomes.push({row:updated,weight:weight(p)/totalWeight})
     }
     models.push({key,costSeconds,outcomes})
   }
@@ -723,12 +759,12 @@ export function estimateJointFidelityAction(measurements,actions,options){
     // feasible joint-quality area from paired fidelity outcomes. These are
     // model scenarios, not measurements or full-file approval.
     const model=models[0]
-    const gains=model.outcomes.map(row=>{
+    const gains=model.outcomes.map(({row,weight})=>{
       const points=measuredRecommendationPoints([row],projection)
-      return points&&prepareJointQualityDiscovery(points).baseline
+      return points&&prepareJointQualityDiscovery(points).baseline*weight
     })
     if(gains.some(g=>!Number.isFinite(g)))return undefined
-    const gain=gains.reduce((sum,g)=>sum+g,0)/gains.length
+    const gain=gains.reduce((sum,g)=>sum+g,0)
     return {keys:[model.key],gain,costSeconds:model.costSeconds,gainPerSecond:gain/model.costSeconds,
       scenarios:gains.length,axes:['mean','p5'],evidence:'empty-frontier-paired-quality-discovery',
       statisticalCoverage:false,optimalityCertified:false}
@@ -741,11 +777,11 @@ export function estimateJointFidelityAction(measurements,actions,options){
   if(probe)keys.add(probe.key)
   const scenarios=[],decisions=new Map([[JSON.stringify([...selection.keys].sort()),selection.keys],['[]',[]]])
   const replacements=new Map()
-  function visit(index){
+  function visit(index,weight=1){
     if(!canContinue())return false
     if(index<models.length){
       const model=models[index]
-      for(const row of model.outcomes){replacements.set(model.key,row);if(!visit(index+1))return false}
+      for(const outcome of model.outcomes){replacements.set(model.key,outcome.row);if(!visit(index+1,weight*outcome.weight))return false}
       replacements.delete(model.key);return true
     }
     const rows=measuredRecommendationPoints(measurements.map(row=>replacements.get(options.candidateKey(row))??row),projection)
@@ -760,7 +796,7 @@ export function estimateJointFidelityAction(measurements,actions,options){
       const realized=[...rows,...outcome.rows]
       const set=selectAnchoredRecommendationSet(realized,{effortReference:reference})
       if(set.keys.length&&JSON.stringify(set.axes)!==JSON.stringify(selection.axes))return false
-      scenarios.push({rows:realized,set,weight:outcome.weight})
+      scenarios.push({rows:realized,set,weight:weight*outcome.weight})
     }
     return true
   }

@@ -1,4 +1,4 @@
-import { measuredRecommendationSet, isFeasibleAnchoredRecommendation, provisionalRecommendationSet, summarizeRecommendationProjection, recommendationQuality, measuredFidelityPair, matchedFidelityFrameEvidence, estimateFidelityAction, estimateJointFidelityAction, nominateConcurrentRefinement, buildMixedMeasuredActionPanel, summarizeMixedConcurrentDomain, summarizeProbeMeasuredConcurrentDomain, combineConcurrentActionDomains, summarizeConcurrentActionDomain, measuredAuditPair, nominateAuditReplacementPool, selectRecommendationAction, accumulatePairedDiscrepancy, completedOutputDiscrepancies, modelMatchedOutputErrors, recommendationVideoRate, recommendationEncodeEffort, evaluateJointActionEconomics, jointEconomicStopReceipt, jointSearchCompletion, preferredProbeAcquisition, createNestedFidelityProgression, estimateTitleMarginalUtilityRate, createMeasuredSubsetRefinement, measuredRecommendationPoints, compatibleRefinedKeys, summarizeMeasuredActionDomain } from '../src/main/services/OptimStreamRecommendationSet.mjs'
+import { measuredRecommendationSet, isFeasibleAnchoredRecommendation, provisionalRecommendationSet, summarizeRecommendationProjection, recommendationQuality, measuredFidelityPair, matchedFidelityFrameEvidence, estimateFidelityAction, estimateJointFidelityAction, fidelityTransferGeometry, fidelityPairSupport, historicalFidelityPairs, nominateConcurrentRefinement, buildMixedMeasuredActionPanel, summarizeMixedConcurrentDomain, summarizeProbeMeasuredConcurrentDomain, combineConcurrentActionDomains, summarizeConcurrentActionDomain, measuredAuditPair, nominateAuditReplacementPool, selectRecommendationAction, accumulatePairedDiscrepancy, completedOutputDiscrepancies, modelMatchedOutputErrors, recommendationVideoRate, recommendationEncodeEffort, evaluateJointActionEconomics, jointEconomicStopReceipt, jointSearchCompletion, preferredProbeAcquisition, createNestedFidelityProgression, estimateTitleMarginalUtilityRate, createMeasuredSubsetRefinement, measuredRecommendationPoints, compatibleRefinedKeys, summarizeMeasuredActionDomain } from '../src/main/services/OptimStreamRecommendationSet.mjs'
 import { independentComparisonPlan, independentValidationPlan, validateFrozenSamplingPlan, orderIndependentAuditPlan, isAbortFrom, createOptimizationTimeBudget, estimateFinalistPanelMs, planActionableFinalistReserve, FINALIST_VALIDATION_POSITIONS, FINALIST_VALIDATION_WINDOW_SECONDS, COMPLETED_OUTPUT_VALIDATION_POSITIONS, createIndependentFinalistPanel, selectIndependentPanelFinalist, evaluateFinalistMeasurement, validateSelectionBindings, selectionApprovalBinding, qualifiedObservationBinding, chooseProgressiveAuditBatch, auditProgressiveRecommendationSet, captureMatchedCataloguePanels, createProgressiveAuditReceiptCache } from '../src/main/services/OptimizationFinalistValidation.mjs'
 import { link, lstat, mkdir, mkdtemp, open, readFile, readdir, stat, statfs } from 'node:fs/promises'
 import { randomInt, randomUUID } from 'node:crypto'
@@ -2621,6 +2621,12 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     const recommendationRefinement={},modelRefinementHistory=[]
     let subsetState,subsetSignature,subsetCostSeconds
     const fidelityHistory = [], baselineFrameReceipts=new Map()
+    const fidelityHistoryScope=admitOutputFeedback&&timingMode==='isolated'&&!selection&&
+      sourceIdentity.kind==='filesystem-v1'&&!modules.options.captureContextEvidence&&!modules.options.compareSolvers&&
+      modules.options.solverKind==='anchored-replacement-experimental'
+      ?optimStreamMeasurementKey(['ordinary-fidelity-transitions-v1',outputFeedbackScope,policy.MEASUREMENT_VERSION]):undefined
+    const historicalFidelityHistory=fidelityHistoryScope
+      ?await modules.observationStore.readFidelityTransitions(fidelityHistoryScope,sourceKey):[]
     let contextTrial
     const contextAcquisition=modules.options.captureContextEvidence?{gates:{},maxNominated:0,maxAffordableCold:0}:undefined
     const contextGate=(reason)=>{
@@ -2742,9 +2748,15 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         alternativeKeys.has(policy.candidateEncodingKey(state.origin)))
       const fidelityModelRows=decisionRows
       const lane = row => policy.candidateDeviceKey(row)
-      const compatiblePairs = ({state,plan}) => fidelityHistory.filter(entry=>entry.pair&&!entry.reused&&
-        entry.executionContext==='single-action'&&entry.transitionKey===plan.transitionKey&&
-        entry.lane===lane(state.origin)).map(entry=>entry.pair)
+      const compatiblePairs = ({state,plan}) => {
+        const local=fidelityHistory.filter(entry=>entry.pair&&!entry.reused&&
+          entry.executionContext==='single-action'&&entry.transitionKey===plan.transitionKey&&
+          entry.lane===lane(state.origin)).map(entry=>entry.pair)
+        if(fidelityPairSupport(local)>=2)return local
+        const prior=historicalFidelityPairs(historicalFidelityHistory,{sourceKey,
+          candidateKey:policy.candidateEncodingKey(state.origin),geometry:fidelityTransferGeometry(state,plan)})
+        return prior.length?prior:local
+      }
       const phase=decision?.recommendationPhase?.phase
       const prediction=decision?.prediction?.recommendationAcquisition
       const valuation=decision?.recommendationPhase?.marginalValuation
@@ -2761,7 +2773,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
           comparablePhase&&projectionMatches&&prediction?prediction.gainPerSecond:undefined}:undefined
       const proposedAcquisition=preferredProbeAcquisition(probe,
         comparablePhase&&projectionMatches?decision?.concurrentProposal:undefined)
-      const cold=candidates.filter(candidate=>new Set(compatiblePairs(candidate).map(pair=>pair.key)).size<2&&
+      const cold=candidates.filter(candidate=>fidelityPairSupport(compatiblePairs(candidate))<2&&
         (fullActions||set.keys.includes(policy.candidateEncodingKey(candidate.state.origin))))
         .map(({state,plan,key})=>({kind:'refine',row:state.origin,actionKey:key,
           costSeconds:state.wallMs/1000*plan.windows.reduce((sum,w)=>sum+w.durationSeconds,0)/
@@ -3059,7 +3071,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       const {state,plan}=candidate
       const {row:unusedRow,kind:unusedKind,...action}=choice
       searchSignal.throwIfAborted()
-      const record=(receipt,refinedRow)=>{
+      const record=async(receipt,refinedRow)=>{
         fidelityProgress.settle(state,{row:refinedRow,plan,wallMs:receipt.refinedWallMs,paired:Boolean(receipt.pair)})
         if(receipt.pair){
           // New decision evidence invalidates earlier utility bounds.
@@ -3069,6 +3081,15 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         }
         fidelityLearning={...receipt,level:state.level,transitionKey:plan.transitionKey,lane:lane(anchor),key:anchorKey,action,executionContext}
         fidelityHistory.push(fidelityLearning)
+        const pair=receipt.pair,geometry=fidelityTransferGeometry(state,plan)
+        if(fidelityHistoryScope&&geometry&&pair&&!receipt.reused&&executionContext==='single-action'&&
+          pair.baselineWallMs>0&&pair.refinedWallMs>0&&state.row.sampleResponseFingerprint&&refinedRow?.sampleResponseFingerprint){
+          if(!await sourceUnchanged())throw new Error('Source changed before persisting fidelity transition')
+          await modules.observationStore.recordFidelityTransition(fidelityHistoryScope,{
+            identity:optimStreamMeasurementKey(['fidelity-transition-v1',sourceKey,anchorKey,pair.baselineScope,pair.refinedScope,
+              state.row.sampleResponseFingerprint,refinedRow.sampleResponseFingerprint]),
+            sourceKey,candidateKey:anchorKey,geometry,pair})
+        }
         if(receipt.pair&&!receipt.reused&&executionContext==='single-action')
           observeActionUtility(fidelityModelRows,fidelityProgress.project(measured),actionCostSeconds())
         if(receipt.fromBaseline)fidelityDiscrepancies.set(lane(anchor),accumulatePairedDiscrepancy(fidelityDiscrepancies.get(lane(anchor)),receipt.fromBaseline))
