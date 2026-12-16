@@ -1234,6 +1234,102 @@ export function expectedGainWithMatchedOutputErrors(model,channels,evaluate){
   return gain
 }
 
+/** Model the outcome and incremental cost of an authorized full encode
+ * using actual matched audit feedback, not center-only research. A rejected
+ * attempt supplies a rejection and its measured cost, never fake quality or
+ * a fabricated completed size. These are terminal-attempt scenarios, not
+ * whole-file all-frame quality or a coverage certificate. */
+export function stagedOutputScenarios(verified,rejected,{sourceKey,candidateKey,lane,metricBasis,windows,sameMetricContract,durationSeconds,sourceBytes,projectedBytes,quality}){
+  const positive=x=>Number.isFinite(x)&&x>0
+  const shape=ws=>Array.isArray(ws)&&ws.length&&ws.every(w=>positive(w.durationSeconds))
+    ?JSON.stringify(ws.map(w=>w.durationSeconds).sort((a,b)=>a-b)):undefined
+  const expected=shape(windows)
+  if(!expected||!metricBasis||!candidateKey||!lane||![durationSeconds,sourceBytes,projectedBytes].every(positive)||
+    ![quality?.mean,quality?.p5].every(x=>Number.isFinite(x)&&x>=0&&x<=100))return undefined
+  const coordinates=new Map(),conflicts=new Set()
+  const add=(row,outcome)=>{
+    if(!row?.sourceKey||row.sourceKey===sourceKey||row.candidateKey!==candidateKey||row.lane!==lane||
+      !row.commandFingerprint||!row.auditResponseFingerprint||!positive(row.durationSeconds))return
+    const matched=outcome==='verified'?row.matchedAudit?.quality:row.quality
+    const auditScope=outcome==='verified'?row.matchedAudit?.scope:row.auditScope
+    const times=outcome==='verified'?row.matchedAudit?.stageTimesMs:row.stageTimesMs
+    if(!auditScope||!positive(times?.encoding)||
+      !Object.values(times).every(x=>Number.isFinite(x)&&x>=0))return
+    // Cost transfer: observed encode seconds/media second, plus measured
+    // verification service for the compatible audit. A censored encode
+    // supplies attempt cost only, not a completed-throughput estimate.
+    const encodingSeconds=times.encoding/1000/row.durationSeconds*durationSeconds
+    const verificationSeconds=Object.entries(times).reduce((sum,[name,ms])=>sum+(name==='encoding'?0:ms/1000),0)
+    const costSeconds=encodingSeconds+verificationSeconds
+    if(!positive(costSeconds))return
+    let point=null
+    if(outcome==='verified'){
+      if(shape(matched?.windows)!==expected||!positive(times['quality-verification']))return
+      const pair=matchedOutputContextPairs([row],[],{trainingSources:[row.sourceKey],excludedSources:[sourceKey],lane,
+        metricBasis,windows:matched.windows,sameMetricContract})[0]
+      const predicted=(row.auditVideoRate+row.retainedRate)*row.durationSeconds
+      if(!pair||!positive(predicted)||!positive(row.actualOutputBytes)||row.actualOutputBytes>=row.sourceBytes)return
+      const bytes=projectedBytes*row.actualOutputBytes/predicted
+      const mean=quality.mean+pair.deltaMean,p5=quality.p5+pair.deltaP5
+      if(!positive(bytes)||![mean,p5].every(x=>Number.isFinite(x)&&x>=0&&x<=100))return
+      if(bytes<sourceBytes&&pair.deltaMean>=0&&pair.deltaP5>=0)
+        point={key:candidateKey,mean:mean/100,p5:p5/100,savings:1-bytes/sourceBytes,effort:encodingSeconds/durationSeconds}
+    }else{
+      if(row.outcome!=='rejected')return
+      if(row.stage==='size'){
+        // A size-capped attempt is retained as a failed attempt, without
+        // interpreting its lower bound as completed bytes or its duration
+        // as completed encode throughput.
+        if(!['completed-container-bytes','censored-container-bytes'].includes(row.completeness)||
+          !positive(row.sourceBytes)||
+          !(row.completeness==='censored-container-bytes'?row.lowerBoundBytes>=row.sourceBytes:row.actualOutputBytes>=row.sourceBytes))return
+      }else{
+        if(shape(matched?.windows)!==expected||!sameMetricContract(matched.metricBasis,metricBasis)||
+          row.completeness!=='matched-quality-only'||!positive(times['quality-verification']))return
+      }
+    }
+    const key=JSON.stringify([row.sourceKey,row.commandFingerprint,row.auditResponseFingerprint,auditScope])
+    const scenario={sourceKey:row.sourceKey,point,costSeconds,encodingSeconds,verificationSeconds,
+      censored:row.completeness==='censored-container-bytes'}
+    const old=coordinates.get(key)
+    if(old){
+      if(JSON.stringify(old.point)!==JSON.stringify(point)||old.censored!==scenario.censored)conflicts.add(key)
+      // Repeated attempts do not add independent mass. Use the first
+      // observed cost; deterministic read ordering is not a speed claim.
+    }else coordinates.set(key,scenario)
+  }
+  for(const row of verified)add(row,'verified')
+  for(const row of rejected)add(row,'rejected')
+  const groups=new Map()
+  for(const [key,row] of coordinates)if(!conflicts.has(key)){
+    const list=groups.get(row.sourceKey)??[];list.push(row);groups.set(row.sourceKey,list)
+  }
+  if(groups.size<2)return undefined
+  const scenarios=[...groups.values()].flatMap(rows=>rows.map(({sourceKey:unused,...row})=>({...row,weight:1/groups.size/rows.length})))
+  return {sources:groups.size,scenarios,conflictingCoordinates:conflicts.size,statisticalCoverage:false}
+}
+
+/** Expected terminal attempt utility relative to keeping the original,
+ * on the same normalized axes as the recommendation objective. This is
+ * not pre-dispatch sample information gain; don't compare the rates as
+ * though they had the same continuation baseline. */
+export function priceStagedOutputAction(model,effortReference){
+  if(!model?.scenarios?.length)return undefined
+  if(effortReference!==undefined&&!(Number.isFinite(effortReference)&&effortReference>0))return undefined
+  const average=fn=>model.scenarios.reduce((sum,row)=>sum+row.weight*fn(row),0)
+  const costSeconds=average(r=>r.costSeconds)
+  if(!(Number.isFinite(costSeconds)&&costSeconds>0))return undefined
+  const utility=average(({point:p})=>p?p.mean*p.p5*p.savings*
+    (effortReference===undefined?1:Math.max(0,1-p.effort/effortReference)):0)
+  return {sources:model.sources,scenarios:model.scenarios.length,conflictingCoordinates:model.conflictingCoordinates,
+    estimatedAttemptCostSeconds:costSeconds,estimatedEncodingSeconds:average(r=>r.encodingSeconds),
+    estimatedVerificationSeconds:average(r=>r.verificationSeconds),
+    estimatedAdmissibleFraction:average(r=>Number(r.point!==null)),censoredAttemptFraction:average(r=>Number(r.censored)),
+    expectedTerminalUtility:utility,terminalUtilityPerSecond:utility/costSeconds,
+    axes:['mean','p5','savings',...(effortReference===undefined?[]:['encode-effort'])],
+    evidence:'empirical-staged-output-attempt',statisticalCoverage:false,changesSearch:false,publicationQualified:false}
+}
+
 export function completedOutputDiscrepancies(receipts,excludedSource){
   const lanes=new Map(),seen=new Set()
   for(const row of receipts){

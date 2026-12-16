@@ -3,7 +3,7 @@ import { validateFrozenSamplingPlan, chooseProgressiveAuditBatch, createIndepend
 import { candidateEncodingKey } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
 import { test } from 'node:test'
 import { planColdTemporalContextPilot, parseTemporalContextFrameHashes, sameTemporalContextFrames, pairTemporalContextTrial, summarizeMatchedContextEvidence, observeMatchedContextCorpus, fullFileCalibrationPolicyScope, boundFullFileQualificationScope, installFullFileCalibration, registerFullFileCalibrationPlan, collectFullFileCalibrationTrajectory, calibratedPanelEconomicHeadroom, calibratedFullFileEconomicHeadroom, evaluateFullFileApproval, evaluateAuditedStagingApproval, resolveCalibratedCardinality, applyCalibratedCardinality, captureFullFileReference, createFullFileReferenceObserver, assembleFullFileCalibration, resolveFullFileCalibration, canonicalPriorSourceKeys, assertReferenceTrainingContext, evaluateResearchAuditStop, assembleJointReferenceCalibration, usesIsolatedJointEvidence, createJointReferenceObserver, evaluateLiveJointEpoch, evaluateJointDecisionEnvelope, calibrateJointDecisionResolution, replayJointDecision, replayJointCatalogueTrajectory } from './optimstream-adaptive-calibration.mjs'
-import { fidelityTransferGeometry, fidelityPairSupport, historicalFidelityPairs, modelMatchedOutputErrors, expectedGainWithMatchedOutputErrors, matchedOutputContextPairs, provisionalRecommendationSet, isFeasibleAnchoredRecommendation, summarizeRecommendationProjection, summarizeMeasuredActionDomain, createMeasuredSubsetRefinement, compatibleRefinedKeys, createNestedFidelityProgression, chooseConcurrentScoreCapacity, summarizeConcurrentActionDomain, accumulatePairedDiscrepancy, completedOutputDiscrepancies, widenWithPairedDiscrepancy, evaluateJointActionEconomics, jointEconomicStopReceipt, jointSearchCompletion, preferredProbeAcquisition, measuredAuditPair, estimateConcurrentRecommendationPair, planConcurrentQuadratureRefinement, estimateConcurrentBatchCost, selectRecommendationAction, nominateAuditReplacementPool, measureBatchMarginalUtility, matchedRecommendationPanelEvidence, boundJointRecommendationGap, estimateFidelityAction, estimateJointFidelityAction, nominateConcurrentRefinement, buildMixedMeasuredActionPanel, summarizeMixedConcurrentDomain, summarizeProbeMeasuredConcurrentDomain, combineConcurrentActionDomains, matchedFidelityFrameEvidence, measuredFidelityPair, recommendationQuality, recommendationVideoRate, recommendationEncodeEffort, measuredRecommendationPoints, selectAnchoredRecommendationSet, measuredRecommendationSet, prepareAnchoredReplacementGain, prepareJointQualityDiscovery, measureMarginalUtility, estimateMarginalUtilityRate, estimateTitleMarginalUtilityRate, estimatedEconomicBound } from '../src/main/services/OptimStreamRecommendationSet.mjs'
+import { stagedOutputScenarios, priceStagedOutputAction, fidelityTransferGeometry, fidelityPairSupport, historicalFidelityPairs, modelMatchedOutputErrors, expectedGainWithMatchedOutputErrors, matchedOutputContextPairs, provisionalRecommendationSet, isFeasibleAnchoredRecommendation, summarizeRecommendationProjection, summarizeMeasuredActionDomain, createMeasuredSubsetRefinement, compatibleRefinedKeys, createNestedFidelityProgression, chooseConcurrentScoreCapacity, summarizeConcurrentActionDomain, accumulatePairedDiscrepancy, completedOutputDiscrepancies, widenWithPairedDiscrepancy, evaluateJointActionEconomics, jointEconomicStopReceipt, jointSearchCompletion, preferredProbeAcquisition, measuredAuditPair, estimateConcurrentRecommendationPair, planConcurrentQuadratureRefinement, estimateConcurrentBatchCost, selectRecommendationAction, nominateAuditReplacementPool, measureBatchMarginalUtility, matchedRecommendationPanelEvidence, boundJointRecommendationGap, estimateFidelityAction, estimateJointFidelityAction, nominateConcurrentRefinement, buildMixedMeasuredActionPanel, summarizeMixedConcurrentDomain, summarizeProbeMeasuredConcurrentDomain, combineConcurrentActionDomains, matchedFidelityFrameEvidence, measuredFidelityPair, recommendationQuality, recommendationVideoRate, recommendationEncodeEffort, measuredRecommendationPoints, selectAnchoredRecommendationSet, measuredRecommendationSet, prepareAnchoredReplacementGain, prepareJointQualityDiscovery, measureMarginalUtility, estimateMarginalUtilityRate, estimateTitleMarginalUtilityRate, estimatedEconomicBound } from '../src/main/services/OptimStreamRecommendationSet.mjs'
 
 const p = (key, mean, p5, savings, effort) => ({ key, mean, p5, savings, effort })
 const sample = [p('quality', .99, .98, .1, 2), p('compact', .9, .89, .8, 1),
@@ -2271,4 +2271,35 @@ test('durable fidelity evidence transfers only matching exact coordinates and re
  assert.deepEqual(pairs.map(p=>p.scenarioWeight),[.5,.5,1])
  assert.equal(historicalFidelityPairs(rows,{sourceKey:'b',candidateKey:'same',geometry}).some(p=>p.supportSource==='b'),false)
  assert.equal(historicalFidelityPairs(rows.slice(0,3),{sourceKey:'current',candidateKey:'same',geometry}).length,0)
+})
+
+test('staged output action pricing retains rejected and censored attempts without fabricated quality',()=>{
+ const metricBasis={model:'test'},windows=[{startSeconds:0,durationSeconds:1,frames:24}]
+ const primary={frames:24,approvedMean:90,approvedP5:80,outputMean:91,outputP5:82}
+ const good={sourceKey:'a',identity:'a',candidateKey:'x',lane:'l',commandFingerprint:'c',auditResponseFingerprint:'a',
+  durationSeconds:100,sourceBytes:1000,actualOutputBytes:400,auditVideoRate:4,retainedRate:1,
+  matchedAudit:{scope:'s',quality:{metricBasis,windows,primary,pooledDenoised:primary},
+    stageTimesMs:{encoding:10000,'quality-verification':2000}}}
+ const bad={sourceKey:'b',identity:'b',candidateKey:'x',lane:'l',commandFingerprint:'c',auditResponseFingerprint:'b',
+  durationSeconds:100,sourceBytes:1000,lowerBoundBytes:1001,auditScope:'s',stage:'size',
+  outcome:'rejected',completeness:'censored-container-bytes',stageTimesMs:{encoding:6000}}
+ const input={sourceKey:'current',candidateKey:'x',lane:'l',metricBasis,windows,sameMetricContract:(a,b)=>a===b,
+  durationSeconds:200,sourceBytes:2000,projectedBytes:1000,quality:{mean:90,p5:80}}
+ const model=stagedOutputScenarios([good],[bad,{...bad,identity:'retry'}],input)
+ assert.equal(model.sources,2)
+ assert.equal(model.scenarios.length,2)
+ assert.equal(model.scenarios[1].point,null)
+ assert.equal(model.scenarios[1].censored,true)
+ const price=priceStagedOutputAction(model)
+ assert.equal(price.estimatedAttemptCostSeconds,17)
+ assert.equal(price.estimatedEncodingSeconds,16)
+ assert.equal(price.estimatedVerificationSeconds,1)
+ assert.equal(price.estimatedAdmissibleFraction,.5)
+ assert.equal(price.censoredAttemptFraction,.5)
+ assert.ok(Math.abs(price.expectedTerminalUtility-.5*.91*.82*.6)<1e-12)
+ assert.equal(price.publicationQualified,false)
+ assert.equal(price.changesSearch,false)
+ assert.equal(stagedOutputScenarios([good],[bad],{...input,sourceKey:'a'}),undefined)
+ assert.equal(stagedOutputScenarios([good],[{...bad,durationSeconds:undefined}],input),undefined)
+ assert.equal(stagedOutputScenarios([good],[bad],{...input,candidateKey:'y'}),undefined)
 })

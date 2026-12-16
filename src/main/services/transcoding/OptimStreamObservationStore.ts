@@ -1052,7 +1052,7 @@ export function createOptimStreamObservationStore(directory: string, options: Op
   const recordRejectedOutputFeedback = async (scope: string, receipt: {
     identity: string; sourceKey: string; candidateKey: string; commandFingerprint: string; auditResponseFingerprint: string;
     method: 'selected-output-v1'; sourceBytes: number; stageTimesMs: Record<string, number>;
-    outcome: 'rejected'; reason: string; lane?: string; auditScope?: string
+    outcome: 'rejected'; reason: string; lane?: string; auditScope?: string; durationSeconds?: number
   } & ({ stage: 'size'; completeness: 'completed-container-bytes'; actualOutputBytes: number } |
     { stage: 'size'; completeness: 'censored-container-bytes'; lowerBoundBytes: number } |
     { stage: 'primary' | 'structural' | 'pooled'; completeness: 'matched-quality-only'; actualOutputBytes: number;
@@ -1062,6 +1062,7 @@ export function createOptimStreamObservationStore(directory: string, options: Op
     if (!receipt.candidateKey || !receipt.reason || receipt.method !== 'selected-output-v1' || receipt.outcome !== 'rejected' ||
         ![receipt.sourceBytes, bytes].every(isFinitePositive) ||
         !isFiniteNonnegative(receipt.stageTimesMs.encoding) || !Object.values(receipt.stageTimesMs).every(isFiniteNonnegative) ||
+        (receipt.durationSeconds !== undefined && !isFinitePositive(receipt.durationSeconds)) ||
         (receipt.stage === 'size' ? bytes < receipt.sourceBytes : bytes >= receipt.sourceBytes))
       throw new Error('Invalid rejected output feedback')
     if (receipt.stage !== 'size') {
