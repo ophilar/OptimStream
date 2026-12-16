@@ -997,6 +997,7 @@ export function createOptimStreamObservationStore(directory: string, options: Op
   type FidelityTransitionReceipt = {
     identity:string; sourceKey:string; candidateKey:string; geometry:string;
     lineage?: { anchorScope:string; anchorResponseFingerprint:string; baselineResponseFingerprint:string; refinedResponseFingerprint:string; commandFingerprint:string };
+    continuation?: {pairIdentity:string;runIdentity:string;lane:string;auditScope:string;geometry:string;before:AuditRevealPoint;after:AuditRevealPoint};
     pair:{key:string;baselineScope:string;refinedScope:string;qualityBasis:string;
       baselineSeconds:number;refinedSeconds:number;baselineWallMs:number;refinedWallMs:number;
       deltaMean:number;deltaP5:number;logRateRatio:number;logEffortRatio?:number;evidence:string}
@@ -1011,6 +1012,14 @@ export function createOptimStreamObservationStore(directory: string, options: Op
       p.refinedSeconds<=p.baselineSeconds||![p.deltaMean,p.deltaP5,p.logRateRatio].every(Number.isFinite)||
       Math.abs(p.deltaMean)>100||Math.abs(p.deltaP5)>100||
       (p.logEffortRatio!==undefined&&!Number.isFinite(p.logEffortRatio)))throw new Error('Invalid fidelity transition receipt')
+    if(row.continuation){
+      const c=row.continuation
+      for(const key of [c.pairIdentity,c.runIdentity,c.auditScope])assertIdentity(key)
+      if(!row.lineage||!c.lane||!c.geometry||!validAuditRevealPoint(c.before)||!validAuditRevealPoint(c.after)||
+        c.before.responseFingerprint!==row.lineage.baselineResponseFingerprint||
+        c.after.responseFingerprint!==row.lineage.refinedResponseFingerprint)
+        throw new Error('Invalid fidelity continuation binding')
+    }
     await recordTransitionReceipt(scope,row)
   }
   const readFidelityTransitions=(scope:string,sourceKey:string)=>

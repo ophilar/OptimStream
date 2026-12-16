@@ -1,4 +1,4 @@
-import { measuredRecommendationSet, isFeasibleAnchoredRecommendation, provisionalRecommendationSet, summarizeRecommendationProjection, recommendationQuality, measuredFidelityPair, matchedFidelityFrameEvidence, estimateFidelityAction, estimateJointFidelityAction, fidelityTransferGeometry, fidelityPairSupport, historicalFidelityPairs, nominateConcurrentRefinement, buildMixedMeasuredActionPanel, summarizeMixedConcurrentDomain, summarizeProbeMeasuredConcurrentDomain, combineConcurrentActionDomains, summarizeConcurrentActionDomain, measuredAuditPair, nominateAuditReplacementPool, selectRecommendationAction, accumulatePairedDiscrepancy, completedOutputDiscrepancies, modelMatchedOutputErrors, stagedOutputScenarios, priceStagedOutputAction, evaluateOutputContinuation, linkedFidelityOutputEvidence, priceAuditCompletion, priceProbeAuditCompletion, priceRefinementAuditCompletion, priceJointAuditReveal, outputRevealUtility, estimateOutputOpportunityRate, recommendationVideoRate, recommendationEncodeEffort, evaluateJointActionEconomics, jointEconomicStopReceipt, jointSearchCompletion, preferredProbeAcquisition, createNestedFidelityProgression, estimateTitleMarginalUtilityRate, createMeasuredSubsetRefinement, measuredRecommendationPoints, compatibleRefinedKeys, summarizeMeasuredActionDomain } from '../src/main/services/OptimStreamRecommendationSet.mjs'
+import { measuredRecommendationSet, isFeasibleAnchoredRecommendation, provisionalRecommendationSet, summarizeRecommendationProjection, recommendationQuality, measuredFidelityPair, matchedFidelityFrameEvidence, estimateFidelityAction, estimateJointFidelityAction, fidelityTransferGeometry, fidelityPairSupport, historicalFidelityPairs, nominateConcurrentRefinement, buildMixedMeasuredActionPanel, summarizeMixedConcurrentDomain, summarizeProbeMeasuredConcurrentDomain, combineConcurrentActionDomains, summarizeConcurrentActionDomain, measuredAuditPair, nominateAuditReplacementPool, selectRecommendationAction, accumulatePairedDiscrepancy, completedOutputDiscrepancies, modelMatchedOutputErrors, stagedOutputScenarios, priceStagedOutputAction, evaluateOutputContinuation, linkedFidelityOutputEvidence, priceAuditCompletion, priceProbeAuditCompletion, priceRefinementAuditCompletion, refinementContinuationHistory, priceJointAuditReveal, outputRevealUtility, estimateOutputOpportunityRate, recommendationVideoRate, recommendationEncodeEffort, evaluateJointActionEconomics, jointEconomicStopReceipt, jointSearchCompletion, preferredProbeAcquisition, createNestedFidelityProgression, estimateTitleMarginalUtilityRate, createMeasuredSubsetRefinement, measuredRecommendationPoints, compatibleRefinedKeys, summarizeMeasuredActionDomain } from '../src/main/services/OptimStreamRecommendationSet.mjs'
 import { independentComparisonPlan, independentValidationPlan, validateFrozenSamplingPlan, orderIndependentAuditPlan, isAbortFrom, createOptimizationTimeBudget, estimateFinalistPanelMs, planActionableFinalistReserve, FINALIST_VALIDATION_POSITIONS, FINALIST_VALIDATION_WINDOW_SECONDS, COMPLETED_OUTPUT_VALIDATION_POSITIONS, createIndependentFinalistPanel, selectIndependentPanelFinalist, evaluateFinalistMeasurement, validateSelectionBindings, selectionApprovalBinding, qualifiedObservationBinding, chooseProgressiveAuditBatch, auditProgressiveRecommendationSet, captureMatchedCataloguePanels, createProgressiveAuditReceiptCache } from '../src/main/services/OptimizationFinalistValidation.mjs'
 import { link, lstat, mkdir, mkdtemp, open, readFile, readdir, stat, statfs } from 'node:fs/promises'
 import { randomInt, randomUUID } from 'node:crypto'
@@ -2634,7 +2634,8 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     const probeRevealScope=terminalAuditScope?optimStreamMeasurementKey(['ordinary-probe-reveal-v1',terminalAuditScope]):undefined
     const probeRevealHistory=probeRevealScope?await modules.observationStore.readTuningProbeReveals(probeRevealScope,sourceKey):[]
     const refinementRevealScope=terminalAuditScope?optimStreamMeasurementKey(['ordinary-refinement-reveal-v1',terminalAuditScope]):undefined
-    const refinementRevealHistory=refinementRevealScope?await modules.observationStore.readAuditRevealTransitions(refinementRevealScope,sourceKey):[]
+    const refinementRevealHistory=refinementRevealScope?refinementContinuationHistory(historicalFidelityHistory,
+      await modules.observationStore.readAuditRevealTransitions(refinementRevealScope,sourceKey)):[]
     const continuationRunIdentity=probeRevealScope?optimStreamMeasurementKey(['ordinary-continuation-run-v1',randomUUID()]):undefined
     const jointAuditRevealScope=admitOutputFeedback&&concurrentProbes&&grainPolicy==='preserve'&&!selection&&
       sourceIdentity.kind==='filesystem-v1'&&!modules.options.captureContextEvidence&&!modules.options.compareSolvers&&
@@ -3102,20 +3103,26 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         fidelityLearning={...receipt,level:state.level,transitionKey:plan.transitionKey,lane:lane(anchor),key:anchorKey,action,executionContext}
         fidelityHistory.push(fidelityLearning)
         const pair=receipt.pair,geometry=fidelityTransferGeometry(state,plan)
-        if(fidelityHistoryScope&&geometry&&pair&&!receipt.reused&&executionContext==='single-action'&&
-          pair.baselineWallMs>0&&pair.refinedWallMs>0&&state.row.sampleResponseFingerprint&&refinedRow?.sampleResponseFingerprint){
+        const persistPair=fidelityHistoryScope&&geometry&&pair&&!receipt.reused&&executionContext==='single-action'&&
+          pair.baselineWallMs>0&&pair.refinedWallMs>0&&state.row.sampleResponseFingerprint&&refinedRow?.sampleResponseFingerprint
+        const after=continuationRefinement&&pair?continuationPoint(refinedRow):undefined
+        const pairIdentity=persistPair?optimStreamMeasurementKey(['fidelity-transition-v1',sourceKey,anchorKey,
+          pair.baselineScope,pair.refinedScope,state.row.sampleResponseFingerprint,refinedRow.sampleResponseFingerprint]):undefined
+        const continuation=pairIdentity&&continuationRefinement&&after?{
+          pairIdentity,runIdentity:continuationRunIdentity,lane:lane(anchor),auditScope:auditMeasurementScope,
+          geometry:continuationRefinement.geometry,before:continuationRefinement.prefix,after}:undefined
+        if(persistPair){
           if(!await sourceUnchanged())throw new Error('Source changed before persisting fidelity transition')
           await modules.observationStore.recordFidelityTransition(fidelityHistoryScope,{
-            identity:optimStreamMeasurementKey(['fidelity-transition-v1',sourceKey,anchorKey,pair.baselineScope,pair.refinedScope,
-              state.row.sampleResponseFingerprint,refinedRow.sampleResponseFingerprint]),
+            identity:continuation?optimStreamMeasurementKey(['fidelity-continuation-v1',pairIdentity,continuationRunIdentity]):pairIdentity,
             sourceKey,candidateKey:anchorKey,geometry,pair,
             ...(anchor.sampleResponseFingerprint?{lineage:{anchorScope:measurementScope,
               anchorResponseFingerprint:anchor.sampleResponseFingerprint,baselineResponseFingerprint:state.row.sampleResponseFingerprint,
               refinedResponseFingerprint:refinedRow.sampleResponseFingerprint,
-              commandFingerprint:optimStreamCommandFingerprint(commandFor(anchor))}}:{})})
+              commandFingerprint:optimStreamCommandFingerprint(commandFor(anchor))}}:{}),
+            ...(continuation?{continuation}:{})})
         }
-        if(continuationRefinement&&!receipt.reused){
-          const after=receipt.pair?continuationPoint(refinedRow):undefined
+        if(continuationRefinement&&!receipt.reused&&!continuation){
           if(!await sourceUnchanged())throw new Error('Source changed before recording refinement reveal')
           const commandFingerprint=optimStreamCommandFingerprint(commandFor(anchor))
           await modules.observationStore.recordAuditRevealTransition(refinementRevealScope,{

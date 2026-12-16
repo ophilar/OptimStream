@@ -695,9 +695,10 @@ export function historicalFidelityPairs(history,{sourceKey,candidateKey,geometry
   if(!geometry)return []
   const groups=new Map(),seen=new Set()
   for(const receipt of history){
+    const identity=receipt.continuation?.pairIdentity??receipt.identity
     if(receipt.sourceKey===sourceKey||receipt.candidateKey!==candidateKey||receipt.geometry!==geometry||
-      !receipt.pair||seen.has(receipt.identity))continue
-    seen.add(receipt.identity)
+      !receipt.pair||seen.has(identity))continue
+    seen.add(identity)
     const rows=groups.get(receipt.sourceKey)??[]
     rows.push(receipt.pair)
     groups.set(receipt.sourceKey,rows)
@@ -1528,6 +1529,20 @@ export function priceProbeAuditCompletion(probes,audits,{sourceKey,candidateKey,
   return priceObservedCompletion(paths,{key:JSON.stringify(['probe-audit-completion',candidateKey,geometry]),
     evidence:'same-run-probe-and-audit-suffix',remainingBlocks,terminal,sourceBytes,durationSeconds,retainedRate,
     terminalPrice:({key,...scenario})=>terminalPrice(scenario)})
+}
+
+/** Project the existing successful fidelity receipt into the terminal
+ * continuation model. Standalone unresolved attempts still have no pair. */
+export function refinementContinuationHistory(paired,unpaired){
+  return [...paired.flatMap(row=>{
+    const c=row.continuation,l=row.lineage
+    if(!c||!l||!row.pair||c.before?.responseFingerprint!==l.baselineResponseFingerprint||
+      c.after?.responseFingerprint!==l.refinedResponseFingerprint)return []
+    return [{identity:row.identity,sourceKey:row.sourceKey,candidateKey:row.candidateKey,
+      runIdentity:c.runIdentity,lane:c.lane,auditScope:c.auditScope,geometry:c.geometry,
+      commandFingerprint:l.commandFingerprint,anchorResponseFingerprint:l.anchorResponseFingerprint,
+      before:c.before,after:c.after,outcome:'completed',costSeconds:row.pair.refinedWallMs/1000}]
+  }),...unpaired]
 }
 
 /** Restricted refinement + audit completion. An original tuning anchor
