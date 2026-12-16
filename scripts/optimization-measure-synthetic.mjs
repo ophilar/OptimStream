@@ -4169,7 +4169,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
           const encodeScratch = await mkdtemp(path.join(outputDirectory, '.totality-encode-'))
           const staged = path.join(encodeScratch, 'candidate' + outputExtension)
           trace?.('export-candidate-start', { coordinate })
-          let sizeLimitBytes
+          let sizeLimitBytes, selectedSizeEvidence
           try {
             const options = optionsFor(selected)
             const template = modules.command.TranscodeCommandFactory.buildMeasuredCandidateTemplate(options, analysis, outputExtension)
@@ -4178,7 +4178,10 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
               const encoded = await modules.fullFileEncoder.encode({ binary: modules.ffmpeg, inputPath: sourcePath,
                 outputPath: staged, template, outputMode: 'new', inputArgs: localInput,
                 maxOutputBytes: Number(input.size), durationMs: analysis.durationMs, signal,
-                onOutputSizeLimit: bytes => { sizeLimitBytes = bytes } })
+                onOutputSizeLimit: (bytes, reason) => {
+                  sizeLimitBytes = bytes
+                  if (anchoredSelection) selectedSizeEvidence = { bytes, reason, censored: true }
+                } })
               if (!encoded) signal.throwIfAborted()
               if (!encoded) throw new Error('Full-file encoding did not complete')
               if (!await sourceUnchanged()) throw new Error('The input changed during encoding')
@@ -4186,9 +4189,13 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
             await spend('verification', async () => {
               const stagedStat = await stat(staged, { bigint: true })
               if (stagedStat.size <= 0n || stagedStat.size >= input.size) {
-                const reason = 'Encoded result is empty or does not reduce the original size'
-                if (stagedStat.size >= input.size && stagedStat.size > 0n) await recordRejection(Number(stagedStat.size), reason)
-                throw new Error(reason)
+                const reason = new Error('Encoded result is empty or does not reduce the original size')
+                if (stagedStat.size >= input.size && stagedStat.size > 0n) {
+                  const bytes = Number(stagedStat.size)
+                  await recordRejection(bytes, reason.message)
+                  if (anchoredSelection) selectedSizeEvidence = { bytes, reason, censored: false }
+                }
+                throw reason
               }
               if (!finalOutputPlan?.independent) throw new Error('Completed output requires independent verification windows')
               const validationPositions = finalOutputPlan.positions
@@ -4277,6 +4284,15 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
             }
             if (!terminationUnconfirmed && sizeLimitBytes !== undefined && !signal.aborted)
               await recordRejection(sizeLimitBytes, error.message, undefined, true)
+            const rejectedSize = anchoredSelection && selectedOutputSizeRejection(error, selectedSizeEvidence, stageTimes, signal)
+            if (rejectedSize) {
+              outputRejections.push({ coordinate, reason: rejectedSize.reason,
+                ...(rejectedSize.lowerBoundBytes === undefined
+                  ? { actualOutputBytes: rejectedSize.actualOutputBytes } : { lowerBoundBytes: rejectedSize.lowerBoundBytes }) })
+              trace?.('export-candidate-rejected', outputRejections.at(-1))
+              encoding = rejectedSize
+              break
+            }
             if (!(error instanceof measurement.FullOutputQualityRegressionError)) throw error
             outputRejections.push({ coordinate, reason: error.message })
             trace?.('export-candidate-rejected', outputRejections.at(-1))
@@ -4546,6 +4562,14 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
 }
 
 /** Search coverage is not output authority: independently validated evidence may outlive a partial search. */
+/** A selected-output size failure is terminal evidence only for the same
+ * confirmed measurement rejection, never a cancellation or I/O failure. */
+export function selectedOutputSizeRejection(error, evidence, stageTimesMs, signal) {
+  if (!evidence || signal.aborted || error !== evidence.reason) return undefined
+  return { status: 'no-verified-output', reason: evidence.reason.message, stageTimesMs,
+    ...(evidence.censored ? { lowerBoundBytes: evidence.bytes } : { actualOutputBytes: evidence.bytes }) }
+}
+
 export function localEncodeEvidenceBlocker({
   finalOutputPlan, requiresIndependentValidation, validation, partialSearch, selected, maximumOutputBytesPerSecond, decision, metricBasis,
 }) {

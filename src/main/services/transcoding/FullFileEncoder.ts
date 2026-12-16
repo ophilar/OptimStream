@@ -28,7 +28,7 @@ export interface FullFileEncodingRequest {
   outputMode: 'reserved' | 'new'
   inputArgs?: readonly string[]
   maxOutputBytes?: number
-  onOutputSizeLimit?: (observedBytes: number) => void
+  onOutputSizeLimit?: (observedBytes: number, reason: TranscodeError) => void
   durationMs?: number
   signal?: AbortSignal
   onProgress?: (progress: FullFileEncodingProgress) => void
@@ -67,8 +67,9 @@ export class FfmpegFullFileEncoder implements FullFileEncoder {
         })
         if (!encoding || lifetime.aborted) return
         if (outputLimit !== undefined && size > outputLimit) {
-          request.onOutputSizeLimit?.(size)
-          fileGuard.abort(new TranscodeError(`FFmpeg output exceeded the configured maximum of ${outputLimit} bytes`))
+          const reason = new TranscodeError(`FFmpeg output exceeded the configured maximum of ${outputLimit} bytes`)
+          request.onOutputSizeLimit?.(size, reason)
+          fileGuard.abort(reason)
         } else poll = setTimeout(checkOutput, 1000)
       } catch (error) {
         if (encoding) fileGuard.abort(error)

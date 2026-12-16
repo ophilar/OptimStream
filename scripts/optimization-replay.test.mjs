@@ -2,7 +2,7 @@ import { jointAuditContinuationScope, sampleProjectionCutoff, buildLocalSearchCa
 import { candidateDeviceKey, candidateFamilyKey, candidateEncodingKey, optimStreamMeasurementKey, optimStreamMeasurementScope, optimStreamCommandFingerprint, optimStreamObservationMatches, hashOptimStreamSourceIdentity, resolveOptimStreamSourceIdentity, optimStreamSourceKey, sameOptimStreamSourceStat } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
 import { summarizeSoftwareDecodeChecks } from './optimization-measure-synthetic.mjs'
 import { auditRankedFinalists, independentComparisonPlan, independentValidationPlan, finalistValidationReserveMs, createOptimizationTimeBudget, estimateFinalistPanelMs, planActionableFinalistReserve, evaluateFinalistMeasurement, validateSelectionBindings, createIndependentFinalistPanel, selectIndependentPanelFinalist } from '../src/main/services/OptimizationFinalistValidation.mjs'
-import { optimStreamReportBinding, isTemporalContextPacketStudy, projectedVideoRateCeiling, projectRetainedPacketBudget, resolveTargetMuxPacketBudget, estimateIncrementalMuxOverhead } from './optimization-measure-synthetic.mjs'
+import { optimStreamReportBinding, isTemporalContextPacketStudy, projectedVideoRateCeiling, projectRetainedPacketBudget, resolveTargetMuxPacketBudget, estimateIncrementalMuxOverhead, selectedOutputSizeRejection } from './optimization-measure-synthetic.mjs'
 import { spawnSync } from 'node:child_process'
 import { requestErrorEnvelope } from '../src/shared/optimstream-protocol.mjs'
 import { nativeOptimStreamCacheDirectory, resolveOptimStreamStorage } from '../src/main/services/transcoding/OptimStreamDataDirectory.mjs'
@@ -1858,6 +1858,22 @@ test('complete packet accounting resolves missing retained metadata and distingu
   assert.equal(projectRetainedPacketBudget({...args,streamBytes:{0:700,1:200,3:1}}).status,'incompatible-packet-stream-domain')
 })
 
+
+test('selected execution reports measured or censored size rejection, not an unrelated failure', () => {
+  const reason = new Error('Output does not save bytes')
+  const active = new AbortController()
+  const timings = { encoding: 12 }
+  for (const censored of [true, false]) {
+    const evidence = { reason, censored, bytes: 1234 }
+    const encoding = selectedOutputSizeRejection(reason, evidence, timings, active.signal)
+    assert.deepEqual(encoding, { status: 'no-verified-output', reason: reason.message, stageTimesMs: timings,
+      ...(censored ? { lowerBoundBytes: 1234 } : { actualOutputBytes: 1234 }) })
+    assert.equal(optimizationResultExitCode({ encoding }), 2)
+    assert.equal(selectedOutputSizeRejection(new Error(reason.message), evidence, timings, active.signal), undefined)
+  }
+  active.abort()
+  assert.equal(selectedOutputSizeRejection(reason, { reason, bytes: 1234 }, timings, active.signal), undefined)
+})
 
 test('cross-container packets cannot qualify a size ceiling without matched target mux evidence', () => {
   const packet = { sourceBytes: 1000, durationMs: 10000, videoIndex: 0, retainedIndexes: [1], sameContainer: false }
