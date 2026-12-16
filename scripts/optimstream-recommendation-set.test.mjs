@@ -1472,6 +1472,12 @@ test('joint calibrated convergence requires current whole-file statistical evide
  assert.equal(calibratedFullFileEconomicHeadroom(c,{...e,envelope:{...envelope}},projection),undefined)
  assert.equal(calibratedFullFileEconomicHeadroom({...c,target:'terminal-reserved-panel'},e,projection),undefined)
  assert.equal(calibratedFullFileEconomicHeadroom(c,e,{axes:['mean','p5','savings','encode-effort']}),undefined)
+ const effortEnvelope={...envelope,axes:[...envelope.axes,'encode-effort']}
+ const effortCalibration={...c,envelope:effortEnvelope}
+ const effortEvaluation={...e,envelope:effortEnvelope,effortReference:2}
+ assert.equal(calibratedFullFileEconomicHeadroom(effortCalibration,effortEvaluation,{axes:effortEnvelope.axes,effortReference:3}),undefined)
+ assert.equal(calibratedFullFileEconomicHeadroom(effortCalibration,effortEvaluation,{axes:effortEnvelope.axes}),undefined)
+ assert.equal(calibratedFullFileEconomicHeadroom(effortCalibration,effortEvaluation,{axes:effortEnvelope.axes,effortReference:2}).remainingUtility,.01)
  const economics={complete:true,adequate:true,reason:'estimated-global-economic-bound',remainingUtility:.01,
    minimumCost:.02,estimatedOnly:true,utilityBasis:'calibrated-full-file',statisticalEvidence}
  const status=changes=>jointSearchCompletion({economics,catalogueExhausted:false,interrupted:false,economicStop:true,...changes}).status
@@ -2349,7 +2355,7 @@ test('links only explicitly bound historical common anchors without claiming a c
   {...output,identity:d('8'),tuningAnchor:undefined},
   {...output,identity:d('9'),tuningAnchor:{...output.tuningAnchor,responseFingerprint:d('f')}},
   {...output,identity:d('0'),sourceKey:d('f')}]
- const result=linkedFidelityOutputEvidence([transition,transition,{...transition,identity:d('a'),lineage:undefined}],
+ const result=linkedFidelityOutputEvidence([transition,transition,{...transition,identity:d('c'),pairIdentity:transition.identity},{...transition,identity:d('a'),lineage:undefined}],
   [output,output,...unrelated],[rejection,rejection],{sourceKey:d('f')})
  assert.deepEqual(result,{sources:1,transitions:1,verifiedOutputs:1,rejectedOutputs:1,
   evidence:'exact-common-tuning-anchor',causalTrajectory:false,changesSearch:false,statisticalCoverage:false})
@@ -2390,7 +2396,7 @@ test('audit completion joins exact observed suffixes without pricing missing or 
  const point=(responseFingerprint,mean=90,videoRate=4)=>({responseFingerprint,mean,p5:80,videoRate})
  const before=point('t'),mid=point('m',91),after=point('a',92,3)
  const row=(sourceKey,identity,geometry,before,after,costSeconds,extra={})=>({sourceKey,identity,candidateKey:'x',lane:'gpu',
-  auditScope:'scope',commandFingerprint:'command',geometry,before,after,costSeconds,outcome:'completed',...extra})
+  auditScope:'scope',runIdentity:sourceKey,commandFingerprint:'command',geometry,before,after,costSeconds,outcome:'completed',...extra})
  const a0=row('a','a0',g0,before,mid,2),a1=row('a','a1',g1,mid,after,3)
  const b0=row('b','b0',g0,before,undefined,1,{outcome:'rejected'})
  const calls=[],args={sourceKey:'target',candidateKey:'x',lane:'gpu',geometry:g0,prefix:before,terminal:[],
@@ -2404,6 +2410,8 @@ test('audit completion joins exact observed suffixes without pricing missing or 
  assert.equal(result.scenarios[1].terminal.length,0)
  assert.equal(priceAuditCompletion([a0,b0],args),undefined)
  assert.equal(priceAuditCompletion([a0,{...a1,auditScope:'other'},b0],args),undefined)
+ assert.equal(priceAuditCompletion([a0,{...a1,runIdentity:'other'},b0],args),undefined)
+ assert.equal(priceAuditCompletion([{...a0,runIdentity:undefined},{...a1,runIdentity:undefined},b0],args),undefined)
  assert.equal(priceAuditCompletion([a0,{...a1,before:point('different',91)},b0],args),undefined)
  assert.equal(priceAuditCompletion([a0,a1,{...a1,identity:'alternative'},b0],args),undefined)
  assert.equal(priceAuditCompletion([a0,a1,b0],{...args,remainingBlocks:3}),undefined)
@@ -2540,7 +2548,8 @@ test('successful refinement reuses the existing paired receipt and repeated runs
  assert.deepEqual(refinementContinuationHistory([{...paired,continuation:undefined}],[]),[])
  const old={...paired,identity:'pair',continuation:undefined}
  const other={...old,identity:'other',sourceKey:'other'}
- const history=historicalFidelityPairs([paired,old,other],{sourceKey:'target',candidateKey:'x',geometry:'nested'})
+ const repeat={...old,identity:'pair-new',pairIdentity:'pair'}
+ const history=historicalFidelityPairs([repeat,paired,old,other],{sourceKey:'target',candidateKey:'x',geometry:'nested'})
  assert.equal(history.length,2)
  assert.deepEqual(history.map(x=>x.scenarioWeight),[1,1])
 })

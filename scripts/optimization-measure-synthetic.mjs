@@ -2641,7 +2641,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     const refinementRevealScope=terminalAuditScope?optimStreamMeasurementKey(['ordinary-refinement-reveal-v1',terminalAuditScope]):undefined
     const refinementRevealHistory=refinementRevealScope?refinementContinuationHistory(historicalFidelityHistory,
       await modules.observationStore.readAuditRevealTransitions(refinementRevealScope,sourceKey)):[]
-    const continuationRunIdentity=probeRevealScope?optimStreamMeasurementKey(['ordinary-continuation-run-v1',randomUUID()]):undefined
+    const continuationRunIdentity=fidelityHistoryScope?optimStreamMeasurementKey(['ordinary-continuation-run-v1',randomUUID()]):undefined
     const jointAuditRevealScope=admitOutputFeedback&&concurrentProbes&&grainPolicy==='preserve'&&!selection&&
       sourceIdentity.kind==='filesystem-v1'&&!modules.options.captureContextEvidence&&!modules.options.compareSolvers&&
       modules.options.solverKind==='anchored-replacement-experimental'&&progressiveBlocks.length>1&&batchCostScope
@@ -3125,8 +3125,8 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         if(persistPair){
           if(!await sourceUnchanged())throw new Error('Source changed before persisting fidelity transition')
           await modules.observationStore.recordFidelityTransition(fidelityHistoryScope,{
-            identity:continuation?optimStreamMeasurementKey(['fidelity-continuation-v1',pairIdentity,continuationRunIdentity]):pairIdentity,
-            sourceKey,candidateKey:anchorKey,geometry,pair,
+            identity:optimStreamMeasurementKey(['fidelity-replicate-v1',pairIdentity,continuationRunIdentity]),
+            pairIdentity,sourceKey,candidateKey:anchorKey,geometry,pair,
             ...(anchor.sampleResponseFingerprint?{lineage:{anchorScope:measurementScope,
               anchorResponseFingerprint:anchor.sampleResponseFingerprint,baselineResponseFingerprint:state.row.sampleResponseFingerprint,
               refinedResponseFingerprint:refinedRow.sampleResponseFingerprint,
@@ -3456,7 +3456,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         await modules.observationStore.recordAuditRevealTransition(scope,{
           ...common,...member,candidateKey,identity:optimStreamMeasurementKey(['audit-reveal-v2',continuationRunIdentity,
             sourceKey,candidateKey,auditMeasurementScope,member.commandFingerprint,member.before.responseFingerprint,
-            member.after?.responseFingerprint??member.outcome]),runIdentity:continuationRunIdentity})
+            member.after?.responseFingerprint??member.outcome,randomUUID()]),runIdentity:continuationRunIdentity})
       }
     }
     // Reuse the existing joint receipt relation and terminal evaluator for

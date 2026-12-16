@@ -605,8 +605,9 @@ export function evaluateLiveJointEpoch({envelope,excludedSources,scope,sourceSha
     if(!center)return incomplete('missing-or-invalid-coordinate-center')
     centers.push({key,center,measured:Boolean(row),independentlyObserved:audited.has(key),auditPrefix:audited.has(key)})
   }
-  return evaluateJointDecisionEnvelope(envelope,{scope,sourceSha256,catalogueKeys:catalogue.map(candidateEncodingKey),
+  const evaluation=evaluateJointDecisionEnvelope(envelope,{scope,sourceSha256,catalogueKeys:catalogue.map(candidateEncodingKey),
     coordinates:centers,selectedKeys:auditSelectedKeys??selection.keys,numericalError},excludedSources,{provisional:auditRows===undefined})
+  return {...evaluation,effortReference:selection.effortReference}
 }
 
 
@@ -1198,7 +1199,9 @@ export function calibratedPanelEconomicHeadroom(evaluation, activated) {
 export function calibratedFullFileEconomicHeadroom(calibration,evaluation,projection) {
   if(calibration?.status!=='available'||calibration.target!=='complete-encoded-file'||
     evaluation?.envelope!==calibration.envelope||
-    JSON.stringify(calibration.envelope.axes)!==JSON.stringify(projection?.axes))return undefined
+    JSON.stringify(calibration.envelope.axes)!==JSON.stringify(projection?.axes)||
+    evaluation.effortReference!==projection.effortReference||
+    (projection.axes.length===4?!positive(projection.effortReference):projection.effortReference!==undefined))return undefined
   const headroom=calibratedPanelEconomicHeadroom(evaluation,true)
   const selectedKeys=evaluation.feasibleSelectedKeys??evaluation.selectedKeys
   if(!headroom||headroom.remainingUtility>calibration.envelope.utilityResolution||

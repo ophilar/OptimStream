@@ -695,7 +695,7 @@ export function historicalFidelityPairs(history,{sourceKey,candidateKey,geometry
   if(!geometry)return []
   const groups=new Map(),seen=new Set()
   for(const receipt of history){
-    const identity=receipt.continuation?.pairIdentity??receipt.identity
+    const identity=receipt.pairIdentity??receipt.continuation?.pairIdentity??receipt.identity
     if(receipt.sourceKey===sourceKey||receipt.candidateKey!==candidateKey||receipt.geometry!==geometry||
       !receipt.pair||seen.has(identity))continue
     seen.add(identity)
@@ -1345,7 +1345,9 @@ export function linkedFidelityOutputEvidence(transitions,verified,rejected,{sour
       ![row.identity,l?.anchorScope,l?.anchorResponseFingerprint,l?.baselineResponseFingerprint,l?.refinedResponseFingerprint,l?.commandFingerprint].every(digest))continue
     const matches=outputs.get(binding(row,l.anchorScope,l.anchorResponseFingerprint,l.commandFingerprint))
     if(!matches?.size)continue
-    links.set(row.identity,{sourceKey:row.sourceKey,transitionIdentity:row.identity,geometry:row.geometry,
+    const identity=row.pairIdentity??row.continuation?.pairIdentity??row.identity
+    if(!digest(identity))continue
+    links.set(identity,{sourceKey:row.sourceKey,transitionIdentity:identity,geometry:row.geometry,
       outputs:[...matches.values()]})
   }
   const rows=[...links.values()]
@@ -1586,7 +1588,7 @@ function observedJointAuditSuffix(rows,root,remainingBlocks){
   if(!members.every(validOutcome))return undefined
   if(remainingBlocks===1)return root
   const geometry=auditRevealGeometry(root.geometry)
-  if(!root.auditScope||!geometry||geometry[1].length-geometry[3]!==remainingBlocks||
+  if(!root.runIdentity||!root.auditScope||!geometry||geometry[1].length-geometry[3]!==remainingBlocks||
     members.some(m=>!m.commandFingerprint))return undefined
   for(let step=1;step<remainingBlocks;step++){
     const active=members.filter(m=>m.outcome==='completed')
@@ -1627,7 +1629,6 @@ export function priceJointAuditReveal(history,{sourceKey,members,geometry,termin
     .map(r=>[r.identity,r])).values()]
   for(const root of historyRows){
     if(root.geometry!==geometry||match(root.members)!==signature)continue
-    if(remainingBlocks>1&&!root.runIdentity)return undefined
     const row=observedJointAuditSuffix(historyRows,root,remainingBlocks)
     if(!row)return undefined
     paths.push({sourceKey:row.sourceKey,costSeconds:row.costSeconds,points:row.members.flatMap((m,i)=>

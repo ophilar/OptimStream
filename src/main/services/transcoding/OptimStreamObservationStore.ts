@@ -1000,7 +1000,7 @@ export function createOptimStreamObservationStore(directory: string, options: Op
     }))
   }
   type FidelityTransitionReceipt = {
-    identity:string; sourceKey:string; candidateKey:string; geometry:string;
+    identity:string; sourceKey:string; candidateKey:string; geometry:string; pairIdentity?:string;
     lineage?: { anchorScope:string; anchorResponseFingerprint:string; baselineResponseFingerprint:string; refinedResponseFingerprint:string; commandFingerprint:string };
     continuation?: {pairIdentity:string;runIdentity:string;lane:string;auditScope:string;geometry:string;before:AuditRevealPoint;after:AuditRevealPoint};
     pair:{key:string;baselineScope:string;refinedScope:string;qualityBasis:string;
@@ -1009,6 +1009,7 @@ export function createOptimStreamObservationStore(directory: string, options: Op
   }
   const recordFidelityTransition=async(scope:string,row:FidelityTransitionReceipt)=>{
     for(const key of [scope,row.identity,row.sourceKey,row.pair.baselineScope,row.pair.refinedScope])assertIdentity(key)
+    if(row.pairIdentity!==undefined)assertIdentity(row.pairIdentity)
     if(row.lineage)for(const key of [row.lineage.anchorScope,row.lineage.anchorResponseFingerprint,row.lineage.baselineResponseFingerprint,row.lineage.refinedResponseFingerprint,row.lineage.commandFingerprint])assertIdentity(key)
     const p=row.pair
     if(!row.geometry||!row.candidateKey||p.key!==row.candidateKey||p.baselineScope===p.refinedScope||
@@ -1020,7 +1021,8 @@ export function createOptimStreamObservationStore(directory: string, options: Op
     if(row.continuation){
       const c=row.continuation
       for(const key of [c.pairIdentity,c.runIdentity,c.auditScope])assertIdentity(key)
-      if(!row.lineage||!c.lane||!c.geometry||!validAuditRevealPoint(c.before)||!validAuditRevealPoint(c.after)||
+      if(!row.lineage||row.pairIdentity!==undefined&&row.pairIdentity!==c.pairIdentity||
+        !c.lane||!c.geometry||!validAuditRevealPoint(c.before)||!validAuditRevealPoint(c.after)||
         c.before.responseFingerprint!==row.lineage.baselineResponseFingerprint||
         c.after.responseFingerprint!==row.lineage.refinedResponseFingerprint)
         throw new Error('Invalid fidelity continuation binding')
