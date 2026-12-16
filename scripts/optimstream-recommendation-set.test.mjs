@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { validateFrozenSamplingPlan, chooseProgressiveAuditBatch, createIndependentFinalistPanel, auditProgressiveRecommendationSet, captureMatchedCataloguePanels, createProgressiveAuditReceiptCache, orderIndependentAuditPlan, selectionApprovalBinding, qualifiedObservationBinding } from '../src/main/services/OptimizationFinalistValidation.mjs'
 import { candidateEncodingKey } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
 import { test } from 'node:test'
-import { planColdTemporalContextPilot, parseTemporalContextFrameHashes, sameTemporalContextFrames, pairTemporalContextTrial, fullFileCalibrationPolicyScope, boundFullFileQualificationScope, installFullFileCalibration, registerFullFileCalibrationPlan, collectFullFileCalibrationTrajectory, calibratedPanelEconomicHeadroom, calibratedFullFileEconomicHeadroom, evaluateFullFileApproval, evaluateAuditedStagingApproval, resolveCalibratedCardinality, applyCalibratedCardinality, captureFullFileReference, createFullFileReferenceObserver, assembleFullFileCalibration, resolveFullFileCalibration, canonicalPriorSourceKeys, assertReferenceTrainingContext, evaluateResearchAuditStop, assembleJointReferenceCalibration, usesIsolatedJointEvidence, createJointReferenceObserver, evaluateLiveJointEpoch, evaluateJointDecisionEnvelope, calibrateJointDecisionResolution, replayJointDecision, replayJointCatalogueTrajectory } from './optimstream-adaptive-calibration.mjs'
+import { planColdTemporalContextPilot, parseTemporalContextFrameHashes, sameTemporalContextFrames, pairTemporalContextTrial, summarizeMatchedContextEvidence, fullFileCalibrationPolicyScope, boundFullFileQualificationScope, installFullFileCalibration, registerFullFileCalibrationPlan, collectFullFileCalibrationTrajectory, calibratedPanelEconomicHeadroom, calibratedFullFileEconomicHeadroom, evaluateFullFileApproval, evaluateAuditedStagingApproval, resolveCalibratedCardinality, applyCalibratedCardinality, captureFullFileReference, createFullFileReferenceObserver, assembleFullFileCalibration, resolveFullFileCalibration, canonicalPriorSourceKeys, assertReferenceTrainingContext, evaluateResearchAuditStop, assembleJointReferenceCalibration, usesIsolatedJointEvidence, createJointReferenceObserver, evaluateLiveJointEpoch, evaluateJointDecisionEnvelope, calibrateJointDecisionResolution, replayJointDecision, replayJointCatalogueTrajectory } from './optimstream-adaptive-calibration.mjs'
 import { matchedOutputContextPairs, provisionalRecommendationSet, isFeasibleAnchoredRecommendation, summarizeRecommendationProjection, summarizeMeasuredActionDomain, createMeasuredSubsetRefinement, compatibleRefinedKeys, createNestedFidelityProgression, chooseConcurrentScoreCapacity, summarizeConcurrentActionDomain, accumulatePairedDiscrepancy, completedOutputDiscrepancies, widenWithPairedDiscrepancy, evaluateJointActionEconomics, jointEconomicStopReceipt, jointSearchCompletion, preferredProbeAcquisition, measuredAuditPair, estimateConcurrentRecommendationPair, planConcurrentQuadratureRefinement, estimateConcurrentBatchCost, selectRecommendationAction, nominateAuditReplacementPool, measureBatchMarginalUtility, matchedRecommendationPanelEvidence, boundJointRecommendationGap, estimateFidelityAction, estimateJointFidelityAction, nominateConcurrentRefinement, buildMixedMeasuredActionPanel, summarizeMixedConcurrentDomain, summarizeProbeMeasuredConcurrentDomain, combineConcurrentActionDomains, matchedFidelityFrameEvidence, measuredFidelityPair, recommendationQuality, recommendationVideoRate, recommendationEncodeEffort, measuredRecommendationPoints, selectAnchoredRecommendationSet, measuredRecommendationSet, prepareAnchoredReplacementGain, prepareJointQualityDiscovery, measureMarginalUtility, estimateMarginalUtilityRate, estimateTitleMarginalUtilityRate, estimatedEconomicBound } from '../src/main/services/OptimStreamRecommendationSet.mjs'
 
 const p = (key, mean, p5, savings, effort) => ({ key, mean, p5, savings, effort })
@@ -2129,4 +2129,57 @@ test('cold context pilots freeze before outcomes and preserve unpriceable nomina
   assert.equal(costly.reason,'selected-transition-unpriceable')
   assert.equal(costly.nominationFingerprint,first.nominationFingerprint)
   assert.equal(planColdTemporalContextPilot({...scope,candidates:[a,b],ceilingMs:undefined}).reason,'missing-explicit-research-ceiling')
+})
+
+
+const h=c=>c.repeat(64)
+const scope={metricFingerprint:h('a'),scorerContextFingerprint:h('b'),kind:'context-extension',candidateKeys:['x']}
+const options={scope,trainingSources:[h('1'),h('2')],heldOutSources:[h('3')],reservedAuditWindows:[]}
+function row(title,delta,{candidateKey='x',clock=1,outcome='rejected',cost=2000,censored=false}={}){
+  const shared={contentSha256:h(title),candidateKey,commandFingerprint:h('c'),
+    metricFingerprint:scope.metricFingerprint,scorerContextFingerprint:scope.scorerContextFingerprint,
+    timeBase:[1,1000],windows:[{startSeconds:1,durationSeconds:.5,frames:[[clock,h('d')],[clock+1,h('e')]]}]}
+  const denoised=(mean,p5)=>({mean,p5})
+  const receipt=pairTemporalContextTrial({
+    parent:{...shared,scope:h('4'),denoised:denoised(90-load(delta,0),80-load(delta,1))},
+    child:{...shared,scope:h('5'),denoised:denoised(90-load(delta,2),80-load(delta,3))},
+    full:{...shared,sourceBytes:100,...(censored?{byteStatus:'size-censored',outcome:'rejected',lowerBoundBytes:104}:
+      {byteStatus:'complete',outcome,actualOutputBytes:90,denoised:denoised(90,80)})},
+    kind:scope.kind,cost:{timingMode:'isolated',reused:false,incrementalProbeWallMs:cost}
+  },{...options,trainingSources:[h(title)],heldOutSources:[]})
+  return {...receipt,actualEncodeWallMs:4000,addedVerificationWallMs:500}
+}
+const load=(a,i)=>-a[i]
+
+test('matched covariance is signed and title weighted, not inflated by coordinates or exact duplicates',()=>{
+  const a=row('1',[1,2,3,4]),b=row('1',[1,2,3,4],{clock:2}),c=row('2',[3,0,1,2],{cost:4000})
+  const result=summarizeMatchedContextEvidence([a,a,b,c],options)
+  assert.equal(result.quality.coordinates,3)
+  assert.equal(result.quality.titles,2)
+  assert.deepEqual(result.quality.mean,[2,1,2,3])
+  assert.deepEqual(result.quality.covariance,[[1,-1,-1,-1],[-1,1,1,1],[-1,1,1,1],[-1,1,1,1]])
+  assert.deepEqual(result.costs.refinementDispatch,{titles:2,coordinates:3,meanMs:3000})
+  assert.equal(result.costs.fullEncodeAndVerification.meanMs,4500)
+  assert.equal(result.publicationQualified,false)
+})
+
+test('matched covariance leaves holdouts and smoke out and does not impute censored quality or complete cost',()=>{
+  const a=row('1',[1,2,3,4]),c=row('2',[0,0,0,0],{censored:true})
+  const result=summarizeMatchedContextEvidence([a,c,row('3',[9,9,9,9]),
+    {...row('2',[9,9,9,9]),trialRole:'research-smoke'},
+    {...row('2',[2,2,2,2]),scorerContextFingerprint:undefined}],options)
+  assert.equal(result.quality.covariance,null)
+  assert.equal(result.quality.titles,1)
+  assert.deepEqual(result.observedSize,{completeCoordinates:1,censoredCoordinates:1,knownOversizeCoordinates:1})
+  assert.equal(result.costs.fullEncode.coordinates,1)
+  assert.equal(result.costs.sizeCensoredEncodeAttempt.coordinates,1)
+  assert.throws(()=>summarizeMatchedContextEvidence([], {...options,heldOutSources:[h('1')]}),/Overlapping/)
+})
+
+test('matched covariance excludes contradictory evidence and out-of-scope configurations',()=>{
+  const a=row('1',[1,2,3,4]),b=row('1',[2,2,3,4]),c=row('2',[1,2,3,4],{candidateKey:'other'})
+  const result=summarizeMatchedContextEvidence([a,b,c],options)
+  assert.equal(result.conflictingCoordinates,1)
+  assert.equal(result.quality.mean,null)
+  assert.equal(result.costs.refinementDispatch.meanMs,null)
 })

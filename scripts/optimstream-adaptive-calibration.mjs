@@ -52,6 +52,7 @@ export function pairTemporalContextTrial({parent,child,full,kind,cost},{
     evidenceKind:'matched-context-transition-v1',contentSha256:parent.contentSha256,
     candidateKey:parent.candidateKey,commandFingerprint:parent.commandFingerprint,kind,
     parentScope:parent.scope,childScope:child.scope,scoredPanelFingerprint,
+    metricFingerprint:parent.metricFingerprint,scorerContextFingerprint:parent.scorerContextFingerprint,
     frames:parent.windows.reduce((n,w)=>n+w.frames.length,0),
     timingMode:cost.timingMode,incrementalProbeWallMs:cost.incrementalProbeWallMs,
     short:{mean:parent.denoised.mean,p5:parent.denoised.p5},
@@ -73,6 +74,79 @@ export function pairTemporalContextTrial({parent,child,full,kind,cost},{
     predictionError:{short:error(receipt.short),refined:error(receipt.refined)},fitEligible:true}
 }
 
+
+
+/** Descriptive empirical distribution: a title contributes one unit of mass,
+ * divided equally across its distinct matched coordinates. No approval, tail
+ * bound, or live action price follows from this summary. */
+export function summarizeMatchedContextEvidence(receipts,{trainingSources,heldOutSources,scope}){
+  const training=new Set(canonicalPriorSourceKeys(trainingSources))
+  if(canonicalPriorSourceKeys(heldOutSources).some(key=>training.has(key)))
+    throw new Error('Overlapping context training and held-out titles')
+  if(!validHash(scope?.metricFingerprint)||!validHash(scope?.scorerContextFingerprint)||
+    !['context-extension','temporal-expansion'].includes(scope?.kind)||
+    !Array.isArray(scope.candidateKeys)||!scope.candidateKeys.length||
+    !scope.candidateKeys.every(k=>typeof k==='string'&&k))throw new Error('Missing matched context scope')
+  const candidates=new Set(scope.candidateKeys),coordinates=new Map(),conflicts=new Set()
+  for(const r of receipts){
+    if(r?.evidenceKind!=='matched-context-transition-v1'||r.trialRole==='research-smoke'||
+      r.publicationQualified!==false||!training.has(r.contentSha256)||!candidates.has(r.candidateKey)||
+      r.kind!==scope.kind||r.metricFingerprint!==scope.metricFingerprint||
+      r.scorerContextFingerprint!==scope.scorerContextFingerprint||r.timingMode!=='isolated'||
+      ![r.commandFingerprint,r.parentScope,r.childScope,r.scoredPanelFingerprint].every(validHash)||
+      r.parentScope===r.childScope||!positive(r.incrementalProbeWallMs)||!Number.isSafeInteger(r.frames)||r.frames<1||
+      !Number.isSafeInteger(r.sourceBytes)||r.sourceBytes<=0)continue
+    const valid=q=>[q?.mean,q?.p5].every(x=>Number.isFinite(x)&&x>=0&&x<=100)
+    if(!valid(r.short)||!valid(r.refined))continue
+    const complete=r.byteStatus==='complete'&&r.fitEligible===true&&['verified','rejected'].includes(r.outcome)&&
+      Number.isSafeInteger(r.actualOutputBytes)&&r.actualOutputBytes>0&&valid(r.continuous)
+    const censored=r.byteStatus==='size-censored'&&r.fitEligible===false&&r.outcome==='rejected'&&
+      Number.isSafeInteger(r.lowerBoundBytes)&&r.lowerBoundBytes>=r.sourceBytes&&r.continuous===undefined&&r.actualOutputBytes===undefined
+    if(!(complete||censored))continue
+    const k=JSON.stringify([r.contentSha256,r.candidateKey,r.commandFingerprint,r.parentScope,r.childScope,r.scoredPanelFingerprint])
+    const vector=complete?[r.short.mean-r.continuous.mean,r.short.p5-r.continuous.p5,
+      r.refined.mean-r.continuous.mean,r.refined.p5-r.continuous.p5]:null
+    const full=positive(r.actualEncodeWallMs)?r.actualEncodeWallMs:null
+    const check=positive(r.addedVerificationWallMs)?r.addedVerificationWallMs:null
+    const row={title:r.contentSha256,vector,refinementMs:r.incrementalProbeWallMs,full,check,complete,censored,
+      oversize:complete?r.actualOutputBytes>=r.sourceBytes:true}
+    const prior=coordinates.get(k)
+    if(prior&&JSON.stringify(prior)!==JSON.stringify(row))conflicts.add(k)
+    else coordinates.set(k,row)
+  }
+  const rows=[...coordinates].filter(([k])=>!conflicts.has(k)).map(([,row])=>row)
+  const byTitle=values=>{
+    const groups=new Map()
+    for(const row of values){
+      if(!groups.has(row.title))groups.set(row.title,[])
+      groups.get(row.title).push(row)
+    }
+    return [...groups.values()]
+  }
+  const average=(groups,fn)=>groups.length?groups.reduce((sum,g)=>sum+
+    g.reduce((s,r)=>s+fn(r),0)/g.length,0)/groups.length:null
+  const costs=(sample,fn)=>{
+    const groups=byTitle(sample)
+    return {titles:groups.length,coordinates:sample.length,meanMs:average(groups,fn)}
+  }
+  const complete=rows.filter(r=>r.complete),censored=rows.filter(r=>r.censored)
+  const groups=byTitle(complete),indices=[0,1,2,3]
+  const mean=groups.length?indices.map(i=>average(groups,r=>r.vector[i])):null
+  const covariance=groups.length<2?null:indices.map(i=>indices.map(j=>
+    average(groups,r=>(r.vector[i]-mean[i])*(r.vector[j]-mean[j]))))
+  return {
+    scope:{...scope,candidateKeys:[...candidates].sort()},publicationQualified:false,
+    evidenceKind:'descriptive-title-weighted-context-v1', conflictingCoordinates:conflicts.size,
+    residualOrder:['shortMean','shortP5','refinedMean','refinedP5'],
+    quality:{titles:groups.length,coordinates:complete.length,mean,covariance},
+    observedSize:{completeCoordinates:complete.length,censoredCoordinates:censored.length,
+      knownOversizeCoordinates:rows.filter(r=>r.oversize).length},
+    costs:{refinementDispatch:costs(rows,r=>r.refinementMs),
+      fullEncode:costs(complete.filter(r=>r.full!==null),r=>r.full),
+      fullEncodeAndVerification:costs(complete.filter(r=>r.full!==null&&r.check!==null),r=>r.full+r.check),
+      sizeCensoredEncodeAttempt:costs(censored.filter(r=>r.full!==null),r=>r.full)}
+  }
+}
 
 
 /** Strict native framehash parser for research crops. No inferred cadence or
