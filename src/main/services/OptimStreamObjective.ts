@@ -390,7 +390,8 @@ export function transferPairPredictiveLogScore(first: Gaussian, second: Gaussian
   if(censoredA&&censoredB)return undefined
   const known=censoredA?y:x, other=censoredA?x:y, observed=censoredA?b:a, outcome=censoredA?a:b
   const marginal=transferPredictiveLogScore(known,observed,0)
-  const conditional=conditionalGaussian(other,known,covariance,observed,undefined)
+  const conditional=conditionalGaussian({ ...other, transform: 'identity' },
+    { ...known, transform: 'identity' },covariance,observed)
   const remaining=transferPredictiveLogScore(conditional,outcome,0,censoredA||censoredB)
   return marginal===undefined||remaining===undefined?undefined:marginal+remaining
 }

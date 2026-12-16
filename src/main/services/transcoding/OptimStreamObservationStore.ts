@@ -632,7 +632,7 @@ export function createOptimStreamObservationStore(directory: string, options: Op
   }
 
   const readWarmStarts = (source: OptimStreamWarmSource, timingMode: NonNullable<OptimStreamObservation['timingMode']> = 'isolated') => withDatabase(db => {
-    const rows = db.prepare<{ compatibility: string; sourceSha256: string; rate: number; limit: number; timingMode: string; trainingKeys: string },
+    const rows = db.prepare<{ compatibility: string; rate: number; limit: number; timingMode: string },
       { payload: string }>(`
       WITH compatible AS (
         SELECT seq, payload,
@@ -649,8 +649,8 @@ export function createOptimStreamObservationStore(directory: string, options: Op
         json_extract(payload, '$.candidate.vmafP5') DESC,
         json_extract(payload, '$.candidate.vmafMean') DESC,
         measured_rate, json_extract(payload, '$.probeWallMs'), seq DESC LIMIT @limit`)
-      .all({ compatibility: source.compatibility, sourceSha256: source.sourceSha256,
-        rate: source.maximumVideoRate, limit: Math.min(maxEntries, DEFAULT_WARM_START_LIMIT), timingMode })
+      .all({ compatibility: source.compatibility, rate: source.maximumVideoRate,
+        limit: Math.min(maxEntries, DEFAULT_WARM_START_LIMIT), timingMode })
     const ranked = rows.map(({ payload }) => {
       const value: unknown = JSON.parse(payload)
       if (!validateObservation(value) || !value.warmSource) throw new Error('Invalid stored OptimStream warm-start evidence')
@@ -1100,7 +1100,7 @@ export function createOptimStreamObservationStore(directory: string, options: Op
       (r.acquisition?Boolean(m.commandFingerprint&&['probe','refine','qualify'].includes(m.kind??'')&&
         (m.kind==='qualify'?Number.isSafeInteger(m.block)&&m.block!>=0:m.block===undefined)&&
         (m.kind==='probe'?m.before===undefined&&(m.outcome==='completed'?validAuditRevealPoint(m.after):
-          m.outcome==='unresolved'&&m.after===undefined):validRevealOutcome({before:m.before!,after:m.after,outcome:m.outcome})):
+          m.outcome==='unresolved'&&m.after===undefined):validRevealOutcome({before:m.before!,after:m.after,outcome:m.outcome}))):
         m.kind===undefined&&validRevealOutcome({before:m.before!,after:m.after,outcome:m.outcome})))&&
     (!r.acquisition||Boolean(r.runIdentity&&r.auditScope&&isFinitePositive(r.maximumVideoRate)))&&
     (r.nextGeometry===undefined||typeof r.nextGeometry==='string'&&r.nextGeometry.length>0)&&validRevealValuation(r.valuation))

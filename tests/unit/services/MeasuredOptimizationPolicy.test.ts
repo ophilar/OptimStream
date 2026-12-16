@@ -220,8 +220,8 @@ describe('OptimStream search catalogue', () => {
       .every(choice => choice.status === 'measurement_incomplete' && choice.estimatedSavingsBytes === undefined)).toBe(true)
     const oversized = summarizeMeasuredOptimizationQualityChoices({ ...source, candidates: [{ ...candidate, outputBytes: 91 }] })
     expect(oversized[2].status).toBe('no_positive_savings')
-    const v1 = { ...candidate, vmafMean: 99, vmafP5: 99, cambiMean: 0,
-      metricBasis: { model: 'vmaf_v1.0.16_3d0h', domain: 'sdr', vmafMaximum: 100, qualityContract: 'uncalibrated' } as const }
+    const v1: MeasuredCandidate = { ...candidate, vmafMean: 99, vmafP5: 99, cambiMean: 0,
+      metricBasis: { model: 'vmaf_v1.0.16_3d0h', domain: 'sdr', vmafMaximum: 100, qualityContract: 'uncalibrated', colorEvidence: 'embedded', rangeEvidence: 'embedded' } }
     expect(summarizeMeasuredOptimizationQualityChoices({ ...source, candidates: [v1] }).every(choice =>
       choice.status === 'available' && choice.qualification === 'relative-sample-recommendation' && choice.candidate)).toBe(true)
   })
@@ -538,7 +538,7 @@ describe('selectMeasuredCandidate', () => {
     for (const [profile, quality] of [['transparent', 18], ['balanced', 22], ['maximum_savings', 26]] as const) {
       expect(nextCandidateSearch(domain, [], profile, 5, { entries, targetCodec: 'hevc', maximumOutputBytesPerSecond: 10 })[0].quality).toBe(quality)
     }
-    expect(buildValidatedCalibrationEntries(evidence.filter(entry => entry.mediaItemId < 3), timestamp)).toEqual([])
+    expect(buildValidatedCalibrationEntries(evidence.filter(entry => entry.mediaItemId !== undefined && entry.mediaItemId < 3), timestamp)).toEqual([])
     const missing = evidence.filter(entry => !(entry.mediaItemId === 4 && entry.measuredCandidate.quality === 26))
     expect(buildValidatedCalibrationEntries(missing, timestamp).some(entry => entry.quality === 26)).toBe(false)
     const failed = evidence.map(entry => entry.mediaItemId === 4 && entry.measuredCandidate.quality === 26
@@ -1045,7 +1045,7 @@ it('preserves distinct device, family and quality identities despite delimiters 
 describe('VMAF v1 model-qualified evidence', () => {
   const old: MeasuredCandidate = { encoder: 'x265', preset: 'medium', quality: 22, outputBytes: 100,
     sampledDurationSeconds: 1, vmafMean: 100, vmafP5: 100, cambiMean: 0, encodingDurationMs: 2 }
-  const sdr: MeasuredCandidate = { ...old, metricBasis: { model: 'vmaf_v1.0.16_3d0h', domain: 'sdr', vmafMaximum: 100, qualityContract: 'uncalibrated', colorEvidence: 'embedded', rangeEvidence: 'embedded' } }
+  const sdr = { ...old, metricBasis: { model: 'vmaf_v1.0.16_3d0h', domain: 'sdr', vmafMaximum: 100, qualityContract: 'uncalibrated', colorEvidence: 'embedded', rangeEvidence: 'embedded' } } satisfies MeasuredCandidate
   const hdr: MeasuredCandidate = { ...old, metricBasis: { model: 'hdr_vmaf_v1.1.8_3d0h', domain: 'hdr10', vmafMaximum: 100, qualityContract: 'uncalibrated', colorEvidence: 'embedded', rangeEvidence: 'embedded' } }
 
   it('recommends native measured candidates without borrowing gates across models', () => {

@@ -1189,7 +1189,8 @@ it('pooled progressive evidence has an order-bound response identity and distinc
         sourceRemoved:{frames:1,bitDepth:8 as const,normalizedRms:{y:.01,u:.01,v:.01}}},
         structural:{frames:1,vmafMean:score,vmafP5:score,cambiMean:1},acceptanceEvaluated:false as const}]}
     return {candidate,sample:{...candidate,sampleIndex:0,samplePath:'unused',vmafScores:[score],cambiScores:[1],
-      structuralVmafScores:[score],grainDiagnostic:candidate.grainDiagnostics[0]}}
+      structuralVmafScores:[score],sourceSelfVmaf:100,sourceCambiMean:1,
+      grainDiagnostic:candidate.grainDiagnostics[0]}}
   }
   const a=make(90),b=make(92)
   const pooled=poolProgressiveAuditCandidate([a,b])
