@@ -1501,7 +1501,7 @@ export function priceProbeAuditCompletion(probes,audits,{sourceKey,candidateKey,
       try{g=JSON.parse(a.geometry)}catch{return false}
       return a.sourceKey===row.sourceKey&&a.runIdentity===row.runIdentity&&a.auditScope===row.auditScope&&
         a.commandFingerprint===row.commandFingerprint&&a.before?.responseFingerprint===row.responseFingerprint&&
-        g?.[3]===0&&JSON.stringify([g[0],g[1],...g[4]??[]])===geometry
+        a.nominationResponseFingerprint===row.responseFingerprint&&g?.[3]===0&&JSON.stringify([g[0],g[1],...g[4]??[]])===geometry
     })
     if(roots.length!==1)return undefined
     const suffix=observedAuditSuffix(auditRows,roots[0],remainingBlocks)
@@ -1532,6 +1532,41 @@ export function priceProbeAuditCompletion(probes,audits,{sourceKey,candidateKey,
   }
   return {key:JSON.stringify(['probe-audit-completion',candidateKey,geometry]),costSeconds,scenarios,sources:groups.size,
     remainingBlocks,evidence:'same-run-probe-and-audit-suffix',statisticalCoverage:false}
+}
+
+/** Restricted refinement + audit completion. An original tuning anchor
+ * is not sufficient: the first fresh audit must have used this exact
+ * refined nomination in the same run. Earlier failed or unaudited
+ * refinements remain unresolved, never favorable missing observations.
+ * This prices a commitment to the complete suffix, not the causal value
+ * of observing refinement alone or an adaptive post-reveal policy. */
+export function priceRefinementAuditCompletion(refinements,audits,{sourceKey,candidateKey,lane,geometry,
+  auditGeometry,remainingBlocks,prefix,terminal,sourceBytes,durationSeconds,retainedRate,terminalPrice}){
+  const attempts=[...new Map(refinements.filter(row=>row.sourceKey!==sourceKey&&row.candidateKey===candidateKey&&
+    row.lane===lane&&row.geometry===geometry).map(row=>[row.identity,row])).values()]
+  const auditRows=[...new Map(audits.filter(row=>row.sourceKey!==sourceKey&&row.candidateKey===candidateKey&&
+    row.lane===lane).map(row=>[row.identity,row])).values()]
+  const linked=[]
+  for(const row of attempts){
+    if(row.outcome!=='completed'||!row.runIdentity||!row.anchorResponseFingerprint||!row.after?.responseFingerprint||
+      !row.auditScope||!row.commandFingerprint||!Number.isFinite(row.costSeconds)||row.costSeconds<=0)return undefined
+    const roots=auditRows.filter(a=>{
+      let g
+      try{g=JSON.parse(a.geometry)}catch{return false}
+      return a.sourceKey===row.sourceKey&&a.runIdentity===row.runIdentity&&a.auditScope===row.auditScope&&
+        a.commandFingerprint===row.commandFingerprint&&a.before?.responseFingerprint===row.anchorResponseFingerprint&&
+        a.nominationResponseFingerprint===row.after.responseFingerprint&&g?.[3]===0&&
+        JSON.stringify([g[0],g[1],...(g[4]??[])])===auditGeometry
+    })
+    if(roots.length!==1)return undefined
+    const suffix=observedAuditSuffix(auditRows,roots[0],remainingBlocks)
+    if(!suffix)return undefined
+    linked.push({...row,outcome:suffix.outcome,after:suffix.after,costSeconds:row.costSeconds+suffix.costSeconds})
+  }
+  const action=priceAuditCompletion(linked,{sourceKey,candidateKey,lane,geometry,prefix,terminal,sourceBytes,
+    durationSeconds,retainedRate,terminalPrice,remainingBlocks:1})
+  return action&&{...action,key:JSON.stringify(['refinement-audit-completion',candidateKey,geometry]),
+    remainingBlocks,evidence:'same-run-refinement-and-audit-suffix'}
 }
 
 /** Single-output continuation economics. All choices use the same terminal

@@ -1010,16 +1010,19 @@ export function createOptimStreamObservationStore(directory: string, options: Op
   type AuditRevealPoint = { mean:number; p5:number; videoRate:number; responseFingerprint:string }
   type AuditRevealTransition = {
     identity:string; sourceKey:string; candidateKey:string; lane:string; geometry:string;
-    auditScope:string; commandFingerprint:string; runIdentity?:string; before:AuditRevealPoint; after?:AuditRevealPoint;
-    outcome:'completed'|'rejected'; costSeconds:number;
+    auditScope:string; commandFingerprint:string; runIdentity?:string;
+    anchorResponseFingerprint?:string; nominationResponseFingerprint?:string;
+    before:AuditRevealPoint; after?:AuditRevealPoint;
+    outcome:'completed'|'rejected'|'unresolved'; costSeconds:number;
     valuation?:{axes:string[];effortReference?:number;before:number;after:number}
   }
   const validAuditRevealPoint=(p:AuditRevealPoint|undefined):p is AuditRevealPoint=>Boolean(p&&
     SHA256.test(p.responseFingerprint)&&[p.mean,p.p5].every(v=>Number.isFinite(v)&&v>=0&&v<=100)&&isFinitePositive(p.videoRate))
   const validAuditRevealTransition=(r:AuditRevealTransition)=>Boolean(r&&
     [r.identity,r.sourceKey,r.auditScope,r.commandFingerprint].every(v=>SHA256.test(v))&&
-    r.candidateKey&&r.lane&&r.geometry&&(r.runIdentity===undefined||SHA256.test(r.runIdentity))&&validAuditRevealPoint(r.before)&&isFinitePositive(r.costSeconds)&&
-    (r.outcome==='completed'?validAuditRevealPoint(r.after):r.outcome==='rejected'&&r.after===undefined)&&
+    r.candidateKey&&r.lane&&r.geometry&&[r.runIdentity,r.anchorResponseFingerprint,r.nominationResponseFingerprint]
+      .every(v=>v===undefined||SHA256.test(v))&&validAuditRevealPoint(r.before)&&isFinitePositive(r.costSeconds)&&
+    (r.outcome==='completed'?validAuditRevealPoint(r.after):['rejected','unresolved'].includes(r.outcome)&&r.after===undefined)&&
     (!r.valuation||(['mean,p5,savings','mean,p5,savings,encode-effort'].includes(r.valuation.axes.join(','))&&
       (r.valuation.axes.length===3?r.valuation.effortReference===undefined:isFinitePositive(r.valuation.effortReference))&&
       [r.valuation.before,r.valuation.after].every(v=>Number.isFinite(v)&&v>=0&&v<=1))))
