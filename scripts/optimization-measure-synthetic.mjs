@@ -2641,6 +2641,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       modules.options.solverKind==='anchored-replacement-experimental'&&progressiveBlocks.length>1&&batchCostScope
       ?optimStreamMeasurementKey(['joint-final-audit-reveal-v1',outputFeedbackScope,batchCostScope,policy.MEASUREMENT_VERSION]):undefined
     const jointAuditRevealHistory=jointAuditRevealScope?await modules.observationStore.readJointAuditReveals(jointAuditRevealScope,sourceKey):[]
+    const jointAuditRunIdentity=jointAuditRevealScope?optimStreamMeasurementKey(['joint-audit-run-v1',randomUUID()]):undefined
     const terminalAuditShadow=[]
     let contextTrial
     const contextAcquisition=modules.options.captureContextEvidence?{gates:{},maxNominated:0,maxAffordableCold:0}:undefined
@@ -3230,11 +3231,15 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       }
       if(choice?.kind!=='measured-pair')return executeMeasuredAction(choice)
       const beforeFidelity=fidelityHistory.length,beforeQualification=qualificationHistory.length
+      const jointReveal=choice.actions.every(action=>action.kind==='qualify')
+        ?beginJointAuditReveal(choice.actions.map(action=>({candidate:action.row,block:action.block})),projection??set):undefined
       const started=performance.now(),results=new Array(choice.actions.length)
       await modules.engine.runOptimizationProbeBatch(choice.actions.map((action,index)=>({action,index})),async({action,index})=>{
         results[index]=await executeMeasuredAction(action,'concurrent-measured-pair')
       })
       const elapsedMs=performance.now()-started,receipts=[...fidelityHistory.slice(beforeFidelity),...qualificationHistory.slice(beforeQualification)]
+      if(jointReveal)await settleJointAuditReveal(jointReveal,choice.actions.map(action=>
+        qualificationHistory.slice(beforeQualification).find(row=>row.key===policy.candidateEncodingKey(action.row)&&row.block===action.block)),elapsedMs)
       const usable=results.every(Boolean)&&receipts.length===choice.actions.length&&receipts.every(row=>row.status==='paired'&&!row.reused)
       const receipt={actionKind:choice.actionKind,actionKinds:choice.actions.map(a=>a.kind),keys:choice.actions.map(a=>policy.candidateEncodingKey(a.row)),
         deviceIds:choice.actions.map(a=>a.row.gpuId??null),individualPredictedMs:choice.actions.map(a=>a.costSeconds*1000),
@@ -3336,47 +3341,55 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         costSeconds,maximumVideoRate:maximumOutputBytesPerSecond})
     }
     const beginJointAuditReveal=(actions,projection)=>{
-      if(!jointAuditRevealScope||actions.length<2||actions.some(a=>a.block!==progressiveBlocks.length-1))return undefined
+      if(!jointAuditRevealScope||!actions.length||actions.some(a=>a.block!==actions[0].block)||
+        actions[0].block<0||actions[0].block>=progressiveBlocks.length)return undefined
+      const block=actions[0].block,remainingBlocks=progressiveBlocks.length-block
       const ordered=actions.map((a,index)=>({a,index,key:policy.candidateEncodingKey(a.candidate),
         lane:policy.candidateDeviceKey(a.candidate),progress:auditProgressFor(a.candidate)}))
         .sort((a,b)=>a.key.localeCompare(b.key))
       if(ordered.some(m=>m.progress.nextBlock!==m.a.block||m.progress.rejected))return undefined
-      const members=ordered.map(m=>({key:m.key,lane:m.lane,prefix:continuationPoint(m.progress.pooled)}))
+      const members=ordered.map(m=>({key:m.key,lane:m.lane,
+        commandFingerprint:optimStreamCommandFingerprint(commandFor(m.a.candidate)),
+        prefix:continuationPoint(block===0?m.a.candidate:m.progress.pooled)}))
       if(members.some(m=>!m.prefix))return undefined
       const geometry=JSON.stringify([auditPlan.positions,auditPlan.windows.map(w=>w.durationSeconds),
-        ordered.map(m=>m.progress.pooled.sampledDurationSeconds),actions[0].block])
+        ordered.map(m=>(block===0?m.a.candidate:m.progress.pooled).sampledDurationSeconds),block,
+        ...(block===0?[[samplePositions,searchWindows.map(w=>w.durationSeconds)]]:[])])
       const effortReference=projection?.effortReference
       const axes=effortReference===undefined?['mean','p5','savings']:['mean','p5','savings','encode-effort']
       const terminal=continuationTerminals(effortReference)
       const opportunity=estimateOutputOpportunityRate(jointAuditRevealHistory,{sourceKey,axes,effortReference})
-      const action=priceJointAuditReveal(jointAuditRevealHistory,{sourceKey,members,geometry,terminal,
+      const action=members.length>1?priceJointAuditReveal(jointAuditRevealHistory,{sourceKey,members,geometry,terminal,remainingBlocks,
         sourceBytes:Number(input.size),durationSeconds:analysis.durationMs/1000,retainedRate:retainedBytesPerSecond,
-        terminalPrice:({key,...scenario})=>continuationPrice(ordered.find(m=>m.key===key).a.candidate,key,effortReference,scenario)})
+        terminalPrice:({key,...scenario})=>continuationPrice(ordered.find(m=>m.key===key).a.candidate,key,effortReference,scenario)}):undefined
       const continuation=evaluateOutputContinuation({terminal,measurements:[action??{
         key:JSON.stringify(['joint-audit-reveal',members.map(m=>[m.key,m.lane]),geometry])}],axes,opportunityRate:opportunity?.rate,
         remainingSeconds:Math.max(0,(budget.totalDeadline-performance.now())/1000)})
-      const shadow={kind:'joint-audit-reveal',keys:members.map(m=>m.key),opportunity,continuation,measurementPriced:Boolean(action),
-        ...(action?{}:{reason:'insufficient-compatible-joint-final-audit-evidence'}),changesSearch:false,stagingConditional:true}
-      terminalAuditShadow.push(shadow);trace?.('joint-audit-continuation-shadow',shadow)
-      return {ordered,members,geometry,axes,effortReference,terminal}
+      if(members.length>1){
+        const shadow={kind:'joint-audit-reveal',keys:members.map(m=>m.key),remainingBlocks,opportunity,continuation,measurementPriced:Boolean(action),
+          ...(action?{}:{reason:'insufficient-compatible-joint-audit-suffix-evidence'}),changesSearch:false,stagingConditional:true}
+        terminalAuditShadow.push(shadow);trace?.('joint-audit-continuation-shadow',shadow)
+      }
+      return {ordered,members,geometry,axes,effortReference,terminal,remainingBlocks}
     }
     const settleJointAuditReveal=async(state,receipts,elapsedMs)=>{
       if(!state||!Number.isFinite(elapsedMs)||elapsedMs<=0)return
-      const {ordered,members,geometry,axes,effortReference,terminal}=state
+      const {ordered,members,geometry,axes,effortReference,terminal,remainingBlocks}=state
       // Cache replays have different elapsed-cost semantics. A real
       // unresolved attempt is retained and blocks extrapolation.
       if(ordered.some(m=>receipts[m.index]?.reused))return
       const revealed=ordered.map((m,i)=>{
-        const progress=auditProgressFor(m.a.candidate),after=progress.complete?continuationPoint(progress.pooled):undefined
-        return {key:m.key,lane:m.lane,before:members[i].prefix,...(after?{after}:{}),
+        const progress=auditProgressFor(m.a.candidate)
+        const after=progress.nextBlock===m.a.block+1&&!progress.rejected?continuationPoint(progress.pooled):undefined
+        return {key:m.key,lane:m.lane,commandFingerprint:members[i].commandFingerprint,before:members[i].prefix,...(after?{after}:{}),
           outcome:after?'completed':progress.rejected?'rejected':'unresolved'}
       })
       const beforeValue=outputRevealUtility(terminal,axes),afterValue=outputRevealUtility(continuationTerminals(effortReference),axes)
       if(!await sourceUnchanged())throw new Error('Source changed before recording joint audit reveal')
       await modules.observationStore.recordJointAuditReveal(jointAuditRevealScope,{
-        identity:optimStreamMeasurementKey(['joint-audit-reveal-v1',sourceKey,randomUUID()]),sourceKey,geometry,
-        costSeconds:elapsedMs/1000,members:revealed,
-        ...(revealed.every(m=>m.outcome!=='unresolved')&&beforeValue!==undefined&&afterValue!==undefined
+        identity:optimStreamMeasurementKey(['joint-audit-reveal-v2',jointAuditRunIdentity,randomUUID()]),sourceKey,geometry,
+        runIdentity:jointAuditRunIdentity,auditScope:auditMeasurementScope,costSeconds:elapsedMs/1000,members:revealed,
+        ...(remainingBlocks===1&&revealed.every(m=>m.outcome!=='unresolved')&&beforeValue!==undefined&&afterValue!==undefined
           ?{valuation:{axes,effortReference,before:beforeValue,after:afterValue}}:{})})
     }
     const measureAuditReveal=async(candidate,index,requestSignal,projection)=>{
@@ -3865,7 +3878,11 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
             auditStop,shadowOnly:!modules.options.jointAuditStop,liveQualification:false}
         }:undefined,
         async measureBlock(candidate,index) {
-          return (await measureAuditReveal(candidate,index,budget.validationSignal,tuningRecommendationSet)).result
+          const jointReveal=beginJointAuditReveal([{candidate,block:index}],tuningRecommendationSet)
+          const started=performance.now()
+          const receipt=await measureAuditReveal(candidate,index,budget.validationSignal,tuningRecommendationSet)
+          await settleJointAuditReveal(jointReveal,[receipt],performance.now()-started)
+          return receipt.result
         },poolBlocks:measurement.poolProgressiveAuditCandidate}) : undefined
     const provisionalSet=anchoredSolver
       ? provisionalRecommendationSet(nominationCandidates,tuningRecommendationSet,recommendationPanel,recommendationOptions) : undefined

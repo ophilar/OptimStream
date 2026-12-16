@@ -1073,13 +1073,15 @@ export function createOptimStreamObservationStore(directory: string, options: Op
   }
 
   type JointAuditReveal = {
-    identity:string;sourceKey:string;geometry:string;costSeconds:number;
-    members:{key:string;lane:string;before:AuditRevealPoint;after?:AuditRevealPoint;outcome:'completed'|'rejected'|'unresolved'}[];
+    identity:string;sourceKey:string;geometry:string;costSeconds:number;runIdentity?:string;auditScope?:string;
+    members:{key:string;lane:string;commandFingerprint?:string;before:AuditRevealPoint;after?:AuditRevealPoint;outcome:'completed'|'rejected'|'unresolved'}[];
     valuation?:AuditRevealTransition['valuation']
   }
   const validJointAuditReveal=(r:JointAuditReveal)=>Boolean(r&&[r.identity,r.sourceKey].every(v=>SHA256.test(v))&&
-    r.geometry&&isFinitePositive(r.costSeconds)&&Array.isArray(r.members)&&r.members.length>=2&&
+    r.geometry&&isFinitePositive(r.costSeconds)&&[r.runIdentity,r.auditScope].every(v=>v===undefined||SHA256.test(v))&&
+    Array.isArray(r.members)&&r.members.length>=1&&
     new Set(r.members.map(m=>m.key)).size===r.members.length&&r.members.every(m=>m.key&&m.lane&&
+      (m.commandFingerprint===undefined||SHA256.test(m.commandFingerprint))&&
       validAuditRevealPoint(m.before)&&(m.outcome==='completed'?validAuditRevealPoint(m.after):
         ['rejected','unresolved'].includes(m.outcome)&&m.after===undefined))&&
     (!r.valuation||(['mean,p5,savings','mean,p5,savings,encode-effort'].includes(r.valuation.axes.join(','))&&

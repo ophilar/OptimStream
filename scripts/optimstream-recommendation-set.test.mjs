@@ -2486,3 +2486,27 @@ test('joint audit continuation retains correlated outcomes and prices elapsed ba
  const result=evaluateOutputContinuation({terminal:[],measurements:[action],axes,opportunityRate:.01})
  assert.equal(result.best.costSeconds,9);assert.equal(result.best.continuationCostSeconds,5)
 })
+
+test('joint audit completion follows exact same-run suffixes and surviving coordinates',()=>{
+ const axes=['mean','p5','savings'],point=(responseFingerprint,mean=90,videoRate=4)=>({responseFingerprint,mean,p5:80,videoRate})
+ const members=[{key:'x',lane:'gpu0',prefix:point('tx')},{key:'y',lane:'gpu1',prefix:point('ty')}]
+ const g0=JSON.stringify([[.2,.8],[1,1],[2,2],0]),g1=JSON.stringify([[.2,.8],[1,1],[1],1])
+ const entry=(i,before,after,outcome='completed')=>({key:members[i].key,lane:members[i].lane,
+  commandFingerprint:'command'+i,before,after,outcome})
+ const row=(sourceKey,identity,geometry,costSeconds,members)=>({sourceKey,identity,geometry,costSeconds,members,
+  runIdentity:sourceKey,auditScope:'audit'})
+ const a0=row('a','a0',g0,3,[entry(0,point('tx'),point('ax',91)),entry(1,point('ty'),undefined,'rejected')])
+ const a1=row('a','a1',g1,2,[entry(0,point('ax',91),point('zx',92,2))])
+ const b0=row('b','b0',g0,1,[entry(0,point('tx'),undefined,'rejected'),entry(1,point('ty'),undefined,'rejected')])
+ const args={sourceKey:'current',members,geometry:g0,remainingBlocks:2,terminal:[],sourceBytes:1000,durationSeconds:100,
+  retainedRate:1,terminalPrice:s=>({key:s.key,status:'priced',axes,expectedTerminalUtility:.4,estimatedAttemptCostSeconds:5})}
+ const action=priceJointAuditReveal([a0,a1,b0],args)
+ assert.equal(action.costSeconds,3);assert.equal(action.sources,2);assert.equal(action.remainingBlocks,2)
+ assert.deepEqual(action.scenarios.map(s=>s.terminal.map(t=>t.key)),[['x'],[]])
+ assert.equal(action.evidence,'observed-joint-audit-suffix')
+ assert.equal(priceJointAuditReveal([a0,b0],args),undefined)
+ assert.equal(priceJointAuditReveal([a0,{...a1,runIdentity:'other'},b0],args),undefined)
+ assert.equal(priceJointAuditReveal([a0,{...a1,members:[{...a1.members[0],before:point('wrong',91)}]},b0],args),undefined)
+ assert.equal(priceJointAuditReveal([a0,a1,{...a1,identity:'ambiguous'},b0],args),undefined)
+ assert.equal(priceJointAuditReveal([a0,{...a1,members:[{...a1.members[0],outcome:'unresolved',after:undefined}]},b0],args),undefined)
+})

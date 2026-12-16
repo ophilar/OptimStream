@@ -1569,11 +1569,50 @@ export function priceRefinementAuditCompletion(refinements,audits,{sourceKey,can
     remainingBlocks,evidence:'same-run-refinement-and-audit-suffix'}
 }
 
-/** Joint last-audit-block reveal. Transfer both outcomes from the same
+/** Follow actual joint prefixes in the same run, never combine independently
+ * sampled marginal transitions. A partially rejected batch may continue
+ * only if an observed suffix for its surviving members is available. */
+function observedJointAuditSuffix(rows,root,remainingBlocks){
+  if(!Number.isSafeInteger(remainingBlocks)||remainingBlocks<1)return undefined
+  let current=root,costSeconds=root.costSeconds
+  const members=root.members.map(m=>({...m}))
+  if(remainingBlocks===1)return root
+  let geometry
+  try{geometry=JSON.parse(root.geometry)}catch{return undefined}
+  if(!root.runIdentity||!Array.isArray(geometry?.[1])||
+    geometry[1].length-geometry[3]!==remainingBlocks)return undefined
+  for(let step=1;step<remainingBlocks;step++){
+    if(members.some(m=>m.outcome==='unresolved'))return undefined
+    const active=members.filter(m=>m.outcome==='completed')
+    if(!active.length)break
+    const next=rows.filter(row=>{
+      if(row.sourceKey!==root.sourceKey||row.runIdentity!==root.runIdentity||row.auditScope!==root.auditScope||
+        row.members.length!==active.length)return false
+      let g
+      try{g=JSON.parse(row.geometry)}catch{return false}
+      return g?.[3]===geometry[3]+step&&JSON.stringify(g.slice(0,2))===JSON.stringify(geometry.slice(0,2))&&
+        active.every((m,i)=>{const n=row.members[i];return n.key===m.key&&n.lane===m.lane&&
+          m.commandFingerprint&&n.commandFingerprint===m.commandFingerprint&&
+          m.after?.responseFingerprint&&n.before?.responseFingerprint===m.after.responseFingerprint&&
+          n.before.mean===m.after.mean&&n.before.p5===m.after.p5&&n.before.videoRate===m.after.videoRate})
+    })
+    if(next.length!==1)return undefined
+    current=next[0]
+    if(!Number.isFinite(current.costSeconds)||current.costSeconds<=0)return undefined
+    costSeconds+=current.costSeconds
+    for(const [i,m] of active.entries()){
+      const n=current.members[i]
+      m.outcome=n.outcome;m.after=n.after
+    }
+  }
+  return {...root,members,costSeconds}
+}
+
+/** Joint audit completion. Transfer both outcomes from the same
  * observed batch, never form independent products or sum individual times.
  * Missing or unresolved members invalidate the compatible scenario set. */
 export function priceJointAuditReveal(history,{sourceKey,members,geometry,terminal,sourceBytes,
-  durationSeconds,retainedRate,terminalPrice}){
+  durationSeconds,retainedRate,terminalPrice,remainingBlocks=1}){
   const validPoint=p=>p&&[p.mean,p.p5].every(x=>Number.isFinite(x)&&x>=0&&x<=100)&&Number.isFinite(p.videoRate)&&p.videoRate>0
   if(!Array.isArray(members)||members.length<2||new Set(members.map(m=>m.key)).size!==members.length||
     members.some(m=>!validPoint(m.prefix)||!m.key||!m.lane)||!Array.isArray(terminal)||
@@ -1581,9 +1620,12 @@ export function priceJointAuditReveal(history,{sourceKey,members,geometry,termin
     !Number.isFinite(retainedRate)||retainedRate<0)return undefined
   const match=rows=>JSON.stringify(rows.map(m=>[m.key,m.lane]))
   const signature=match(members),groups=new Map()
-  for(const row of new Map(history.filter(r=>r.sourceKey!==sourceKey&&r.geometry===geometry&&
-    Array.isArray(r.members)&&match(r.members)===signature).map(r=>[r.identity,r])).values()){
-    if(!Number.isFinite(row.costSeconds)||row.costSeconds<=0||row.members.some(m=>!validPoint(m.before)||
+  const historyRows=[...new Map(history.filter(r=>r.sourceKey!==sourceKey&&Array.isArray(r.members))
+    .map(r=>[r.identity,r])).values()]
+  for(const root of historyRows){
+    if(root.geometry!==geometry||match(root.members)!==signature)continue
+    const row=observedJointAuditSuffix(historyRows,root,remainingBlocks)
+    if(!row||!Number.isFinite(row.costSeconds)||row.costSeconds<=0||row.members.some(m=>!validPoint(m.before)||
       !['completed','rejected'].includes(m.outcome)||(m.outcome==='completed'&&!validPoint(m.after))))return undefined
     const rows=groups.get(row.sourceKey)??[];rows.push(row);groups.set(row.sourceKey,rows)
   }
@@ -1611,7 +1653,8 @@ export function priceJointAuditReveal(history,{sourceKey,members,geometry,termin
     scenarios.push({weight,terminal:next})
   }
   return {key:JSON.stringify(['joint-audit-reveal',signature,geometry]),costSeconds,scenarios,sources:groups.size,
-    evidence:'observed-joint-final-audit-reveal',statisticalCoverage:false}
+    remainingBlocks,evidence:remainingBlocks===1?'observed-joint-final-audit-reveal':'observed-joint-audit-suffix',
+    statisticalCoverage:false}
 }
 
 /** Single-output continuation economics. All choices use the same terminal
