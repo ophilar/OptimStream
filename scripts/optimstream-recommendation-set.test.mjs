@@ -2407,6 +2407,8 @@ test('audit completion joins exact observed suffixes without pricing missing or 
  assert.equal(priceAuditCompletion([a0,{...a1,before:point('different',91)},b0],args),undefined)
  assert.equal(priceAuditCompletion([a0,a1,{...a1,identity:'alternative'},b0],args),undefined)
  assert.equal(priceAuditCompletion([a0,a1,b0],{...args,remainingBlocks:3}),undefined)
+ assert.equal(priceAuditCompletion([a0,{...a1,outcome:'unresolved',after:undefined},b0],args),undefined)
+ assert.equal(priceAuditCompletion([a0,a1,b0,{...a0,sourceKey:'c',identity:'unresolved',outcome:'unresolved',after:undefined}],args),undefined)
 })
 
 test('probe continuation requires exact same-run audit coverage of every retained attempt',()=>{

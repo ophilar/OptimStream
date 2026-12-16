@@ -1396,34 +1396,33 @@ export function outputRevealUtility(terminal,axes){
   return Math.max(0,...terminal.map(p=>p.expectedTerminalUtility))
 }
 
-/** Exact, contiguous audit suffix from one observed start. */
+const auditRevealGeometry=value=>{
+  try{
+    const v=JSON.parse(value)
+    return Array.isArray(v)&&Array.isArray(v[0])&&Array.isArray(v[1])&&
+      Number.isSafeInteger(v[3])&&v[3]>=0&&v[3]<v[1].length?v:undefined
+  }catch{return undefined}
+}
+const sameRevealPoint=(a,b)=>Boolean(a?.responseFingerprint&&a.responseFingerprint===b?.responseFingerprint&&
+  a.mean===b.mean&&a.p5===b.p5&&a.videoRate===b.videoRate)
+
+// A serial reveal is a one-member dispatch. Both timing regimes use the
+// same suffix traversal, but their histories remain separately scoped.
+const serialAuditDispatch=row=>({...row,members:[{...row,key:row.candidateKey}]})
 function observedAuditSuffix(rows,row,remainingBlocks){
-  if(!Number.isSafeInteger(remainingBlocks)||remainingBlocks<1)return undefined
-  const shape=value=>{
-    try{
-      const v=JSON.parse(value)
-      return Array.isArray(v)&&Array.isArray(v[0])&&Array.isArray(v[1])&&
-        Number.isSafeInteger(v[3])&&v[3]>=0&&v[3]<v[1].length?v:undefined
-    }catch{return undefined}
-  }
-  const initial=remainingBlocks>1?shape(row.geometry):undefined
-  if(remainingBlocks>1&&(!initial||initial[1].length-initial[3]!==remainingBlocks||!row.auditScope||!row.commandFingerprint))return undefined
-  const samePoint=(a,b)=>Boolean(a?.responseFingerprint&&a.responseFingerprint===b?.responseFingerprint&&
-    a.mean===b.mean&&a.p5===b.p5&&a.videoRate===b.videoRate)
-  let end=row,costSeconds=row.costSeconds
-  for(let offset=1;offset<remainingBlocks&&end.outcome==='completed';offset++){
-    const next=rows.filter(n=>{
-      const g=shape(n.geometry)
-      return n.sourceKey===row.sourceKey&&n.auditScope===row.auditScope&&n.commandFingerprint===row.commandFingerprint&&
-        n.candidateKey===row.candidateKey&&n.lane===row.lane&&n.runIdentity===row.runIdentity&&
-        g&&g[3]===initial[3]+offset&&JSON.stringify(g.slice(0,2))===JSON.stringify(initial.slice(0,2))&&
-        samePoint(end.after,n.before)
-    })
-    if(next.length!==1)return undefined
-    end=next[0];costSeconds+=end.costSeconds
-  }
-  if(!Number.isFinite(costSeconds)||costSeconds<=0)return undefined
-  return {...row,outcome:end.outcome,after:end.after,costSeconds}
+  const suffix=observedJointAuditSuffix(rows.map(serialAuditDispatch),serialAuditDispatch(row),remainingBlocks)
+  return suffix&&{...row,costSeconds:suffix.costSeconds,outcome:suffix.members[0].outcome,after:suffix.members[0].after}
+}
+
+function linkedAuditRoot(audits,row,geometry,anchor,nomination){
+  const roots=audits.filter(a=>{
+    const g=auditRevealGeometry(a.geometry)
+    return a.sourceKey===row.sourceKey&&a.runIdentity===row.runIdentity&&a.auditScope===row.auditScope&&
+      a.commandFingerprint===row.commandFingerprint&&a.before?.responseFingerprint===anchor&&
+      a.nominationResponseFingerprint===nomination&&g?.[3]===0&&
+      JSON.stringify([g[0],g[1],...(g[4]??[])])===geometry
+  })
+  return roots.length===1?roots[0]:undefined
 }
 
 // One source-weighted terminal scenario builder for serial, cold and
@@ -1473,9 +1472,7 @@ export function priceAuditCompletion(history,{sourceKey,candidateKey,lane,geomet
   if(!validPoint(prefix)||!geometry||!Array.isArray(terminal)||terminal.some(p=>p.key===candidateKey)||
     ![sourceBytes,durationSeconds].every(x=>Number.isFinite(x)&&x>0)||!Number.isFinite(retainedRate)||retainedRate<0)return undefined
   if(!Number.isSafeInteger(remainingBlocks)||remainingBlocks<1)return undefined
-  const eligible=row=>row?.sourceKey&&row.sourceKey!==sourceKey&&row.candidateKey===candidateKey&&row.lane===lane&&
-    validPoint(row.before)&&Number.isFinite(row.costSeconds)&&row.costSeconds>0&&
-    ['completed','rejected'].includes(row.outcome)&&(row.outcome==='rejected'||validPoint(row.after))
+  const eligible=row=>row?.sourceKey&&row.sourceKey!==sourceKey&&row.candidateKey===candidateKey&&row.lane===lane
   const compatible=history.filter(eligible)
   const unique=new Map(compatible.map(row=>[row.identity,row]))
   const paths=[]
@@ -1510,15 +1507,9 @@ export function priceProbeAuditCompletion(probes,audits,{sourceKey,candidateKey,
     if(!row.runIdentity||!row.responseFingerprint||!row.auditScope||!row.commandFingerprint||
       !Number.isFinite(row.costSeconds)||row.costSeconds<=0||
       !Number.isFinite(row.maximumVideoRate)||row.maximumVideoRate<=0)return undefined
-    const roots=auditRows.filter(a=>{
-      let g
-      try{g=JSON.parse(a.geometry)}catch{return false}
-      return a.sourceKey===row.sourceKey&&a.runIdentity===row.runIdentity&&a.auditScope===row.auditScope&&
-        a.commandFingerprint===row.commandFingerprint&&a.before?.responseFingerprint===row.responseFingerprint&&
-        a.nominationResponseFingerprint===row.responseFingerprint&&g?.[3]===0&&JSON.stringify([g[0],g[1],...g[4]??[]])===geometry
-    })
-    if(roots.length!==1)return undefined
-    const suffix=observedAuditSuffix(auditRows,roots[0],remainingBlocks)
+    const root=linkedAuditRoot(auditRows,row,geometry,row.responseFingerprint,row.responseFingerprint)
+    if(!root)return undefined
+    const suffix=observedAuditSuffix(auditRows,root,remainingBlocks)
     if(!suffix)return undefined
     if(!['completed','rejected'].includes(suffix.outcome))return undefined
     const maximumVideoRate=sourceBytes/durationSeconds-retainedRate
@@ -1547,16 +1538,9 @@ export function priceRefinementAuditCompletion(refinements,audits,{sourceKey,can
   for(const row of attempts){
     if(row.outcome!=='completed'||!row.runIdentity||!row.anchorResponseFingerprint||!row.after?.responseFingerprint||
       !row.auditScope||!row.commandFingerprint||!Number.isFinite(row.costSeconds)||row.costSeconds<=0)return undefined
-    const roots=auditRows.filter(a=>{
-      let g
-      try{g=JSON.parse(a.geometry)}catch{return false}
-      return a.sourceKey===row.sourceKey&&a.runIdentity===row.runIdentity&&a.auditScope===row.auditScope&&
-        a.commandFingerprint===row.commandFingerprint&&a.before?.responseFingerprint===row.anchorResponseFingerprint&&
-        a.nominationResponseFingerprint===row.after.responseFingerprint&&g?.[3]===0&&
-        JSON.stringify([g[0],g[1],...(g[4]??[])])===auditGeometry
-    })
-    if(roots.length!==1)return undefined
-    const suffix=observedAuditSuffix(auditRows,roots[0],remainingBlocks)
+    const root=linkedAuditRoot(auditRows,row,auditGeometry,row.anchorResponseFingerprint,row.after.responseFingerprint)
+    if(!root)return undefined
+    const suffix=observedAuditSuffix(auditRows,root,remainingBlocks)
     if(!suffix)return undefined
     linked.push({...row,outcome:suffix.outcome,after:suffix.after,costSeconds:row.costSeconds+suffix.costSeconds})
   }
@@ -1571,31 +1555,30 @@ export function priceRefinementAuditCompletion(refinements,audits,{sourceKey,can
  * only if an observed suffix for its surviving members is available. */
 function observedJointAuditSuffix(rows,root,remainingBlocks){
   if(!Number.isSafeInteger(remainingBlocks)||remainingBlocks<1)return undefined
-  let current=root,costSeconds=root.costSeconds
+  let costSeconds=root.costSeconds
   const members=root.members.map(m=>({...m}))
+  if(!Number.isFinite(costSeconds)||costSeconds<=0)return undefined
+  const validOutcome=m=>['completed','rejected'].includes(m.outcome)&&validContinuationPoint(m.before)&&
+    (m.outcome==='rejected'||validContinuationPoint(m.after))
+  if(!members.every(validOutcome))return undefined
   if(remainingBlocks===1)return root
-  let geometry
-  try{geometry=JSON.parse(root.geometry)}catch{return undefined}
-  if(!root.runIdentity||!Array.isArray(geometry?.[1])||
-    geometry[1].length-geometry[3]!==remainingBlocks)return undefined
+  const geometry=auditRevealGeometry(root.geometry)
+  if(!root.auditScope||!geometry||geometry[1].length-geometry[3]!==remainingBlocks||
+    members.some(m=>!m.commandFingerprint))return undefined
   for(let step=1;step<remainingBlocks;step++){
-    if(members.some(m=>m.outcome==='unresolved'))return undefined
     const active=members.filter(m=>m.outcome==='completed')
     if(!active.length)break
     const next=rows.filter(row=>{
       if(row.sourceKey!==root.sourceKey||row.runIdentity!==root.runIdentity||row.auditScope!==root.auditScope||
         row.members.length!==active.length)return false
-      let g
-      try{g=JSON.parse(row.geometry)}catch{return false}
+      const g=auditRevealGeometry(row.geometry)
       return g?.[3]===geometry[3]+step&&JSON.stringify(g.slice(0,2))===JSON.stringify(geometry.slice(0,2))&&
         active.every((m,i)=>{const n=row.members[i];return n.key===m.key&&n.lane===m.lane&&
-          m.commandFingerprint&&n.commandFingerprint===m.commandFingerprint&&
-          m.after?.responseFingerprint&&n.before?.responseFingerprint===m.after.responseFingerprint&&
-          n.before.mean===m.after.mean&&n.before.p5===m.after.p5&&n.before.videoRate===m.after.videoRate})
+          n.commandFingerprint===m.commandFingerprint&&sameRevealPoint(m.after,n.before)})
     })
     if(next.length!==1)return undefined
-    current=next[0]
-    if(!Number.isFinite(current.costSeconds)||current.costSeconds<=0)return undefined
+    const current=next[0]
+    if(!Number.isFinite(current.costSeconds)||current.costSeconds<=0||!current.members.every(validOutcome))return undefined
     costSeconds+=current.costSeconds
     for(const [i,m] of active.entries()){
       const n=current.members[i]
@@ -1621,9 +1604,9 @@ export function priceJointAuditReveal(history,{sourceKey,members,geometry,termin
     .map(r=>[r.identity,r])).values()]
   for(const root of historyRows){
     if(root.geometry!==geometry||match(root.members)!==signature)continue
+    if(remainingBlocks>1&&!root.runIdentity)return undefined
     const row=observedJointAuditSuffix(historyRows,root,remainingBlocks)
-    if(!row||!Number.isFinite(row.costSeconds)||row.costSeconds<=0||row.members.some(m=>!validPoint(m.before)||
-      !['completed','rejected'].includes(m.outcome)||(m.outcome==='completed'&&!validPoint(m.after))))return undefined
+    if(!row)return undefined
     paths.push({sourceKey:row.sourceKey,costSeconds:row.costSeconds,points:row.members.flatMap((m,i)=>
       m.outcome==='completed'?[transferContinuationPoint(m.key,members[i].prefix,m.before,m.after)]:[])})
   }
