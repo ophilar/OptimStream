@@ -1,5 +1,4 @@
 import { createHash } from 'node:crypto'
-import { lstat } from 'node:fs/promises'
 import { hashFileIdentity, sameHashFileStat } from '../utils/FileHash.mjs'
 import { resolveFilesystemIdentity } from '../utils/FilesystemIdentity.mjs'
 
@@ -11,40 +10,16 @@ export async function hashOptimStreamSourceIdentity(sourcePath, expectedStat, si
   return { sha256, bytes }
 }
 
-/** Local identity uses the existing stable-file stat contract, without reading
- * video bytes. Its tagged metadata digest is a cache key, not a content hash.
- * The cache is local to this host; copying a file requires fresh measurement
- * or an explicitly requested content identity. */
+// Historical content hashes remain readable but never bind live source I/O.
 export async function resolveOptimStreamSourceIdentity(sourcePath, {
-  expectedStat,
-  expectedSha256,
-  expectedSourceKey,
-  sessionIdentity,
-  identityMode = 'filesystem',
-  signal,
+  expectedStat, expectedSha256, expectedSourceKey, sessionIdentity, identityMode, signal,
 } = {}) {
-  if (identityMode === 'filesystem') {
-    if (expectedSha256 !== undefined) throw new Error('Content digests are restricted to research')
-    const local = await resolveFilesystemIdentity(sourcePath, { expectedStat, expectedSourceKey, signal })
-    if (sessionIdentity && (sessionIdentity.kind !== local.kind || sessionIdentity.key !== local.key))
-      throw new Error('Source identity changed between measurements')
-    return local
-  }
-  if (identityMode !== 'content') throw new Error('Unsupported source identity mode')
-  if (expectedSourceKey !== undefined) throw new Error('Source filesystem identity mismatch')
-  signal?.throwIfAborted()
-  const actual = await lstat(sourcePath, { bigint: true })
-  if (!sameHashFileStat(expectedStat ?? actual, actual))
-    throw new Error('Source changed before identity resolution')
-  if (sessionIdentity?.kind === 'filesystem-v1')
+  if(expectedSha256!==undefined||(identityMode!==undefined&&identityMode!=='filesystem'))
+    throw new Error('Content source identity is historical only; use filesystem source identity')
+  const local=await resolveFilesystemIdentity(sourcePath,{expectedStat,expectedSourceKey,signal})
+  if(sessionIdentity&&(sessionIdentity.kind!==local.kind||sessionIdentity.key!==local.key))
     throw new Error('Source identity changed between measurements')
-  const identity = sessionIdentity ?? await hashOptimStreamSourceIdentity(sourcePath, actual, signal)
-  if (expectedSha256 !== undefined && identity.sha256 !== expectedSha256)
-    throw new Error(`Source SHA-256 mismatch: expected ${expectedSha256}, measured ${identity.sha256}`)
-  const after = await lstat(sourcePath, { bigint: true })
-  signal?.throwIfAborted()
-  if (!sameHashFileStat(actual, after)) throw new Error('Source changed during identity resolution')
-  return identity
+  return local
 }
 
 /** Existing internal cache slots require a 64-hex identifier. Preserve content

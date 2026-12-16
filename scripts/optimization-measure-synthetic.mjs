@@ -8,11 +8,10 @@ import { admitCompletedReviewCheckpoint } from './optimstream-review-resume.mjs'
 import { protocolVersion } from '../src/shared/optimstream-protocol.mjs'
 import { hashOptimStreamSourceIdentity, resolveOptimStreamSourceIdentity, optimStreamSourceKey, sameOptimStreamSourceStat, optimStreamMeasurementKey, optimStreamMeasurementScope, optimStreamCommandFingerprint } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
 
-/** Only this nonpublishing research opt-in needs a filesystem packet lookup
- * while retaining a content-SHA acquisition/observation identity. */
+/** Nonpublishing research uses the same stat-bound packet identity as discovery. */
 export function isTemporalContextPacketStudy(sourceIdentity,options){
   return options.captureContextEvidence===true&&options.anchoredSearch===true&&
-    sourceIdentity.kind!=='filesystem-v1'&&typeof sourceIdentity.sha256==='string'
+    sourceIdentity.kind==='filesystem-v1'&&typeof sourceIdentity.key==='string'
 }
 
 /** Transfer scope, not a source-specific exact batch timing/cache key. */
@@ -172,7 +171,7 @@ function compactComparisonCheckpointReport(report, catalogue) {
   return compact
 }
 
-import { planColdTemporalContextPilot, observeMatchedContextCorpus, pairTemporalContextTrial, parseTemporalContextFrameHashes, sameTemporalContextFrames, fullFileCalibrationPolicyScope, boundFullFileQualificationScope, adaptiveCalibrationScope, adaptiveCatalogueDigest, prepareAdaptiveCalibration, calibrateJointDecisionResolution, evaluateLiveJointEpoch, createJointReferenceObserver, usesIsolatedJointEvidence, calibratedPanelEconomicHeadroom, calibratedFullFileEconomicHeadroom, resolveFullFileCalibration, evaluateFullFileApproval, evaluateAuditedStagingApproval, applyCalibratedCardinality, captureFullFileReference, createFullFileReferenceObserver, canonicalPriorSourceKeys, assertReferenceTrainingContext, evaluateResearchAuditStop, collectFullFileCalibrationTrajectory } from './optimstream-adaptive-calibration.mjs'
+import { planColdTemporalContextPilot, observeMatchedContextCorpus, pairTemporalContextTrial, parseTemporalContextFrameHashes, sameTemporalContextFrames, fullFileCalibrationPolicyScope, boundFullFileQualificationScope, adaptiveCalibrationScope, adaptiveCatalogueDigest, prepareAdaptiveCalibration, calibrateJointDecisionResolution, evaluateLiveJointEpoch, createJointReferenceObserver, usesIsolatedJointEvidence, calibratedPanelEconomicHeadroom, calibratedFullFileEconomicHeadroom, evaluateFullFileApproval, evaluateAuditedStagingApproval, applyCalibratedCardinality, canonicalPriorSourceKeys, assertReferenceTrainingContext, evaluateResearchAuditStop, collectFullFileCalibrationTrajectory } from './optimstream-adaptive-calibration.mjs'
 
 const supportedFileExtensions = new Set(['.mkv', '.mp4', '.webm'])
 
@@ -923,7 +922,7 @@ export function temporalCropCarrier(colorRange){
 }
 
 /** One explicitly requested smoke trial, never a calibration or a selection. */
-export async function captureLocalTemporalContext({trial,sourcePath,sourceBytes,workDirectory,signal,sourceUnchanged,contentSha256,
+export async function captureLocalTemporalContext({trial,sourcePath,sourceBytes,workDirectory,signal,sourceUnchanged,contentSha256,sourceIdentityKind,
   measureRows,measureFrames,matchedFrames,cutCenter,scoreCenter,encodeFull,checkpoint,contract,sampleOnly=false,resumeContinuous=false}) {
   if(!trial)return {status:'unavailable',reason:'no-fresh-matched-context-extension',publicationQualified:false}
   const clock=performance.now(),scratch=await mkdtemp(path.join(workDirectory,'context-study-'))
@@ -937,7 +936,7 @@ export async function captureLocalTemporalContext({trial,sourcePath,sourceBytes,
   try{
     const canonicalContract={...contract,reservedAuditWindows:contract.reservedAuditWindows?.toSorted((a,b)=>
       a.startSeconds-b.startSeconds||a.durationSeconds-b.durationSeconds)}
-    const key=optimStreamMeasurementKey(['context-study-v1',contentSha256,canonicalContract,trial.parentScope,trial.childScope])
+    const key=optimStreamMeasurementKey([sourceIdentityKind==='filesystem-v1'?'context-study-filesystem-v2':'context-study-v1',contentSha256,canonicalContract,trial.parentScope,trial.childScope])
     const checkpointKey=sampleOnly?optimStreamMeasurementKey(['context-study-sample-pair-v1',key]):key
     const previous=await checkpoint.read(checkpointKey)
     await checkSource()
@@ -955,7 +954,7 @@ export async function captureLocalTemporalContext({trial,sourcePath,sourceBytes,
       const pair=await checkpoint.read(pairKey)??await checkpoint.findExactSamplePair?.(contract.nominationFingerprint,contentSha256)
       const window=trial.parentWindows[0],saved=pair?.windows?.[0]
       if(pair?.evidenceKind!=='matched-context-sample-pair-v1'||pair.fitEligible!==false||
-        pair.publicationQualified!==false||pair.contentSha256!==contentSha256||
+        pair.publicationQualified!==false||pair.contentSha256!==contentSha256||pair.sourceIdentityKind!==sourceIdentityKind||
         pair.candidateKey!==contract.candidateKey||pair.commandFingerprint!==contract.commandFingerprint||
         pair.nominationFingerprint!==contract.nominationFingerprint||pair.parentScope!==trial.parentScope||
         pair.childScope!==trial.childScope||pair.windows.length!==1||saved?.startSeconds!==window.startSeconds||
@@ -981,7 +980,7 @@ export async function captureLocalTemporalContext({trial,sourcePath,sourceBytes,
       const save=async(row,status,extra={})=>{
         if(!row)return researchStatus('unavailable',{reason:'matched-context-contract-unavailable'})
         await checkSource()
-        const receipt=await checkpoint.write(key,{...row,...extra,fitEligible:false,trialRole:'research-smoke',
+        const receipt=await checkpoint.write(key,{...row,...extra,fitEligible:false,trialRole:'research-smoke',sourceIdentityKind,
           wholeFileQualityAccepted:false,publicationQualified:false,nominationFingerprint:contract.nominationFingerprint,
           scoringGeometry:pair.scoringGeometry,warmContextQualified:false,reusedExactSamplePair:true,
           parentCost:pair.parentCost,childCost:pair.childCost,actualEncodeWallMs,addedVerificationWallMs})
@@ -1059,7 +1058,7 @@ export async function captureLocalTemporalContext({trial,sourcePath,sourceBytes,
       if(!encoded.completed){
         if(Number.isSafeInteger(encoded.lowerBoundBytes)&&encoded.lowerBoundBytes>=sourceBytes){
           await checkSource()
-          const receipt=await checkpoint.write(key,{evidenceKind:'matched-context-size-censor-v1',trialRole:'research-smoke',
+          const receipt=await checkpoint.write(key,{evidenceKind:'matched-context-size-censor-v1',trialRole:'research-smoke',sourceIdentityKind,
             contentSha256,candidateKey:contract.candidateKey,commandFingerprint:contract.commandFingerprint,
             parentScope:trial.parentScope,childScope:trial.childScope,sourceBytes,lowerBoundBytes:encoded.lowerBoundBytes,
             incrementalProbeWallMs,actualEncodeWallMs,nominationFingerprint:contract.nominationFingerprint,byteStatus:'size-censored',outcome:'rejected',
@@ -1118,7 +1117,7 @@ export async function captureLocalTemporalContext({trial,sourcePath,sourceBytes,
       addedVerificationWallMs=performance.now()-verificationStarted
       await checkSource()
       const receipt=await checkpoint.write(checkpointKey,{...shared,evidenceKind:'matched-context-sample-pair-v1',
-        trialRole:'research-smoke',parentScope:trial.parentScope,childScope:trial.childScope,
+        trialRole:'research-smoke',sourceIdentityKind,parentScope:trial.parentScope,childScope:trial.childScope,
         shortDenoised:aScore,refinedDenoised:bScore,nominationFingerprint:contract.nominationFingerprint,
         timingMode:'isolated',parentCost,childCost,addedVerificationWallMs,centerScoringWallMs:performance.now()-scoringStarted,
         scoringGeometry:sharedRightEdge?'shared-right-edge-center-reset':'interior-center-reset',
@@ -1136,7 +1135,7 @@ export async function captureLocalTemporalContext({trial,sourcePath,sourceBytes,
     addedVerificationWallMs=performance.now()-verificationStarted
     if(!receipt)return researchStatus('unavailable',{reason:'matched-context-contract-unavailable'})
     await checkSource()
-    const recorded=await checkpoint.write(key,{...receipt,fitEligible:false,trialRole:'research-smoke',
+    const recorded=await checkpoint.write(key,{...receipt,fitEligible:false,trialRole:'research-smoke',sourceIdentityKind,
       centerOutcome:qualityRegressed?'center-quality-regression':'no-center-quality-regression',
       wholeFileQualityAccepted:false,observedMeasure:'full-container-actual-bytes',nominationFingerprint:contract.nominationFingerprint,actualEncodeWallMs,addedVerificationWallMs})
     return researchStatus('observed',{reused:false,receipt:recorded})
@@ -1171,7 +1170,8 @@ export async function withComparisonCheckpoint(file, work, contract) {
       const content = await handle.readFile('utf8')
       if (!content.endsWith('\n')) throw new Error('Incomplete comparison checkpoint record')
       const [start, ...rows] = content.slice(0, -1).split('\n').map(JSON.parse)
-      if (start.event !== 'comparison-start' || start.sourceIdentity?.sha256 !== contract.sourceIdentity.sha256 ||
+      if (start.event !== 'comparison-start' || start.sourceIdentity?.kind !== contract.sourceIdentity.kind ||
+          optimStreamSourceKey(start.sourceIdentity) !== optimStreamSourceKey(contract.sourceIdentity) ||
           start.sourceIdentity?.bytes !== contract.sourceIdentity.bytes ||
           JSON.stringify(start.plannedArms) !== JSON.stringify(contract.plannedArms) ||
           start.fullSampleEvidence !== contract.fullSampleEvidence ||
@@ -1248,9 +1248,9 @@ export async function compareLocalSolvers(policy, measurement, modules, sourcePa
     throw new Error('Solver comparison requires an absolute local video path')
   const input = await lstat(sourcePath, { bigint: true })
   if (!input.isFile()) throw new Error('Solver comparison requires a regular source file')
-  const hashStarted = performance.now()
-  const identity = await resolveOptimStreamSourceIdentity(sourcePath, { expectedStat: input, expectedSha256: modules.options.expectedSourceSha256, identityMode: 'content' })
-  const initialHashWallMs = performance.now() - hashStarted
+  const identityStarted = performance.now()
+  const identity = await resolveOptimStreamSourceIdentity(sourcePath, { expectedStat: input, expectedSourceKey: modules.options.expectedSourceKey })
+  const initialIdentityWallMs = performance.now() - identityStarted
   const solverKinds = modules.options.comparisonSolverKinds ?? modules.solver.optimizationSolverKinds
   const matchedMux = modules.options.matchedMuxOrder ? { version: 1, order: modules.options.matchedMuxOrder,
     seedPolicy: modules.options.comparisonSeedPolicy } : undefined
@@ -1313,8 +1313,8 @@ export async function compareLocalSolvers(policy, measurement, modules, sourcePa
       const { comparisonCatalogue: _comparisonCatalogue, comparisonSeed: _comparisonSeed, ...compactReport } = report
       return { ...arm, report: compactReport }
     })
-    const result = { evidenceKind: 'live-solver-comparison', sourceIdentity: identity, sourceHashReads: 1,
-      initialHashWallMs, resumedArms, totalWallMs: performance.now() - started,
+    const result = { evidenceKind: 'live-solver-comparison', sourceIdentity: identity, sourceHashReads: 0,
+      initialIdentityWallMs, resumedArms, totalWallMs: performance.now() - started,
       executionMode: 'serial-independent-searches', catalogueKey: session.catalogueKey, partial: Boolean(failure) || results.some(row => row.report.partial),
       ...(session.catalogue ? { comparisonCatalogue: session.catalogue } : {}),
       ...(session.seed ? { comparisonSeed: session.seed } : {}),
@@ -1440,16 +1440,13 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     sharedAnchoredComparison: session?.requirePooledSeed })
   if (session && (session.sourcePath !== sourcePath || !sameOptimStreamSourceStat(session.input, input)))
     throw new Error('Source changed between solver arms')
-  // Production always uses local stat identity. Preserve exact content
-  // binding only for isolated research captures, calibration and comparisons.
+  if(modules.options.fullFileReferenceCapture||modules.options.fullFileReference||
+      modules.options.jointReference||modules.options.jointCalibrationShadow||
+      process.env.TOTALITY_OPTIMSTREAM_ADAPTIVE_QUALIFICATION==='1'||process.env.TOTALITY_OPTIMSTREAM_ADAPTIVE_CALIBRATION)
+    throw new Error('Live statistical qualification requires independent content identity; historical evidence is offline only')
   const sourceIdentity = await resolveOptimStreamSourceIdentity(sourcePath, {
-    expectedStat: input,
-    expectedSha256: modules.options.expectedSourceSha256,
-    expectedSourceKey: modules.options.expectedSourceKey,
-    sessionIdentity: session?.identity,
-    identityMode: session || modules.options.capture || modules.options.anchoredSearch || process.env.TOTALITY_OPTIMSTREAM_ADAPTIVE_QUALIFICATION === '1' ||
-      process.env.TOTALITY_OPTIMSTREAM_ADAPTIVE_CALIBRATION ? 'content' : 'filesystem',
-    signal: parentSignal,
+    expectedStat: input,expectedSourceKey: modules.options.expectedSourceKey,
+    sessionIdentity: session?.identity,signal: parentSignal,
   })
   const sourceKey = optimStreamSourceKey(sourceIdentity)
   trace?.('preflight', { stage: 'source-identity-complete', reused: Boolean(session), identityKind: sourceIdentity.kind ?? 'content-sha256',
@@ -1668,8 +1665,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     const matchedMuxPreflightMs = {}
     const contextPacketAccounting=isTemporalContextPacketStudy(sourceIdentity,modules.options)
     let contextPacketReceipt,contextTargetMuxReceipt
-    const authoritativeSourceKey = comparisonMux||contextPacketAccounting ? optimStreamSourceKey(await resolveOptimStreamSourceIdentity(sourcePath,
-      { expectedStat: input, identityMode: 'filesystem', signal: parentSignal })) : sourceKey
+    const authoritativeSourceKey = sourceKey
     const packetAccounting=sourceIdentity.kind==='filesystem-v1'&&!capture&&!session&&!reviewDirectory&&
       !experimentalMeasurement&&!qualification&&!calibrationPath&&
       (anchoredSelection||modules.options.solverKind==='anchored-replacement-experimental'||
@@ -2508,97 +2504,8 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     if(modules.options.fullFileReference)assertReferenceTrainingContext(modules.options.fullFileReference,referenceTrainingContext)
     const fullFileQualificationScope=boundFullFileQualificationScope(fullFilePolicyScope,referencePriorEvidence,referenceSeedPolicy)
     let fullFileCalibration,fullFileEvaluation
-    if(modules.options.fullFileReferenceCapture){
-      if(sourceIdentity.kind!=='filesystem-v1'||!nativeMetric||grainPolicy!=='preserve'||
-        !auditPlan?.independent||!(maximumOutputBytesPerSecond>0)||retainedStreams.some(stream=>!['audio','subtitle'].includes(stream.codec_type)))
-        throw new Error('Full-file reference capture requires a supported native scoring model, known retention rates and an independent audit plan')
-      const referenceSignal=parentSignal
-      const content=await hashOptimStreamSourceIdentity(sourcePath,input,referenceSignal)
-      const countFrames=async file=>{
-        const info=await readProbeMetadata(measurement,modules.ffprobe,
-          ['-v','error',...localInput,'-count_frames','-select_streams','v:0','-show_streams','-of','json',file],referenceSignal)
-        const count=Number(info.streams?.[0]?.nb_read_frames)
-        if(!Number.isSafeInteger(count)||count<1)throw new Error('Full-frame count unavailable')
-        return count
-      }
-      const sourceFrames=await countFrames(sourcePath)
-      const completeAnalysis=async(file,metadataAnalysis)=>modules.packetScanner.applyPacketMetricsToAnalysis(metadataAnalysis,
-        await modules.packetScanner.scanFFprobePacketMetrics(modules.ffprobe,file,{signal:referenceSignal,inputArgs:localInput}))
-      const timingAnalysis=sourcePacketMetrics?modules.packetScanner.applyPacketMetricsToAnalysis(analysis,sourcePacketMetrics):await completeAnalysis(sourcePath,analysis)
-      const copyHash=file=>runner.run(modules.ffmpeg,['-v','error','-i',file,'-map','0:a?','-map','0:s?','-c','copy','-f','streamhash','-hash','sha256','-'],referenceSignal)
-      const sourceCopyHash=retainedStreams.length?(await copyHash(sourcePath)).trim():undefined
-      const dispositionSignature=streams=>streams.filter(stream=>['audio','subtitle'].includes(stream.codec_type))
-        .map(stream=>[stream.codec_type,Object.keys(stream.disposition??{}).filter(flag=>stream.disposition[flag]===1).sort()])
-      // One private full encode at a time. Do not prune oversized reference
-      // coordinates, since their signed savings are part of the truth domain.
-      const reference=await captureFullFileReference({catalogue,sourceFrames,scope:fullFileQualificationScope,sourceKey,
-        contentSha256:content.sha256,signal:referenceSignal,metricBasis,sameMetricContract:policy.sameOptimizationMetricContract,
-        commandFingerprint:point=>optimStreamCommandFingerprint(commandFor(point)),
-        readCoordinate:identity=>modules.observationStore.readFullFileReferenceCoordinate(identity),
-        async recordCoordinate(identity,row){
-          if(!await sourceUnchanged())throw new Error('Source changed before checkpointing full-file reference')
-          return modules.observationStore.recordFullFileReferenceCoordinate(identity,row)
-        },
-        async measure(point){
-          referenceSignal?.throwIfAborted()
-          if(!await sourceUnchanged())throw new Error('Source changed before full-file reference encoding')
-          const scratch=await mkdtemp(path.join(directory,'full-reference-'))
-          try{
-            const staged=path.join(scratch,'reference'+outputExtension)
-            const options=optionsFor(point),template=commandFor(point)
-            const started=performance.now()
-            const encoded=await modules.fullFileEncoder.encode({binary:modules.ffmpeg,inputPath:sourcePath,outputPath:staged,
-              template,outputMode:'new',inputArgs:localInput,durationMs:analysis.durationMs,signal:referenceSignal})
-            const actualEncodeWallMs=performance.now()-started
-            if(!encoded)throw new Error('Incomplete full-file reference encoding')
-            const actualOutputBytes=Number((await stat(staged,{bigint:true})).size)
-            const outputFrameCount=await countFrames(staged)
-            // A single whole-source interval pools actual aligned frames,
-            // rather than extrapolating held-out sample quality.
-            const quality=await service.assessOutputQuality({sourcePath,outputPath:staged,outputDirectory:scratch,
-              durationMs:analysis.durationMs,samplePositions:[.5],qualityProfile,signal:referenceSignal},
-              analysis.durationMs/1000,true)
-            if(!policy.sameOptimizationMetricContract(metricBasis,quality.metricBasis))
-              throw new Error('Full-file reference metric contract changed')
-            const stagedMetadata=await readProbeMetadata(measurement,modules.ffprobe,
-              ['-v','error',...localInput,'-show_format','-show_streams','-of','json',staged],referenceSignal)
-            const outputAnalysis=await completeAnalysis(staged,modules.parser.parseFFprobeOutput(staged,stagedMetadata))
-            await modules.verify.verifyCompletedOutputStreams({sourceAnalysis:analysis,timingAnalysis,outputAnalysis,options,
-              params:{encoder:point.encoder,expectedAudioCount:analysis.audioTracks.length,
-                expectedSubtitleCount:analysis.subtitleTracks.length,sourceHdrFormat:analysis.video?.hdrFormat},
-              runner,binary:modules.ffmpeg,outputPath:staged,signal:referenceSignal})
-            if(retainedStreams.length&&(JSON.stringify(dispositionSignature(metadata.streams))!==JSON.stringify(dispositionSignature(stagedMetadata.streams))||
-              sourceCopyHash!==(await copyHash(staged)).trim()))throw new Error('Retained stream evidence differs in full-file reference')
-            if(!await sourceUnchanged())throw new Error('Source changed during full-file reference')
-            const row={...point,metricBasis:quality.metricBasis,actualOutputBytes,actualEncodeWallMs,
-              frameCount:quality.frameCount,outputFrameCount,vmafMean:quality.vmafMean,vmafP5:quality.vmafP5,
-              cambiMean:quality.cambiMean,pooledStructuralVmaf:quality.pooledStructuralVmaf,
-              streamsVerified:true,commandFingerprint:optimStreamCommandFingerprint(template)}
-            trace?.('full-file-reference-coordinate',row)
-            return row
-          }catch(error){
-            terminationUnconfirmed ||= error instanceof measurement.OptimStreamTerminationError
-            throw error
-          }finally{if(!terminationUnconfirmed)await cleanMeasurementDirectory(scratch)}
-        }})
-      if(!await sourceUnchanged())throw new Error('Source changed during full-file reference capture')
-      return {evidenceKind:'full-file-reference-capture-v1',sourceIdentity,fullFilePolicyScope,fullFileQualificationScope,...referenceTrainingContext,
-        reference,sourceBytes:Number(input.size),durationSeconds:analysis.durationMs/1000,
-        retainedBytesPerSecond,maximumVideoRate:maximumOutputBytesPerSecond,measurementFingerprint,
-        capabilityFingerprint:fingerprint,tuningWindows:searchWindows,auditWindows:auditPlan.windows,
-        publicationQualified:false}
-    }
-    if(configuredFullFileCalibration){
-      fullFileCalibration=priorSnapshotStable?
-        resolveFullFileCalibration(configuredFullFileCalibration,{scope:fullFileQualificationScope,sourceKey}):
-        {status:'insufficient-calibration',reason:'training-prior-corpus-changed-during-read'}
-      if(fullFileCalibration.status==='available'){
-        // Copied/renamed calibration titles are not independent titles.
-        const content=await hashOptimStreamSourceIdentity(sourcePath,input,parentSignal)
-        fullFileCalibration=resolveFullFileCalibration(configuredFullFileCalibration,
-          {scope:fullFileQualificationScope,sourceKey,contentSha256:content.sha256})
-      }
-    }
+    if(configuredFullFileCalibration) fullFileCalibration={status:'insufficient-calibration',
+      reason:'historical-content-qualification-not-compatible-with-filesystem-identity'}
     const jointInput=modules.options.jointCalibrationShadow
     let jointEnvelope, jointExcludedSources, latestJointDecision, latestJointPanelDecision
     if(jointInput){
@@ -2613,14 +2520,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       if(jointEnvelope.scope!==jointDecisionScope||jointExcludedSources.includes(sourceKey)||sourceIdentity.sha256!==sourceKey)
         throw new Error('Joint shadow calibration is incompatible with this source or measurement policy')
     }
-    const referenceOptions={sourceBytes:Number(input.size),durationSeconds:analysis.durationMs/1000,retainedBytesPerSecond,
-      maximumVideoRate:maximumOutputBytesPerSecond,candidateKey:policy.candidateEncodingKey,
-      comparable:policy.isComparableOptimStreamObservation,qualityBasis:'symmetric-filtered'}
-    const referenceObserver=modules.options.fullFileReference?createFullFileReferenceObserver(modules.options.fullFileReference,{
-      scope:fullFileQualificationScope,sourceKey,contentSha256:(await hashOptimStreamSourceIdentity(sourcePath,input,parentSignal)).sha256,
-      catalogue,tuningWindows:searchWindows,auditWindows:auditPlan?.windows,options:referenceOptions,
-      sameMetricContract:policy.sameOptimizationMetricContract,metricBasis,
-      commandFingerprint:point=>optimStreamCommandFingerprint(commandFor(point))}):
+    const referenceObserver=
       modules.options.jointReference?createJointReferenceObserver(modules.options.jointReference,{
       scope:jointDecisionScope,sourceSha256:sourceKey,catalogue,tuningWindows:searchWindows,auditWindows:auditPlan?.windows,
       options:{sourceBytes:Number(input.size),durationSeconds:analysis.durationMs/1000,retainedBytesPerSecond,
@@ -3584,7 +3484,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     reconcileFinalistReserve('initial-evidence')
     const runTemporalContextStudy=async(trial,nominationFingerprint,sampleOnly=false)=>{
       const contextSignal=budget.validationSignal
-      if(!trial||!nativeMetric||!sourceIdentity.sha256||!auditPlan?.independent||grainPolicy!=='preserve'||
+      if(!trial||!nativeMetric||!sourceKey||!auditPlan?.independent||grainPolicy!=='preserve'||
         referenceFilter||timingMode!=='isolated')
         return {status:'unavailable',reason:'requires-fresh-native-isolated-matched-extension',publicationQualified:false}
       else {
@@ -3619,7 +3519,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         }
         return captureLocalTemporalContext({
           trial,sourcePath,sourceBytes:Number(input.size),workDirectory:directory,signal:contextSignal,sourceUnchanged,
-          contentSha256:sourceIdentity.sha256,measureFrames,matchedFrames:matchedFidelityFrameEvidence,cutCenter,sampleOnly,resumeContinuous:!sampleOnly&&modules.options.resumeContextContinuous===true,
+          contentSha256:sourceKey,sourceIdentityKind:sourceIdentity.kind,measureFrames,matchedFrames:matchedFidelityFrameEvidence,cutCenter,sampleOnly,resumeContinuous:!sampleOnly&&modules.options.resumeContextContinuous===true,
           async measureRows(anchor,windows,contextDirectory){
             const frames=[]
             const measured=await measureRows([anchor],{positions:windows.map(w=>(w.startSeconds+w.durationSeconds/2)*1000/analysis.durationMs),
@@ -3683,7 +3583,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         if(!budget.validationSignal.aborted&&!searchSignal.aborted)throw error
       }
       if(scopedCandidates.length||budget.validationSignal.aborted||!(maximumOutputBytesPerSecond>0)){
-        const {sampleTrial,...nomination}=planColdTemporalContextPilot({contentSha256:sourceIdentity.sha256,
+        const {sampleTrial,...nomination}=planColdTemporalContextPilot({contentSha256:sourceKey,
           muxFingerprint:maximumOutputBytesPerSecond>0?contextMuxEvidence?.fingerprint:undefined,sourceDurationSeconds:analysis.durationMs/1000,
           ceilingMs:searchBudgetMs,remainingMs:budget.totalDeadline-performance.now(),candidates:scopedCandidates})
         const temporalContextStudy=sampleTrial&&!budget.validationSignal.aborted

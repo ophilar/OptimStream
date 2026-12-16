@@ -13,13 +13,13 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { withPolicy, replayOptimizationEvidence, replayOptimizationFixture, replayOptimStreamBenchmark, replayOptimStreamCapture, replaySingleFamilyBenchmark, replayOptimStreamStopping, replayOptimStreamSeed, compareOptimStreamSeedPolicies, boundedConsumerQualityChoices, optimizationResultExitCode } from './optimization-replay.mjs'
 
-test('explicit context research enables measured packet costing without changing content identity or ordinary paths',()=>{
+test('explicit context research enables measured packet costing with filesystem identity, excluding historical SHA and ordinary paths',()=>{
   const digest='a'.repeat(64)
   const identity=Object.freeze({sha256:digest,bytes:'1000'})
-  assert.equal(isTemporalContextPacketStudy(identity,{anchoredSearch:true,captureContextEvidence:true}),true)
+  assert.equal(isTemporalContextPacketStudy(identity,{anchoredSearch:true,captureContextEvidence:true}),false)
   assert.equal(isTemporalContextPacketStudy(identity,{anchoredSearch:true}),false)
   assert.equal(isTemporalContextPacketStudy(identity,{captureContextEvidence:true}),false)
-  assert.equal(isTemporalContextPacketStudy({kind:'filesystem-v1',key:digest},{anchoredSearch:true,captureContextEvidence:true}),false)
+  assert.equal(isTemporalContextPacketStudy({kind:'filesystem-v1',key:digest},{anchoredSearch:true,captureContextEvidence:true}),true)
   assert.equal(identity.sha256,digest)
   const packetMetrics={streamBytes:{0:800,1:200}}
   const binding=freezeComparisonEvidence(digest,packetMetrics)
@@ -120,7 +120,7 @@ test('content SHA-256 binds exact bytes across identical copies and rejects stal
   }
 })
 
-test('ordinary local identity is metadata-bound while explicit content identity remains portable', async () => {
+test('ordinary local identity is metadata-bound while historical content evidence cannot bind a live source', async () => {
   const directory = mkdtempSync(path.join(os.tmpdir(), 'optimstream-stat-identity-'))
   try {
     const a = path.join(directory, 'first.bin'), b = path.join(directory, 'copy.bin')
@@ -133,13 +133,13 @@ test('ordinary local identity is metadata-bound while explicit content identity 
     assert.equal(local.bytes, '6')
     assert.deepEqual(await resolveOptimStreamSourceIdentity(a), local)
     assert.notEqual(optimStreamSourceKey(await resolveOptimStreamSourceIdentity(b)), local.key)
-    const exact = await resolveOptimStreamSourceIdentity(a, { identityMode: 'content' })
+    const exact = await hashOptimStreamSourceIdentity(a)
     assert.deepEqual(exact, await hashOptimStreamSourceIdentity(b))
     assert.notEqual(optimStreamSourceKey(exact), local.key)
     await assert.rejects(resolveOptimStreamSourceIdentity(a, { sessionIdentity: exact }), /Source identity changed/)
-    await assert.rejects(resolveOptimStreamSourceIdentity(a, { sessionIdentity: local, identityMode: 'content' }), /Source identity changed/)
+    await assert.rejects(resolveOptimStreamSourceIdentity(a, { sessionIdentity: local, identityMode: 'content' }), /historical only/)
     assert.deepEqual(await resolveOptimStreamSourceIdentity(a, { sessionIdentity: { ...local, bytes: '999' } }), local)
-    assert.deepEqual(await resolveOptimStreamSourceIdentity(a, { expectedSha256: exact.sha256, identityMode: 'content' }), exact)
+    await assert.rejects(resolveOptimStreamSourceIdentity(a, { expectedSha256: exact.sha256 }), /historical only/)
     const report = { sourceIdentity: local, measurementScope: optimStreamMeasurementKey([local.key, 'scope']) }
     assert.equal(optimStreamReportBinding(report, { ...report }), 'exact')
     assert.equal(optimStreamReportBinding(report, { ...report, sourceIdentity: exact }), 'mismatch')
@@ -147,7 +147,7 @@ test('ordinary local identity is metadata-bound while explicit content identity 
     await assert.rejects(resolveOptimStreamSourceIdentity(a, { expectedStat: before }), /Source changed/)
     await assert.rejects(resolveOptimStreamSourceIdentity(a, { sessionIdentity: local }), /Source identity changed/)
     assert.notEqual(optimStreamSourceKey(await resolveOptimStreamSourceIdentity(a)), local.key)
-    await assert.rejects(resolveOptimStreamSourceIdentity(a, { expectedSha256: exact.sha256, identityMode: 'content' }), /Source SHA-256 mismatch/)
+    await assert.rejects(resolveOptimStreamSourceIdentity(a, { expectedSha256: exact.sha256, identityMode: 'content' }), /historical only/)
   } finally { rmSync(directory, { recursive: true, force: true }) }
 })
 
@@ -201,6 +201,12 @@ test('comparison checkpoints persist completed arms before a later failure and n
     assert.deepEqual(readFileSync(file, 'utf8').trim().split('\n').map(JSON.parse), [start, arm])
     await assert.rejects(() => withComparisonCheckpoint(file, async () => {}), { code: 'EEXIST' })
     assert.equal(await withComparisonCheckpoint(undefined, async append => { await append(start); return 42 }), 42)
+    const sha256='a'.repeat(64)
+    const historical=path.join(dir,'historical.jsonl')
+    writeFileSync(historical,JSON.stringify({...start,sourceIdentity:{sha256,bytes:'5'},plannedArms:[]})+'\n')
+    await assert.rejects(()=>withComparisonCheckpoint(historical,async()=>assert.fail('historical resume opened'),
+      {sourceIdentity:{kind:'filesystem-v1',key:sha256,bytes:'5'},plannedArms:[]}),/Incompatible comparison checkpoint/)
+
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
@@ -867,7 +873,7 @@ test('standalone rejects an unexpected filesystem identity before media probing'
     assert.match(malformed.stderr, /requires a filesystem identity key/)
     const prohibited = runStandalone(['--measure-file', input, '--expected-source-sha256', expected])
     assert.equal(prohibited.status, 1)
-    assert.match(prohibited.stderr, /restricted to research/)
+    assert.match(prohibited.stderr, /Unknown|Unsupported|invalid/i)
   } finally {
     rmSync(temp, { recursive: true, force: true })
   }
@@ -1686,7 +1692,7 @@ test('real comparison shares the full native catalogue and isolates the sampling
     assert.ok([0, 2].includes(result.status), result.error?.message ?? result.stderr)
     const comparison = JSON.parse(result.stdout)
     assert.equal(comparison.failure, undefined)
-    assert.equal(comparison.sourceHashReads, 1)
+    assert.equal(comparison.sourceHashReads, 0)
     assert.match(comparison.catalogueKey, /^[a-f0-9]{64}$/)
     const native = comparison.results.filter(row => row.sampling === 'native')
     assert.deepEqual(native.map(row => row.solverKind), solverKinds)
