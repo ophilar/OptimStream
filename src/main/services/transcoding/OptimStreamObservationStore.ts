@@ -1010,7 +1010,7 @@ export function createOptimStreamObservationStore(directory: string, options: Op
   type AuditRevealPoint = { mean:number; p5:number; videoRate:number; responseFingerprint:string }
   type AuditRevealTransition = {
     identity:string; sourceKey:string; candidateKey:string; lane:string; geometry:string;
-    auditScope:string; commandFingerprint:string; before:AuditRevealPoint; after?:AuditRevealPoint;
+    auditScope:string; commandFingerprint:string; runIdentity?:string; before:AuditRevealPoint; after?:AuditRevealPoint;
     outcome:'completed'|'rejected'; costSeconds:number;
     valuation?:{axes:string[];effortReference?:number;before:number;after:number}
   }
@@ -1018,7 +1018,7 @@ export function createOptimStreamObservationStore(directory: string, options: Op
     SHA256.test(p.responseFingerprint)&&[p.mean,p.p5].every(v=>Number.isFinite(v)&&v>=0&&v<=100)&&isFinitePositive(p.videoRate))
   const validAuditRevealTransition=(r:AuditRevealTransition)=>Boolean(r&&
     [r.identity,r.sourceKey,r.auditScope,r.commandFingerprint].every(v=>SHA256.test(v))&&
-    r.candidateKey&&r.lane&&r.geometry&&validAuditRevealPoint(r.before)&&isFinitePositive(r.costSeconds)&&
+    r.candidateKey&&r.lane&&r.geometry&&(r.runIdentity===undefined||SHA256.test(r.runIdentity))&&validAuditRevealPoint(r.before)&&isFinitePositive(r.costSeconds)&&
     (r.outcome==='completed'?validAuditRevealPoint(r.after):r.outcome==='rejected'&&r.after===undefined)&&
     (!r.valuation||(['mean,p5,savings','mean,p5,savings,encode-effort'].includes(r.valuation.axes.join(','))&&
       (r.valuation.axes.length===3?r.valuation.effortReference===undefined:isFinitePositive(r.valuation.effortReference))&&
@@ -1037,6 +1037,34 @@ export function createOptimStreamObservationStore(directory: string, options: Op
     ).all(scope,sourceKey,Math.min(maxEntries,DEFAULT_WARM_START_LIMIT)).map(({payload})=>{
       const row:AuditRevealTransition=JSON.parse(payload)
       if(!validAuditRevealTransition(row))throw new Error('Invalid stored final audit transition')
+      return row
+    }))
+  }
+
+  // A compact receipt references an already persisted exact tuning
+  // observation. Unresolved attempts are retained, never imputed.
+  type TuningProbeReveal = {
+    identity:string; sourceKey:string; runIdentity:string; candidateKey:string; lane:string; geometry:string;
+    auditScope:string; commandFingerprint:string; responseFingerprint?:string;
+    costSeconds:number; maximumVideoRate:number
+  }
+  const validTuningProbeReveal=(r:TuningProbeReveal)=>Boolean(r&&
+    [r.identity,r.sourceKey,r.runIdentity,r.auditScope,r.commandFingerprint].every(v=>SHA256.test(v))&&
+    r.candidateKey&&r.lane&&r.geometry&&(r.responseFingerprint===undefined||SHA256.test(r.responseFingerprint))&&
+    isFinitePositive(r.costSeconds)&&isFinitePositive(r.maximumVideoRate))
+  const recordTuningProbeReveal=async(scope:string,row:TuningProbeReveal)=>{
+    assertIdentity(scope)
+    if(!validTuningProbeReveal(row))throw new Error('Invalid tuning probe reveal')
+    await withDatabase(db=>db.prepare('INSERT OR IGNORE INTO fidelity_transition_receipts VALUES (?,?,?,?)')
+      .run(scope,row.identity,row.sourceKey,JSON.stringify(row)))
+  }
+  const readTuningProbeReveals=async(scope:string,sourceKey:string):Promise<TuningProbeReveal[]>=>{
+    assertIdentity(scope);assertIdentity(sourceKey)
+    return withDatabase(db=>db.prepare<[string,string,number],{payload:string}>(
+      'SELECT payload FROM fidelity_transition_receipts WHERE scope=? AND source_key<>? ORDER BY rowid DESC LIMIT ?'
+    ).all(scope,sourceKey,Math.min(maxEntries,DEFAULT_WARM_START_LIMIT)).map(({payload})=>{
+      const row:TuningProbeReveal=JSON.parse(payload)
+      if(!validTuningProbeReveal(row))throw new Error('Invalid stored tuning probe reveal')
       return row
     }))
   }
@@ -1276,5 +1304,5 @@ export function createOptimStreamObservationStore(directory: string, options: Op
     }).immediate())
   }
 
-  return { recordFidelityTransition, readFidelityTransitions, recordAuditRevealTransition, readAuditRevealTransitions, readVerifiedOutputFeedback, recordVerifiedOutputFeedback, readRejectedOutputFeedback, recordRejectedOutputFeedback, registerFullFileCalibrationPlan, readFullFileCalibrationPlan, recordFullFileCalibrationTrajectory, rejectFullFileCalibrationPlan, readActiveFullFileCalibration, activateFullFileCalibration, readFullFileReferenceCoordinate, readContextPairByNomination, readMatchedContextShadowCorpus, recordFullFileReferenceCoordinate, readConcurrentBatchCosts, recordConcurrentBatchCost, trainingPriorFingerprint, readMuxProjection, recordMuxProjection, readSourcePacketMetrics, recordSourcePacketMetrics, readSamplingPlan, recordSamplingPlan, recordSelectionApprovals, hasSelectionApproval, read, readExact, readProgressiveAuditBlock, upsert, upsertMany, upsertMeasured, readWarmStarts, readSameSourceWarmStarts, readTransferObservations, upsertSizeRejection, readSizeRejections, archivedObservationCount, upsertMarginalUtilityTrajectory, readMarginalUtilityHistory }
+  return { recordFidelityTransition, readFidelityTransitions, recordAuditRevealTransition, readAuditRevealTransitions, recordTuningProbeReveal, readTuningProbeReveals, readVerifiedOutputFeedback, recordVerifiedOutputFeedback, readRejectedOutputFeedback, recordRejectedOutputFeedback, registerFullFileCalibrationPlan, readFullFileCalibrationPlan, recordFullFileCalibrationTrajectory, rejectFullFileCalibrationPlan, readActiveFullFileCalibration, activateFullFileCalibration, readFullFileReferenceCoordinate, readContextPairByNomination, readMatchedContextShadowCorpus, recordFullFileReferenceCoordinate, readConcurrentBatchCosts, recordConcurrentBatchCost, trainingPriorFingerprint, readMuxProjection, recordMuxProjection, readSourcePacketMetrics, recordSourcePacketMetrics, readSamplingPlan, recordSamplingPlan, recordSelectionApprovals, hasSelectionApproval, read, readExact, readProgressiveAuditBlock, upsert, upsertMany, upsertMeasured, readWarmStarts, readSameSourceWarmStarts, readTransferObservations, upsertSizeRejection, readSizeRejections, archivedObservationCount, upsertMarginalUtilityTrajectory, readMarginalUtilityHistory }
 }

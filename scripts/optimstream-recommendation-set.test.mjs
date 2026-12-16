@@ -3,7 +3,7 @@ import { validateFrozenSamplingPlan, chooseProgressiveAuditBatch, createIndepend
 import { candidateEncodingKey } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
 import { test } from 'node:test'
 import { planColdTemporalContextPilot, parseTemporalContextFrameHashes, sameTemporalContextFrames, pairTemporalContextTrial, summarizeMatchedContextEvidence, observeMatchedContextCorpus, fullFileCalibrationPolicyScope, boundFullFileQualificationScope, installFullFileCalibration, registerFullFileCalibrationPlan, collectFullFileCalibrationTrajectory, calibratedPanelEconomicHeadroom, calibratedFullFileEconomicHeadroom, evaluateFullFileApproval, evaluateAuditedStagingApproval, resolveCalibratedCardinality, applyCalibratedCardinality, captureFullFileReference, createFullFileReferenceObserver, assembleFullFileCalibration, resolveFullFileCalibration, canonicalPriorSourceKeys, assertReferenceTrainingContext, evaluateResearchAuditStop, assembleJointReferenceCalibration, usesIsolatedJointEvidence, createJointReferenceObserver, evaluateLiveJointEpoch, evaluateJointDecisionEnvelope, calibrateJointDecisionResolution, replayJointDecision, replayJointCatalogueTrajectory } from './optimstream-adaptive-calibration.mjs'
-import { evaluateOutputContinuation, linkedFidelityOutputEvidence, priceAuditCompletion, outputRevealUtility, estimateOutputOpportunityRate, stagedOutputScenarios, priceStagedOutputAction, fidelityTransferGeometry, fidelityPairSupport, historicalFidelityPairs, modelMatchedOutputErrors, expectedGainWithMatchedOutputErrors, matchedOutputContextPairs, provisionalRecommendationSet, isFeasibleAnchoredRecommendation, summarizeRecommendationProjection, summarizeMeasuredActionDomain, createMeasuredSubsetRefinement, compatibleRefinedKeys, createNestedFidelityProgression, chooseConcurrentScoreCapacity, summarizeConcurrentActionDomain, accumulatePairedDiscrepancy, completedOutputDiscrepancies, widenWithPairedDiscrepancy, evaluateJointActionEconomics, jointEconomicStopReceipt, jointSearchCompletion, preferredProbeAcquisition, measuredAuditPair, estimateConcurrentRecommendationPair, planConcurrentQuadratureRefinement, estimateConcurrentBatchCost, selectRecommendationAction, nominateAuditReplacementPool, measureBatchMarginalUtility, matchedRecommendationPanelEvidence, boundJointRecommendationGap, estimateFidelityAction, estimateJointFidelityAction, nominateConcurrentRefinement, buildMixedMeasuredActionPanel, summarizeMixedConcurrentDomain, summarizeProbeMeasuredConcurrentDomain, combineConcurrentActionDomains, matchedFidelityFrameEvidence, measuredFidelityPair, recommendationQuality, recommendationVideoRate, recommendationEncodeEffort, measuredRecommendationPoints, selectAnchoredRecommendationSet, measuredRecommendationSet, prepareAnchoredReplacementGain, prepareJointQualityDiscovery, measureMarginalUtility, estimateMarginalUtilityRate, estimateTitleMarginalUtilityRate, estimatedEconomicBound } from '../src/main/services/OptimStreamRecommendationSet.mjs'
+import { evaluateOutputContinuation, linkedFidelityOutputEvidence, priceAuditCompletion, priceProbeAuditCompletion, outputRevealUtility, estimateOutputOpportunityRate, stagedOutputScenarios, priceStagedOutputAction, fidelityTransferGeometry, fidelityPairSupport, historicalFidelityPairs, modelMatchedOutputErrors, expectedGainWithMatchedOutputErrors, matchedOutputContextPairs, provisionalRecommendationSet, isFeasibleAnchoredRecommendation, summarizeRecommendationProjection, summarizeMeasuredActionDomain, createMeasuredSubsetRefinement, compatibleRefinedKeys, createNestedFidelityProgression, chooseConcurrentScoreCapacity, summarizeConcurrentActionDomain, accumulatePairedDiscrepancy, completedOutputDiscrepancies, widenWithPairedDiscrepancy, evaluateJointActionEconomics, jointEconomicStopReceipt, jointSearchCompletion, preferredProbeAcquisition, measuredAuditPair, estimateConcurrentRecommendationPair, planConcurrentQuadratureRefinement, estimateConcurrentBatchCost, selectRecommendationAction, nominateAuditReplacementPool, measureBatchMarginalUtility, matchedRecommendationPanelEvidence, boundJointRecommendationGap, estimateFidelityAction, estimateJointFidelityAction, nominateConcurrentRefinement, buildMixedMeasuredActionPanel, summarizeMixedConcurrentDomain, summarizeProbeMeasuredConcurrentDomain, combineConcurrentActionDomains, matchedFidelityFrameEvidence, measuredFidelityPair, recommendationQuality, recommendationVideoRate, recommendationEncodeEffort, measuredRecommendationPoints, selectAnchoredRecommendationSet, measuredRecommendationSet, prepareAnchoredReplacementGain, prepareJointQualityDiscovery, measureMarginalUtility, estimateMarginalUtilityRate, estimateTitleMarginalUtilityRate, estimatedEconomicBound } from '../src/main/services/OptimStreamRecommendationSet.mjs'
 
 const p = (key, mean, p5, savings, effort) => ({ key, mean, p5, savings, effort })
 const sample = [p('quality', .99, .98, .1, 2), p('compact', .9, .89, .8, 1),
@@ -2407,4 +2407,28 @@ test('audit completion joins exact observed suffixes without pricing missing or 
  assert.equal(priceAuditCompletion([a0,{...a1,before:point('different',91)},b0],args),undefined)
  assert.equal(priceAuditCompletion([a0,a1,{...a1,identity:'alternative'},b0],args),undefined)
  assert.equal(priceAuditCompletion([a0,a1,b0],{...args,remainingBlocks:3}),undefined)
+})
+
+test('probe continuation requires exact same-run audit coverage of every retained attempt',()=>{
+ const axes=['mean','p5','savings'],positions=[.2,.8],durations=[1,1],tuning=[[.5],[2]]
+ const geometry=JSON.stringify([positions,durations,...tuning])
+ const g0=JSON.stringify([positions,durations,2,0,tuning]),g1=JSON.stringify([positions,durations,1,1])
+ const point=(responseFingerprint,mean=90,videoRate=4)=>({responseFingerprint,mean,p5:80,videoRate})
+ const row=(sourceKey,identity,extra={})=>({sourceKey,identity,runIdentity:sourceKey,candidateKey:'x',lane:'gpu',
+  auditScope:'scope',commandFingerprint:'command',geometry,responseFingerprint:'t',costSeconds:2,maximumVideoRate:8,...extra})
+ const a=row('a','p1'),b=row('b','p2')
+ const audit=(probe,identity,g,before,after,costSeconds,extra={})=>({...probe,identity,geometry:g,before,after,costSeconds,outcome:'completed',...extra})
+ const t=point('t'),m=point('m',91),z=point('z',92,2)
+ const a0=audit(a,'a0',g0,t,m,3),a1=audit(a,'a1',g1,m,z,4),b0=audit(b,'b0',g0,t,undefined,1,{outcome:'rejected'})
+ const calls=[],args={sourceKey:'current',candidateKey:'x',lane:'gpu',geometry,remainingBlocks:2,terminal:[],
+  sourceBytes:1000,durationSeconds:100,retainedRate:2,terminalPrice:s=>{
+   calls.push(s);return {key:'x',status:'priced',axes,expectedTerminalUtility:.4,estimatedAttemptCostSeconds:5}}}
+ const result=priceProbeAuditCompletion([a,b],[a0,a1,b0],args)
+ assert.equal(result.costSeconds,6);assert.equal(result.sources,2)
+ assert.deepEqual(calls,[{quality:{mean:92,p5:80},projectedBytes:400,excludedSource:'a'}])
+ assert.equal(result.scenarios[1].terminal.length,0)
+ assert.equal(priceProbeAuditCompletion([a,b],[a0,{...a1,runIdentity:'other'},b0],args),undefined)
+ assert.equal(priceProbeAuditCompletion([a,b,row('c','p3',{responseFingerprint:undefined})],[a0,a1,b0],args),undefined)
+ assert.equal(priceProbeAuditCompletion([a,b],[a0,a1],args),undefined)
+ assert.equal(priceProbeAuditCompletion([a,b],[a0,a1,b0],{...args,terminalPrice:()=>undefined}),undefined)
 })

@@ -1,4 +1,4 @@
-import { measuredRecommendationSet, isFeasibleAnchoredRecommendation, provisionalRecommendationSet, summarizeRecommendationProjection, recommendationQuality, measuredFidelityPair, matchedFidelityFrameEvidence, estimateFidelityAction, estimateJointFidelityAction, fidelityTransferGeometry, fidelityPairSupport, historicalFidelityPairs, nominateConcurrentRefinement, buildMixedMeasuredActionPanel, summarizeMixedConcurrentDomain, summarizeProbeMeasuredConcurrentDomain, combineConcurrentActionDomains, summarizeConcurrentActionDomain, measuredAuditPair, nominateAuditReplacementPool, selectRecommendationAction, accumulatePairedDiscrepancy, completedOutputDiscrepancies, modelMatchedOutputErrors, stagedOutputScenarios, priceStagedOutputAction, evaluateOutputContinuation, linkedFidelityOutputEvidence, priceAuditCompletion, outputRevealUtility, estimateOutputOpportunityRate, recommendationVideoRate, recommendationEncodeEffort, evaluateJointActionEconomics, jointEconomicStopReceipt, jointSearchCompletion, preferredProbeAcquisition, createNestedFidelityProgression, estimateTitleMarginalUtilityRate, createMeasuredSubsetRefinement, measuredRecommendationPoints, compatibleRefinedKeys, summarizeMeasuredActionDomain } from '../src/main/services/OptimStreamRecommendationSet.mjs'
+import { measuredRecommendationSet, isFeasibleAnchoredRecommendation, provisionalRecommendationSet, summarizeRecommendationProjection, recommendationQuality, measuredFidelityPair, matchedFidelityFrameEvidence, estimateFidelityAction, estimateJointFidelityAction, fidelityTransferGeometry, fidelityPairSupport, historicalFidelityPairs, nominateConcurrentRefinement, buildMixedMeasuredActionPanel, summarizeMixedConcurrentDomain, summarizeProbeMeasuredConcurrentDomain, combineConcurrentActionDomains, summarizeConcurrentActionDomain, measuredAuditPair, nominateAuditReplacementPool, selectRecommendationAction, accumulatePairedDiscrepancy, completedOutputDiscrepancies, modelMatchedOutputErrors, stagedOutputScenarios, priceStagedOutputAction, evaluateOutputContinuation, linkedFidelityOutputEvidence, priceAuditCompletion, priceProbeAuditCompletion, outputRevealUtility, estimateOutputOpportunityRate, recommendationVideoRate, recommendationEncodeEffort, evaluateJointActionEconomics, jointEconomicStopReceipt, jointSearchCompletion, preferredProbeAcquisition, createNestedFidelityProgression, estimateTitleMarginalUtilityRate, createMeasuredSubsetRefinement, measuredRecommendationPoints, compatibleRefinedKeys, summarizeMeasuredActionDomain } from '../src/main/services/OptimStreamRecommendationSet.mjs'
 import { independentComparisonPlan, independentValidationPlan, validateFrozenSamplingPlan, orderIndependentAuditPlan, isAbortFrom, createOptimizationTimeBudget, estimateFinalistPanelMs, planActionableFinalistReserve, FINALIST_VALIDATION_POSITIONS, FINALIST_VALIDATION_WINDOW_SECONDS, COMPLETED_OUTPUT_VALIDATION_POSITIONS, createIndependentFinalistPanel, selectIndependentPanelFinalist, evaluateFinalistMeasurement, validateSelectionBindings, selectionApprovalBinding, qualifiedObservationBinding, chooseProgressiveAuditBatch, auditProgressiveRecommendationSet, captureMatchedCataloguePanels, createProgressiveAuditReceiptCache } from '../src/main/services/OptimizationFinalistValidation.mjs'
 import { link, lstat, mkdir, mkdtemp, open, readFile, readdir, stat, statfs } from 'node:fs/promises'
 import { randomInt, randomUUID } from 'node:crypto'
@@ -2631,6 +2631,9 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     const terminalAuditScope=fidelityHistoryScope&&grainPolicy==='preserve'&&progressiveBlocks.length>0
       ?optimStreamMeasurementKey(['ordinary-final-audit-reveal-v1',fidelityHistoryScope]):undefined
     const terminalAuditHistory=terminalAuditScope?await modules.observationStore.readAuditRevealTransitions(terminalAuditScope,sourceKey):[]
+    const probeRevealScope=terminalAuditScope?optimStreamMeasurementKey(['ordinary-probe-reveal-v1',terminalAuditScope]):undefined
+    const probeRevealHistory=probeRevealScope?await modules.observationStore.readTuningProbeReveals(probeRevealScope,sourceKey):[]
+    const continuationRunIdentity=probeRevealScope?optimStreamMeasurementKey(['ordinary-continuation-run-v1',randomUUID()]):undefined
     const terminalAuditShadow=[]
     let contextTrial
     const contextAcquisition=modules.options.captureContextEvidence?{gates:{},maxNominated:0,maxAffordableCold:0}:undefined
@@ -3233,6 +3236,54 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     // Shadow only: an individually complete, feasible independent audit is
     // a potential staging coordinate, not an issued execution approval.
     // Use the actual progressive receipt path; never dispatch extra work.
+    const auditProgressFor=row=>qualificationReceipts.progress(row,progressiveBlocks.length,measurement.poolProgressiveAuditCandidate)
+    const continuationPrice=(row,key,effortReference,{quality,projectedBytes,excludedSource}={})=>{
+      const q=quality??recommendationQuality(row,'symmetric-filtered')
+      const durationSeconds=analysis.durationMs/1000,sourceBytes=Number(input.size)
+      const bytes=projectedBytes??(recommendationVideoRate(row)+retainedBytesPerSecond)*durationSeconds
+      const allowed=rows=>excludedSource?rows.filter(r=>r.sourceKey!==excludedSource):rows
+      const model=stagedOutputScenarios(allowed(verifiedOutputHistory),allowed(rejectedOutputHistory),{
+        sourceKey,candidateKey:key,lane:policy.candidateDeviceKey(row),metricBasis,windows:auditPlan.windows,
+        sameMetricContract:policy.sameOptimizationMetricContract,durationSeconds,sourceBytes,projectedBytes:bytes,quality:q})
+      const result=priceStagedOutputAction(model,effortReference)
+      return {key,...(result?{status:'priced',...result}:{status:'unpriced'})}
+    }
+    const continuationTerminals=effortReference=>measured.flatMap(row=>{
+      const p=auditProgressFor(row)
+      return p.complete&&p.pooled&&isFeasibleAnchoredRecommendation(p.pooled,recommendationOptions)
+        ?[continuationPrice(p.pooled,policy.candidateEncodingKey(row),effortReference)]:[]
+    })
+    const probeRevealGeometry=()=>JSON.stringify([auditPlan.positions,auditPlan.windows.map(w=>w.durationSeconds),
+      samplePositions,searchWindows.map(w=>w.durationSeconds)])
+    const shadowProbeCompletion=point=>{
+      if(!probeRevealScope||!(maximumOutputBytesPerSecond>0))return
+      const projection=measuredRecommendationSet(fidelityProgress.project(measured),recommendationOptions)
+      const effortReference=projection?.effortReference
+      const axes=effortReference===undefined?['mean','p5','savings']:['mean','p5','savings','encode-effort']
+      const key=policy.candidateEncodingKey(point),geometry=probeRevealGeometry(),terminal=continuationTerminals(effortReference)
+      const opportunity=estimateOutputOpportunityRate(terminalAuditHistory,{sourceKey,axes,effortReference})
+      const action=priceProbeAuditCompletion(probeRevealHistory,terminalAuditHistory,{
+        sourceKey,candidateKey:key,lane:policy.candidateDeviceKey(point),geometry,remainingBlocks:progressiveBlocks.length,
+        terminal,sourceBytes:Number(input.size),durationSeconds:analysis.durationMs/1000,retainedRate:retainedBytesPerSecond,
+        terminalPrice:scenario=>continuationPrice(point,key,effortReference,scenario)})
+      const continuation=evaluateOutputContinuation({terminal,measurements:[action??{
+        key:JSON.stringify(['probe-audit-completion',key,geometry])}],axes,opportunityRate:opportunity?.rate,
+        remainingSeconds:Math.max(0,(budget.totalDeadline-performance.now())/1000)})
+      const shadow={key,kind:'probe-audit-completion',opportunity,continuation,measurementPriced:Boolean(action),
+        ...(action?{}:{reason:'insufficient-complete-same-run-probe-audit-evidence'}),changesSearch:false,stagingConditional:true}
+      terminalAuditShadow.push(shadow);trace?.('probe-audit-continuation-shadow',shadow)
+    }
+    const persistProbeReveal=async(point,row,costSeconds)=>{
+      if(!probeRevealScope||!(maximumOutputBytesPerSecond>0)||!Number.isFinite(costSeconds)||costSeconds<=0)return
+      if(!await sourceUnchanged())throw new Error('Source changed before recording tuning probe reveal')
+      const key=policy.candidateEncodingKey(point),commandFingerprint=optimStreamCommandFingerprint(commandFor(point))
+      const responseFingerprint=row&&policy.isComparableOptimStreamObservation(row)&&row.sampleResponseFingerprint
+      await modules.observationStore.recordTuningProbeReveal(probeRevealScope,{
+        identity:optimStreamMeasurementKey(['tuning-probe-reveal-v1',continuationRunIdentity,key,commandFingerprint]),
+        sourceKey,runIdentity:continuationRunIdentity,candidateKey:key,lane:policy.candidateDeviceKey(point),geometry:probeRevealGeometry(),
+        auditScope:auditMeasurementScope,commandFingerprint,...(responseFingerprint?{responseFingerprint}:{}),
+        costSeconds,maximumVideoRate:maximumOutputBytesPerSecond})
+    }
     const measureAuditReveal=async(candidate,index,requestSignal,projection)=>{
       if(!terminalAuditScope||index<0||index>=progressiveBlocks.length||
         !projection?.axes?.length||![3,4].includes(projection.axes.length))
@@ -3241,7 +3292,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       if(axes.join(',')!==(effortReference===undefined?'mean,p5,savings':'mean,p5,savings,encode-effort'))
         return qualificationReceipts.measure(candidate,index,requestSignal)
       const key=policy.candidateEncodingKey(candidate),lane=policy.candidateDeviceKey(candidate)
-      const progress=row=>qualificationReceipts.progress(row,progressiveBlocks.length,measurement.poolProgressiveAuditCandidate)
+      const progress=auditProgressFor
       const before=progress(candidate)
       if(before.nextBlock!==index||index>0&&!before.pooled||before.rejected)
         return qualificationReceipts.measure(candidate,index,requestSignal)
@@ -3259,21 +3310,8 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         baseline.sampledDurationSeconds,index,...(index===0?[[samplePositions,searchWindows.map(w=>w.durationSeconds)]]:[])])
       const remainingBlocks=progressiveBlocks.length-index
       const durationSeconds=analysis.durationMs/1000,sourceBytes=Number(input.size)
-      const price=(row,k,{quality,projectedBytes,excludedSource}={})=>{
-        const q=quality??recommendationQuality(row,'symmetric-filtered')
-        const bytes=projectedBytes??(recommendationVideoRate(row)+retainedBytesPerSecond)*durationSeconds
-        const allowed=rows=>excludedSource?rows.filter(r=>r.sourceKey!==excludedSource):rows
-        const model=stagedOutputScenarios(allowed(verifiedOutputHistory),allowed(rejectedOutputHistory),{
-          sourceKey,candidateKey:k,lane:policy.candidateDeviceKey(row),metricBasis,windows:auditPlan.windows,
-          sameMetricContract:policy.sameOptimizationMetricContract,durationSeconds,sourceBytes,projectedBytes:bytes,quality:q})
-        const result=priceStagedOutputAction(model,effortReference)
-        return {key:k,...(result?{status:'priced',...result}:{status:'unpriced'})}
-      }
-      const terminals=()=>measured.flatMap(row=>{
-        const p=progress(row)
-        return p.complete&&p.pooled&&isFeasibleAnchoredRecommendation(p.pooled,recommendationOptions)
-          ?[price(p.pooled,policy.candidateEncodingKey(row))]:[]
-      })
+      const price=(row,k,scenario)=>continuationPrice(row,k,effortReference,scenario)
+      const terminals=()=>continuationTerminals(effortReference)
       const terminal=terminals(),opportunity=estimateOutputOpportunityRate(terminalAuditHistory,{sourceKey,axes,effortReference})
       const action=priceAuditCompletion(terminalAuditHistory,{sourceKey,candidateKey:key,lane,geometry,prefix,terminal,
         sourceBytes,durationSeconds,retainedRate:retainedBytesPerSecond,remainingBlocks,
@@ -3293,9 +3331,9 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         if(!await sourceUnchanged())throw new Error('Source changed before recording final audit transition')
         const commandFingerprint=optimStreamCommandFingerprint(commandFor(candidate))
         await modules.observationStore.recordAuditRevealTransition(terminalAuditScope,{
-          identity:optimStreamMeasurementKey(['final-audit-reveal-v1',sourceKey,key,auditMeasurementScope,
+          identity:optimStreamMeasurementKey(['audit-reveal-v2',continuationRunIdentity,sourceKey,key,auditMeasurementScope,
             commandFingerprint,prefix.responseFingerprint,revealed?.responseFingerprint??'rejected']),
-          sourceKey,candidateKey:key,lane,geometry,auditScope:auditMeasurementScope,commandFingerprint,
+          sourceKey,runIdentity:continuationRunIdentity,candidateKey:key,lane,geometry,auditScope:auditMeasurementScope,commandFingerprint,
           before:prefix,...(revealed?{after:revealed}:{}),outcome:revealed?'completed':'rejected',
           costSeconds:receipt.elapsedMs/1000,
           ...(remainingBlocks===1&&beforeValue!==undefined&&afterValue!==undefined
@@ -3540,6 +3578,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       },
       async measure(point, dispatchStartedAt) {
         const rows = [point]
+        shadowProbeCompletion(point)
         try {
           const preparationStarted = performance.now()
           let probeStarted = preparationStarted
@@ -3589,12 +3628,14 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
               throw new Error('Could not persist OptimStream observations: ' + error.message, { cause: error })
             }
           }
+          await persistProbeReveal(point,result.candidates.find(row=>policy.candidateEncodingKey(row)===policy.candidateEncodingKey(point)),dispatchWallMs/1000)
           if (reviewDirectory) {
             if (!await sourceUnchanged()) throw new Error('Source changed before review candidate checkpoint')
             await reviewEvent('review-candidates-measured', { candidates: result.candidates })
           }
         } catch (error) {
           if (signal.aborted || !(error instanceof measurement.CandidateMeasurementError)) throw error
+          await persistProbeReveal(point,undefined,(performance.now()-dispatchStartedAt)/1000)
           const failure = { point, reason: error.message }
           probeFailures.push(failure)
           trace?.('probe-end', { ...failure, outcome: 'candidate-unscored' })

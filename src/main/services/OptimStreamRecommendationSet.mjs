@@ -1396,6 +1396,36 @@ export function outputRevealUtility(terminal,axes){
   return Math.max(0,...terminal.map(p=>p.expectedTerminalUtility))
 }
 
+/** Exact, contiguous audit suffix from one observed start. */
+function observedAuditSuffix(rows,row,remainingBlocks){
+  if(!Number.isSafeInteger(remainingBlocks)||remainingBlocks<1)return undefined
+  const shape=value=>{
+    try{
+      const v=JSON.parse(value)
+      return Array.isArray(v)&&Array.isArray(v[0])&&Array.isArray(v[1])&&
+        Number.isSafeInteger(v[3])&&v[3]>=0&&v[3]<v[1].length?v:undefined
+    }catch{return undefined}
+  }
+  const initial=remainingBlocks>1?shape(row.geometry):undefined
+  if(remainingBlocks>1&&(!initial||initial[1].length-initial[3]!==remainingBlocks||!row.auditScope||!row.commandFingerprint))return undefined
+  const samePoint=(a,b)=>Boolean(a?.responseFingerprint&&a.responseFingerprint===b?.responseFingerprint&&
+    a.mean===b.mean&&a.p5===b.p5&&a.videoRate===b.videoRate)
+  let end=row,costSeconds=row.costSeconds
+  for(let offset=1;offset<remainingBlocks&&end.outcome==='completed';offset++){
+    const next=rows.filter(n=>{
+      const g=shape(n.geometry)
+      return n.sourceKey===row.sourceKey&&n.auditScope===row.auditScope&&n.commandFingerprint===row.commandFingerprint&&
+        n.candidateKey===row.candidateKey&&n.lane===row.lane&&n.runIdentity===row.runIdentity&&
+        g&&g[3]===initial[3]+offset&&JSON.stringify(g.slice(0,2))===JSON.stringify(initial.slice(0,2))&&
+        samePoint(end.after,n.before)
+    })
+    if(next.length!==1)return undefined
+    end=next[0];costSeconds+=end.costSeconds
+  }
+  if(!Number.isFinite(costSeconds)||costSeconds<=0)return undefined
+  return {...row,outcome:end.outcome,after:end.after,costSeconds}
+}
+
 /** Complete an ordered audit suffix as one serial action. Join only actual
  * contiguous historical reveals with the same source, command, scope and
  * pooled response. No independent-product assumption or oracle for an
@@ -1413,41 +1443,12 @@ export function priceAuditCompletion(history,{sourceKey,candidateKey,lane,geomet
   const compatible=history.filter(eligible)
   const unique=new Map(compatible.map(row=>[row.identity,row]))
   const groups=new Map()
-  // Geometry is [ordered relative locations, durations, prefix duration,
-  // next block index, optional initial tuning geometry]. Older final-only
-  // receipts use the same first four fields.
-  const shape=value=>{
-    try{
-      const v=JSON.parse(value)
-      return Array.isArray(v)&&Array.isArray(v[0])&&Array.isArray(v[1])&&
-        Number.isSafeInteger(v[3])&&v[3]>=0&&v[3]<v[1].length?v:undefined
-    }catch{return undefined}
-  }
-  const initial=remainingBlocks>1?shape(geometry):undefined
-  if(remainingBlocks>1&&(!initial||initial[1].length-initial[3]!==remainingBlocks))return undefined
-  const samePoint=(a,b)=>Boolean(a?.responseFingerprint&&a.responseFingerprint===b?.responseFingerprint&&
-    a.mean===b.mean&&a.p5===b.p5&&a.videoRate===b.videoRate)
   for(const row of unique.values()){
     if(row.geometry!==geometry)continue
-    let end=row,costSeconds=row.costSeconds
-    if(remainingBlocks>1){
-      if(!row.auditScope||!row.commandFingerprint)return undefined
-      for(let offset=1;offset<remainingBlocks&&end.outcome==='completed';offset++){
-        const next=[...unique.values()].filter(n=>{
-          const g=shape(n.geometry)
-          return n.sourceKey===row.sourceKey&&n.auditScope===row.auditScope&&n.commandFingerprint===row.commandFingerprint&&
-            g&&g[3]===initial[3]+offset&&JSON.stringify(g.slice(0,2))===JSON.stringify(initial.slice(0,2))&&
-            samePoint(end.after,n.before)
-        })
-        // Neither unresolved suffixes nor ambiguous alternatives may be
-        // interpreted as a completed/rejected action or favorable replay.
-        if(next.length!==1)return undefined
-        end=next[0];costSeconds+=end.costSeconds
-      }
-    }
-    if(!Number.isFinite(costSeconds)||costSeconds<=0)return undefined
+    const suffix=observedAuditSuffix([...unique.values()],row,remainingBlocks)
+    if(!suffix)return undefined
     const rows=groups.get(row.sourceKey)??new Map()
-    rows.set(row.identity,{...row,outcome:end.outcome,after:end.after,costSeconds})
+    rows.set(row.identity,suffix)
     groups.set(row.sourceKey,rows)
   }
   if(groups.size<2)return undefined
@@ -1474,6 +1475,63 @@ export function priceAuditCompletion(history,{sourceKey,candidateKey,lane,geomet
   return {key:JSON.stringify(['audit-completion',candidateKey,geometry]),costSeconds,scenarios,
     sources:groups.size,remainingBlocks,evidence:remainingBlocks===1?'paired-final-audit-reveal':'linked-serial-audit-suffix',
     statisticalCoverage:false}
+}
+
+/** Restricted cold probe + complete audit action. A same-run tuning
+ * response must have an observed audit suffix. An unaudited probe is
+ * unresolved, not a zero utility outcome or a sample to discard.
+ * Absolute historical quality and source-relative video rate are an
+ * empirical cold-start prior, not a calibrated source prediction. */
+export function priceProbeAuditCompletion(probes,audits,{sourceKey,candidateKey,lane,geometry,remainingBlocks,
+  terminal,sourceBytes,durationSeconds,retainedRate,terminalPrice}){
+  if(!Array.isArray(terminal)||terminal.some(p=>p.key===candidateKey)||
+    !Number.isSafeInteger(remainingBlocks)||remainingBlocks<1||
+    ![sourceBytes,durationSeconds].every(x=>Number.isFinite(x)&&x>0)||
+    !Number.isFinite(retainedRate)||retainedRate<0||!(sourceBytes/durationSeconds>retainedRate))return undefined
+  const groups=new Map(),unique=new Map(probes.filter(row=>row.sourceKey!==sourceKey&&row.candidateKey===candidateKey&&
+    row.lane===lane&&row.geometry===geometry).map(row=>[row.identity,row]))
+  const auditRows=[...new Map(audits.filter(row=>row.sourceKey!==sourceKey&&row.candidateKey===candidateKey&&row.lane===lane)
+    .map(row=>[row.identity,row])).values()]
+  for(const row of unique.values()){
+    if(!row.runIdentity||!row.responseFingerprint||!row.auditScope||!row.commandFingerprint||
+      !Number.isFinite(row.costSeconds)||row.costSeconds<=0||
+      !Number.isFinite(row.maximumVideoRate)||row.maximumVideoRate<=0)return undefined
+    const roots=auditRows.filter(a=>{
+      let g
+      try{g=JSON.parse(a.geometry)}catch{return false}
+      return a.sourceKey===row.sourceKey&&a.runIdentity===row.runIdentity&&a.auditScope===row.auditScope&&
+        a.commandFingerprint===row.commandFingerprint&&a.before?.responseFingerprint===row.responseFingerprint&&
+        g?.[3]===0&&JSON.stringify([g[0],g[1],...g[4]??[]])===geometry
+    })
+    if(roots.length!==1)return undefined
+    const suffix=observedAuditSuffix(auditRows,roots[0],remainingBlocks)
+    if(!suffix)return undefined
+    const rows=groups.get(row.sourceKey)??[]
+    rows.push({probe:row,suffix});groups.set(row.sourceKey,rows)
+  }
+  if(groups.size<2)return undefined
+  const scenarios=[]
+  let costSeconds=0
+  const maximumVideoRate=sourceBytes/durationSeconds-retainedRate
+  for(const [supportSource,rows] of groups)for(const {probe,suffix} of rows){
+    const weight=1/groups.size/rows.length
+    costSeconds+=weight*(probe.costSeconds+suffix.costSeconds)
+    let next=terminal
+    if(suffix.outcome==='completed'){
+      const {mean,p5,videoRate}=suffix.after
+      if(![mean,p5].every(v=>Number.isFinite(v)&&v>=0&&v<=100)||!Number.isFinite(videoRate)||videoRate<=0)return undefined
+      const projectedBytes=(videoRate/probe.maximumVideoRate*maximumVideoRate+retainedRate)*durationSeconds
+      if(!Number.isFinite(projectedBytes)||projectedBytes<=0)return undefined
+      if(Math.round(projectedBytes)<sourceBytes){
+        const price=terminalPrice({quality:{mean,p5},projectedBytes,excludedSource:supportSource})
+        if(!price||price.status!=='priced')return undefined
+        next=[...terminal,price]
+      }
+    }else if(suffix.outcome!=='rejected')return undefined
+    scenarios.push({weight,terminal:next})
+  }
+  return {key:JSON.stringify(['probe-audit-completion',candidateKey,geometry]),costSeconds,scenarios,sources:groups.size,
+    remainingBlocks,evidence:'same-run-probe-and-audit-suffix',statisticalCoverage:false}
 }
 
 /** Single-output continuation economics. All choices use the same terminal
