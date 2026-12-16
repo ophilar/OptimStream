@@ -1396,21 +1396,59 @@ export function outputRevealUtility(terminal,axes){
   return Math.max(0,...terminal.map(p=>p.expectedTerminalUtility))
 }
 
-/** One final reserved audit block reveals a pooled audit observation, not
- * a realized encode. Transfer signed audit deltas on exact geometry and
- * coordinate; price each hypothetical terminal using OTHER titles' output
- * attempts. A missing branch remains unpriced rather than becoming zero. */
-export function priceFinalAuditReveal(history,{sourceKey,candidateKey,lane,geometry,prefix,terminal,sourceBytes,
-  durationSeconds,retainedRate,terminalPrice}){
+/** Complete an ordered audit suffix as one serial action. Join only actual
+ * contiguous historical reveals with the same source, command, scope and
+ * pooled response. No independent-product assumption or oracle for an
+ * intermediate decision: committing to the suffix is a restricted action.
+ * Price terminal expectations on OTHER titles' output attempts. */
+export function priceAuditCompletion(history,{sourceKey,candidateKey,lane,geometry,prefix,terminal,sourceBytes,
+  durationSeconds,retainedRate,terminalPrice,remainingBlocks=1}){
   const validPoint=p=>p&&[p.mean,p.p5].every(x=>Number.isFinite(x)&&x>=0&&x<=100)&&Number.isFinite(p.videoRate)&&p.videoRate>0
   if(!validPoint(prefix)||!geometry||!Array.isArray(terminal)||terminal.some(p=>p.key===candidateKey)||
     ![sourceBytes,durationSeconds].every(x=>Number.isFinite(x)&&x>0)||!Number.isFinite(retainedRate)||retainedRate<0)return undefined
+  if(!Number.isSafeInteger(remainingBlocks)||remainingBlocks<1)return undefined
+  const eligible=row=>row?.sourceKey&&row.sourceKey!==sourceKey&&row.candidateKey===candidateKey&&row.lane===lane&&
+    validPoint(row.before)&&Number.isFinite(row.costSeconds)&&row.costSeconds>0&&
+    ['completed','rejected'].includes(row.outcome)&&(row.outcome==='rejected'||validPoint(row.after))
+  const compatible=history.filter(eligible)
+  const unique=new Map(compatible.map(row=>[row.identity,row]))
   const groups=new Map()
-  for(const row of history){
-    if(!row?.sourceKey||row.sourceKey===sourceKey||row.candidateKey!==candidateKey||row.lane!==lane||row.geometry!==geometry||
-      !validPoint(row.before)||!Number.isFinite(row.costSeconds)||row.costSeconds<=0||
-      !['completed','rejected'].includes(row.outcome)||row.outcome==='completed'&&!validPoint(row.after))continue
-    const rows=groups.get(row.sourceKey)??new Map();rows.set(row.identity,row);groups.set(row.sourceKey,rows)
+  // Geometry is [ordered relative locations, durations, prefix duration,
+  // next block index, optional initial tuning geometry]. Older final-only
+  // receipts use the same first four fields.
+  const shape=value=>{
+    try{
+      const v=JSON.parse(value)
+      return Array.isArray(v)&&Array.isArray(v[0])&&Array.isArray(v[1])&&
+        Number.isSafeInteger(v[3])&&v[3]>=0&&v[3]<v[1].length?v:undefined
+    }catch{return undefined}
+  }
+  const initial=remainingBlocks>1?shape(geometry):undefined
+  if(remainingBlocks>1&&(!initial||initial[1].length-initial[3]!==remainingBlocks))return undefined
+  const samePoint=(a,b)=>Boolean(a?.responseFingerprint&&a.responseFingerprint===b?.responseFingerprint&&
+    a.mean===b.mean&&a.p5===b.p5&&a.videoRate===b.videoRate)
+  for(const row of unique.values()){
+    if(row.geometry!==geometry)continue
+    let end=row,costSeconds=row.costSeconds
+    if(remainingBlocks>1){
+      if(!row.auditScope||!row.commandFingerprint)return undefined
+      for(let offset=1;offset<remainingBlocks&&end.outcome==='completed';offset++){
+        const next=[...unique.values()].filter(n=>{
+          const g=shape(n.geometry)
+          return n.sourceKey===row.sourceKey&&n.auditScope===row.auditScope&&n.commandFingerprint===row.commandFingerprint&&
+            g&&g[3]===initial[3]+offset&&JSON.stringify(g.slice(0,2))===JSON.stringify(initial.slice(0,2))&&
+            samePoint(end.after,n.before)
+        })
+        // Neither unresolved suffixes nor ambiguous alternatives may be
+        // interpreted as a completed/rejected action or favorable replay.
+        if(next.length!==1)return undefined
+        end=next[0];costSeconds+=end.costSeconds
+      }
+    }
+    if(!Number.isFinite(costSeconds)||costSeconds<=0)return undefined
+    const rows=groups.get(row.sourceKey)??new Map()
+    rows.set(row.identity,{...row,outcome:end.outcome,after:end.after,costSeconds})
+    groups.set(row.sourceKey,rows)
   }
   if(groups.size<2)return undefined
   const scenarios=[]
@@ -1433,8 +1471,9 @@ export function priceFinalAuditReveal(history,{sourceKey,candidateKey,lane,geome
     }
     scenarios.push({weight,terminal:next})
   }
-  return {key:JSON.stringify(['final-audit',candidateKey,geometry]),costSeconds,scenarios,
-    sources:groups.size,evidence:'paired-final-audit-reveal',statisticalCoverage:false}
+  return {key:JSON.stringify(['audit-completion',candidateKey,geometry]),costSeconds,scenarios,
+    sources:groups.size,remainingBlocks,evidence:remainingBlocks===1?'paired-final-audit-reveal':'linked-serial-audit-suffix',
+    statisticalCoverage:false}
 }
 
 /** Single-output continuation economics. All choices use the same terminal
