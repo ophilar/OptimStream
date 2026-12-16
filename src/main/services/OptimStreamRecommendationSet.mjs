@@ -188,6 +188,10 @@ export function recommendationQuality(row, basis = 'primary-reference') {
 /** Adapt existing measured observations without changing approval or cache
  * ownership. Use source container bytes, retained rate and video-rate cap
  * separately; the cap itself is not the normalization denominator. */
+const projectedContainerBytes=(videoRate,retainedRate,durationSeconds)=>(videoRate+retainedRate)*durationSeconds
+const validProjectedBytes=bytes=>Number.isFinite(bytes)&&bytes>0
+const projectedSavingsPossible=(bytes,sourceBytes)=>validProjectedBytes(bytes)&&Math.round(bytes)<sourceBytes
+
 export function measuredRecommendationPoints(measurements, { sourceBytes, durationSeconds, retainedBytesPerSecond,
   maximumVideoRate, candidateKey, comparable, effortReference, includeEffort = true, qualityBasis = 'primary-reference',
   includeInfeasible = false }) {
@@ -198,8 +202,8 @@ export function measuredRecommendationPoints(measurements, { sourceBytes, durati
     (includeInfeasible || recommendationVideoRate(row) < maximumVideoRate))
   if (new Set(eligible.map(row => row.metricBasis?.model)).size > 1) throw new Error('Mixed recommendation metric models')
   const points = eligible.flatMap(row => {
-    const outputBytes = (recommendationVideoRate(row) + retainedBytesPerSecond) * durationSeconds
-    if (!Number.isFinite(outputBytes) || outputBytes <= 0 || (!includeInfeasible && !(Math.round(outputBytes) < sourceBytes))) return []
+    const outputBytes = projectedContainerBytes(recommendationVideoRate(row),retainedBytesPerSecond,durationSeconds)
+    if (!validProjectedBytes(outputBytes) || (!includeInfeasible && !projectedSavingsPossible(outputBytes,sourceBytes))) return []
     const quality = recommendationQuality(row, qualityBasis)
     if (!quality) return []
     const effort = recommendationEncodeEffort(row)
@@ -443,14 +447,20 @@ export function measureBatchMarginalUtility(before, after, actions, elapsedMs) {
   return measureMarginalUtility(before,after,{phase,effortReference,costSeconds})
 }
 
+// Keep signed per-title medians separate from the final nonnegative
+// opportunity price. The callers retain their own objective and scope.
+const median=values=>{
+  const sorted=[...values].sort((a,b)=>a-b)
+  return sorted[Math.floor((sorted.length-1)/2)]/2+sorted[Math.floor(sorted.length/2)]/2
+}
+
 /** Experimental current-title opportunity-cost proxy. Compare only matching
  * phase and frozen effort reference. Missing observations are not zero. */
 export function estimateMarginalUtilityRate(receipts, phase, effortReference) {
   const values = receipts.filter(row => row.phase === phase && row.effortReference === effortReference &&
-    Number.isFinite(row.gainPerSecond)).map(row => row.gainPerSecond).sort((a,b) => a-b)
+    Number.isFinite(row.gainPerSecond)).map(row => row.gainPerSecond)
   if (!values.length) return undefined
-  return { samples: values.length, rate: Math.max(0, (values[Math.floor(values.length/2)] +
-    values[Math.floor((values.length-1)/2)]) / 2) }
+  return { samples: values.length, rate: Math.max(0, median(values)) }
 }
 
 
@@ -473,8 +483,7 @@ export function estimateTitleMarginalUtilityRate(current, history, phase, effort
   const local=estimateMarginalUtilityRate(current,phase,effortReference)
   if(local){rates.push(local.rate);samples+=local.samples}
   if(!rates.length)return undefined
-  rates.sort((a,b)=>a-b)
-  return {rate:rates[Math.floor((rates.length-1)/2)]/2+rates[Math.floor(rates.length/2)]/2,
+  return {rate:median(rates),
     samples,historicalTitles,incompleteTitles,currentTitle:local!==undefined,evidence:'observed-title-prefixes'}
 }
 
@@ -1267,7 +1276,7 @@ export function stagedOutputScenarios(verified,rejected,{sourceKey,candidateKey,
       if(shape(matched?.windows)!==expected||!positive(times['quality-verification']))return
       const pair=matchedOutputContextPairs([row],[],{trainingSources:[row.sourceKey],excludedSources:[sourceKey],lane,
         metricBasis,windows:matched.windows,sameMetricContract})[0]
-      const predicted=(row.auditVideoRate+row.retainedRate)*row.durationSeconds
+      const predicted=projectedContainerBytes(row.auditVideoRate,row.retainedRate,row.durationSeconds)
       if(!pair||!positive(predicted)||!positive(row.actualOutputBytes)||row.actualOutputBytes>=row.sourceBytes)return
       const bytes=projectedBytes*row.actualOutputBytes/predicted
       const mean=quality.mean+pair.deltaMean,p5=quality.p5+pair.deltaP5
@@ -1380,7 +1389,6 @@ export function estimateOutputOpportunityRate(history,{sourceKey,axes,effortRefe
     groups.set(row.sourceKey,rows)
   }
   if(groups.size<2)return undefined
-  const median=xs=>{const a=[...xs].sort((x,y)=>x-y);return (a[Math.floor((a.length-1)/2)]+a[Math.floor(a.length/2)])/2}
   return {rate:Math.max(0,median([...groups.values()].map(rows=>median(rows.values())))),
     sources:groups.size,samples:[...groups.values()].reduce((n,rows)=>n+rows.size,0),
     evidence:'observed-single-output-audit-reveal',statisticalCoverage:false}
@@ -1445,9 +1453,9 @@ function priceObservedCompletion(paths,{key,evidence,remainingBlocks,terminal,so
     for(const point of row.points){
       if(!validContinuationPoint(point))return undefined
       const {mean,p5,videoRate,key:coordinate}=point
-      const projectedBytes=(videoRate+retainedRate)*durationSeconds
-      if(!Number.isFinite(projectedBytes)||projectedBytes<=0)return undefined
-      if(Math.round(projectedBytes)<sourceBytes){
+      const projectedBytes=projectedContainerBytes(videoRate,retainedRate,durationSeconds)
+      if(!validProjectedBytes(projectedBytes))return undefined
+      if(projectedSavingsPossible(projectedBytes,sourceBytes)){
         const price=terminalPrice({key:coordinate,quality:{mean,p5},projectedBytes,excludedSource:supportSource})
         if(!price||price.status!=='priced'||price.key!==coordinate)return undefined
         next.push(price)

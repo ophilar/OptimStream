@@ -2512,3 +2512,16 @@ test('joint audit completion follows exact same-run suffixes and surviving coord
  assert.equal(priceJointAuditReveal([a0,a1,{...a1,identity:'ambiguous'},b0],args),undefined)
  assert.equal(priceJointAuditReveal([a0,{...a1,members:[{...a1.members[0],outcome:'unresolved',after:undefined}]},b0],args),undefined)
 })
+
+test('opportunity estimates share the median primitive but keep objective-specific signed aggregation',()=>{
+ const axes=['mean','p5','savings']
+ const reveal=(sourceKey,identity,before,after)=>({sourceKey,identity,costSeconds:1,valuation:{axes,before,after}})
+ const history=[reveal('a','1',0,.5),reveal('b','2',.3,0)]
+ const output=estimateOutputOpportunityRate(history,{sourceKey:'current',axes})
+ assert.ok(Math.abs(output.rate-.1)<1e-12)
+ const receipts=history.map(r=>({phase:'recommendation-search',gainPerSecond:r.valuation.after-r.valuation.before}))
+ const set=estimateTitleMarginalUtilityRate([],receipts.map((r,i)=>({sourceKey:String(i),complete:true,receipts:[r]})),'recommendation-search')
+ assert.equal(set.rate,.25)
+ assert.equal(estimateMarginalUtilityRate([{phase:'recommendation-search',gainPerSecond:Number.MAX_VALUE},
+  {phase:'recommendation-search',gainPerSecond:Number.MAX_VALUE}],'recommendation-search').rate,Number.MAX_VALUE)
+})
