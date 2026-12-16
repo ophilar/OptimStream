@@ -3265,6 +3265,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     // Use the actual progressive receipt path; never dispatch extra work.
     const auditProgressFor=row=>qualificationReceipts.progress(row,progressiveBlocks.length,measurement.poolProgressiveAuditCandidate)
     const continuationPrice=(row,key,effortReference,{quality,projectedBytes,excludedSource}={})=>{
+      if(!row)return {key,status:'unpriced',reason:'insufficient-compatible-staged-output-evidence'}
       const q=quality??recommendationQuality(row,'symmetric-filtered')
       const durationSeconds=analysis.durationMs/1000,sourceBytes=Number(input.size)
       const bytes=projectedBytes??(recommendationVideoRate(row)+retainedBytesPerSecond)*durationSeconds
@@ -3273,7 +3274,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         sourceKey,candidateKey:key,lane:policy.candidateDeviceKey(row),metricBasis,windows:auditPlan.windows,
         sameMetricContract:policy.sameOptimizationMetricContract,durationSeconds,sourceBytes,projectedBytes:bytes,quality:q})
       const result=priceStagedOutputAction(model,effortReference)
-      return {key,...(result?{status:'priced',...result}:{status:'unpriced'})}
+      return {key,...(result?{status:'priced',...result}:{status:'unpriced',reason:'insufficient-compatible-staged-output-evidence'})}
     }
     const continuationTerminals=effortReference=>measured.flatMap(row=>{
       const p=auditProgressFor(row)
@@ -3282,23 +3283,35 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     })
     const probeRevealGeometry=()=>JSON.stringify([auditPlan.positions,auditPlan.windows.map(w=>w.durationSeconds),
       samplePositions,searchWindows.map(w=>w.durationSeconds)])
+    const continuationState=(history,effortReference)=>{
+      const axes=effortReference===undefined?['mean','p5','savings']:['mean','p5','savings','encode-effort']
+      return {axes,effortReference,terminal:continuationTerminals(effortReference),
+        opportunity:estimateOutputOpportunityRate(history,{sourceKey,axes,effortReference})}
+    }
+    const reportContinuation=(state,action,actionKey,details,reason,event)=>{
+      const {terminal,axes,opportunity}=state
+      const continuation=evaluateOutputContinuation({terminal,measurements:[action??{key:actionKey}],axes,
+        opportunityRate:opportunity?.rate,remainingSeconds:Math.max(0,(budget.totalDeadline-performance.now())/1000)})
+      const shadow={...details,opportunity,continuation,measurementPriced:Boolean(action),
+        ...(action?{}:{reason}),changesSearch:false,stagingConditional:true}
+      terminalAuditShadow.push(shadow);trace?.(event,shadow)
+    }
+    const revealValuation=(state)=>{
+      const {terminal,axes,effortReference}=state
+      const before=outputRevealUtility(terminal,axes),after=outputRevealUtility(continuationTerminals(effortReference),axes)
+      return before!==undefined&&after!==undefined?{axes,effortReference,before,after}:undefined
+    }
     const shadowProbeCompletion=point=>{
       if(!probeRevealScope||!(maximumOutputBytesPerSecond>0))return
       const projection=measuredRecommendationSet(fidelityProgress.project(measured),recommendationOptions)
-      const effortReference=projection?.effortReference
-      const axes=effortReference===undefined?['mean','p5','savings']:['mean','p5','savings','encode-effort']
-      const key=policy.candidateEncodingKey(point),geometry=probeRevealGeometry(),terminal=continuationTerminals(effortReference)
-      const opportunity=estimateOutputOpportunityRate(terminalAuditHistory,{sourceKey,axes,effortReference})
+      const effortReference=projection?.effortReference,state=continuationState(terminalAuditHistory,effortReference)
+      const key=policy.candidateEncodingKey(point),geometry=probeRevealGeometry(),{terminal}=state
       const action=priceProbeAuditCompletion(probeRevealHistory,terminalAuditHistory,{
         sourceKey,candidateKey:key,lane:policy.candidateDeviceKey(point),geometry,remainingBlocks:progressiveBlocks.length,
         terminal,sourceBytes:Number(input.size),durationSeconds:analysis.durationMs/1000,retainedRate:retainedBytesPerSecond,
         terminalPrice:scenario=>continuationPrice(point,key,effortReference,scenario)})
-      const continuation=evaluateOutputContinuation({terminal,measurements:[action??{
-        key:JSON.stringify(['probe-audit-completion',key,geometry])}],axes,opportunityRate:opportunity?.rate,
-        remainingSeconds:Math.max(0,(budget.totalDeadline-performance.now())/1000)})
-      const shadow={key,kind:'probe-audit-completion',opportunity,continuation,measurementPriced:Boolean(action),
-        ...(action?{}:{reason:'insufficient-complete-same-run-probe-audit-evidence'}),changesSearch:false,stagingConditional:true}
-      terminalAuditShadow.push(shadow);trace?.('probe-audit-continuation-shadow',shadow)
+      reportContinuation(state,action,JSON.stringify(['probe-audit-completion',key,geometry]),
+        {key,kind:'probe-audit-completion'},'insufficient-complete-same-run-probe-audit-evidence','probe-audit-continuation-shadow')
     }
     const continuationPoint=row=>{
       const q=row&&recommendationQuality(row,'symmetric-filtered'),videoRate=row&&recommendationVideoRate(row)
@@ -3313,20 +3326,14 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       if(!prefix||!transfer)return undefined
       const auditGeometry=probeRevealGeometry(),geometry=JSON.stringify([transfer,auditGeometry])
       const key=policy.candidateEncodingKey(anchor),effortReference=projection?.effortReference
-      const axes=effortReference===undefined?['mean','p5','savings']:['mean','p5','savings','encode-effort']
-      const terminal=continuationTerminals(effortReference)
-      const opportunity=estimateOutputOpportunityRate(terminalAuditHistory,{sourceKey,axes,effortReference})
+      const valuationState=continuationState(terminalAuditHistory,effortReference),{terminal}=valuationState
       const action=priceRefinementAuditCompletion(refinementRevealHistory,terminalAuditHistory,{
         sourceKey,candidateKey:key,lane:policy.candidateDeviceKey(anchor),geometry,auditGeometry,
         remainingBlocks:progressiveBlocks.length,prefix,terminal,sourceBytes:Number(input.size),
         durationSeconds:analysis.durationMs/1000,retainedRate:retainedBytesPerSecond,
         terminalPrice:scenario=>continuationPrice(anchor,key,effortReference,scenario)})
-      const continuation=evaluateOutputContinuation({terminal,measurements:[action??{
-        key:JSON.stringify(['refinement-audit-completion',key,geometry])}],axes,opportunityRate:opportunity?.rate,
-        remainingSeconds:Math.max(0,(budget.totalDeadline-performance.now())/1000)})
-      const shadow={key,kind:'refinement-audit-completion',opportunity,continuation,measurementPriced:Boolean(action),
-        ...(action?{}:{reason:'insufficient-exact-refinement-audit-trajectory'}),changesSearch:false,stagingConditional:true}
-      terminalAuditShadow.push(shadow);trace?.('refinement-audit-continuation-shadow',shadow)
+      reportContinuation(valuationState,action,JSON.stringify(['refinement-audit-completion',key,geometry]),
+        {key,kind:'refinement-audit-completion'},'insufficient-exact-refinement-audit-trajectory','refinement-audit-continuation-shadow')
       return {prefix,geometry}
     }
     const persistProbeReveal=async(point,row,costSeconds)=>{
@@ -3355,26 +3362,20 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       const geometry=JSON.stringify([auditPlan.positions,auditPlan.windows.map(w=>w.durationSeconds),
         ordered.map(m=>(block===0?m.a.candidate:m.progress.pooled).sampledDurationSeconds),block,
         ...(block===0?[[samplePositions,searchWindows.map(w=>w.durationSeconds)]]:[])])
-      const effortReference=projection?.effortReference
-      const axes=effortReference===undefined?['mean','p5','savings']:['mean','p5','savings','encode-effort']
-      const terminal=continuationTerminals(effortReference)
-      const opportunity=estimateOutputOpportunityRate(jointAuditRevealHistory,{sourceKey,axes,effortReference})
+      const effortReference=projection?.effortReference,state=continuationState(jointAuditRevealHistory,effortReference)
+      const {terminal}=state
       const action=members.length>1?priceJointAuditReveal(jointAuditRevealHistory,{sourceKey,members,geometry,terminal,remainingBlocks,
         sourceBytes:Number(input.size),durationSeconds:analysis.durationMs/1000,retainedRate:retainedBytesPerSecond,
         terminalPrice:({key,...scenario})=>continuationPrice(ordered.find(m=>m.key===key).a.candidate,key,effortReference,scenario)}):undefined
-      const continuation=evaluateOutputContinuation({terminal,measurements:[action??{
-        key:JSON.stringify(['joint-audit-reveal',members.map(m=>[m.key,m.lane]),geometry])}],axes,opportunityRate:opportunity?.rate,
-        remainingSeconds:Math.max(0,(budget.totalDeadline-performance.now())/1000)})
-      if(members.length>1){
-        const shadow={kind:'joint-audit-reveal',keys:members.map(m=>m.key),remainingBlocks,opportunity,continuation,measurementPriced:Boolean(action),
-          ...(action?{}:{reason:'insufficient-compatible-joint-audit-suffix-evidence'}),changesSearch:false,stagingConditional:true}
-        terminalAuditShadow.push(shadow);trace?.('joint-audit-continuation-shadow',shadow)
-      }
-      return {ordered,members,geometry,axes,effortReference,terminal,remainingBlocks}
+      if(members.length>1)reportContinuation(state,action,
+        JSON.stringify(['joint-audit-reveal',members.map(m=>[m.key,m.lane]),geometry]),
+        {kind:'joint-audit-reveal',keys:members.map(m=>m.key),remainingBlocks},
+        'insufficient-compatible-joint-audit-suffix-evidence','joint-audit-continuation-shadow')
+      return {ordered,members,geometry,state,remainingBlocks}
     }
     const settleJointAuditReveal=async(state,receipts,elapsedMs)=>{
       if(!state||!Number.isFinite(elapsedMs)||elapsedMs<=0)return
-      const {ordered,members,geometry,axes,effortReference,terminal,remainingBlocks}=state
+      const {ordered,members,geometry,state:valuationState,remainingBlocks}=state
       // Cache replays have different elapsed-cost semantics. A real
       // unresolved attempt is retained and blocks extrapolation.
       if(ordered.some(m=>receipts[m.index]?.reused))return
@@ -3384,13 +3385,12 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         return {key:m.key,lane:m.lane,commandFingerprint:members[i].commandFingerprint,before:members[i].prefix,...(after?{after}:{}),
           outcome:after?'completed':progress.rejected?'rejected':'unresolved'}
       })
-      const beforeValue=outputRevealUtility(terminal,axes),afterValue=outputRevealUtility(continuationTerminals(effortReference),axes)
+      const valuation=remainingBlocks===1&&revealed.every(m=>m.outcome!=='unresolved')?revealValuation(valuationState):undefined
       if(!await sourceUnchanged())throw new Error('Source changed before recording joint audit reveal')
       await modules.observationStore.recordJointAuditReveal(jointAuditRevealScope,{
         identity:optimStreamMeasurementKey(['joint-audit-reveal-v2',jointAuditRunIdentity,randomUUID()]),sourceKey,geometry,
         runIdentity:jointAuditRunIdentity,auditScope:auditMeasurementScope,costSeconds:elapsedMs/1000,members:revealed,
-        ...(remainingBlocks===1&&revealed.every(m=>m.outcome!=='unresolved')&&beforeValue!==undefined&&afterValue!==undefined
-          ?{valuation:{axes,effortReference,before:beforeValue,after:afterValue}}:{})})
+        ...(valuation?{valuation}:{})})
     }
     const measureAuditReveal=async(candidate,index,requestSignal,projection)=>{
       if(!terminalAuditScope||index<0||index>=progressiveBlocks.length||
@@ -3416,24 +3416,16 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         baseline.sampledDurationSeconds,index,...(index===0?[[samplePositions,searchWindows.map(w=>w.durationSeconds)]]:[])])
       const remainingBlocks=progressiveBlocks.length-index
       const durationSeconds=analysis.durationMs/1000,sourceBytes=Number(input.size)
-      const price=(row,k,scenario)=>continuationPrice(row,k,effortReference,scenario)
-      const terminals=()=>continuationTerminals(effortReference)
-      const terminal=terminals(),opportunity=estimateOutputOpportunityRate(terminalAuditHistory,{sourceKey,axes,effortReference})
+      const state=continuationState(terminalAuditHistory,effortReference),{terminal}=state
       const action=priceAuditCompletion(terminalAuditHistory,{sourceKey,candidateKey:key,lane,geometry,prefix,terminal,
         sourceBytes,durationSeconds,retainedRate:retainedBytesPerSecond,remainingBlocks,
-        terminalPrice:scenario=>price(candidate,key,scenario)})
-      const continuation=evaluateOutputContinuation({terminal,measurements:[action??{
-        key:JSON.stringify(['audit-completion',key,geometry])}],axes,opportunityRate:opportunity?.rate,
-        remainingSeconds:Math.max(0,(budget.totalDeadline-performance.now())/1000)})
-      const shadow={key,block:index,remainingBlocks,opportunity,continuation,measurementPriced:Boolean(action),
-        ...(action?{}:{reason:'insufficient-compatible-audit-suffix-evidence'}),changesSearch:false,
-        stagingConditional:true,serialSuffix:true}
-      terminalAuditShadow.push(shadow)
-      trace?.('audit-continuation-shadow',shadow)
+        terminalPrice:scenario=>continuationPrice(candidate,key,effortReference,scenario)})
+      reportContinuation(state,action,JSON.stringify(['audit-completion',key,geometry]),
+        {key,block:index,remainingBlocks,serialSuffix:true},'insufficient-compatible-audit-suffix-evidence','audit-continuation-shadow')
       const receipt=await qualificationReceipts.measure(candidate,index,requestSignal)
       const after=progress(candidate),revealed=after.nextBlock===index+1&&!after.rejected?point(after.pooled):undefined
       if(!receipt.reused&&receipt.elapsedMs>0&&(revealed||after.rejected)){
-        const beforeValue=outputRevealUtility(terminal,axes),afterValue=outputRevealUtility(terminals(),axes)
+        const valuation=remainingBlocks===1?revealValuation(state):undefined
         if(!await sourceUnchanged())throw new Error('Source changed before recording final audit transition')
         const commandFingerprint=optimStreamCommandFingerprint(commandFor(candidate))
         await modules.observationStore.recordAuditRevealTransition(terminalAuditScope,{
@@ -3443,8 +3435,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
           ...(nominationResponseFingerprint?{nominationResponseFingerprint}:{}),
           before:prefix,...(revealed?{after:revealed}:{}),outcome:revealed?'completed':'rejected',
           costSeconds:receipt.elapsedMs/1000,
-          ...(remainingBlocks===1&&beforeValue!==undefined&&afterValue!==undefined
-            ?{valuation:{axes,effortReference,before:beforeValue,after:afterValue}}:{})})
+          ...(valuation?{valuation}:{})})
       }
       return receipt
     }
@@ -3970,17 +3961,9 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     // explicitly selected output must not be replaced by a different one.
     const stagedOutputPrices=admitOutputFeedback&&grainPolicy==='preserve'&&auditPlan?.independent&&
       executionApproval?.status==='validated'&&!selection&&!output
-      ?executionApproval.keys.map(key=>{
-        const candidate=recommendationPanel?.recommendations.find(row=>policy.candidateEncodingKey(row)===key)
-        const quality=candidate&&recommendationQuality(candidate,'symmetric-filtered')
-        const durationSeconds=analysis.durationMs/1000
-        const projectedBytes=candidate&&(recommendationVideoRate(candidate)+retainedBytesPerSecond)*durationSeconds
-        const model=candidate&&stagedOutputScenarios(verifiedOutputHistory,rejectedOutputHistory,{
-          sourceKey,candidateKey:key,lane:policy.candidateDeviceKey(candidate),metricBasis,windows:auditPlan.windows,
-          sameMetricContract:policy.sameOptimizationMetricContract,durationSeconds,sourceBytes:Number(input.size),projectedBytes,quality})
-        const price=priceStagedOutputAction(model,recommendationPanel?.set?.effortReference)
-        return {key,...(price?{status:'priced',...price}:{status:'unpriced',reason:'insufficient-compatible-staged-output-evidence'})}
-      }):undefined
+      ?executionApproval.keys.map(key=>continuationPrice(
+        recommendationPanel?.recommendations.find(row=>policy.candidateEncodingKey(row)===key),
+        key,recommendationPanel?.set?.effortReference)):undefined
     // No qualified single-output opportunity-rate trajectory or linked
     // sample-to-terminal fantasy is available yet. Report the compatible
     // frontier without borrowing lambda from a different utility objective.

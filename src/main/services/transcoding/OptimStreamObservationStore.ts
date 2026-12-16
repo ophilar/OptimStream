@@ -977,6 +977,23 @@ export function createOptimStreamObservationStore(directory: string, options: Op
 
   // Compact derived relations between already durable measurements. Keep
   // timing/metric/geometry scope separate from exact sample observations.
+  // One persistence path for all scope-bound transition evidence. Keep
+  // each scope's schema and validation; do not copy exact measurements.
+  const recordTransitionReceipt=async(scope:string,row:{identity:string;sourceKey:string})=>{
+    for(const key of [scope,row.identity,row.sourceKey])assertIdentity(key)
+    await withDatabase(db=>db.prepare('INSERT OR IGNORE INTO fidelity_transition_receipts VALUES (?,?,?,?)')
+      .run(scope,row.identity,row.sourceKey,JSON.stringify(row)))
+  }
+  const readTransitionReceipts=<T>(scope:string,sourceKey:string,validate?:(row:T)=>boolean):Promise<T[]>=>{
+    assertIdentity(scope);assertIdentity(sourceKey)
+    return withDatabase(db=>db.prepare<[string,string,number],{payload:string}>(
+      'SELECT payload FROM fidelity_transition_receipts WHERE scope=? AND source_key<>? ORDER BY rowid DESC LIMIT ?'
+    ).all(scope,sourceKey,Math.min(maxEntries,DEFAULT_WARM_START_LIMIT)).map(({payload})=>{
+      const row:T=JSON.parse(payload)
+      if(validate&&!validate(row))throw new Error('Invalid stored transition receipt')
+      return row
+    }))
+  }
   type FidelityTransitionReceipt = {
     identity:string; sourceKey:string; candidateKey:string; geometry:string;
     lineage?: { anchorScope:string; anchorResponseFingerprint:string; baselineResponseFingerprint:string; refinedResponseFingerprint:string; commandFingerprint:string };
@@ -994,16 +1011,10 @@ export function createOptimStreamObservationStore(directory: string, options: Op
       p.refinedSeconds<=p.baselineSeconds||![p.deltaMean,p.deltaP5,p.logRateRatio].every(Number.isFinite)||
       Math.abs(p.deltaMean)>100||Math.abs(p.deltaP5)>100||
       (p.logEffortRatio!==undefined&&!Number.isFinite(p.logEffortRatio)))throw new Error('Invalid fidelity transition receipt')
-    await withDatabase(db=>{
-      db.prepare('INSERT OR IGNORE INTO fidelity_transition_receipts VALUES (?,?,?,?)').run(scope,row.identity,row.sourceKey,JSON.stringify(row))
-    })
+    await recordTransitionReceipt(scope,row)
   }
-  const readFidelityTransitions=async(scope:string,sourceKey:string):Promise<FidelityTransitionReceipt[]>=>{
-    assertIdentity(scope);assertIdentity(sourceKey)
-    return withDatabase(db=>db.prepare<[string,string,number],{payload:string}>(
-      'SELECT payload FROM fidelity_transition_receipts WHERE scope=? AND source_key<>? ORDER BY rowid DESC LIMIT ?'
-    ).all(scope,sourceKey,Math.min(maxEntries,DEFAULT_WARM_START_LIMIT)).map(row=>JSON.parse(row.payload)))
-  }
+  const readFidelityTransitions=(scope:string,sourceKey:string)=>
+    readTransitionReceipts<FidelityTransitionReceipt>(scope,sourceKey)
 
   // Audit reveals are a separate geometry/scope of the existing
   // transition relation, not a second observation database.
@@ -1018,31 +1029,24 @@ export function createOptimStreamObservationStore(directory: string, options: Op
   }
   const validAuditRevealPoint=(p:AuditRevealPoint|undefined):p is AuditRevealPoint=>Boolean(p&&
     SHA256.test(p.responseFingerprint)&&[p.mean,p.p5].every(v=>Number.isFinite(v)&&v>=0&&v<=100)&&isFinitePositive(p.videoRate))
+  const validRevealValuation=(v:AuditRevealTransition['valuation'])=>!v||
+    (['mean,p5,savings','mean,p5,savings,encode-effort'].includes(v.axes.join(','))&&
+      (v.axes.length===3?v.effortReference===undefined:isFinitePositive(v.effortReference))&&
+      [v.before,v.after].every(n=>Number.isFinite(n)&&n>=0&&n<=1))
+  const validRevealOutcome=(r:{before:AuditRevealPoint;after?:AuditRevealPoint;outcome:string})=>
+    validAuditRevealPoint(r.before)&&(r.outcome==='completed'?validAuditRevealPoint(r.after):
+      ['rejected','unresolved'].includes(r.outcome)&&r.after===undefined)
   const validAuditRevealTransition=(r:AuditRevealTransition)=>Boolean(r&&
     [r.identity,r.sourceKey,r.auditScope,r.commandFingerprint].every(v=>SHA256.test(v))&&
     r.candidateKey&&r.lane&&r.geometry&&[r.runIdentity,r.anchorResponseFingerprint,r.nominationResponseFingerprint]
-      .every(v=>v===undefined||SHA256.test(v))&&validAuditRevealPoint(r.before)&&isFinitePositive(r.costSeconds)&&
-    (r.outcome==='completed'?validAuditRevealPoint(r.after):['rejected','unresolved'].includes(r.outcome)&&r.after===undefined)&&
-    (!r.valuation||(['mean,p5,savings','mean,p5,savings,encode-effort'].includes(r.valuation.axes.join(','))&&
-      (r.valuation.axes.length===3?r.valuation.effortReference===undefined:isFinitePositive(r.valuation.effortReference))&&
-      [r.valuation.before,r.valuation.after].every(v=>Number.isFinite(v)&&v>=0&&v<=1))))
+      .every(v=>v===undefined||SHA256.test(v))&&isFinitePositive(r.costSeconds)&&
+    validRevealOutcome(r)&&validRevealValuation(r.valuation))
   const recordAuditRevealTransition=async(scope:string,row:AuditRevealTransition)=>{
-    assertIdentity(scope)
-    if(!validAuditRevealTransition(row))throw new Error('Invalid final audit transition')
-    await withDatabase(db=>{
-      db.prepare('INSERT OR IGNORE INTO fidelity_transition_receipts VALUES (?,?,?,?)').run(scope,row.identity,row.sourceKey,JSON.stringify(row))
-    })
+    if(!validAuditRevealTransition(row))throw new Error('Invalid audit transition')
+    await recordTransitionReceipt(scope,row)
   }
-  const readAuditRevealTransitions=async(scope:string,sourceKey:string):Promise<AuditRevealTransition[]>=>{
-    assertIdentity(scope);assertIdentity(sourceKey)
-    return withDatabase(db=>db.prepare<[string,string,number],{payload:string}>(
-      'SELECT payload FROM fidelity_transition_receipts WHERE scope=? AND source_key<>? ORDER BY rowid DESC LIMIT ?'
-    ).all(scope,sourceKey,Math.min(maxEntries,DEFAULT_WARM_START_LIMIT)).map(({payload})=>{
-      const row:AuditRevealTransition=JSON.parse(payload)
-      if(!validAuditRevealTransition(row))throw new Error('Invalid stored final audit transition')
-      return row
-    }))
-  }
+  const readAuditRevealTransitions=(scope:string,sourceKey:string)=>
+    readTransitionReceipts<AuditRevealTransition>(scope,sourceKey,validAuditRevealTransition)
 
   // A compact receipt references an already persisted exact tuning
   // observation. Unresolved attempts are retained, never imputed.
@@ -1056,21 +1060,11 @@ export function createOptimStreamObservationStore(directory: string, options: Op
     r.candidateKey&&r.lane&&r.geometry&&(r.responseFingerprint===undefined||SHA256.test(r.responseFingerprint))&&
     isFinitePositive(r.costSeconds)&&isFinitePositive(r.maximumVideoRate))
   const recordTuningProbeReveal=async(scope:string,row:TuningProbeReveal)=>{
-    assertIdentity(scope)
     if(!validTuningProbeReveal(row))throw new Error('Invalid tuning probe reveal')
-    await withDatabase(db=>db.prepare('INSERT OR IGNORE INTO fidelity_transition_receipts VALUES (?,?,?,?)')
-      .run(scope,row.identity,row.sourceKey,JSON.stringify(row)))
+    await recordTransitionReceipt(scope,row)
   }
-  const readTuningProbeReveals=async(scope:string,sourceKey:string):Promise<TuningProbeReveal[]>=>{
-    assertIdentity(scope);assertIdentity(sourceKey)
-    return withDatabase(db=>db.prepare<[string,string,number],{payload:string}>(
-      'SELECT payload FROM fidelity_transition_receipts WHERE scope=? AND source_key<>? ORDER BY rowid DESC LIMIT ?'
-    ).all(scope,sourceKey,Math.min(maxEntries,DEFAULT_WARM_START_LIMIT)).map(({payload})=>{
-      const row:TuningProbeReveal=JSON.parse(payload)
-      if(!validTuningProbeReveal(row))throw new Error('Invalid stored tuning probe reveal')
-      return row
-    }))
-  }
+  const readTuningProbeReveals=(scope:string,sourceKey:string)=>
+    readTransitionReceipts<TuningProbeReveal>(scope,sourceKey,validTuningProbeReveal)
 
   type JointAuditReveal = {
     identity:string;sourceKey:string;geometry:string;costSeconds:number;runIdentity?:string;auditScope?:string;
@@ -1081,28 +1075,14 @@ export function createOptimStreamObservationStore(directory: string, options: Op
     r.geometry&&isFinitePositive(r.costSeconds)&&[r.runIdentity,r.auditScope].every(v=>v===undefined||SHA256.test(v))&&
     Array.isArray(r.members)&&r.members.length>=1&&
     new Set(r.members.map(m=>m.key)).size===r.members.length&&r.members.every(m=>m.key&&m.lane&&
-      (m.commandFingerprint===undefined||SHA256.test(m.commandFingerprint))&&
-      validAuditRevealPoint(m.before)&&(m.outcome==='completed'?validAuditRevealPoint(m.after):
-        ['rejected','unresolved'].includes(m.outcome)&&m.after===undefined))&&
-    (!r.valuation||(['mean,p5,savings','mean,p5,savings,encode-effort'].includes(r.valuation.axes.join(','))&&
-      (r.valuation.axes.length===3?r.valuation.effortReference===undefined:isFinitePositive(r.valuation.effortReference))&&
-      [r.valuation.before,r.valuation.after].every(v=>Number.isFinite(v)&&v>=0&&v<=1))))
+      (m.commandFingerprint===undefined||SHA256.test(m.commandFingerprint))&&validRevealOutcome(m))&&
+    validRevealValuation(r.valuation))
   const recordJointAuditReveal=async(scope:string,row:JointAuditReveal)=>{
-    assertIdentity(scope)
     if(!validJointAuditReveal(row))throw new Error('Invalid joint audit reveal')
-    await withDatabase(db=>db.prepare('INSERT OR IGNORE INTO fidelity_transition_receipts VALUES (?,?,?,?)')
-      .run(scope,row.identity,row.sourceKey,JSON.stringify(row)))
+    await recordTransitionReceipt(scope,row)
   }
-  const readJointAuditReveals=async(scope:string,sourceKey:string):Promise<JointAuditReveal[]>=>{
-    assertIdentity(scope);assertIdentity(sourceKey)
-    return withDatabase(db=>db.prepare<[string,string,number],{payload:string}>(
-      'SELECT payload FROM fidelity_transition_receipts WHERE scope=? AND source_key<>? ORDER BY rowid DESC LIMIT ?'
-    ).all(scope,sourceKey,Math.min(maxEntries,DEFAULT_WARM_START_LIMIT)).map(({payload})=>{
-      const row:JointAuditReveal=JSON.parse(payload)
-      if(!validJointAuditReveal(row))throw new Error('Invalid stored joint audit reveal')
-      return row
-    }))
-  }
+  const readJointAuditReveals=(scope:string,sourceKey:string)=>
+    readTransitionReceipts<JointAuditReveal>(scope,sourceKey,validJointAuditReveal)
 
   type OutputTuningAnchor = { scope:string; responseFingerprint:string; selectionApprovalIdentity:string }
   const validateOutputTuningAnchor = (anchor:OutputTuningAnchor|undefined) => {
