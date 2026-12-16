@@ -1,4 +1,4 @@
-import { sampleProjectionCutoff, buildLocalSearchCatalogue, resolveBenchmarkCapturePoints, packReplayCatalogue, unpackReplayCatalogue, summarizeSolverDomains, withComparisonCheckpoint, compactComparisonReport, matchedMuxArms, canPersistComparisonTuning, readFrozenComparisonEvidence, freezeComparisonEvidence } from './optimization-measure-synthetic.mjs'
+import { jointAuditContinuationScope, sampleProjectionCutoff, buildLocalSearchCatalogue, resolveBenchmarkCapturePoints, packReplayCatalogue, unpackReplayCatalogue, summarizeSolverDomains, withComparisonCheckpoint, compactComparisonReport, matchedMuxArms, canPersistComparisonTuning, readFrozenComparisonEvidence, freezeComparisonEvidence } from './optimization-measure-synthetic.mjs'
 import { candidateDeviceKey, candidateFamilyKey, candidateEncodingKey, optimStreamMeasurementKey, optimStreamMeasurementScope, optimStreamCommandFingerprint, optimStreamObservationMatches, hashOptimStreamSourceIdentity, resolveOptimStreamSourceIdentity, optimStreamSourceKey, sameOptimStreamSourceStat } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
 import { summarizeSoftwareDecodeChecks } from './optimization-measure-synthetic.mjs'
 import { auditRankedFinalists, independentComparisonPlan, independentValidationPlan, finalistValidationReserveMs, createOptimizationTimeBudget, estimateFinalistPanelMs, planActionableFinalistReserve, evaluateFinalistMeasurement, validateSelectionBindings, createIndependentFinalistPanel, selectIndependentPanelFinalist } from '../src/main/services/OptimizationFinalistValidation.mjs'
@@ -1946,4 +1946,19 @@ test('evidence-driven finalist reserve follows real unique roles and releases be
   assert.equal(budget.searchSignal.aborted,true)
   assert.equal(budget.validationSignal.aborted,false)
   assert.equal(budget.reconcileFinalistReserve(0),false)
+})
+
+test('joint audit continuation transfers across titles without merging exact batch timing scopes',()=>{
+  const digest=c=>c.repeat(64),common={measurementVersion:1,capabilityFingerprint:digest('c'),
+    measurementFingerprint:digest('d'),metricBasis:{model:'vmaf_v1.0.16_3d0h'},
+    windows:[{startSeconds:1,durationSeconds:1}],outputExtension:'.mkv',grainPolicy:'preserve',purpose:'tuning'}
+  const exactA=optimStreamMeasurementScope({...common,sourceSha256:digest('a')})
+  const exactB=optimStreamMeasurementScope({...common,sourceSha256:digest('b')})
+  assert.notEqual(exactA,exactB)
+  const outputScope=digest('e'),decisionScope=digest('f')
+  const historyScope=jointAuditContinuationScope(outputScope,decisionScope,1)
+  assert.equal(historyScope,jointAuditContinuationScope(outputScope,decisionScope,1))
+  assert.notEqual(historyScope,jointAuditContinuationScope(outputScope,decisionScope,2))
+  assert.notEqual(historyScope,jointAuditContinuationScope(digest('a'),decisionScope,1))
+  assert.notEqual(historyScope,jointAuditContinuationScope(outputScope,digest('b'),1))
 })

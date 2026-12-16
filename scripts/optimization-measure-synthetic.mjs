@@ -15,6 +15,11 @@ export function isTemporalContextPacketStudy(sourceIdentity,options){
     sourceIdentity.kind!=='filesystem-v1'&&typeof sourceIdentity.sha256==='string'
 }
 
+/** Transfer scope, not a source-specific exact batch timing/cache key. */
+export function jointAuditContinuationScope(outputFeedbackScope,jointDecisionScope,maxScoreCapacity){
+  return optimStreamMeasurementKey(['joint-final-audit-reveal-v2',outputFeedbackScope,jointDecisionScope,maxScoreCapacity])
+}
+
 /** Metadata-based video-rate projection, not a full-container size certificate. */
 export function projectedVideoRateCeiling(sourceBytes, durationMs, retainedBytesPerSecond, requestedCeiling = Infinity) {
   if (!Number.isFinite(sourceBytes) || sourceBytes <= 0 || !Number.isFinite(durationMs) || durationMs <= 0 ||
@@ -2640,7 +2645,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     const jointAuditRevealScope=admitOutputFeedback&&concurrentProbes&&grainPolicy==='preserve'&&!selection&&
       sourceIdentity.kind==='filesystem-v1'&&!modules.options.captureContextEvidence&&!modules.options.compareSolvers&&
       modules.options.solverKind==='anchored-replacement-experimental'&&progressiveBlocks.length>1&&batchCostScope
-      ?optimStreamMeasurementKey(['joint-final-audit-reveal-v1',outputFeedbackScope,batchCostScope,policy.MEASUREMENT_VERSION]):undefined
+      ?jointAuditContinuationScope(outputFeedbackScope,jointDecisionScope,modules.deviceScheduler.maxScoreCapacity):undefined
     const jointAuditRevealHistory=jointAuditRevealScope?await modules.observationStore.readJointAuditReveals(jointAuditRevealScope,sourceKey):[]
     const jointAuditRunIdentity=jointAuditRevealScope?optimStreamMeasurementKey(['joint-audit-run-v1',randomUUID()]):undefined
     const terminalAuditShadow=[]
