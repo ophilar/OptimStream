@@ -1366,6 +1366,77 @@ export function priceStagedOutputAction(model,effortReference){
     evidence:'empirical-staged-output-attempt',statisticalCoverage:false,changesSearch:false,publicationQualified:false}
 }
 
+/** Single-output opportunity-rate proxy from actual, fully priced reveals.
+ * Per-title median first, then equal title weight. This is not a stopping bound. */
+export function estimateOutputOpportunityRate(history,{sourceKey,axes,effortReference}){
+  const groups=new Map()
+  for(const row of history){
+    const v=row?.valuation
+    if(!row?.sourceKey||row.sourceKey===sourceKey||!v||JSON.stringify(v.axes)!==JSON.stringify(axes)||
+      v.effortReference!==effortReference||![v.before,v.after].every(x=>Number.isFinite(x)&&x>=0&&x<=1)||
+      !Number.isFinite(row.costSeconds)||row.costSeconds<=0)continue
+    const rows=groups.get(row.sourceKey)??new Map()
+    rows.set(row.identity,(v.after-v.before)/row.costSeconds)
+    groups.set(row.sourceKey,rows)
+  }
+  if(groups.size<2)return undefined
+  const median=xs=>{const a=[...xs].sort((x,y)=>x-y);return (a[Math.floor((a.length-1)/2)]+a[Math.floor(a.length/2)])/2}
+  return {rate:Math.max(0,median([...groups.values()].map(rows=>median(rows.values())))),
+    sources:groups.size,samples:[...groups.values()].reduce((n,rows)=>n+rows.size,0),
+    evidence:'observed-single-output-audit-reveal',statisticalCoverage:false}
+}
+
+/** Expected utility of the best currently priced terminal action before
+ * charging the learned opportunity cost. Unpriced candidates invalidate
+ * the observation; an explicitly empty eligible set means keep-original. */
+export function outputRevealUtility(terminal,axes){
+  if(!Array.isArray(terminal)||terminal.some(p=>p.status!=='priced'||
+    JSON.stringify(p.axes)!==JSON.stringify(axes)||!Number.isFinite(p.expectedTerminalUtility)||
+    p.expectedTerminalUtility<0||p.expectedTerminalUtility>1))return undefined
+  return Math.max(0,...terminal.map(p=>p.expectedTerminalUtility))
+}
+
+/** One final reserved audit block reveals a pooled audit observation, not
+ * a realized encode. Transfer signed audit deltas on exact geometry and
+ * coordinate; price each hypothetical terminal using OTHER titles' output
+ * attempts. A missing branch remains unpriced rather than becoming zero. */
+export function priceFinalAuditReveal(history,{sourceKey,candidateKey,lane,geometry,prefix,terminal,sourceBytes,
+  durationSeconds,retainedRate,terminalPrice}){
+  const validPoint=p=>p&&[p.mean,p.p5].every(x=>Number.isFinite(x)&&x>=0&&x<=100)&&Number.isFinite(p.videoRate)&&p.videoRate>0
+  if(!validPoint(prefix)||!geometry||!Array.isArray(terminal)||terminal.some(p=>p.key===candidateKey)||
+    ![sourceBytes,durationSeconds].every(x=>Number.isFinite(x)&&x>0)||!Number.isFinite(retainedRate)||retainedRate<0)return undefined
+  const groups=new Map()
+  for(const row of history){
+    if(!row?.sourceKey||row.sourceKey===sourceKey||row.candidateKey!==candidateKey||row.lane!==lane||row.geometry!==geometry||
+      !validPoint(row.before)||!Number.isFinite(row.costSeconds)||row.costSeconds<=0||
+      !['completed','rejected'].includes(row.outcome)||row.outcome==='completed'&&!validPoint(row.after))continue
+    const rows=groups.get(row.sourceKey)??new Map();rows.set(row.identity,row);groups.set(row.sourceKey,rows)
+  }
+  if(groups.size<2)return undefined
+  const scenarios=[]
+  let costSeconds=0
+  for(const [supportSource,rows] of groups)for(const row of rows.values()){
+    const weight=1/groups.size/rows.size
+    costSeconds+=weight*row.costSeconds
+    let next=terminal
+    if(row.outcome==='completed'){
+      const quality={mean:prefix.mean+row.after.mean-row.before.mean,p5:prefix.p5+row.after.p5-row.before.p5}
+      const videoRate=prefix.videoRate*row.after.videoRate/row.before.videoRate
+      if(!validPoint({...quality,videoRate}))return undefined
+      const projectedBytes=(videoRate+retainedRate)*durationSeconds
+      if(!Number.isFinite(projectedBytes)||projectedBytes<=0)return undefined
+      if(Math.round(projectedBytes)<sourceBytes){
+        const price=terminalPrice({quality,projectedBytes,excludedSource:supportSource})
+        if(!price||price.status!=='priced')return undefined
+        next=[...terminal,price]
+      }
+    }
+    scenarios.push({weight,terminal:next})
+  }
+  return {key:JSON.stringify(['final-audit',candidateKey,geometry]),costSeconds,scenarios,
+    sources:groups.size,evidence:'paired-final-audit-reveal',statisticalCoverage:false}
+}
+
 /** Single-output continuation economics. All choices use the same terminal
  * objective, keep-original baseline and frozen axes. An information action
  * reveals a distribution of terminal decision states, not an oracle for

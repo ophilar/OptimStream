@@ -1005,6 +1005,42 @@ export function createOptimStreamObservationStore(directory: string, options: Op
     ).all(scope,sourceKey,Math.min(maxEntries,DEFAULT_WARM_START_LIMIT)).map(row=>JSON.parse(row.payload)))
   }
 
+  // Final audit reveals are a separate geometry/scope of the existing
+  // transition relation, not a second observation database.
+  type FinalAuditPoint = { mean:number; p5:number; videoRate:number; responseFingerprint:string }
+  type FinalAuditTransition = {
+    identity:string; sourceKey:string; candidateKey:string; lane:string; geometry:string;
+    auditScope:string; commandFingerprint:string; before:FinalAuditPoint; after?:FinalAuditPoint;
+    outcome:'completed'|'rejected'; costSeconds:number;
+    valuation?:{axes:string[];effortReference?:number;before:number;after:number}
+  }
+  const validFinalAuditPoint=(p:FinalAuditPoint|undefined):p is FinalAuditPoint=>Boolean(p&&
+    SHA256.test(p.responseFingerprint)&&[p.mean,p.p5].every(v=>Number.isFinite(v)&&v>=0&&v<=100)&&isFinitePositive(p.videoRate))
+  const validFinalAuditTransition=(r:FinalAuditTransition)=>Boolean(r&&
+    [r.identity,r.sourceKey,r.auditScope,r.commandFingerprint].every(v=>SHA256.test(v))&&
+    r.candidateKey&&r.lane&&r.geometry&&validFinalAuditPoint(r.before)&&isFinitePositive(r.costSeconds)&&
+    (r.outcome==='completed'?validFinalAuditPoint(r.after):r.outcome==='rejected'&&r.after===undefined)&&
+    (!r.valuation||(['mean,p5,savings','mean,p5,savings,encode-effort'].includes(r.valuation.axes.join(','))&&
+      (r.valuation.axes.length===3?r.valuation.effortReference===undefined:isFinitePositive(r.valuation.effortReference))&&
+      [r.valuation.before,r.valuation.after].every(v=>Number.isFinite(v)&&v>=0&&v<=1))))
+  const recordFinalAuditTransition=async(scope:string,row:FinalAuditTransition)=>{
+    assertIdentity(scope)
+    if(!validFinalAuditTransition(row))throw new Error('Invalid final audit transition')
+    await withDatabase(db=>{
+      db.prepare('INSERT OR IGNORE INTO fidelity_transition_receipts VALUES (?,?,?,?)').run(scope,row.identity,row.sourceKey,JSON.stringify(row))
+    })
+  }
+  const readFinalAuditTransitions=async(scope:string,sourceKey:string):Promise<FinalAuditTransition[]>=>{
+    assertIdentity(scope);assertIdentity(sourceKey)
+    return withDatabase(db=>db.prepare<[string,string,number],{payload:string}>(
+      'SELECT payload FROM fidelity_transition_receipts WHERE scope=? AND source_key<>? ORDER BY rowid DESC LIMIT ?'
+    ).all(scope,sourceKey,Math.min(maxEntries,DEFAULT_WARM_START_LIMIT)).map(({payload})=>{
+      const row:FinalAuditTransition=JSON.parse(payload)
+      if(!validFinalAuditTransition(row))throw new Error('Invalid stored final audit transition')
+      return row
+    }))
+  }
+
   type OutputTuningAnchor = { scope:string; responseFingerprint:string; selectionApprovalIdentity:string }
   const validateOutputTuningAnchor = (anchor:OutputTuningAnchor|undefined) => {
     if(anchor)for(const key of [anchor.scope,anchor.responseFingerprint,anchor.selectionApprovalIdentity])assertIdentity(key)
@@ -1240,5 +1276,5 @@ export function createOptimStreamObservationStore(directory: string, options: Op
     }).immediate())
   }
 
-  return { recordFidelityTransition, readFidelityTransitions, readVerifiedOutputFeedback, recordVerifiedOutputFeedback, readRejectedOutputFeedback, recordRejectedOutputFeedback, registerFullFileCalibrationPlan, readFullFileCalibrationPlan, recordFullFileCalibrationTrajectory, rejectFullFileCalibrationPlan, readActiveFullFileCalibration, activateFullFileCalibration, readFullFileReferenceCoordinate, readContextPairByNomination, readMatchedContextShadowCorpus, recordFullFileReferenceCoordinate, readConcurrentBatchCosts, recordConcurrentBatchCost, trainingPriorFingerprint, readMuxProjection, recordMuxProjection, readSourcePacketMetrics, recordSourcePacketMetrics, readSamplingPlan, recordSamplingPlan, recordSelectionApprovals, hasSelectionApproval, read, readExact, readProgressiveAuditBlock, upsert, upsertMany, upsertMeasured, readWarmStarts, readSameSourceWarmStarts, readTransferObservations, upsertSizeRejection, readSizeRejections, archivedObservationCount, upsertMarginalUtilityTrajectory, readMarginalUtilityHistory }
+  return { recordFidelityTransition, readFidelityTransitions, recordFinalAuditTransition, readFinalAuditTransitions, readVerifiedOutputFeedback, recordVerifiedOutputFeedback, readRejectedOutputFeedback, recordRejectedOutputFeedback, registerFullFileCalibrationPlan, readFullFileCalibrationPlan, recordFullFileCalibrationTrajectory, rejectFullFileCalibrationPlan, readActiveFullFileCalibration, activateFullFileCalibration, readFullFileReferenceCoordinate, readContextPairByNomination, readMatchedContextShadowCorpus, recordFullFileReferenceCoordinate, readConcurrentBatchCosts, recordConcurrentBatchCost, trainingPriorFingerprint, readMuxProjection, recordMuxProjection, readSourcePacketMetrics, recordSourcePacketMetrics, readSamplingPlan, recordSamplingPlan, recordSelectionApprovals, hasSelectionApproval, read, readExact, readProgressiveAuditBlock, upsert, upsertMany, upsertMeasured, readWarmStarts, readSameSourceWarmStarts, readTransferObservations, upsertSizeRejection, readSizeRejections, archivedObservationCount, upsertMarginalUtilityTrajectory, readMarginalUtilityHistory }
 }
