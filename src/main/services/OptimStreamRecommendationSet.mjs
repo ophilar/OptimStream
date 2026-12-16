@@ -1309,6 +1309,42 @@ export function stagedOutputScenarios(verified,rejected,{sourceKey,candidateKey,
   return {sources:groups.size,scenarios,conflictingCoordinates:conflicts.size,statisticalCoverage:false}
 }
 
+/** Exact common-anchor association, not a causal decision trajectory.
+ * A refinement and a selected output may share an anchor without the
+ * refinement having caused that selection. Never admit such a link as
+ * a conditional terminal scenario or independent calibration evidence. */
+export function linkedFidelityOutputEvidence(transitions,verified,rejected,{sourceKey}){
+  const digest=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x)
+  const binding=(row,scope,response,command)=>JSON.stringify([row.sourceKey,row.candidateKey,scope,response,command])
+  const outputs=new Map()
+  const add=(row,outcome)=>{
+    const a=row?.tuningAnchor
+    if(!row?.sourceKey||row.sourceKey===sourceKey||!row.candidateKey||
+      ![row.identity,row.auditResponseFingerprint,row.commandFingerprint,a?.scope,a?.responseFingerprint,a?.selectionApprovalIdentity].every(digest))return
+    const key=binding(row,a.scope,a.responseFingerprint,row.commandFingerprint)
+    const rows=outputs.get(key)??new Map()
+    rows.set(JSON.stringify([outcome,row.identity]),{identity:row.identity,outcome})
+    outputs.set(key,rows)
+  }
+  for(const row of verified)add(row,'verified')
+  for(const row of rejected)if(row.outcome==='rejected')add(row,'rejected')
+  const links=new Map()
+  for(const row of transitions){
+    const l=row?.lineage
+    if(!row?.sourceKey||row.sourceKey===sourceKey||!row.candidateKey||!row.geometry||!row.pair||
+      ![row.identity,l?.anchorScope,l?.anchorResponseFingerprint,l?.baselineResponseFingerprint,l?.refinedResponseFingerprint,l?.commandFingerprint].every(digest))continue
+    const matches=outputs.get(binding(row,l.anchorScope,l.anchorResponseFingerprint,l.commandFingerprint))
+    if(!matches?.size)continue
+    links.set(row.identity,{sourceKey:row.sourceKey,transitionIdentity:row.identity,geometry:row.geometry,
+      outputs:[...matches.values()]})
+  }
+  const rows=[...links.values()]
+  return {sources:new Set(rows.map(row=>row.sourceKey)).size,transitions:rows.length,
+    verifiedOutputs:new Set(rows.flatMap(row=>row.outputs.filter(o=>o.outcome==='verified').map(o=>o.identity))).size,
+    rejectedOutputs:new Set(rows.flatMap(row=>row.outputs.filter(o=>o.outcome==='rejected').map(o=>o.identity))).size,
+    evidence:'exact-common-tuning-anchor',causalTrajectory:false,changesSearch:false,statisticalCoverage:false}
+}
+
 /** Expected terminal attempt utility relative to keeping the original,
  * on the same normalized axes as the recommendation objective. This is
  * not pre-dispatch sample information gain; don't compare the rates as

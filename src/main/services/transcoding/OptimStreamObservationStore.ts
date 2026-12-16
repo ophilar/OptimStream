@@ -979,12 +979,14 @@ export function createOptimStreamObservationStore(directory: string, options: Op
   // timing/metric/geometry scope separate from exact sample observations.
   type FidelityTransitionReceipt = {
     identity:string; sourceKey:string; candidateKey:string; geometry:string;
+    lineage?: { anchorScope:string; anchorResponseFingerprint:string; baselineResponseFingerprint:string; refinedResponseFingerprint:string; commandFingerprint:string };
     pair:{key:string;baselineScope:string;refinedScope:string;qualityBasis:string;
       baselineSeconds:number;refinedSeconds:number;baselineWallMs:number;refinedWallMs:number;
       deltaMean:number;deltaP5:number;logRateRatio:number;logEffortRatio?:number;evidence:string}
   }
   const recordFidelityTransition=async(scope:string,row:FidelityTransitionReceipt)=>{
     for(const key of [scope,row.identity,row.sourceKey,row.pair.baselineScope,row.pair.refinedScope])assertIdentity(key)
+    if(row.lineage)for(const key of [row.lineage.anchorScope,row.lineage.anchorResponseFingerprint,row.lineage.baselineResponseFingerprint,row.lineage.refinedResponseFingerprint,row.lineage.commandFingerprint])assertIdentity(key)
     const p=row.pair
     if(!row.geometry||!row.candidateKey||p.key!==row.candidateKey||p.baselineScope===p.refinedScope||
       p.evidence!=='paired-panel-aggregate'||!['primary-reference','symmetric-filtered'].includes(p.qualityBasis)||
@@ -1003,6 +1005,10 @@ export function createOptimStreamObservationStore(directory: string, options: Op
     ).all(scope,sourceKey,Math.min(maxEntries,DEFAULT_WARM_START_LIMIT)).map(row=>JSON.parse(row.payload)))
   }
 
+  type OutputTuningAnchor = { scope:string; responseFingerprint:string; selectionApprovalIdentity:string }
+  const validateOutputTuningAnchor = (anchor:OutputTuningAnchor|undefined) => {
+    if(anchor)for(const key of [anchor.scope,anchor.responseFingerprint,anchor.selectionApprovalIdentity])assertIdentity(key)
+  }
   type MatchedOutputAuditEvidence = import('../MeasuredOptimizationService').MatchedOutputAuditEvidence
   const validMatchedOutputAudit = (quality: MatchedOutputAuditEvidence) => {
     const scoreValid = (score: MatchedOutputAuditEvidence['primary']) => Number.isSafeInteger(score.frames) && score.frames > 0 &&
@@ -1028,9 +1034,11 @@ export function createOptimStreamObservationStore(directory: string, options: Op
     identity:string;sourceKey:string;candidateKey:string;lane:string;auditResponseFingerprint:string;commandFingerprint:string;
     sourceBytes:number;actualOutputBytes:number;durationSeconds:number;retainedRate:number;auditVideoRate:number;
     auditMean:number;auditP5:number;outputMean:number;outputP5:number;auditEffort?:number;actualEncodeWallMs:number
+    tuningAnchor?: OutputTuningAnchor;
     matchedAudit?: { scope: string; quality: MatchedOutputAuditEvidence; stageTimesMs: Record<string,number> }
   })=>{
     for(const key of [scope,receipt.identity,receipt.sourceKey,receipt.auditResponseFingerprint,receipt.commandFingerprint])assertIdentity(key)
+    validateOutputTuningAnchor(receipt.tuningAnchor)
     if(receipt.matchedAudit){
       assertIdentity(receipt.matchedAudit.scope)
       if(!validMatchedOutputAudit(receipt.matchedAudit.quality)||
@@ -1052,12 +1060,13 @@ export function createOptimStreamObservationStore(directory: string, options: Op
   const recordRejectedOutputFeedback = async (scope: string, receipt: {
     identity: string; sourceKey: string; candidateKey: string; commandFingerprint: string; auditResponseFingerprint: string;
     method: 'selected-output-v1'; sourceBytes: number; stageTimesMs: Record<string, number>;
-    outcome: 'rejected'; reason: string; lane?: string; auditScope?: string; durationSeconds?: number
+    outcome: 'rejected'; reason: string; lane?: string; auditScope?: string; durationSeconds?: number; tuningAnchor?: OutputTuningAnchor
   } & ({ stage: 'size'; completeness: 'completed-container-bytes'; actualOutputBytes: number } |
     { stage: 'size'; completeness: 'censored-container-bytes'; lowerBoundBytes: number } |
     { stage: 'primary' | 'structural' | 'pooled'; completeness: 'matched-quality-only'; actualOutputBytes: number;
       quality: Omit<MatchedOutputAuditEvidence, 'windows'> & Partial<Pick<MatchedOutputAuditEvidence, 'windows'>> })) => {
     for (const key of [scope, receipt.identity, receipt.sourceKey, receipt.commandFingerprint, receipt.auditResponseFingerprint]) assertIdentity(key)
+    validateOutputTuningAnchor(receipt.tuningAnchor)
     const bytes = 'lowerBoundBytes' in receipt ? receipt.lowerBoundBytes : receipt.actualOutputBytes
     if (!receipt.candidateKey || !receipt.reason || receipt.method !== 'selected-output-v1' || receipt.outcome !== 'rejected' ||
         ![receipt.sourceBytes, bytes].every(isFinitePositive) ||

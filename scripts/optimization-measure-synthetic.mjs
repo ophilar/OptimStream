@@ -1,4 +1,4 @@
-import { measuredRecommendationSet, isFeasibleAnchoredRecommendation, provisionalRecommendationSet, summarizeRecommendationProjection, recommendationQuality, measuredFidelityPair, matchedFidelityFrameEvidence, estimateFidelityAction, estimateJointFidelityAction, fidelityTransferGeometry, fidelityPairSupport, historicalFidelityPairs, nominateConcurrentRefinement, buildMixedMeasuredActionPanel, summarizeMixedConcurrentDomain, summarizeProbeMeasuredConcurrentDomain, combineConcurrentActionDomains, summarizeConcurrentActionDomain, measuredAuditPair, nominateAuditReplacementPool, selectRecommendationAction, accumulatePairedDiscrepancy, completedOutputDiscrepancies, modelMatchedOutputErrors, stagedOutputScenarios, priceStagedOutputAction, evaluateOutputContinuation, recommendationVideoRate, recommendationEncodeEffort, evaluateJointActionEconomics, jointEconomicStopReceipt, jointSearchCompletion, preferredProbeAcquisition, createNestedFidelityProgression, estimateTitleMarginalUtilityRate, createMeasuredSubsetRefinement, measuredRecommendationPoints, compatibleRefinedKeys, summarizeMeasuredActionDomain } from '../src/main/services/OptimStreamRecommendationSet.mjs'
+import { measuredRecommendationSet, isFeasibleAnchoredRecommendation, provisionalRecommendationSet, summarizeRecommendationProjection, recommendationQuality, measuredFidelityPair, matchedFidelityFrameEvidence, estimateFidelityAction, estimateJointFidelityAction, fidelityTransferGeometry, fidelityPairSupport, historicalFidelityPairs, nominateConcurrentRefinement, buildMixedMeasuredActionPanel, summarizeMixedConcurrentDomain, summarizeProbeMeasuredConcurrentDomain, combineConcurrentActionDomains, summarizeConcurrentActionDomain, measuredAuditPair, nominateAuditReplacementPool, selectRecommendationAction, accumulatePairedDiscrepancy, completedOutputDiscrepancies, modelMatchedOutputErrors, stagedOutputScenarios, priceStagedOutputAction, evaluateOutputContinuation, linkedFidelityOutputEvidence, recommendationVideoRate, recommendationEncodeEffort, evaluateJointActionEconomics, jointEconomicStopReceipt, jointSearchCompletion, preferredProbeAcquisition, createNestedFidelityProgression, estimateTitleMarginalUtilityRate, createMeasuredSubsetRefinement, measuredRecommendationPoints, compatibleRefinedKeys, summarizeMeasuredActionDomain } from '../src/main/services/OptimStreamRecommendationSet.mjs'
 import { independentComparisonPlan, independentValidationPlan, validateFrozenSamplingPlan, orderIndependentAuditPlan, isAbortFrom, createOptimizationTimeBudget, estimateFinalistPanelMs, planActionableFinalistReserve, FINALIST_VALIDATION_POSITIONS, FINALIST_VALIDATION_WINDOW_SECONDS, COMPLETED_OUTPUT_VALIDATION_POSITIONS, createIndependentFinalistPanel, selectIndependentPanelFinalist, evaluateFinalistMeasurement, validateSelectionBindings, selectionApprovalBinding, qualifiedObservationBinding, chooseProgressiveAuditBatch, auditProgressiveRecommendationSet, captureMatchedCataloguePanels, createProgressiveAuditReceiptCache } from '../src/main/services/OptimizationFinalistValidation.mjs'
 import { link, lstat, mkdir, mkdtemp, open, readFile, readdir, stat, statfs } from 'node:fs/promises'
 import { randomInt, randomUUID } from 'node:crypto'
@@ -3089,7 +3089,11 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
           await modules.observationStore.recordFidelityTransition(fidelityHistoryScope,{
             identity:optimStreamMeasurementKey(['fidelity-transition-v1',sourceKey,anchorKey,pair.baselineScope,pair.refinedScope,
               state.row.sampleResponseFingerprint,refinedRow.sampleResponseFingerprint]),
-            sourceKey,candidateKey:anchorKey,geometry,pair})
+            sourceKey,candidateKey:anchorKey,geometry,pair,
+            ...(anchor.sampleResponseFingerprint?{lineage:{anchorScope:measurementScope,
+              anchorResponseFingerprint:anchor.sampleResponseFingerprint,baselineResponseFingerprint:state.row.sampleResponseFingerprint,
+              refinedResponseFingerprint:refinedRow.sampleResponseFingerprint,
+              commandFingerprint:optimStreamCommandFingerprint(commandFor(anchor))}}:{})})
         }
         if(receipt.pair&&!receipt.reused&&executionContext==='single-action')
           observeActionUtility(fidelityModelRows,fidelityProgress.project(measured),actionCostSeconds())
@@ -3750,6 +3754,8 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     const stagedOutputContinuation=stagedOutputPrices?evaluateOutputContinuation({
       terminal:stagedOutputPrices,axes:recommendationPanel?.set?.axes??['mean','p5','savings']
     }):undefined
+    const linkedOutputEvidence=stagedOutputPrices&&fidelityHistoryScope?linkedFidelityOutputEvidence(
+      historicalFidelityHistory,verifiedOutputHistory,rejectedOutputHistory,{sourceKey}):undefined
     const postAuditSource = await lstat(sourcePath, { bigint: true })
     if (!sameOptimStreamSourceStat(input, postAuditSource)) {
       throw new Error('The input changed during validation; the result was discarded')
@@ -3813,6 +3819,10 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
           const coordinate = policy.candidateEncodingKey(selected)
           const stageTimes = {}
           const outputAttempt = randomUUID()
+          // Only the already validated selected-execution receipt establishes this binding.
+          const tuningAnchor=anchoredSelection&&selection?{scope:selection.measurementScope,
+            responseFingerprint:selection.tuningResponseFingerprint,
+            selectionApprovalIdentity:optimStreamMeasurementKey(selectionApprovalBinding(selection))}:undefined
           const recordRejection = async (outputBytes, reason, evidence, censored = false) => {
             const approved = currentValidation?.winner
             if (!outputFeedbackScope || !approved?.sampleResponseFingerprint || !await sourceUnchanged()) return
@@ -3824,6 +3834,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
               method: 'selected-output-v1', outcome: 'rejected', reason, sourceKey, candidateKey: coordinate,
               auditResponseFingerprint: approved.sampleResponseFingerprint, commandFingerprint,
               lane:policy.candidateDeviceKey(selected), auditScope:auditMeasurementScope,
+              ...(tuningAnchor?{tuningAnchor}:{}),
               sourceBytes: Number(input.size), durationSeconds:analysis.durationMs/1000, ...(censored ? { lowerBoundBytes: outputBytes } : { actualOutputBytes: outputBytes }), stageTimesMs: { ...stageTimes },
               ...(evidence ? { stage: evidence.stage, completeness: 'matched-quality-only', quality: evidence.evidence } :
                 { stage: 'size', completeness: censored ? 'censored-container-bytes' : 'completed-container-bytes' }),
@@ -3918,6 +3929,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
                   await modules.observationStore.recordVerifiedOutputFeedback(outputFeedbackScope,{
                     identity:optimStreamMeasurementKey(['verified-output-v1',sourceKey,coordinate,commandFingerprint,approved.sampleResponseFingerprint]),
                     sourceKey,candidateKey:coordinate,lane:policy.candidateDeviceKey(selected),auditResponseFingerprint:approved.sampleResponseFingerprint,commandFingerprint,
+                    ...(tuningAnchor?{tuningAnchor}:{}),
                     sourceBytes:Number(input.size),actualOutputBytes:Number(stagedStat.size),durationSeconds:analysis.durationMs/1000,
                     retainedRate:retainedBytesPerSecond,auditVideoRate,auditMean:auditQuality.mean,auditP5:auditQuality.p5,
                     outputMean:outputQuality.mean,outputP5:outputQuality.p5,
@@ -4075,6 +4087,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       ...(temporalContextStudy?{temporalContextStudy,contextMuxEvidence,contextAcquisition}:{}),
       ...(matchedContextShadow?{matchedContextShadow}:{}),
       ...(stagedOutputPrices?{stagedOutputPrices,stagedOutputContinuation}:{}),
+      ...(linkedOutputEvidence?{linkedOutputEvidence}:{}),
       ...(selection?{selectedExecution:{candidateKey:selection.candidateKey,discoveryRepeated:false,qualificationReused:true}}:{}),
       ...(selectionReceipts.length?{selectionReceipts}:{}),
       ...(reviewDirectory ? { reviewArtifacts: { directory: reviewDirectory, sampleCount: reviewSampleCount,
