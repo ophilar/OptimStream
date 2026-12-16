@@ -1406,6 +1406,8 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
   const trace = modules.options.trace && ((event, details) => modules.options.trace({
     traceSchema: 2, event, file: path.basename(sourcePath), elapsedMs: Math.round(performance.now() - traceStarted), ...details,
   }))
+  const progress = modules.options.onProgress
+  progress?.('source-probe')
   trace?.('preflight', { stage: 'source-probe' })
   const input = await lstat(sourcePath, { bigint: true }).catch(error => {
     if (error.code === 'ENOENT') throw new Error('The input file does not exist')
@@ -1537,6 +1539,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
   const absoluteQualityUnestablished = metricBasis?.qualityContract === 'uncalibrated'
   const targetCodecs = modules.codec.OPTIMIZATION_VIDEO_CODECS.map(codec => codec.value)
     .filter(codec => (!modules.options.targetCodec || codec === modules.options.targetCodec) && !modules.codec.isSameVideoCodec(analysis.video.codec, codec))
+  progress?.('encoder-capabilities')
   trace?.('preflight', { stage: 'encoder-capabilities', targetCodecs })
   const { snapshot, fingerprint } = await modules.capabilities()
   parentSignal?.throwIfAborted()
@@ -2018,7 +2021,8 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
             await reviewEvent('review-sample-scored', { sample, sha256: identity.sha256 })
             reviewSampleCount++
           } : undefined,
-          onProgress: (trace || reviewDirectory) ? async stage => {
+          onProgress: (trace || reviewDirectory || progress) ? async stage => {
+            progress?.(phase + ': ' + stage)
             trace?.('probe-stage', { phase, point: policy.candidateEncodingKey(rows[0]), stage })
             if (reviewDirectory) await reviewEvent('review-progress', { phase, stage })
           } : undefined,
@@ -4159,6 +4163,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
           }
           const exportStage = (stage, work) => runLocalExportStage(stage, signal, (event, details) => {
             if (event === 'export-stage-end') stageTimes[stage] = details.wallMs
+            if (event === 'export-stage-start') progress?.(stage)
             trace?.(event, { coordinate, ...details })
           }, work)
           const encodeScratch = await mkdtemp(path.join(outputDirectory, '.totality-encode-'))

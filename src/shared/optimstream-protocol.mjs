@@ -161,6 +161,13 @@ export const capabilitiesRequest = z.strictObject({
 })
 export const productionRequest = z.union([optimizeRequest, verifyOutputRequest, identifySourceRequest, encodeSelectionRequest, capabilitiesRequest])
 
+/** Ordinary discovery uses the anchored engine. Explicit comparison, retained
+ * review and direct-output requests keep their declared contract during cutover. */
+export function resolveProductionDiscoverySolver(request) {
+  if (request.operation !== undefined || request.outputPath || request.reviewDirectory) return request.solverKind
+  return request.solverKind ?? 'anchored-replacement-experimental'
+}
+
 
 /** Stable terminal errors. Operation identifies the failed request; malformed inputs
  * use "request" because their claimed operation is not authoritative. */

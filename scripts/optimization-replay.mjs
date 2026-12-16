@@ -13,7 +13,7 @@ import { replayJointDecision, replayJointCatalogueTrajectory, assembleJointRefer
 import { benchmarkPrefixScoring } from './optimization-screening-benchmark.mjs'
 import { compareExternalOutputs } from './optimstream-external-comparison.mjs'
 import { buildAliases } from '../buildAliases.mts'
-import { codec, protocolVersion, productionRequest, requestErrorEnvelope, validateAnchoredDiscoveryReport } from '../src/shared/optimstream-protocol.mjs'
+import { codec, protocolVersion, productionRequest, requestErrorEnvelope, validateAnchoredDiscoveryReport, resolveProductionDiscoverySolver } from '../src/shared/optimstream-protocol.mjs'
 import { resolveOptimStreamStorage } from '../src/main/services/transcoding/OptimStreamDataDirectory.mjs'
 
 const root = path.resolve(import.meta.dirname, '..')
@@ -512,7 +512,9 @@ async function main() {
           grainPolicy:selection.grainPolicy, outputContainer:selection.outputContainer, qualityProfile:selection.qualityProfile,
           samplePositions:selection.samplePositions, sampleDurationSeconds:selection.sampleDurationSeconds,
           selectedExecution:selection,
-        } : requestOptions
+        } : { ...requestOptions, solverKind: resolveProductionDiscoverySolver(request) }
+        const onProgress = supervisor && !request.reviewDirectory ? phase =>
+          process.stderr.write(JSON.stringify({ event: 'optimization-progress', phase }) + '\n') : undefined
         const reviewEvent = options.reviewDirectory ? async event => {
           supervisor?.signal.throwIfAborted()
           const sequence = ++reviewSequence
@@ -536,7 +538,7 @@ async function main() {
         let report
         try {
           report = await withPolicy((policy, measurement, _, modules) => measureLocalVideo(policy, measurement, modules, sourcePath),
-            true, { ...options, encodeTo: outputPath, signal: supervisor?.signal, reviewEvent })
+            true, { ...options, encodeTo: outputPath, signal: supervisor?.signal, reviewEvent, onProgress })
         } catch (error) {
           if (!acknowledgements) throw error
           const kind = error?.name === 'OptimStreamTerminationError' ? 'termination-unconfirmed'

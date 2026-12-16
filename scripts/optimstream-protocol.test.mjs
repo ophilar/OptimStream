@@ -1,9 +1,17 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import path from 'node:path'
-import { protocolVersion, productionRequest, requestErrorEnvelope, validateAnchoredDiscoveryReport } from '../src/shared/optimstream-protocol.mjs'
+import { protocolVersion, productionRequest, requestErrorEnvelope, validateAnchoredDiscoveryReport, resolveProductionDiscoverySolver } from '../src/shared/optimstream-protocol.mjs'
 
 const minimal = { protocolVersion, sourcePath: path.resolve('input.mkv') }
+
+test('ordinary protocol-2 discovery defaults to anchored without changing explicit research or output requests', () => {
+  assert.equal(resolveProductionDiscoverySolver(productionRequest.parse(minimal)), 'anchored-replacement-experimental')
+  assert.equal(resolveProductionDiscoverySolver(productionRequest.parse({ ...minimal, solverKind: 'current-adaptive' })), 'current-adaptive')
+  assert.equal(resolveProductionDiscoverySolver(productionRequest.parse({ ...minimal, outputPath: path.resolve('output.mkv') })), undefined)
+  assert.equal(resolveProductionDiscoverySolver({ ...minimal, reviewDirectory: path.resolve('review') }), undefined)
+  assert.equal(resolveProductionDiscoverySolver({ ...minimal, operation: 'encode-selection' }), undefined)
+})
 
 test('minimal public request needs only the protocol and a source file', () => {
   assert.deepEqual(productionRequest.parse(minimal), minimal)
