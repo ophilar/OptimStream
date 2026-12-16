@@ -2644,6 +2644,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     const jointAuditRevealHistory=jointAuditRevealScope?await modules.observationStore.readJointAuditReveals(jointAuditRevealScope,sourceKey):[]
     const jointAuditRunIdentity=jointAuditRevealScope?optimStreamMeasurementKey(['joint-audit-run-v1',randomUUID()]):undefined
     const terminalAuditShadow=[]
+    let continuationProjection
     let contextTrial
     const contextAcquisition=modules.options.captureContextEvidence?{gates:{},maxNominated:0,maxAffordableCold:0}:undefined
     const contextGate=(reason)=>{
@@ -2679,6 +2680,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       }
     })
     const learnFidelity = async decision => {
+      continuationProjection=undefined
       latestJointEconomics=undefined
       latestJointPanelDecision=undefined
       if (decision?.reason === 'objective-no-time-fit') return contextGate('new-coordinate-time-boundary')
@@ -2704,6 +2706,10 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       }
       const preferredKeys=compatibleRefinedKeys(points,recommendationRefinement.current,initialSet)
       const set=preferredKeys?measuredRecommendationSet(decisionRows,{...options,preferredKeysByCardinality:preferredKeys}):initialSet
+      // Reuse the acquisition's actual frozen projection. A diagnostic
+      // must not solve the same measured recommendation set again.
+      if(probeRevealScope)continuationProjection={axes:set.axes,effortReference:set.effortReference,
+        measuredCount:measured.length}
       const selectorSeconds=(performance.now()-modelStarted)/1000
       const pool=coldQualityDiscovery?undefined:nominateAuditReplacementPool(decisionRows,set,options)
       // Include oversized but scored coordinates: their sampled size is
@@ -3310,7 +3316,12 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     }
     const shadowProbeCompletion=point=>{
       if(!probeRevealScope||!(maximumOutputBytesPerSecond>0))return
-      const projection=measuredRecommendationSet(fidelityProgress.project(measured),recommendationOptions)
+      const projection=continuationProjection?.measuredCount===measured.length?continuationProjection:undefined
+      // Before the first comparable measured projection, the empty
+      // incumbent has only the three quality/savings axes. On a later
+      // unbound dispatch retain its evidence, but don't invent a new
+      // projection or repeat the selector just for a shadow report.
+      if(!projection&&measured.length)return
       const effortReference=projection?.effortReference,state=continuationState(terminalAuditHistory,effortReference)
       const key=policy.candidateEncodingKey(point),geometry=probeRevealGeometry(),{terminal}=state
       const action=priceProbeAuditCompletion(probeRevealHistory,terminalAuditHistory,{
@@ -3626,6 +3637,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
             {onForecast:forecast=>jointForecasts.set(policy.candidateEncodingKey(forecast.point),forecast.jointCenter)}:{}) },
       onOrderedChoice: point => trace?.('search-choice', { reason: point ? 'capture-order' : 'no-eligible-coordinate', point, attempted: attempted.size }),
       onDecision: choice => {
+        continuationProjection=undefined
         acquisitionWallMs += choice.optimizerWallMs ?? 0
         trace?.('search-choice', { ...choice, attempted: attempted.size, remainingMs: Math.max(0, budget.tuningDeadline - performance.now()) })
         if(jointEnvelope||referenceObserver||fullFileCalibration?.status==='available'){
@@ -3959,11 +3971,15 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       ?executionApproval.keys.map(key=>continuationPrice(
         recommendationPanel?.recommendations.find(row=>policy.candidateEncodingKey(row)===key),
         key,recommendationPanel?.set?.effortReference)):undefined
-    // No qualified single-output opportunity-rate trajectory or linked
-    // sample-to-terminal fantasy is available yet. Report the compatible
-    // frontier without borrowing lambda from a different utility objective.
+    // Terminal valuation remains diagnostic, using only the compatible
+    // single-output reveal history. Never borrow the recommendation-set
+    // opportunity rate or spend a source-only search budget on encoding.
+    const stagedOutputAxes=recommendationPanel?.set?.axes??['mean','p5','savings']
+    const stagedOutputOpportunity=stagedOutputPrices?estimateOutputOpportunityRate(
+      jointAuditRevealScope?jointAuditRevealHistory:terminalAuditHistory,{
+        sourceKey,axes:stagedOutputAxes,effortReference:recommendationPanel?.set?.effortReference}):undefined
     const stagedOutputContinuation=stagedOutputPrices?evaluateOutputContinuation({
-      terminal:stagedOutputPrices,axes:recommendationPanel?.set?.axes??['mean','p5','savings']
+      terminal:stagedOutputPrices,axes:stagedOutputAxes,opportunityRate:stagedOutputOpportunity?.rate
     }):undefined
     const linkedOutputEvidence=stagedOutputPrices&&fidelityHistoryScope?linkedFidelityOutputEvidence(
       historicalFidelityHistory,verifiedOutputHistory,rejectedOutputHistory,{sourceKey}):undefined
@@ -4297,7 +4313,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       qualityProfile, elapsedMs, measurements: measured, selected, decision, encoding, partial: partialSearch,
       ...(temporalContextStudy?{temporalContextStudy,contextMuxEvidence,contextAcquisition}:{}),
       ...(matchedContextShadow?{matchedContextShadow}:{}),
-      ...(stagedOutputPrices?{stagedOutputPrices,stagedOutputContinuation}:{}),
+      ...(stagedOutputPrices?{stagedOutputPrices,stagedOutputContinuation,stagedOutputOpportunity}:{}),
       ...(linkedOutputEvidence?{linkedOutputEvidence}:{}),
       ...(terminalAuditShadow.length?{terminalAuditShadow}:{}),
       ...(selection?{selectedExecution:{candidateKey:selection.candidateKey,discoveryRepeated:false,qualificationReused:true}}:{}),
