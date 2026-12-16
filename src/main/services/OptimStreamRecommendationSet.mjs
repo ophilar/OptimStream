@@ -1462,7 +1462,7 @@ function priceObservedCompletion(paths,{key,evidence,remainingBlocks,terminal,so
         next.push(price)
       }
     }
-    scenarios.push({weight,terminal:next})
+    scenarios.push({weight,terminal:next,...(row.measurements?{measurements:row.measurements}:{})})
   }
   return {key,costSeconds,scenarios,sources:groups.size,remainingBlocks,evidence,statisticalCoverage:false}
 }
@@ -1617,7 +1617,7 @@ function observedJointAuditSuffix(rows,root,remainingBlocks){
 export function priceJointAuditReveal(history,{sourceKey,members,geometry,terminal,sourceBytes,
   durationSeconds,retainedRate,terminalPrice,remainingBlocks=1}){
   const validPoint=validContinuationPoint
-  if(!Array.isArray(members)||members.length<2||new Set(members.map(m=>m.key)).size!==members.length||
+  if(!Array.isArray(members)||!members.length||new Set(members.map(m=>m.key)).size!==members.length||
     members.some(m=>!validPoint(m.prefix)||!m.key||!m.lane)||!Array.isArray(terminal)||
     terminal.some(p=>members.some(m=>m.key===p.key))||![sourceBytes,durationSeconds].every(x=>Number.isFinite(x)&&x>0)||
     !Number.isFinite(retainedRate)||retainedRate<0)return undefined
@@ -1708,7 +1708,44 @@ export function priceJointAcquisitionCompletion(history,{sourceKey,members,geome
     evidence:'observed-joint-acquisition-and-audit-suffix',remainingBlocks,terminal,sourceBytes,durationSeconds,retainedRate,terminalPrice})
 }
 
- /** Single-output continuation economics. All choices use the same terminal
+/** Reveal one audit dispatch, then decide whether to pay for the remaining
+ * observed suffix. Downstream expectations use different support titles,
+ * never the first reveal's realized future outcome. Geometry describes
+ * the actual post-reveal prefix and is recorded before a later dispatch. */
+export function priceAdaptiveAuditReveal(history,{sourceKey,members,geometry,remainingBlocks,
+  terminal,sourceBytes,durationSeconds,retainedRate,terminalPrice}){
+  const g=auditRevealGeometry(geometry)
+  if(!Number.isSafeInteger(remainingBlocks)||remainingBlocks<2||!g||g[1].length-g[3]!==remainingBlocks||
+    !Array.isArray(members)||!members.length||new Set(members.map(m=>m.key)).size!==members.length||
+    members.some(m=>!m.key||!m.lane||!validContinuationPoint(m.prefix))||
+    !Array.isArray(terminal)||terminal.some(t=>members.some(m=>m.key===t.key)))return undefined
+  const signature=rows=>JSON.stringify(rows.map(m=>[m.key,m.lane]))
+  const rows=[...new Map(history.filter(r=>r.sourceKey!==sourceKey&&!r.acquisition)
+    .map(r=>[r.identity,Array.isArray(r.members)?r:serialAuditDispatch(r)])).values()]
+  const paths=[]
+  for(const root of rows){
+    if(root.geometry!==geometry||signature(root.members)!==signature(members))continue
+    if(!observedJointAuditSuffix(rows,root,1))return undefined
+    const survivors=root.members.flatMap((m,i)=>m.outcome==='completed'?[{
+      key:m.key,lane:m.lane,prefix:transferContinuationPoint(m.key,members[i].prefix,m.before,m.after)}]:[])
+    let measurements=[]
+    if(survivors.length){
+      const next=auditRevealGeometry(root.nextGeometry)
+      if(!next||next[3]!==g[3]+1||JSON.stringify(next.slice(0,2))!==JSON.stringify(g.slice(0,2)))return undefined
+      const follow=priceJointAuditReveal(rows.filter(row=>row.sourceKey!==root.sourceKey),{
+        sourceKey,members:survivors,geometry:root.nextGeometry,remainingBlocks:remainingBlocks-1,
+        terminal,sourceBytes,durationSeconds,retainedRate,
+        terminalPrice:scenario=>terminalPrice({...scenario,excludedSources:[root.sourceKey,scenario.excludedSource]})})
+      if(!follow)return undefined
+      measurements=[follow]
+    }
+    paths.push({sourceKey:root.sourceKey,costSeconds:root.costSeconds,points:[],measurements})
+  }
+  return priceObservedCompletion(paths,{key:JSON.stringify(['adaptive-audit-reveal',members.map(m=>[m.key,m.lane]),geometry]),
+    evidence:'cross-title-audit-reveal-with-conditional-suffix',remainingBlocks,terminal,sourceBytes,durationSeconds,retainedRate,terminalPrice})
+}
+
+/** Single-output continuation economics. All choices use the same terminal
  * objective, keep-original baseline and frozen axes. An information action
  * reveals a distribution of terminal decision states, not an oracle for
  * the outcome of a future encode. Charge the latter once in each branch.
@@ -1757,14 +1794,19 @@ export function evaluateOutputContinuation({terminal,measurements=[],axes,opport
     if(action.costSeconds>remainingSeconds)continue
     const mass=action.scenarios.reduce((sum,s)=>sum+s.weight,0)
     if(!Number.isFinite(mass)||mass<=0){unresolved.push({kind:'measurement',key:action.key});continue}
-    let utility=0,continuationCost=0
+    let utility=0,continuationCost=0,complete=true
     for(const s of action.scenarios){
-      // Select from expected terminal prices after the sample reveal.
-      // Never select using realized successful/failed full-encode outcomes.
-      const choice=bestTerminal(s.terminal,remainingSeconds-action.costSeconds)
+      // A conditional branch can choose another priced information action.
+      // The branch model must be available before its future reveal.
+      const available=remainingSeconds-action.costSeconds
+      const recourse=s.measurements===undefined?undefined:evaluateOutputContinuation({
+        terminal:s.terminal,measurements:s.measurements,axes,opportunityRate,remainingSeconds:available})
+      if(s.measurements!==undefined&&recourse?.status!=='estimated'){complete=false;break}
+      const choice=recourse?.best??bestTerminal(s.terminal,available)
       utility+=choice.utility*s.weight/mass
       continuationCost+=choice.costSeconds*s.weight/mass
     }
+    if(!complete){unresolved.push({kind:'measurement',key:action.key});continue}
     const costSeconds=action.costSeconds+continuationCost
     const net=utility-opportunityRate*costSeconds
     actions.push({kind:'measurement',key:action.key,utility,costSeconds,measurementCostSeconds:action.costSeconds,

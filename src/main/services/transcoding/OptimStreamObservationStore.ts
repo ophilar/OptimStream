@@ -1031,7 +1031,7 @@ export function createOptimStreamObservationStore(directory: string, options: Op
   type AuditRevealTransition = {
     identity:string; sourceKey:string; candidateKey:string; lane:string; geometry:string;
     auditScope:string; commandFingerprint:string; runIdentity?:string;
-    anchorResponseFingerprint?:string; nominationResponseFingerprint?:string;
+    anchorResponseFingerprint?:string; nominationResponseFingerprint?:string; nextGeometry?:string;
     before:AuditRevealPoint; after?:AuditRevealPoint;
     outcome:'completed'|'rejected'|'unresolved'; costSeconds:number;
     valuation?:{axes:string[];effortReference?:number;before:number;after:number}
@@ -1049,6 +1049,7 @@ export function createOptimStreamObservationStore(directory: string, options: Op
     [r.identity,r.sourceKey,r.auditScope,r.commandFingerprint].every(v=>SHA256.test(v))&&
     r.candidateKey&&r.lane&&r.geometry&&[r.runIdentity,r.anchorResponseFingerprint,r.nominationResponseFingerprint]
       .every(v=>v===undefined||SHA256.test(v))&&isFinitePositive(r.costSeconds)&&
+    (r.nextGeometry===undefined||typeof r.nextGeometry==='string'&&r.nextGeometry.length>0)&&
     validRevealOutcome(r)&&validRevealValuation(r.valuation))
   const recordAuditRevealTransition=async(scope:string,row:AuditRevealTransition)=>{
     if(!validAuditRevealTransition(row))throw new Error('Invalid audit transition')
@@ -1077,7 +1078,7 @@ export function createOptimStreamObservationStore(directory: string, options: Op
 
   type JointAuditReveal = {
     identity:string;sourceKey:string;geometry:string;costSeconds:number;runIdentity?:string;auditScope?:string;
-    acquisition?:true;maximumVideoRate?:number;
+    acquisition?:true;maximumVideoRate?:number;nextGeometry?:string;
     members:{key:string;lane:string;commandFingerprint?:string;before?:AuditRevealPoint;after?:AuditRevealPoint;
       kind?:'probe'|'refine'|'qualify';block?:number;anchorResponseFingerprint?:string;
       nominationResponseFingerprint?:string;outcome:'completed'|'rejected'|'unresolved'}[];
@@ -1094,7 +1095,8 @@ export function createOptimStreamObservationStore(directory: string, options: Op
         (m.kind==='probe'?m.before===undefined&&(m.outcome==='completed'?validAuditRevealPoint(m.after):
           m.outcome==='unresolved'&&m.after===undefined):validRevealOutcome({before:m.before!,after:m.after,outcome:m.outcome})):
         m.kind===undefined&&validRevealOutcome({before:m.before!,after:m.after,outcome:m.outcome})))&&
-    (!r.acquisition||Boolean(r.runIdentity&&r.auditScope&&isFinitePositive(r.maximumVideoRate)))&&validRevealValuation(r.valuation))
+    (!r.acquisition||Boolean(r.runIdentity&&r.auditScope&&isFinitePositive(r.maximumVideoRate)))&&
+    (r.nextGeometry===undefined||typeof r.nextGeometry==='string'&&r.nextGeometry.length>0)&&validRevealValuation(r.valuation))
   const recordJointAuditReveal=async(scope:string,row:JointAuditReveal)=>{
     if(!validJointAuditReveal(row))throw new Error('Invalid joint audit reveal')
     await recordTransitionReceipt(scope,row)
