@@ -1330,6 +1330,73 @@ export function priceStagedOutputAction(model,effortReference){
     evidence:'empirical-staged-output-attempt',statisticalCoverage:false,changesSearch:false,publicationQualified:false}
 }
 
+/** Single-output continuation economics. All choices use the same terminal
+ * objective, keep-original baseline and frozen axes. An information action
+ * reveals a distribution of terminal decision states, not an oracle for
+ * the outcome of a future encode. Charge the latter once in each branch.
+ * Incomplete actions remain explicitly unpriced; no optimality claim. */
+export function evaluateOutputContinuation({terminal,measurements=[],axes,opportunityRate,
+  remainingSeconds=Infinity}){
+  if(!Array.isArray(terminal)||!Array.isArray(measurements)||!Array.isArray(axes)||
+    !['mean,p5,savings','mean,p5,savings,encode-effort'].includes(axes.join(','))||
+    !(remainingSeconds>=0))return undefined
+  const priced=p=>p&&p.status==='priced'&&
+    JSON.stringify(p.axes)===JSON.stringify(axes)&&Number.isFinite(p.expectedTerminalUtility)&&
+    p.expectedTerminalUtility>=0&&p.expectedTerminalUtility<=1&&
+    Number.isFinite(p.estimatedAttemptCostSeconds)&&p.estimatedAttemptCostSeconds>0
+  const sameKey=p=>typeof p?.key==='string'&&p.key.length>0
+  const validSet=rows=>Array.isArray(rows)&&rows.every(sameKey)&&new Set(rows.map(p=>p.key)).size===rows.length
+  if(!validSet(terminal)||!validSet(measurements))return undefined
+  const unresolved=terminal.filter(p=>!priced(p)).map(p=>({kind:'terminal',key:p.key}))
+  const eligible=terminal.filter(p=>priced(p)&&p.estimatedAttemptCostSeconds<=remainingSeconds)
+  // A frontier is useful even on cold starts without a compatible lambda.
+  // Do not use a recommendation-set productivity rate for this objective.
+  const frontier=eligible.filter(p=>!eligible.some(q=>q!==p&&
+    q.expectedTerminalUtility>=p.expectedTerminalUtility&&q.estimatedAttemptCostSeconds<=p.estimatedAttemptCostSeconds&&
+    (q.expectedTerminalUtility>p.expectedTerminalUtility||q.estimatedAttemptCostSeconds<p.estimatedAttemptCostSeconds)))
+    .map(p=>({key:p.key,utility:p.expectedTerminalUtility,costSeconds:p.estimatedAttemptCostSeconds,
+      breakEvenRate:p.expectedTerminalUtility/p.estimatedAttemptCostSeconds}))
+  const base={objective:'single-verified-output',axes,frontier,unresolved,
+    statisticalCoverage:false,optimalityCertified:false,publicationQualified:false}
+  if(!Number.isFinite(opportunityRate)||opportunityRate<0)
+    return {...base,status:'unpriced-opportunity-rate',unresolved:[...unresolved,...measurements.map(p=>({kind:'measurement',key:p.key}))]}
+  const bestTerminal=(rows,available)=>{
+    let best={kind:'keep-original',utility:0,costSeconds:0,net:0}
+    for(const p of rows){
+      if(!priced(p)||p.estimatedAttemptCostSeconds>available)continue
+      const net=p.expectedTerminalUtility-opportunityRate*p.estimatedAttemptCostSeconds
+      if(net>best.net)best={kind:'terminal',key:p.key,utility:p.expectedTerminalUtility,costSeconds:p.estimatedAttemptCostSeconds,net}
+    }
+    return best
+  }
+  const baseline=bestTerminal(terminal,remainingSeconds)
+  const actions=[]
+  for(const action of measurements){
+    if(!Number.isFinite(action.costSeconds)||action.costSeconds<=0||!Array.isArray(action.scenarios)||!action.scenarios.length||
+      action.scenarios.some(s=>!Number.isFinite(s.weight)||s.weight<=0||!validSet(s.terminal)||s.terminal.some(p=>!priced(p)))){
+      unresolved.push({kind:'measurement',key:action.key});continue
+    }
+    if(action.costSeconds>remainingSeconds)continue
+    const mass=action.scenarios.reduce((sum,s)=>sum+s.weight,0)
+    if(!Number.isFinite(mass)||mass<=0){unresolved.push({kind:'measurement',key:action.key});continue}
+    let utility=0,continuationCost=0
+    for(const s of action.scenarios){
+      // Select from expected terminal prices after the sample reveal.
+      // Never select using realized successful/failed full-encode outcomes.
+      const choice=bestTerminal(s.terminal,remainingSeconds-action.costSeconds)
+      utility+=choice.utility*s.weight/mass
+      continuationCost+=choice.costSeconds*s.weight/mass
+    }
+    const costSeconds=action.costSeconds+continuationCost
+    const net=utility-opportunityRate*costSeconds
+    actions.push({kind:'measurement',key:action.key,utility,costSeconds,measurementCostSeconds:action.costSeconds,
+      continuationCostSeconds:continuationCost,net,incrementalNet:net-baseline.net})
+  }
+  const best=actions.reduce((a,b)=>b.net>a.net?b:a,baseline)
+  return {...base,status:unresolved.length?'incomplete':'estimated',opportunityRate,baseline,actions,best,
+    changesSearch:false}
+}
+
 export function completedOutputDiscrepancies(receipts,excludedSource){
   const lanes=new Map(),seen=new Set()
   for(const row of receipts){
