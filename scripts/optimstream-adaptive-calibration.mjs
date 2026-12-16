@@ -1000,8 +1000,30 @@ export async function installFullFileCalibration(receipt,observationStore,expect
     calibrationFingerprint:qualification.fingerprint,seedPolicy:receipt.seedPolicy}
 }
 
+/** Assign a predeclared independent title roster before observing outcomes.
+ * The declared risk determines the minimum finite calibration rank; the
+ * caller owns training/validation counts, not individual title roles. */
+export function assignFullFileCalibrationCohort({policyScope,sourceKeys,alpha,trainingCount,validationCount}={}){
+  if(!validHash(policyScope)||!Array.isArray(sourceKeys)||sourceKeys.some(key=>!validHash(key))||
+    new Set(sourceKeys).size!==sourceKeys.length||!positive(alpha)||alpha>=1||
+    !Number.isSafeInteger(trainingCount)||trainingCount<2||!Number.isSafeInteger(validationCount)||validationCount<1)
+    throw new Error('Invalid calibration cohort roster')
+  const calibrationCount=sourceKeys.length-trainingCount-validationCount
+  if(calibrationCount<1||Math.ceil((calibrationCount+1)*(1-alpha))>calibrationCount)
+    throw new Error('Insufficient independent calibration titles')
+  const ordered=[...sourceKeys].map(key=>({key,rank:digest(['calibration-cohort-assignment-v1',policyScope,key])}))
+    .sort((a,b)=>a.rank.localeCompare(b.rank)||a.key.localeCompare(b.key)).map(row=>row.key)
+  return {training:ordered.slice(0,trainingCount),calibration:ordered.slice(trainingCount,trainingCount+calibrationCount),
+    validation:ordered.slice(trainingCount+calibrationCount)}
+}
+
 /** Freeze title roles, axes and risk before collecting the automatic update. */
 export async function registerFullFileCalibrationPlan(input,store){
+  if(input?.sourceKeys!==undefined){
+    if(['training','calibration','validation'].some(role=>input[role]!==undefined))
+      throw new Error('Choose a title roster or explicit role assignments, not both')
+    input={...input,...assignFullFileCalibrationCohort(input)}
+  }
   const {policyScope,priorEvidence,seedPolicy,axes,alpha,numericalError,training,calibration,validation}=input??{}
   if(!validHash(policyScope)||!validReferencePriorEvidence(priorEvidence)||!['cold','cache'].includes(seedPolicy)||
     ![['mean','p5','savings'],['mean','p5','savings','encode-effort']].some(a=>JSON.stringify(a)===JSON.stringify(axes))||

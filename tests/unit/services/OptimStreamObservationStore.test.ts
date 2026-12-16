@@ -741,3 +741,34 @@ it('keeps immutable rejected output receipts separate from positive feedback', a
     await expect(store.readVerifiedOutputFeedback(identity)).resolves.toEqual([success,verified])
   } finally { await rm(directory, { recursive: true, force: true }) }
 })
+
+it('round-trips joint acquisition and audit transitions across store instances with immutable identities',async()=>{
+ const directory=await mkdtemp(path.join(os.tmpdir(),'optimstream-transition-receipts-'))
+ try{
+   const a=createOptimStreamObservationStore(directory),b=createOptimStreamObservationStore(directory)
+   const key=(i:number)=>i.toString(16).padStart(64,'0')
+   const scope=key(1),sourceKey=key(2),other=key(3),runIdentity=key(4),auditScope=key(5)
+   const before={mean:90,p5:85,videoRate:8,responseFingerprint:key(6)}
+   const after={...before,mean:91,responseFingerprint:key(7)}
+   const root={identity:key(8),sourceKey,runIdentity,auditScope,geometry:'acquisition',
+     acquisition:true as const,maximumVideoRate:10,costSeconds:2,members:[
+       {key:'p',lane:'gpu',kind:'probe' as const,commandFingerprint:key(9),after:before,anchorResponseFingerprint:before.responseFingerprint,outcome:'completed' as const},
+       {key:'r',lane:'cpu',kind:'refine' as const,commandFingerprint:key(10),before,after,anchorResponseFingerprint:before.responseFingerprint,outcome:'completed' as const}]}
+   await a.recordJointAuditReveal(scope,root)
+   await b.recordJointAuditReveal(scope,root)
+   expect(await b.readJointAuditReveals(scope,other)).toEqual([root])
+   expect(await a.readJointAuditReveals(scope,sourceKey)).toEqual([])
+   await expect(b.recordJointAuditReveal(scope,{...root,costSeconds:3})).rejects.toThrow('Conflicting')
+   await expect(a.recordJointAuditReveal(scope,{...root,identity:key(11),members:[{...root.members[0],before}]})).rejects.toThrow('Invalid')
+   const audit={identity:key(12),sourceKey,runIdentity,auditScope,geometry:'audit',nextGeometry:'next',costSeconds:1,
+     members:[{key:'r',lane:'cpu',commandFingerprint:key(10),before,after,outcome:'completed' as const,
+       nominationResponseFingerprint:after.responseFingerprint}]}
+   await b.recordJointAuditReveal(scope,audit)
+   expect(await a.readJointAuditReveals(scope,other)).toEqual([audit,root])
+   const serial={identity:key(13),sourceKey,runIdentity,auditScope,geometry:'serial',candidateKey:'r',lane:'cpu',
+     commandFingerprint:key(10),before,after,outcome:'completed' as const,costSeconds:1,nextGeometry:'next'}
+   await a.recordAuditRevealTransition(key(14),serial)
+   expect(await b.readAuditRevealTransitions(key(14),other)).toEqual([serial])
+   await expect(b.recordAuditRevealTransition(key(14),{...serial,costSeconds:2})).rejects.toThrow('Conflicting')
+ }finally{await rm(directory,{recursive:true,force:true})}
+})

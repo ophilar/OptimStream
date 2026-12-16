@@ -981,8 +981,13 @@ export function createOptimStreamObservationStore(directory: string, options: Op
   // each scope's schema and validation; do not copy exact measurements.
   const recordTransitionReceipt=async(scope:string,row:{identity:string;sourceKey:string})=>{
     for(const key of [scope,row.identity,row.sourceKey])assertIdentity(key)
-    await withDatabase(db=>db.prepare('INSERT OR IGNORE INTO fidelity_transition_receipts VALUES (?,?,?,?)')
-      .run(scope,row.identity,row.sourceKey,JSON.stringify(row)))
+    const payload=JSON.stringify(row)
+    await withDatabase(db=>db.transaction(()=>{
+      db.prepare('INSERT OR IGNORE INTO fidelity_transition_receipts VALUES (?,?,?,?)').run(scope,row.identity,row.sourceKey,payload)
+      const existing=db.prepare<[string,string],{payload:string}>(
+        'SELECT payload FROM fidelity_transition_receipts WHERE scope=? AND identity=?').get(scope,row.identity)
+      if(existing?.payload!==payload)throw new Error('Conflicting transition receipt')
+    }).immediate())
   }
   const readTransitionReceipts=<T>(scope:string,sourceKey:string,validate?:(row:T)=>boolean):Promise<T[]>=>{
     assertIdentity(scope);assertIdentity(sourceKey)
