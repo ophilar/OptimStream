@@ -890,6 +890,12 @@ export async function nextOptimStreamProbeAsync(
   const explored: CandidateEncodingParameters[] = []
   const pending: CandidateEncodingParameters[] = []
   const observations: MeasuredCandidate[] = []
+  const activeKeys = new Set<string>()
+  const hardwareDeviceKeys = new Set<string>()
+  const hardwareFamilies = new Set<string>()
+  const hybrid = hasOptimStreamObjective(options.feasibilityPolicy?.economics?.terminalObjectives, 'encode-effort') && !options.feasibilityPolicy?.calibration
+  const baselineHardware = (point: CandidateEncodingParameters) => point.gpuId !== undefined &&
+    !point.measuredEncoderControl && !point.measuredRateControlMode
   const sliceMs = 8
   let yieldAt = performance.now() + sliceMs
   let calibratedGap: number | undefined
@@ -921,13 +927,17 @@ export async function nextOptimStreamProbeAsync(
       signal?.throwIfAborted()
       yieldAt = performance.now() + sliceMs
     }
+    if (point.gpuId !== undefined && hardwareDeviceKeys.size < 2)
+      hardwareDeviceKeys.add(candidateDepthLaneKey(point))
     const key = candidateEncodingKey(point)
     if (options.unsupportedKeys?.has(key)) continue
+    if (hybrid && baselineHardware(point)) hardwareFamilies.add(candidateFamilyKey(point))
     if (!attempted.has(key)) {
       if (!options.candidateKeys || options.candidateKeys.has(key)) pending.push(point)
       continue
     }
     explored.push(point)
+    activeKeys.add(key)
     const measurement = measureByKey.get(key)
     if (measurement === null) throw new Error('OptimStream encountered duplicate evidence for an attempted coordinate')
     if (measurement) observations.push(measurement)
@@ -950,7 +960,6 @@ export async function nextOptimStreamProbeAsync(
     return { point, probeMs: options.probeWallMs?.get(candidateEncodingKey(point)),
       rankingP5: score && score.plan === structuralPlan ? score.worstSceneP5 : undefined }
   })
-  const activeKeys = new Set(explored.map(candidateEncodingKey))
   const sizeLowerBounds = options.sizeLowerBounds?.filter(row => activeKeys.has(candidateEncodingKey(row)))
   const budget = options.timeBudget && { ...options.timeBudget, remainingMs: Math.max(0, deadline - performance.now()) }
   // Every verified hardware encoder/GPU family gets one real probe before
@@ -962,7 +971,6 @@ export async function nextOptimStreamProbeAsync(
     const key = candidateDepthLaneKey(point)
     attemptsByDevice.set(key, (attemptsByDevice.get(key) ?? 0) + 1)
   }
-  const hardwareDeviceKeys = new Set(catalogue.filter(point => point.gpuId !== undefined).map(candidateDepthLaneKey))
   // Reserve the final bounded measurement slot for an unobserved verified software
   // candidate, after hardware has actually been measured. A time-infeasible
   // software candidate must not prevent an otherwise feasible hardware probe.
@@ -996,10 +1004,6 @@ export async function nextOptimStreamProbeAsync(
     !reservedSoftware.length
     ? pending.filter(point => point.gpuId !== undefined && !attemptsByDevice.has(candidateDepthLaneKey(point)) &&
         !point.measuredEncoderControl && !point.measuredRateControlMode && timeAllowed(point)) : []
-  const hybrid = hasOptimStreamObjective(options.feasibilityPolicy?.economics?.terminalObjectives, 'encode-effort') && !options.feasibilityPolicy?.calibration
-  const baselineHardware = (point: CandidateEncodingParameters) => point.gpuId !== undefined &&
-    !point.measuredEncoderControl && !point.measuredRateControlMode
-  const hardwareFamilies = new Set(catalogue.filter(point => baselineHardware(point) && !options.unsupportedKeys?.has(candidateEncodingKey(point))).map(candidateFamilyKey))
   const attemptedHardwareFamilies = new Set(explored.filter(baselineHardware).map(candidateFamilyKey))
   const unseededPresets = hybrid && !reservedSoftware.length && !unseededLanes.length
     ? pending.filter(point => baselineHardware(point) && !attemptedHardwareFamilies.has(candidateFamilyKey(point)) && timeAllowed(point)) : []
