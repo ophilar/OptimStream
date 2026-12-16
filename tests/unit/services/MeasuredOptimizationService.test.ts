@@ -201,6 +201,40 @@ it('reuses full scores only for exact artifact bytes, reference scope and scorin
   }
 })
 
+
+it('coalesces in-flight exact score requests and does not retain failed measurements', async () => {
+  const directory = await mkdtemp(resolve(tmpdir(), 'optimstream-score-concurrent-'))
+  const cache = createMeasurementReferenceCache(directory)
+  try {
+    const scores = { vmafScores: [95, 96], cambiScores: [1, 2] }
+    let calls = 0
+    let release!: () => void
+    const gate = new Promise<void>(resolve => { release = resolve })
+    const measure = async () => { calls++; await gate; return scores }
+    const first = cache.score('window', 'artifact', 'primary', measure)
+    const second = cache.score('window', 'artifact', 'primary', measure)
+    release()
+    const [a, b] = await Promise.all([first, second])
+    expect(calls).toBe(1)
+    expect(a).toEqual({ scores, reused: false })
+    expect(b).toEqual({ scores, reused: true })
+    a.scores.vmafScores[0] = 0
+    expect(b.scores).toEqual(scores)
+    const fail = async () => { calls++; throw new Error('scoring failed') }
+    const failed = await Promise.allSettled([
+      cache.score('window', 'other', 'primary', fail),
+      cache.score('window', 'other', 'primary', fail),
+    ])
+    expect(failed.map(result => result.status)).toEqual(['rejected', 'rejected'])
+    expect(calls).toBe(2)
+    expect(await cache.score('window', 'other', 'primary', measure)).toEqual({ scores, reused: false })
+    expect(calls).toBe(3)
+  } finally {
+    await cache.dispose()
+    await rm(directory, { recursive: true, force: true })
+  }
+})
+
 describe('replaceable tuning-window plans', () => {
   it('places equal-budget windows with equal gaps, including at the source boundaries', async () => {
     const request = { inputPath: 'source.mkv', durationMs: 10000, positions: [0.25, 0.75], windowSeconds: 2 }

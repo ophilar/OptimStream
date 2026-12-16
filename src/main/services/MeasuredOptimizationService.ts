@@ -52,7 +52,7 @@ export function createMeasurementReferenceCache(root: string) {
   type FrameScores = Awaited<ReturnType<FrameMetricScorer['score']>>
   // Scores belong to this operation's exact, verified reference windows, not
   // candidate coordinates. Never use a response fingerprint as content proof.
-  const scores = new Map<string, FrameScores>()
+  const scores = new Map<string, Promise<FrameScores>>()
   return {
     async get(key: string, prepare: (file: string) => Promise<boolean>): Promise<string | undefined> {
       let entry = entries.get(key)
@@ -77,10 +77,17 @@ export function createMeasurementReferenceCache(root: string) {
       measure: () => Promise<FrameScores>): Promise<{ scores: FrameScores; reused: boolean }> {
       const key = JSON.stringify([referenceKey, artifactSha256, kind])
       const existing = scores.get(key)
-      if (existing) return { scores: structuredClone(existing), reused: true }
-      const measured = await measure()
-      scores.set(key, structuredClone(measured))
-      return { scores: measured, reused: false }
+      if (existing) return { scores: structuredClone(await existing), reused: true }
+      // Claim the cache key before any scoring work starts. Concurrent
+      // consumers await the same validated result; failures remain retryable.
+      const pending = Promise.resolve().then(measure).then(measured => structuredClone(measured))
+      scores.set(key, pending)
+      try {
+        return { scores: structuredClone(await pending), reused: false }
+      } catch (error) {
+        if (scores.get(key) === pending) scores.delete(key)
+        throw error
+      }
     },
     async dispose() {
       for (const directory of directories) await fs.rm(directory, { recursive: true, force: true })
