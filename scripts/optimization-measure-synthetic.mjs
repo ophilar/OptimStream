@@ -67,6 +67,18 @@ export function projectRetainedPacketBudget({sourceBytes,durationMs,videoIndex,r
     statisticalCoverage:false}
 }
 
+/** A retained payload count is diagnostic until the target mux is measured. */
+export function resolveTargetMuxPacketBudget(packetBudget, projection, durationMs, failure) {
+  if (!projection) {
+    const { effectiveRetainedBytesPerSecond, retainedRateEvidence, ...evidence } = packetBudget
+    return { ...evidence, status: 'target-mux-measurement-required',
+      muxProjectionReason: failure ?? 'unmatched-packet-sample' }
+  }
+  return { ...packetBudget, ...projection, status: 'observed-packet-budget',
+    effectiveRetainedBytesPerSecond: (packetBudget.retainedPayloadBytes + projection.additionalMuxAllowanceBytes) * 1000 / durationMs,
+    retainedRateEvidence: 'complete-source-packet-scan-with-matched-target-mux' }
+}
+
 /** Measured incremental target-container overhead for the declared sample
  * panel. The video-only encoded sample already includes its own overhead;
  * charge only the extra residual observed with copied retained streams.
@@ -1855,24 +1867,19 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         }finally{if(muxScratch&&!terminationUnconfirmed)await cleanMeasurementDirectory(muxScratch)}
         if(failed){
           pairs=undefined
-          sourceSizeProjection={...sourceSizeProjection,muxProjectionReason:failed}
         }else if(estimateIncrementalMuxOverhead(pairs,analysis.durationMs/1000)){
           if(!await sourceUnchanged())throw new Error('Source changed during target mux measurement')
           pairs=await modules.observationStore.recordMuxProjection(key,pairs)
         }
       }
-      if (failed) sourceSizeProjection={...sourceSizeProjection,muxProjectionReason:failed}
       if(comparisonMux) session.mux ??= freezeComparisonEvidence(comparisonKey, { reused, ...(failed ? { failed } : {}), ...(pairs ? { pairs } : {}) })
       const projection=estimateIncrementalMuxOverhead(pairs,analysis.durationMs/1000)
       if(reused&&!projection)throw new Error('Invalid stored target mux projection')
-      if(projection){
-        retainedBytesPerSecond=(sourceSizeProjection.retainedPayloadBytes+projection.additionalMuxAllowanceBytes)*1000/analysis.durationMs
-        retainedRateEvidence='complete-source-packet-scan-with-matched-target-mux'
-        sourceSizeProjection={...sourceSizeProjection,...projection,status:'observed-packet-budget',
-          effectiveRetainedBytesPerSecond:retainedBytesPerSecond,retainedRateEvidence}
-        maximumOutputBytesPerSecond=projectedVideoRateCeiling(Number(input.size),analysis.durationMs,retainedBytesPerSecond,modules.options.videoRateCeiling)
-      }else if(!sourceSizeProjection.muxProjectionReason)
-        sourceSizeProjection={...sourceSizeProjection,muxProjectionReason:'unmatched-packet-sample'}
+      sourceSizeProjection = resolveTargetMuxPacketBudget(sourceSizeProjection, projection, analysis.durationMs, failed)
+      retainedBytesPerSecond = sourceSizeProjection.effectiveRetainedBytesPerSecond
+      retainedRateEvidence = sourceSizeProjection.retainedRateEvidence ?? sourceSizeProjection.status
+      maximumOutputBytesPerSecond = projectedVideoRateCeiling(Number(input.size), analysis.durationMs,
+        retainedBytesPerSecond, modules.options.videoRateCeiling)
       if(contextPacketAccounting&&projection)contextTargetMuxReceipt={key,fingerprint:freezeComparisonEvidence(key,pairs).digest,reused}
       if(comparisonMux) matchedMuxPreflightMs.targetMux=performance.now()-started
       trace?.('target-mux-projection',{...sourceSizeProjection,reused,wallMs:performance.now()-started})
@@ -4385,6 +4392,11 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     const temporalContextStudy=modules.options.captureContextEvidence
       ?await runTemporalContextStudy(contextTrial,undefined,true):undefined
 
+    const savingsBasis = capture ? 'video-only benchmark ceiling; retained streams not included'
+      : maximumOutputBytesPerSecond === undefined ? 'unknown; retained streams or target mux not measured'
+      : sourceSizeProjection?.status === 'observed-packet-budget'
+        ? 'sample video-only container rate plus measured retained packet payload and declared mux allowance; actual bytes require verified output'
+        : 'sample video rate plus retained stream metadata; final mux not measured; actual savings require verified output'
     return {
       evidenceKind: 'local-file-sample', runtimeMeasured: true, hardwareMeasured: measured.some(row => row.gpuId !== undefined),
       executionMode: modules.options.throughputCapture ? 'throughput-capture' : modules.deviceScheduler ? 'parallel-device-search' : 'isolated-search',
@@ -4407,9 +4419,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       ...(jointCompletion?{jointSearchCompletion:jointCompletion}:{}),
       ...(outputRejections.length ? { outputRejections } : {}),
       qualityChoices: qualityChoices.map(choice=>choice.candidate?{...choice,outputContainer:outputExtension.slice(1),
-        ffmpegArgs:commandFor(choice.candidate),projectionBasis:choice.selectionReceipt?
-          'independent sample video rate plus retained stream metadata; final mux not measured':
-          'sample video rate plus retained stream metadata; final mux not measured'}:choice),
+        ffmpegArgs:commandFor(choice.candidate),projectionBasis:savingsBasis}:choice),
       ...(capture ? { benchmarkCapture: catalogue, benchmarkCaptureMetric: capture.metric } : {}),
       ...(adaptiveQualification ? { adaptiveQualification: { ...adaptiveQualification, catalogue } } : {}),
       ...(jointCataloguePanels ? { jointCataloguePanels: { ...jointCataloguePanels, catalogue, tuningWindows:searchWindows,
@@ -4425,8 +4435,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       retainedRateEvidence,
       ...(sourceSizeProjection?{sourceSizeProjection}:{}),
       ...(matchedMuxEvidence ? { matchedMuxEvidence, matchedMuxPreflightMs, matchedAuditWindows:auditPlan?.windows, tuningElapsedMs } : {}),
-      savingsBasis: sourceSizeProjection?.status==='observed-packet-budget'?
-        'sample video-only container rate plus measured retained packet payload and declared mux allowance; actual bytes require verified output':capture ? 'video-only benchmark ceiling; retained streams not included' : maximumOutputBytesPerSecond === undefined ? 'unknown; retained streams and final mux not measured' : 'sample video rate plus retained stream metadata; final mux not measured; actual savings require verified output',
+      savingsBasis,
       maximumOutputBytesPerSecond,
       ...(sampledSavingsRejections.length ? { sampledSavingsRejections } : {}),
       observedFrontier,

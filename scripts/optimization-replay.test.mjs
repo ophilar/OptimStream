@@ -2,7 +2,7 @@ import { jointAuditContinuationScope, sampleProjectionCutoff, buildLocalSearchCa
 import { candidateDeviceKey, candidateFamilyKey, candidateEncodingKey, optimStreamMeasurementKey, optimStreamMeasurementScope, optimStreamCommandFingerprint, optimStreamObservationMatches, hashOptimStreamSourceIdentity, resolveOptimStreamSourceIdentity, optimStreamSourceKey, sameOptimStreamSourceStat } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
 import { summarizeSoftwareDecodeChecks } from './optimization-measure-synthetic.mjs'
 import { auditRankedFinalists, independentComparisonPlan, independentValidationPlan, finalistValidationReserveMs, createOptimizationTimeBudget, estimateFinalistPanelMs, planActionableFinalistReserve, evaluateFinalistMeasurement, validateSelectionBindings, createIndependentFinalistPanel, selectIndependentPanelFinalist } from '../src/main/services/OptimizationFinalistValidation.mjs'
-import { optimStreamReportBinding, isTemporalContextPacketStudy, projectedVideoRateCeiling, projectRetainedPacketBudget, estimateIncrementalMuxOverhead } from './optimization-measure-synthetic.mjs'
+import { optimStreamReportBinding, isTemporalContextPacketStudy, projectedVideoRateCeiling, projectRetainedPacketBudget, resolveTargetMuxPacketBudget, estimateIncrementalMuxOverhead } from './optimization-measure-synthetic.mjs'
 import { spawnSync } from 'node:child_process'
 import { requestErrorEnvelope } from '../src/shared/optimstream-protocol.mjs'
 import { nativeOptimStreamCacheDirectory, resolveOptimStreamStorage } from '../src/main/services/transcoding/OptimStreamDataDirectory.mjs'
@@ -1858,6 +1858,23 @@ test('complete packet accounting resolves missing retained metadata and distingu
   assert.equal(projectRetainedPacketBudget({...args,streamBytes:{0:700,1:200,3:1}}).status,'incompatible-packet-stream-domain')
 })
 
+
+test('cross-container packets cannot qualify a size ceiling without matched target mux evidence', () => {
+  const packet = { sourceBytes: 1000, durationMs: 10000, videoIndex: 0, retainedIndexes: [1], sameContainer: false }
+  for (const videoBytes of [700, 900]) {
+    const budget = projectRetainedPacketBudget({ ...packet, streamBytes: { 0: videoBytes, 1: 200 } })
+    for (const reason of [undefined, 'target-mux-incompatible-stream']) {
+      const unresolved = resolveTargetMuxPacketBudget(budget, undefined, packet.durationMs, reason)
+      assert.equal(unresolved.status, 'target-mux-measurement-required')
+      assert.equal(unresolved.muxProjectionReason, reason ?? 'unmatched-packet-sample')
+      assert.equal(unresolved.retainedPayloadBytes, 200)
+      assert.equal(projectedVideoRateCeiling(packet.sourceBytes, packet.durationMs, unresolved.effectiveRetainedBytesPerSecond), undefined)
+    }
+    const matched = resolveTargetMuxPacketBudget(budget, { additionalMuxAllowanceBytes: 50 }, packet.durationMs)
+    assert.equal(matched.status, 'observed-packet-budget')
+    assert.equal(projectedVideoRateCeiling(packet.sourceBytes, packet.durationMs, matched.effectiveRetainedBytesPerSecond), 75)
+  }
+})
 
 test('matched target mux overhead charges only the additional packet-container residual',()=>{
   const timing={videoStartTicks:0,videoDurationTicks:1000,videoTimeBase:'1/1000'}
