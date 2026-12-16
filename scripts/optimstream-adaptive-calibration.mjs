@@ -762,8 +762,9 @@ export function assembleJointReferenceCalibration({training,calibration,axes,alp
 
 /** Collect a complete frozen coordinate domain, including oversized encodes.
  * A failed or unaligned coordinate cannot become an invented numeric target. */
-export async function captureFullFileReference({catalogue,sourceFrames,scope,sourceKey,contentSha256,measure,signal,readCoordinate,recordCoordinate,commandFingerprint,sameMetricContract,metricBasis}){
-  if(!validHash(scope)||!validHash(sourceKey)||!validHash(contentSha256)||
+export async function captureFullFileReference({catalogue,sourceFrames,scope,sourceKey,contentSha256,sourceIdentityKind,measure,signal,readCoordinate,recordCoordinate,commandFingerprint,sameMetricContract,metricBasis}){
+  const local=sourceIdentityKind==='filesystem-v1'
+  if(!validHash(scope)||!validHash(sourceKey)||(local?contentSha256!==undefined:!validHash(contentSha256))||
     !Number.isSafeInteger(sourceFrames)||sourceFrames<1||!Array.isArray(catalogue)||!catalogue.length)
     throw new Error('Invalid full-file reference domain')
   const keys=catalogue.map(candidateEncodingKey)
@@ -787,7 +788,7 @@ export async function captureFullFileReference({catalogue,sourceFrames,scope,sou
       throw new Error('Incomplete full-file reference coordinate: '+keys[index])
       return row
     }
-    const identity=digest(['full-file-reference-coordinate-v1',scope,sourceKey,contentSha256,sourceFrames,
+    const identity=digest([local?'full-file-local-reference-coordinate-v2':'full-file-reference-coordinate-v1',scope,sourceKey,contentSha256,sourceFrames,
       keys[index],commandFingerprint?.(point),metricBasis])
     const cached=readCoordinate?await readCoordinate(identity):undefined
     let row
@@ -803,10 +804,10 @@ export async function captureFullFileReference({catalogue,sourceFrames,scope,sou
     rows.push(row)
     signal?.throwIfAborted()
   }
-  const referenceFingerprint=digest(['optimstream-full-file-reference-v1',scope,sourceKey,contentSha256,sourceFrames,keys,rows])
+  const referenceFingerprint=digest([local?'optimstream-full-file-local-reference-v2':'optimstream-full-file-reference-v1',scope,sourceKey,contentSha256,sourceFrames,keys,rows])
   return {status:'catalogue-full-files-observed',scope,sourceKey,rows,sourceFrames,keys,reusedCoordinates,
     fullFileEvidence:{target:'complete-encoded-file',coverage:'all-aligned-frames',rateBasis:'actual-container-bytes',
-      effortBasis:'actual-full-encode-wall-time',catalogueComplete:true,coordinateCount:rows.length,contentSha256,referenceFingerprint},
+      effortBasis:'actual-full-encode-wall-time',catalogueComplete:true,coordinateCount:rows.length,...(local?{sourceIdentityKind,statisticalCoverage:false}:{contentSha256}),referenceFingerprint},
     publicationQualified:false}
 }
 

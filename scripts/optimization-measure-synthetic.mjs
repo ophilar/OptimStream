@@ -171,7 +171,7 @@ function compactComparisonCheckpointReport(report, catalogue) {
   return compact
 }
 
-import { planColdTemporalContextPilot, observeMatchedContextCorpus, pairTemporalContextTrial, parseTemporalContextFrameHashes, sameTemporalContextFrames, fullFileCalibrationPolicyScope, boundFullFileQualificationScope, adaptiveCalibrationScope, adaptiveCatalogueDigest, prepareAdaptiveCalibration, calibrateJointDecisionResolution, evaluateLiveJointEpoch, createJointReferenceObserver, usesIsolatedJointEvidence, calibratedPanelEconomicHeadroom, calibratedFullFileEconomicHeadroom, evaluateFullFileApproval, evaluateAuditedStagingApproval, applyCalibratedCardinality, canonicalPriorSourceKeys, assertReferenceTrainingContext, evaluateResearchAuditStop, collectFullFileCalibrationTrajectory } from './optimstream-adaptive-calibration.mjs'
+import { planColdTemporalContextPilot, observeMatchedContextCorpus, pairTemporalContextTrial, parseTemporalContextFrameHashes, sameTemporalContextFrames, fullFileCalibrationPolicyScope, boundFullFileQualificationScope, adaptiveCalibrationScope, adaptiveCatalogueDigest, prepareAdaptiveCalibration, calibrateJointDecisionResolution, evaluateLiveJointEpoch, createJointReferenceObserver, usesIsolatedJointEvidence, calibratedPanelEconomicHeadroom, calibratedFullFileEconomicHeadroom, evaluateFullFileApproval, evaluateAuditedStagingApproval, applyCalibratedCardinality, captureFullFileReference, canonicalPriorSourceKeys, assertReferenceTrainingContext, evaluateResearchAuditStop, collectFullFileCalibrationTrajectory } from './optimstream-adaptive-calibration.mjs'
 
 const supportedFileExtensions = new Set(['.mkv', '.mp4', '.webm'])
 
@@ -830,7 +830,7 @@ export async function calibrateLocalVmaf(measurement, modules, reference, distor
       const finalIdentities = await Promise.all([reference, distorted].map(input => lstat(input, { bigint: true })))
       if (identities.some((identity, index) => !sameOptimStreamSourceStat(identity, finalIdentities[index]))) throw new Error('Completed-output assessment input changed during measurement')
       return { ...result, grainPolicy: outputGrainPolicy,
-        sourceIdentity: await hashOptimStreamSourceIdentity(reference, identities[0], signal), encodedIdentity: await hashOptimStreamSourceIdentity(distorted, identities[1], signal),
+        sourceIdentity: await resolveOptimStreamSourceIdentity(reference,{expectedStat:identities[0],signal}), encodedIdentity: await hashOptimStreamSourceIdentity(distorted, identities[1], signal),
         sourceBytes: Number(identities[0].size), encodedBytes: Number(identities[1].size) }
     }
     if (grain) {
@@ -857,7 +857,7 @@ export async function calibrateLocalVmaf(measurement, modules, reference, distor
       const measurementFingerprint = await service.getMeasurementFingerprint(signal)
       const finalIdentities = await Promise.all([reference, distorted].map(input => lstat(input, { bigint: true })))
       if (identities.some((identity, index) => !sameOptimStreamSourceStat(identity, finalIdentities[index]))) throw new Error('Grain assessment input changed during measurement')
-      return { ...result, measurementFingerprint, sourceIdentity: await hashOptimStreamSourceIdentity(reference, identities[0], signal), encodedIdentity: await hashOptimStreamSourceIdentity(distorted, identities[1], signal),
+      return { ...result, measurementFingerprint, sourceIdentity: await resolveOptimStreamSourceIdentity(reference,{expectedStat:identities[0],signal}), encodedIdentity: await hashOptimStreamSourceIdentity(distorted, identities[1], signal),
         sourceBytes: Number(identities[0].size), encodedBytes: Number(identities[1].size) }
     }
     if (hdr) {
@@ -877,7 +877,7 @@ export async function calibrateLocalVmaf(measurement, modules, reference, distor
       if (!hdrGrainRemoval) return result
       const finalIdentities = await Promise.all([reference, distorted].map(input => lstat(input, { bigint: true })))
       if (identities.some((identity, index) => !sameOptimStreamSourceStat(identity, finalIdentities[index]))) throw new Error('HDR grain assessment input changed during measurement')
-      return { ...result, sourceIdentity: await hashOptimStreamSourceIdentity(reference, identities[0], signal), encodedIdentity: await hashOptimStreamSourceIdentity(distorted, identities[1], signal) }
+      return { ...result, sourceIdentity: await resolveOptimStreamSourceIdentity(reference,{expectedStat:identities[0],signal}), encodedIdentity: await hashOptimStreamSourceIdentity(distorted, identities[1], signal) }
     }
     return await service.compareSdrVmafModels(modules.ffmpeg, reference, distorted, dir, start, signal)
   } finally {
@@ -1440,7 +1440,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     sharedAnchoredComparison: session?.requirePooledSeed })
   if (session && (session.sourcePath !== sourcePath || !sameOptimStreamSourceStat(session.input, input)))
     throw new Error('Source changed between solver arms')
-  if(modules.options.fullFileReferenceCapture||modules.options.fullFileReference||
+  if(modules.options.fullFileReference||
       modules.options.jointReference||modules.options.jointCalibrationShadow||
       process.env.TOTALITY_OPTIMSTREAM_ADAPTIVE_QUALIFICATION==='1'||process.env.TOTALITY_OPTIMSTREAM_ADAPTIVE_CALIBRATION)
     throw new Error('Live statistical qualification requires independent content identity; historical evidence is offline only')
@@ -2504,6 +2504,85 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     if(modules.options.fullFileReference)assertReferenceTrainingContext(modules.options.fullFileReference,referenceTrainingContext)
     const fullFileQualificationScope=boundFullFileQualificationScope(fullFilePolicyScope,referencePriorEvidence,referenceSeedPolicy)
     let fullFileCalibration,fullFileEvaluation
+    if(modules.options.fullFileReferenceCapture){
+      if(sourceIdentity.kind!=='filesystem-v1'||!nativeMetric||grainPolicy!=='preserve'||
+        !auditPlan?.independent||!(maximumOutputBytesPerSecond>0)||retainedStreams.some(stream=>!['audio','subtitle'].includes(stream.codec_type)))
+        throw new Error('Full-file reference capture requires a supported native scoring model, known retention rates and an independent audit plan')
+      const referenceSignal=parentSignal
+      const countFrames=async file=>{
+        const info=await readProbeMetadata(measurement,modules.ffprobe,
+          ['-v','error',...localInput,'-count_frames','-select_streams','v:0','-show_streams','-of','json',file],referenceSignal)
+        const count=Number(info.streams?.[0]?.nb_read_frames)
+        if(!Number.isSafeInteger(count)||count<1)throw new Error('Full-frame count unavailable')
+        return count
+      }
+      const sourceFrames=await countFrames(sourcePath)
+      const completeAnalysis=async(file,metadataAnalysis)=>modules.packetScanner.applyPacketMetricsToAnalysis(metadataAnalysis,
+        await modules.packetScanner.scanFFprobePacketMetrics(modules.ffprobe,file,{signal:referenceSignal,inputArgs:localInput}))
+      const timingAnalysis=sourcePacketMetrics?modules.packetScanner.applyPacketMetricsToAnalysis(analysis,sourcePacketMetrics):await completeAnalysis(sourcePath,analysis)
+      const copyHash=file=>runner.run(modules.ffmpeg,['-v','error','-i',file,'-map','0:a?','-map','0:s?','-c','copy','-f','streamhash','-hash','sha256','-'],referenceSignal)
+      const sourceCopyHash=retainedStreams.length?(await copyHash(sourcePath)).trim():undefined
+      const dispositionSignature=streams=>streams.filter(stream=>['audio','subtitle'].includes(stream.codec_type))
+        .map(stream=>[stream.codec_type,Object.keys(stream.disposition??{}).filter(flag=>stream.disposition[flag]===1).sort()])
+      // One private full encode at a time. Do not prune oversized reference
+      // coordinates, since their signed savings are part of the truth domain.
+      const reference=await captureFullFileReference({catalogue,sourceFrames,scope:fullFileQualificationScope,sourceKey,
+        sourceIdentityKind:sourceIdentity.kind,signal:referenceSignal,metricBasis,sameMetricContract:policy.sameOptimizationMetricContract,
+        commandFingerprint:point=>optimStreamCommandFingerprint(commandFor(point)),
+        readCoordinate:identity=>modules.observationStore.readFullFileReferenceCoordinate(identity),
+        async recordCoordinate(identity,row){
+          if(!await sourceUnchanged())throw new Error('Source changed before checkpointing full-file reference')
+          return modules.observationStore.recordFullFileReferenceCoordinate(identity,row)
+        },
+        async measure(point){
+          referenceSignal?.throwIfAborted()
+          if(!await sourceUnchanged())throw new Error('Source changed before full-file reference encoding')
+          const scratch=await mkdtemp(path.join(directory,'full-reference-'))
+          try{
+            const staged=path.join(scratch,'reference'+outputExtension)
+            const options=optionsFor(point),template=commandFor(point)
+            const started=performance.now()
+            const encoded=await modules.fullFileEncoder.encode({binary:modules.ffmpeg,inputPath:sourcePath,outputPath:staged,
+              template,outputMode:'new',inputArgs:localInput,durationMs:analysis.durationMs,signal:referenceSignal})
+            const actualEncodeWallMs=performance.now()-started
+            if(!encoded)throw new Error('Incomplete full-file reference encoding')
+            const actualOutputBytes=Number((await stat(staged,{bigint:true})).size)
+            const outputFrameCount=await countFrames(staged)
+            // A single whole-source interval pools actual aligned frames,
+            // rather than extrapolating held-out sample quality.
+            const quality=await service.assessOutputQuality({sourcePath,outputPath:staged,outputDirectory:scratch,
+              durationMs:analysis.durationMs,samplePositions:[.5],qualityProfile,signal:referenceSignal},
+              analysis.durationMs/1000,true)
+            if(!policy.sameOptimizationMetricContract(metricBasis,quality.metricBasis))
+              throw new Error('Full-file reference metric contract changed')
+            const stagedMetadata=await readProbeMetadata(measurement,modules.ffprobe,
+              ['-v','error',...localInput,'-show_format','-show_streams','-of','json',staged],referenceSignal)
+            const outputAnalysis=await completeAnalysis(staged,modules.parser.parseFFprobeOutput(staged,stagedMetadata))
+            await modules.verify.verifyCompletedOutputStreams({sourceAnalysis:analysis,timingAnalysis,outputAnalysis,options,
+              params:{encoder:point.encoder,expectedAudioCount:analysis.audioTracks.length,
+                expectedSubtitleCount:analysis.subtitleTracks.length,sourceHdrFormat:analysis.video?.hdrFormat},
+              runner,binary:modules.ffmpeg,outputPath:staged,signal:referenceSignal})
+            if(retainedStreams.length&&(JSON.stringify(dispositionSignature(metadata.streams))!==JSON.stringify(dispositionSignature(stagedMetadata.streams))||
+              sourceCopyHash!==(await copyHash(staged)).trim()))throw new Error('Retained stream evidence differs in full-file reference')
+            if(!await sourceUnchanged())throw new Error('Source changed during full-file reference')
+            const row={...point,metricBasis:quality.metricBasis,actualOutputBytes,actualEncodeWallMs,
+              frameCount:quality.frameCount,outputFrameCount,vmafMean:quality.vmafMean,vmafP5:quality.vmafP5,
+              cambiMean:quality.cambiMean,pooledStructuralVmaf:quality.pooledStructuralVmaf,
+              streamsVerified:true,commandFingerprint:optimStreamCommandFingerprint(template)}
+            trace?.('full-file-reference-coordinate',row)
+            return row
+          }catch(error){
+            terminationUnconfirmed ||= error instanceof measurement.OptimStreamTerminationError
+            throw error
+          }finally{if(!terminationUnconfirmed)await cleanMeasurementDirectory(scratch)}
+        }})
+      if(!await sourceUnchanged())throw new Error('Source changed during full-file reference capture')
+      return {evidenceKind:'full-file-local-reference-capture-v2',statisticalCoverage:false,sourceIdentity,fullFilePolicyScope,fullFileQualificationScope,...referenceTrainingContext,
+        reference,sourceBytes:Number(input.size),durationSeconds:analysis.durationMs/1000,
+        retainedBytesPerSecond,maximumVideoRate:maximumOutputBytesPerSecond,measurementFingerprint,
+        capabilityFingerprint:fingerprint,tuningWindows:searchWindows,auditWindows:auditPlan.windows,
+        publicationQualified:false}
+    }
     if(configuredFullFileCalibration) fullFileCalibration={status:'insufficient-calibration',
       reason:'historical-content-qualification-not-compatible-with-filesystem-identity'}
     const jointInput=modules.options.jointCalibrationShadow

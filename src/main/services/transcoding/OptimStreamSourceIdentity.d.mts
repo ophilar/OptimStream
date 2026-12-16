@@ -3,13 +3,11 @@ import type { BigIntStats } from 'node:fs'
 export function sameOptimStreamSourceStat(a: BigIntStats, b: BigIntStats): boolean
 export { sha256File } from '../utils/FileHash.mjs'
 export function hashOptimStreamSourceIdentity(sourcePath: string, expected?: BigIntStats, signal?: AbortSignal): Promise<{ sha256: string; bytes: string }>
-export type OptimStreamSourceIdentity =
-  | { sha256: string; bytes: string }
-  | { kind: 'filesystem-v1'; key: string; bytes: string; filesystem: Record<'dev' | 'ino' | 'size' | 'mtimeNs' | 'ctimeNs', string> }
+export type OptimStreamFilesystemIdentity = { kind: 'filesystem-v1'; key: string; bytes: string; filesystem: Record<'dev' | 'ino' | 'size' | 'mtimeNs' | 'ctimeNs', string> }
+export type OptimStreamSourceIdentity = OptimStreamFilesystemIdentity | { sha256: string; bytes: string }
 export function resolveOptimStreamSourceIdentity(sourcePath: string, options?: {
-  expectedStat?: BigIntStats; expectedSha256?: string; expectedSourceKey?: string; sessionIdentity?: OptimStreamSourceIdentity;
-  identityMode?: 'filesystem' | 'content'; signal?: AbortSignal
-}): Promise<OptimStreamSourceIdentity>
+  expectedStat?: BigIntStats; expectedSourceKey?: string; sessionIdentity?: OptimStreamFilesystemIdentity; signal?: AbortSignal
+}): Promise<OptimStreamFilesystemIdentity>
 export function optimStreamSourceKey(identity: OptimStreamSourceIdentity): string
 export function optimStreamMeasurementKey(scope: readonly unknown[]): string
 export function optimStreamMeasurementScope(scope: {

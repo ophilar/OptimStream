@@ -1380,6 +1380,14 @@ test('full-file reference capture retains oversized results and rejects missing 
  assert.deepEqual(result.rows.map(x=>x.actualOutputBytes),[200,80])
  assert.equal(result.fullFileEvidence.coordinateCount,2)
  assert.equal(result.fullFileEvidence.coverage,'all-aligned-frames')
+ const local=await captureFullFileReference({...args,contentSha256:undefined,sourceIdentityKind:'filesystem-v1'})
+ assert.deepEqual(local.rows,result.rows)
+ assert.equal(local.fullFileEvidence.sourceIdentityKind,'filesystem-v1')
+ assert.equal(local.fullFileEvidence.contentSha256,undefined)
+ assert.equal(local.fullFileEvidence.statisticalCoverage,false)
+ assert.notEqual(local.fullFileEvidence.referenceFingerprint,result.fullFileEvidence.referenceFingerprint)
+ await assert.rejects(()=>captureFullFileReference({...args,sourceIdentityKind:'filesystem-v1'}),/Invalid full-file reference domain/)
+
  assert.equal(result.publicationQualified,false)
  for(const change of [{frameCount:9},{outputFrameCount:9},{streamsVerified:false},{pooledStructuralVmaf:undefined},{actualEncodeWallMs:0}]){
    let failed=false
