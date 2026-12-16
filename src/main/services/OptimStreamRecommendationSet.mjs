@@ -1127,6 +1127,77 @@ export function matchedOutputContextPairs(verified,rejected,{trainingSources,exc
   return pairs
 }
 
+/** Signed, joint full-output quality residuals from ordinary matched audits.
+ * Timing, metric, mux and hardware compatibility are scoped by the caller's
+ * canonical output-feedback key. Audit duration geometry is checked here;
+ * scene location may differ across titles (empirical transfer, not coverage).
+ * Repeated attempts are not extra independent sources. Conflicting repeats
+ * are excluded. Do not admit center-only research or unmatched quality. */
+export function modelMatchedOutputErrors(verified,rejected,{excludedSource,metricBasis,windows,sameMetricContract}){
+  const models=new Map(),coordinates=new Map(),conflicts=new Set()
+  const shape=panel=>Array.isArray(panel)&&panel.length&&panel.every(w=>Number.isFinite(w.durationSeconds)&&w.durationSeconds>0)
+    ?JSON.stringify(panel.map(w=>w.durationSeconds).sort((a,b)=>a-b)):undefined
+  const expected=shape(windows)
+  if(!expected||!metricBasis)return models
+  const add=(row,quality,auditScope,stageTimes,outcome)=>{
+    if(!row?.sourceKey||row.sourceKey===excludedSource||!row.candidateKey||!row.lane||
+      !row.commandFingerprint||!row.auditResponseFingerprint||!auditScope||shape(quality?.windows)!==expected)return
+    const pair=matchedOutputContextPairs(outcome==='verified'?[row]:[],outcome==='rejected'?[row]:[],{
+      trainingSources:[row.sourceKey],excludedSources:[excludedSource],lane:row.lane,metricBasis,
+      windows:quality.windows,sameMetricContract})[0]
+    if(!pair)return
+    const key=JSON.stringify([row.sourceKey,row.candidateKey,row.commandFingerprint,row.auditResponseFingerprint,auditScope])
+    const residual={sourceKey:row.sourceKey,candidateKey:row.candidateKey,
+      mean:pair.deltaMean/100,p5:pair.deltaP5/100,encodeWallMs:pair.encodeWallMs}
+    const old=coordinates.get(key)
+    if(old){
+      if(old.mean!==residual.mean||old.p5!==residual.p5)conflicts.add(key)
+      // Same scored evidence is one coordinate; do not let repeated attempts
+      // or an arbitrary success/rejection ordering change its weight.
+      else old.encodeWallMs=Math.min(old.encodeWallMs,residual.encodeWallMs)
+    }else coordinates.set(key,residual)
+  }
+  for(const row of verified)if(row.matchedAudit)
+    add(row,row.matchedAudit.quality,row.matchedAudit.scope,row.matchedAudit.stageTimesMs,'verified')
+  for(const row of rejected)if(row.outcome==='rejected'&&row.completeness==='matched-quality-only')
+    add(row,row.quality,row.auditScope,row.stageTimesMs,'rejected')
+  const groups=new Map()
+  for(const [key,row] of coordinates)if(!conflicts.has(key)){
+    if(!groups.has(row.candidateKey))groups.set(row.candidateKey,new Map())
+    const bySource=groups.get(row.candidateKey)
+    if(!bySource.has(row.sourceKey))bySource.set(row.sourceKey,[])
+    bySource.get(row.sourceKey).push(row)
+  }
+  for(const [key,bySource] of groups){
+    // One source cannot identify cross-source covariance. This is a
+    // minimum identifiability condition, not a validated sample-size claim.
+    if(bySource.size<2)continue
+    const scenarios=[...bySource.values()].flatMap(rows=>rows.map(row=>({
+      mean:row.mean,p5:row.p5,weight:1/bySource.size/rows.length})))
+    const mean=[0,1].map(i=>scenarios.reduce((sum,r)=>sum+r.weight*(i?r.p5:r.mean),0))
+    const covariance=[0,1].map(i=>[0,1].map(j=>scenarios.reduce((sum,r)=>
+      sum+r.weight*((i?r.p5:r.mean)-mean[i])*((j?r.p5:r.mean)-mean[j]),0)))
+    models.set(key,{scenarios,mean,covariance,sources:bySource.size,
+      evidence:'matched-audit-empirical-transfer',statisticalCoverage:false})
+  }
+  return models
+}
+
+/** Integrate paired mean/P5 shifts together, not independent marginal
+ * draws. The underlying probe posterior is unchanged; the resulting
+ * price is an empirical full-output transfer heuristic. */
+export function expectedGainWithMatchedOutputErrors(model,channels,evaluate){
+  if(!model?.scenarios?.length)return evaluate(channels)
+  let gain=0
+  for(const {mean,p5,weight} of model.scenarios){
+    const shifted=[{...channels[0],mean:channels[0].mean+mean},{...channels[1],mean:channels[1].mean+p5},...channels.slice(2)]
+    const value=evaluate(shifted)
+    if(!Number.isFinite(value))return undefined
+    gain+=weight*value
+  }
+  return gain
+}
+
 export function completedOutputDiscrepancies(receipts,excludedSource){
   const lanes=new Map(),seen=new Set()
   for(const row of receipts){

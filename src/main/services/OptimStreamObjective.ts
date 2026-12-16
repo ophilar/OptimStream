@@ -1,6 +1,6 @@
 import { dispatchBudgetBlock as optimStreamDispatchBudgetBlock, paretoEnvelope as sharedParetoEnvelope, paretoCoverGap, normalizedParetoGap, normalCdf, logNormalCdf, conditionalGaussian, boundedExpectedImprovement, logBoundedExpectedImprovement, softWithinGroupSlope, createCovarianceFactor, fitCensoredGaussianSteps, logCostAwareImprovement, prefersAcquisition, type CovarianceFactor, uncoveredParetoBoxes, prepareParetoGain, bayesianProbeValue, twoStepNetUpperBound, positiveGainUpperBound, preparePositiveParetoPayoffBound, twoStepParetoValuesSteps, twoStepParetoRefinementSteps, type ParetoRefinementOptions, type ParetoRefinementResult, type GaussianUtilityAxis } from '@fluxcommon/optimization'
 export { logNormalCdf, lowerBoundGaussianUpdate } from '@fluxcommon/optimization'
-import { prepareAnchoredReplacementGain, prepareJointQualityDiscovery, estimateTitleMarginalUtilityRate, estimatedEconomicBound, widenWithPairedDiscrepancy, recommendationQuality, recommendationVideoRate, recommendationEncodeEffort, type PairedDiscrepancy, type RecommendationRefinementReceipt, type RecommendationQualityBasis, type MarginalUtilityReceipt, type MarginalUtilityTrajectory } from './OptimStreamRecommendationSet.mjs'
+import { prepareAnchoredReplacementGain, prepareJointQualityDiscovery, estimateTitleMarginalUtilityRate, estimatedEconomicBound, widenWithPairedDiscrepancy, expectedGainWithMatchedOutputErrors, type MatchedOutputErrorModel, recommendationQuality, recommendationVideoRate, recommendationEncodeEffort, type PairedDiscrepancy, type RecommendationRefinementReceipt, type RecommendationQualityBasis, type MarginalUtilityReceipt, type MarginalUtilityTrajectory } from './OptimStreamRecommendationSet.mjs'
 import { vmafIncludesCambi } from './OptimizationMetricContract.mjs'
 import { isSourceContentDescriptor, type SourceContentDescriptor } from './transcoding/MeasuredSamplePlan.ts'
 import type { CandidateEncodingParameters, MeasuredCandidate } from './MeasuredOptimizationPolicy'
@@ -142,6 +142,7 @@ export type OptimStreamFeasibilityPolicy = {
   fidelityDiscrepancies?: ReadonlyMap<string, PairedDiscrepancy>
   auditDiscrepancies?: ReadonlyMap<string, PairedDiscrepancy>
   completedOutputDiscrepancies?: ReadonlyMap<string, PairedDiscrepancy>
+  matchedOutputErrors?: ReadonlyMap<string, MatchedOutputErrorModel>
   marginalUtilityReceipts?: readonly MarginalUtilityReceipt[]
   marginalUtilityHistory?: readonly MarginalUtilityTrajectory[]
   /** Actual completed live dispatch order; cached rows are conditioning evidence, not prequential scores. */
@@ -823,6 +824,14 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
         policy.fidelityDiscrepancies?.get(candidateDeviceKey(candidate)), policy.auditDiscrepancies?.get(candidateDeviceKey(candidate)),
         policy.completedOutputDiscrepancies?.get(candidateDeviceKey(candidate)))
       : modelEconomics?.observedResiduals
+    // Apply only to isolated experimental acquisition. Concurrent prices
+    // still use the original shared Gaussian scenario contract.
+    const matchedOutputError = policy.recommendationAcquisition && !policy.concurrentAcquisition
+      ? policy.matchedOutputErrors?.get(encodingKey) : undefined
+    const acquisitionResidual = matchedOutputError
+      ? widenWithPairedDiscrepancy(modelEconomics?.observedResiduals,
+        policy.fidelityDiscrepancies?.get(candidateDeviceKey(candidate)), policy.auditDiscrepancies?.get(candidateDeviceKey(candidate)))
+      : qualityResidual
     let devicePrice: { gpuId: string | null; pending: number; priced: number; minimumCostSeconds?: number } | undefined
     if (policy.concurrentAcquisition && (candidate.gpuId !== undefined||policy.pipelinedPairs)) {
       const gpuId=candidate.gpuId??null
@@ -988,7 +997,9 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
       const probeSeconds = Number.isFinite(seconds) && seconds > 0 ? seconds : meanMeasuredSeconds
       if (probeSeconds !== undefined && probeSeconds > 0) {
         const widen = (g: Gaussian, residual: number | undefined) => ({ mean: g.mean, sd: g.sd + (residual ?? 0) / z })
-        const gain = jointQuality.expectedGain(widen(mean, qualityResidual?.mean), widen(q, qualityResidual?.p5), widen(rate, qualityResidual?.logRate))
+        const gain = expectedGainWithMatchedOutputErrors(matchedOutputError,
+          [widen(mean, acquisitionResidual?.mean), widen(q, acquisitionResidual?.p5), widen(rate, qualityResidual?.logRate)],
+          axes => jointQuality.expectedGain(axes[0], axes[1], axes[2]))
         if (gain !== undefined) {
           const perSecond = gain * Math.exp(logFinish) / probeSeconds
           if (perSecond > bestQualityRate) {
@@ -1005,11 +1016,13 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
         const widen = (g: Gaussian, miss: number | undefined, transform: GaussianUtilityAxis['transform']): GaussianUtilityAxis =>
           ({ mean: g.mean, sd: g.sd + (miss ?? 0) / z, transform })
         const acquisitionChannels = [
-          widen(mean, residual?.mean, 'identity'), widen(q, residual?.p5, 'identity'),
+          widen(mean, acquisitionResidual?.mean, 'identity'), widen(q, acquisitionResidual?.p5, 'identity'),
           widen(rate, residual?.logRate, 'survival'),
           ...(replacement.effortReference === undefined ? [] : [widen(encode!, residual?.logEncodeEffort, 'survival')]),
         ]
-        const gain = replacement.expectedGain(acquisitionChannels) * cap / scope.sourceRate
+        const modeledGain = expectedGainWithMatchedOutputErrors(matchedOutputError, acquisitionChannels,
+          axes => replacement.expectedGain(axes))
+        const gain = (modeledGain ?? replacement.expectedGain(acquisitionChannels)) * cap / scope.sourceRate
         const perSecond = gain * Math.exp(logFinish) / probeSeconds
         if (perSecond > bestReplacementRate) {
           const choice = proposal()

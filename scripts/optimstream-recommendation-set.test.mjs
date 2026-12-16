@@ -3,7 +3,7 @@ import { validateFrozenSamplingPlan, chooseProgressiveAuditBatch, createIndepend
 import { candidateEncodingKey } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
 import { test } from 'node:test'
 import { planColdTemporalContextPilot, parseTemporalContextFrameHashes, sameTemporalContextFrames, pairTemporalContextTrial, summarizeMatchedContextEvidence, observeMatchedContextCorpus, fullFileCalibrationPolicyScope, boundFullFileQualificationScope, installFullFileCalibration, registerFullFileCalibrationPlan, collectFullFileCalibrationTrajectory, calibratedPanelEconomicHeadroom, calibratedFullFileEconomicHeadroom, evaluateFullFileApproval, evaluateAuditedStagingApproval, resolveCalibratedCardinality, applyCalibratedCardinality, captureFullFileReference, createFullFileReferenceObserver, assembleFullFileCalibration, resolveFullFileCalibration, canonicalPriorSourceKeys, assertReferenceTrainingContext, evaluateResearchAuditStop, assembleJointReferenceCalibration, usesIsolatedJointEvidence, createJointReferenceObserver, evaluateLiveJointEpoch, evaluateJointDecisionEnvelope, calibrateJointDecisionResolution, replayJointDecision, replayJointCatalogueTrajectory } from './optimstream-adaptive-calibration.mjs'
-import { matchedOutputContextPairs, provisionalRecommendationSet, isFeasibleAnchoredRecommendation, summarizeRecommendationProjection, summarizeMeasuredActionDomain, createMeasuredSubsetRefinement, compatibleRefinedKeys, createNestedFidelityProgression, chooseConcurrentScoreCapacity, summarizeConcurrentActionDomain, accumulatePairedDiscrepancy, completedOutputDiscrepancies, widenWithPairedDiscrepancy, evaluateJointActionEconomics, jointEconomicStopReceipt, jointSearchCompletion, preferredProbeAcquisition, measuredAuditPair, estimateConcurrentRecommendationPair, planConcurrentQuadratureRefinement, estimateConcurrentBatchCost, selectRecommendationAction, nominateAuditReplacementPool, measureBatchMarginalUtility, matchedRecommendationPanelEvidence, boundJointRecommendationGap, estimateFidelityAction, estimateJointFidelityAction, nominateConcurrentRefinement, buildMixedMeasuredActionPanel, summarizeMixedConcurrentDomain, summarizeProbeMeasuredConcurrentDomain, combineConcurrentActionDomains, matchedFidelityFrameEvidence, measuredFidelityPair, recommendationQuality, recommendationVideoRate, recommendationEncodeEffort, measuredRecommendationPoints, selectAnchoredRecommendationSet, measuredRecommendationSet, prepareAnchoredReplacementGain, prepareJointQualityDiscovery, measureMarginalUtility, estimateMarginalUtilityRate, estimateTitleMarginalUtilityRate, estimatedEconomicBound } from '../src/main/services/OptimStreamRecommendationSet.mjs'
+import { modelMatchedOutputErrors, expectedGainWithMatchedOutputErrors, matchedOutputContextPairs, provisionalRecommendationSet, isFeasibleAnchoredRecommendation, summarizeRecommendationProjection, summarizeMeasuredActionDomain, createMeasuredSubsetRefinement, compatibleRefinedKeys, createNestedFidelityProgression, chooseConcurrentScoreCapacity, summarizeConcurrentActionDomain, accumulatePairedDiscrepancy, completedOutputDiscrepancies, widenWithPairedDiscrepancy, evaluateJointActionEconomics, jointEconomicStopReceipt, jointSearchCompletion, preferredProbeAcquisition, measuredAuditPair, estimateConcurrentRecommendationPair, planConcurrentQuadratureRefinement, estimateConcurrentBatchCost, selectRecommendationAction, nominateAuditReplacementPool, measureBatchMarginalUtility, matchedRecommendationPanelEvidence, boundJointRecommendationGap, estimateFidelityAction, estimateJointFidelityAction, nominateConcurrentRefinement, buildMixedMeasuredActionPanel, summarizeMixedConcurrentDomain, summarizeProbeMeasuredConcurrentDomain, combineConcurrentActionDomains, matchedFidelityFrameEvidence, measuredFidelityPair, recommendationQuality, recommendationVideoRate, recommendationEncodeEffort, measuredRecommendationPoints, selectAnchoredRecommendationSet, measuredRecommendationSet, prepareAnchoredReplacementGain, prepareJointQualityDiscovery, measureMarginalUtility, estimateMarginalUtilityRate, estimateTitleMarginalUtilityRate, estimatedEconomicBound } from '../src/main/services/OptimStreamRecommendationSet.mjs'
 
 const p = (key, mean, p5, savings, effort) => ({ key, mean, p5, savings, effort })
 const sample = [p('quality', .99, .98, .1, 2), p('compact', .9, .89, .8, 1),
@@ -2228,4 +2228,30 @@ test('matched corpus shadow reports missing, oversized and failed reads as unpri
     assert.equal(shadow.changesSearch,false)
     assert.equal(JSON.stringify(shadow).includes('private path'),false)
   }
+})
+
+test('joint matched-output acquisition preserves signed mean/P5 dependence and learns from rejected audits',()=>{
+  const metricBasis={model:'vmaf_v1.0.16_3d0h',domain:'sdr',vmafMaximum:100,qualityContract:'uncalibrated',colorEvidence:'embedded',rangeEvidence:'embedded'}
+  const windows=[{startSeconds:0,durationSeconds:1,frames:24}]
+  const row=(sourceKey,identity,mean,p5,candidateKey='same')=>{
+    const primary={frames:24,approvedMean:90,approvedP5:80,outputMean:mean,outputP5:p5}
+    return {sourceKey,identity,candidateKey,lane:'lane',commandFingerprint:'cmd',auditResponseFingerprint:'audit',
+      outcome:'rejected',completeness:'matched-quality-only',auditScope:'scope',stageTimesMs:{encoding:10},
+      quality:{metricBasis,windows,primary,pooledDenoised:primary}}
+  }
+  const a=row('a','a',92,78),b=row('b','b',88,82)
+  const verified={...a,matchedAudit:{scope:a.auditScope,quality:a.quality,stageTimesMs:a.stageTimesMs}}
+  const input={excludedSource:'current',metricBasis,windows,sameMetricContract:(a,b)=>a===b}
+  const models=modelMatchedOutputErrors([verified],[a,b,{...b,identity:'repeat'},row('current','c',99,99),row('z','z',90,80,'other')],input)
+  const model=models.get('same')
+  assert.equal(model.sources,2)
+  assert.equal(model.scenarios.length,2)
+  assert.deepEqual(model.mean,[0,0])
+  assert.equal(model.covariance[0][1],-.0004)
+  assert.equal(models.has('other'),false)
+  assert.equal(expectedGainWithMatchedOutputErrors(model,[{mean:0,sd:0},{mean:0,sd:0}],axes=>axes[0].mean*axes[1].mean),-.0004)
+  assert.equal(expectedGainWithMatchedOutputErrors(undefined,[{mean:1,sd:0}],axes=>axes[0].mean),1)
+  assert.equal(modelMatchedOutputErrors([],[a,b,{...b,identity:'conflict',quality:{...b.quality,pooledDenoised:{...b.quality.pooledDenoised,outputMean:89}}}],input).size,0)
+  assert.equal(modelMatchedOutputErrors([],[a,b],{...input,windows:[{durationSeconds:2}]}).size,0)
+  assert.equal(modelMatchedOutputErrors([],[a,b],{...input,excludedSource:'a'}).size,0)
 })

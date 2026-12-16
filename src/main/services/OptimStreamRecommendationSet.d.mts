@@ -83,6 +83,15 @@ export function measuredFidelityPair<T extends { metricBasis?: unknown; sampledD
   evidence: 'paired-panel-aggregate'; matchedInterior: false; optimalityCertified: false
 } | undefined
 
+export interface MatchedOutputErrorModel {
+  scenarios: {mean:number;p5:number;weight:number}[]
+  mean: number[]
+  covariance: number[][]
+  sources: number
+  evidence: 'matched-audit-empirical-transfer'
+  statisticalCoverage: false
+}
+export function expectedGainWithMatchedOutputErrors<T extends {mean:number;sd:number}>(model: MatchedOutputErrorModel | undefined, channels: readonly T[], evaluate: (channels: readonly T[])=>number | undefined): number | undefined
 export interface PairedDiscrepancy {
   samples: number; mean: number; p5: number; logRate: number; logEncodeEffort?: number
 }
