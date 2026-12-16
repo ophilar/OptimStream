@@ -155,7 +155,7 @@ function compactComparisonCheckpointReport(report, catalogue) {
   return compact
 }
 
-import { planColdTemporalContextPilot, pairTemporalContextTrial, parseTemporalContextFrameHashes, sameTemporalContextFrames, fullFileCalibrationPolicyScope, boundFullFileQualificationScope, adaptiveCalibrationScope, adaptiveCatalogueDigest, prepareAdaptiveCalibration, calibrateJointDecisionResolution, evaluateLiveJointEpoch, createJointReferenceObserver, usesIsolatedJointEvidence, calibratedPanelEconomicHeadroom, calibratedFullFileEconomicHeadroom, resolveFullFileCalibration, evaluateFullFileApproval, evaluateAuditedStagingApproval, applyCalibratedCardinality, captureFullFileReference, createFullFileReferenceObserver, canonicalPriorSourceKeys, assertReferenceTrainingContext, evaluateResearchAuditStop, collectFullFileCalibrationTrajectory } from './optimstream-adaptive-calibration.mjs'
+import { planColdTemporalContextPilot, observeMatchedContextCorpus, pairTemporalContextTrial, parseTemporalContextFrameHashes, sameTemporalContextFrames, fullFileCalibrationPolicyScope, boundFullFileQualificationScope, adaptiveCalibrationScope, adaptiveCatalogueDigest, prepareAdaptiveCalibration, calibrateJointDecisionResolution, evaluateLiveJointEpoch, createJointReferenceObserver, usesIsolatedJointEvidence, calibratedPanelEconomicHeadroom, calibratedFullFileEconomicHeadroom, resolveFullFileCalibration, evaluateFullFileApproval, evaluateAuditedStagingApproval, applyCalibratedCardinality, captureFullFileReference, createFullFileReferenceObserver, canonicalPriorSourceKeys, assertReferenceTrainingContext, evaluateResearchAuditStop, collectFullFileCalibrationTrajectory } from './optimstream-adaptive-calibration.mjs'
 
 const supportedFileExtensions = new Set(['.mkv', '.mp4', '.webm'])
 
@@ -3999,6 +3999,17 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         sourceIdentity,fullFilePolicyScope,fullFileQualificationScope,...referenceTrainingContext,jointReferenceTrajectory
       },modules.observationStore)
     }
+    // Report-time read only: no effect on candidate scheduling, valuation,
+    // independent audits, output choice or release gates.
+    const matchedContextShadow=typeof modules.observationStore?.readMatchedContextShadowCorpus==='function'&&measurementKey&&metricBasis&&measurementFingerprint&&measured.length&&timingMode==='isolated'&&
+      grainPolicy==='preserve'&&!referenceRun&&!session&&!isolatedJointEvidence&&!configuredFullFileCalibration&&
+      !experimentalMeasurement&&!reviewDirectory&&!modules.options.compareSolvers&&!modules.options.captureContextEvidence
+      ?await observeMatchedContextCorpus({
+        readCorpus:(metric,scorer)=>modules.observationStore.readMatchedContextShadowCorpus(metric,scorer),
+        metricFingerprint:optimStreamMeasurementKey([measurementFingerprint,metricBasis]),
+        scorerContextFingerprint:optimStreamMeasurementKey(['center-reset-v1',measurementFingerprint]),
+        candidateKeys:measured.map(row=>policy.candidateEncodingKey(row)),excludedContentSha256:sourceIdentity.sha256
+      }):undefined
     const temporalContextStudy=modules.options.captureContextEvidence
       ?await runTemporalContextStudy(contextTrial,undefined,true):undefined
 
@@ -4012,6 +4023,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       encoderPolicy, ...(encoderPolicy === 'hardware' ? { gpuId: selectedGpuId } : {}), hardwareSnapshotFingerprint: fingerprint, hardwareCapabilityQueries: modules.capabilityQueries(), hardwareCapabilityRechecks: modules.capabilityRechecks(),
       qualityProfile, elapsedMs, measurements: measured, selected, decision, encoding, partial: partialSearch,
       ...(temporalContextStudy?{temporalContextStudy,contextMuxEvidence,contextAcquisition}:{}),
+      ...(matchedContextShadow?{matchedContextShadow}:{}),
       ...(selection?{selectedExecution:{candidateKey:selection.candidateKey,discoveryRepeated:false,qualificationReused:true}}:{}),
       ...(selectionReceipts.length?{selectionReceipts}:{}),
       ...(reviewDirectory ? { reviewArtifacts: { directory: reviewDirectory, sampleCount: reviewSampleCount,

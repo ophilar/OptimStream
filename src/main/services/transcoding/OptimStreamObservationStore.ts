@@ -1072,6 +1072,22 @@ export function createOptimStreamObservationStore(directory: string, options: Op
       return rows.length===1?JSON.parse(rows[0].payload):undefined
     })
   }
+  // Read a complete compatible corpus for shadow diagnostics only. Never
+  // estimate a corpus from a silently truncated, order-selected subset.
+  const readMatchedContextShadowCorpus = async (metric: string, scorer: string): Promise<unknown[] | undefined> => {
+    assertIdentity(metric)
+    assertIdentity(scorer)
+    return withDatabase(db=>{
+      const rows=db.prepare<[string,string],{payload:string}>(
+        "SELECT payload FROM full_file_reference_coordinates "+
+        "WHERE json_extract(payload,'$.evidenceKind')='matched-context-transition-v1' "+
+        "AND json_extract(payload,'$.metricFingerprint')=? AND json_extract(payload,'$.scorerContextFingerprint')=? "+
+        "AND COALESCE(json_extract(payload,'$.trialRole'),'')!='research-smoke' "+
+        "AND json_extract(payload,'$.timingMode')='isolated' LIMIT 257"
+      ).all(metric,scorer)
+      return rows.length>256?undefined:rows.map(row=>JSON.parse(row.payload))
+    })
+  }
   const recordFullFileReferenceCoordinate = async (identity: string, coordinate: unknown): Promise<unknown> => {
     assertIdentity(identity)
     if(!coordinate||typeof coordinate!=='object'||Array.isArray(coordinate))throw new Error('Missing full-file reference coordinate')
@@ -1182,5 +1198,5 @@ export function createOptimStreamObservationStore(directory: string, options: Op
     }).immediate())
   }
 
-  return { readVerifiedOutputFeedback, recordVerifiedOutputFeedback, readRejectedOutputFeedback, recordRejectedOutputFeedback, registerFullFileCalibrationPlan, readFullFileCalibrationPlan, recordFullFileCalibrationTrajectory, rejectFullFileCalibrationPlan, readActiveFullFileCalibration, activateFullFileCalibration, readFullFileReferenceCoordinate, readContextPairByNomination, recordFullFileReferenceCoordinate, readConcurrentBatchCosts, recordConcurrentBatchCost, trainingPriorFingerprint, readMuxProjection, recordMuxProjection, readSourcePacketMetrics, recordSourcePacketMetrics, readSamplingPlan, recordSamplingPlan, recordSelectionApprovals, hasSelectionApproval, read, readExact, readProgressiveAuditBlock, upsert, upsertMany, upsertMeasured, readWarmStarts, readSameSourceWarmStarts, readTransferObservations, upsertSizeRejection, readSizeRejections, archivedObservationCount, upsertMarginalUtilityTrajectory, readMarginalUtilityHistory }
+  return { readVerifiedOutputFeedback, recordVerifiedOutputFeedback, readRejectedOutputFeedback, recordRejectedOutputFeedback, registerFullFileCalibrationPlan, readFullFileCalibrationPlan, recordFullFileCalibrationTrajectory, rejectFullFileCalibrationPlan, readActiveFullFileCalibration, activateFullFileCalibration, readFullFileReferenceCoordinate, readContextPairByNomination, readMatchedContextShadowCorpus, recordFullFileReferenceCoordinate, readConcurrentBatchCosts, recordConcurrentBatchCost, trainingPriorFingerprint, readMuxProjection, recordMuxProjection, readSourcePacketMetrics, recordSourcePacketMetrics, readSamplingPlan, recordSamplingPlan, recordSelectionApprovals, hasSelectionApproval, read, readExact, readProgressiveAuditBlock, upsert, upsertMany, upsertMeasured, readWarmStarts, readSameSourceWarmStarts, readTransferObservations, upsertSizeRejection, readSizeRejections, archivedObservationCount, upsertMarginalUtilityTrajectory, readMarginalUtilityHistory }
 }

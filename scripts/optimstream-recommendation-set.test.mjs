@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { validateFrozenSamplingPlan, chooseProgressiveAuditBatch, createIndependentFinalistPanel, auditProgressiveRecommendationSet, captureMatchedCataloguePanels, createProgressiveAuditReceiptCache, orderIndependentAuditPlan, selectionApprovalBinding, qualifiedObservationBinding } from '../src/main/services/OptimizationFinalistValidation.mjs'
 import { candidateEncodingKey } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
 import { test } from 'node:test'
-import { planColdTemporalContextPilot, parseTemporalContextFrameHashes, sameTemporalContextFrames, pairTemporalContextTrial, summarizeMatchedContextEvidence, fullFileCalibrationPolicyScope, boundFullFileQualificationScope, installFullFileCalibration, registerFullFileCalibrationPlan, collectFullFileCalibrationTrajectory, calibratedPanelEconomicHeadroom, calibratedFullFileEconomicHeadroom, evaluateFullFileApproval, evaluateAuditedStagingApproval, resolveCalibratedCardinality, applyCalibratedCardinality, captureFullFileReference, createFullFileReferenceObserver, assembleFullFileCalibration, resolveFullFileCalibration, canonicalPriorSourceKeys, assertReferenceTrainingContext, evaluateResearchAuditStop, assembleJointReferenceCalibration, usesIsolatedJointEvidence, createJointReferenceObserver, evaluateLiveJointEpoch, evaluateJointDecisionEnvelope, calibrateJointDecisionResolution, replayJointDecision, replayJointCatalogueTrajectory } from './optimstream-adaptive-calibration.mjs'
+import { planColdTemporalContextPilot, parseTemporalContextFrameHashes, sameTemporalContextFrames, pairTemporalContextTrial, summarizeMatchedContextEvidence, observeMatchedContextCorpus, fullFileCalibrationPolicyScope, boundFullFileQualificationScope, installFullFileCalibration, registerFullFileCalibrationPlan, collectFullFileCalibrationTrajectory, calibratedPanelEconomicHeadroom, calibratedFullFileEconomicHeadroom, evaluateFullFileApproval, evaluateAuditedStagingApproval, resolveCalibratedCardinality, applyCalibratedCardinality, captureFullFileReference, createFullFileReferenceObserver, assembleFullFileCalibration, resolveFullFileCalibration, canonicalPriorSourceKeys, assertReferenceTrainingContext, evaluateResearchAuditStop, assembleJointReferenceCalibration, usesIsolatedJointEvidence, createJointReferenceObserver, evaluateLiveJointEpoch, evaluateJointDecisionEnvelope, calibrateJointDecisionResolution, replayJointDecision, replayJointCatalogueTrajectory } from './optimstream-adaptive-calibration.mjs'
 import { matchedOutputContextPairs, provisionalRecommendationSet, isFeasibleAnchoredRecommendation, summarizeRecommendationProjection, summarizeMeasuredActionDomain, createMeasuredSubsetRefinement, compatibleRefinedKeys, createNestedFidelityProgression, chooseConcurrentScoreCapacity, summarizeConcurrentActionDomain, accumulatePairedDiscrepancy, completedOutputDiscrepancies, widenWithPairedDiscrepancy, evaluateJointActionEconomics, jointEconomicStopReceipt, jointSearchCompletion, preferredProbeAcquisition, measuredAuditPair, estimateConcurrentRecommendationPair, planConcurrentQuadratureRefinement, estimateConcurrentBatchCost, selectRecommendationAction, nominateAuditReplacementPool, measureBatchMarginalUtility, matchedRecommendationPanelEvidence, boundJointRecommendationGap, estimateFidelityAction, estimateJointFidelityAction, nominateConcurrentRefinement, buildMixedMeasuredActionPanel, summarizeMixedConcurrentDomain, summarizeProbeMeasuredConcurrentDomain, combineConcurrentActionDomains, matchedFidelityFrameEvidence, measuredFidelityPair, recommendationQuality, recommendationVideoRate, recommendationEncodeEffort, measuredRecommendationPoints, selectAnchoredRecommendationSet, measuredRecommendationSet, prepareAnchoredReplacementGain, prepareJointQualityDiscovery, measureMarginalUtility, estimateMarginalUtilityRate, estimateTitleMarginalUtilityRate, estimatedEconomicBound } from '../src/main/services/OptimStreamRecommendationSet.mjs'
 
 const p = (key, mean, p5, savings, effort) => ({ key, mean, p5, savings, effort })
@@ -2191,4 +2191,41 @@ test('native context crops preserve unspecified range without assigning it',asyn
   assert.deepEqual(temporalCropCarrier('unknown'),{codec:'rawvideo',extension:'.mkv'})
   assert.deepEqual(temporalCropCarrier('tv'),{codec:'ffv1',extension:'.mkv'})
   assert.deepEqual(temporalCropCarrier('pc'),{codec:'ffv1',extension:'.mkv'})
+})
+
+test('matched corpus shadow is source-only, scoped, and never publishes or steers',async()=>{
+  const metricFingerprint=scope.metricFingerprint,scorerContextFingerprint=scope.scorerContextFingerprint
+  const trial=row('1',[1,2,3,4])
+  let reads=0
+  const options={metricFingerprint,scorerContextFingerprint,candidateKeys:['x'],readCorpus:async(...args)=>{
+    reads++;assert.deepEqual(args,[metricFingerprint,scorerContextFingerprint])
+    return [trial,row('2',[3,0,1,2]),row('3',[1,1,1,1],{candidateKey:'other'})]
+  }}
+  const shadow=await observeMatchedContextCorpus(options)
+  assert.equal(reads,1)
+  assert.equal(shadow.binding,'corpus-only-unbound-current-title')
+  assert.equal(shadow.summaries[0].quality.titles,2)
+  assert.equal(shadow.changesSearch,false)
+  assert.equal(shadow.publicationQualified,false)
+  assert.equal(JSON.stringify(shadow).includes(h('1')),false)
+  const heldout=await observeMatchedContextCorpus({...options,excludedContentSha256:h('1')})
+  assert.equal(heldout.binding,'content-excluded')
+  assert.equal(heldout.summaries[0].quality.titles,1)
+  assert.equal(heldout.summaries[0].quality.covariance,null)
+})
+
+test('matched corpus shadow reports missing, oversized and failed reads as unpriced',async()=>{
+  const input={metricFingerprint:scope.metricFingerprint,scorerContextFingerprint:scope.scorerContextFingerprint,candidateKeys:['x']}
+  for(const [readCorpus,reason] of [
+    [async()=>[],'no-qualified-matched-context-corpus'],
+    [async()=>undefined,'diagnostic-corpus-exceeds-bounded-read'],
+    [async()=>{throw Error('private path')},'diagnostic-corpus-read-failed'],
+    [async()=>[{...row('1',[1,2,3,4]),trialRole:'research-smoke'}],'no-qualified-matched-context-corpus']
+  ]){
+    const shadow=await observeMatchedContextCorpus({...input,readCorpus})
+    assert.equal(shadow.status,'unpriced')
+    assert.equal(shadow.reason,reason)
+    assert.equal(shadow.changesSearch,false)
+    assert.equal(JSON.stringify(shadow).includes('private path'),false)
+  }
 })

@@ -630,6 +630,12 @@ it('stores hidden full-file reference checkpoints separately from sample observa
    expect(await b.readContextPairByNomination(nomination,'a'.repeat(64))).toBeUndefined()
    await b.recordFullFileReferenceCoordinate('f'.repeat(64),pair)
    expect(await a.readContextPairByNomination(nomination,source)).toBeUndefined()
+   const metric='8'.repeat(64), scorer='9'.repeat(64)
+   const matched={evidenceKind:'matched-context-transition-v1',metricFingerprint:metric,scorerContextFingerprint:scorer,timingMode:'isolated'}
+   await a.recordFullFileReferenceCoordinate('6'.repeat(64),{...matched,trialRole:'research-smoke'})
+   await a.recordFullFileReferenceCoordinate('7'.repeat(64),matched)
+   expect(await b.readMatchedContextShadowCorpus(metric,scorer)).toEqual([matched])
+   expect(await b.readMatchedContextShadowCorpus(metric,'6'.repeat(64))).toEqual([])
  }finally{await rm(directory,{recursive:true,force:true})}
 })
 

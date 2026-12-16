@@ -38,6 +38,11 @@ samples. A size-capped encode records only a lower bound; a completed encode rec
 actual container bytes and the three center scores. Neither result approves publication
 or calibrates production on its own.
 
+An ordinary isolated source-only run can report the compatible title-weighted
+residual and measured-cost corpus after search. This diagnostic does not choose
+actions or certify the current title. Missing or incompatible evidence is unpriced,
+and research-smoke receipts never enter this corpus.
+
 Dec 16 2026, Storos, one Babylon 5 scoring window (24 exact source frames),
 AV1 NVENC P7 CQ32.5 10-bit, center-reset denoised VMAF:
 
@@ -54,6 +59,17 @@ The continuous container was 1,361,641,543 bytes vs 5,073,196,686 source bytes.
 The center P5 fell below the isolated sample; the rejected result is retained,
 not an accepted export or evidence that either sampler is generally superior.
 Whole-file quality and held-out extrapolation remain unqualified.
+
+On a second title (Lower Decks S05E01, QSV HEVC Medium CQ16 8-bit), the
+supported raw Matroska crop preserved all 24 frame hashes, timestamps, and
+unspecified range metadata without widening the scorer allowlist. Six prior
+probes were reused. Center denoised VMAF mean/P5 was 98.9999/96.5408 isolated,
+98.9497/96.7210 extended, and 98.7949/96.4665 continuous. Extending cost
+25.47 s more, with mean error +0.1548 vs +0.2050 and P5 error +0.2545 vs
++0.0743. The continuous run took 366.68 s and produced 1,660,727,911 bytes vs
+8,242,409,491 source bytes (79.85% smaller). It was retained as rejected.
+These two different title/encoder cases are diagnostic; they do not estimate
+a qualified covariance for action selection.
 
 Run the native measurement path with the anchored strategy and durable historical learning:
 

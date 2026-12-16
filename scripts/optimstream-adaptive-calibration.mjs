@@ -149,6 +149,33 @@ export function summarizeMatchedContextEvidence(receipts,{trainingSources,heldOu
 }
 
 
+/** One report-only read of a scoped corpus. Filesystem source identities are
+ * intentionally not compared against SHA-256 titles. For an ordinary local
+ * source the summary is corpus-only and does not characterize this title. */
+export async function observeMatchedContextCorpus({readCorpus,metricFingerprint,scorerContextFingerprint,candidateKeys,excludedContentSha256}){
+  const base={shadowOnly:true,changesSearch:false,publicationQualified:false,
+    binding:validHash(excludedContentSha256)?'content-excluded':'corpus-only-unbound-current-title'}
+  let rows
+  try { rows=await readCorpus(metricFingerprint,scorerContextFingerprint) }
+  catch { return {...base,status:'unpriced',reason:'diagnostic-corpus-read-failed'} }
+  if(!rows)return {...base,status:'unpriced',reason:'diagnostic-corpus-exceeds-bounded-read'}
+  const heldOutSources=validHash(excludedContentSha256)?[excludedContentSha256]:[]
+  const availableKeys=new Set(candidateKeys)
+  const compatible=rows.filter(r=>validHash(r?.contentSha256)&&!heldOutSources.includes(r.contentSha256)&&availableKeys.has(r.candidateKey))
+  const summaries=['context-extension','temporal-expansion'].flatMap(kind=>{
+    const forKind=compatible.filter(r=>r.kind===kind)
+    const trainingSources=[...new Set(forKind.map(r=>r.contentSha256))]
+    const keys=[...new Set(forKind.map(r=>r.candidateKey))]
+    // Different codec/device configurations are not a calibrated transfer
+    // class. Each exact candidate stays separate until one is validated.
+    return keys.sort().map(candidateKey=>summarizeMatchedContextEvidence(forKind,{trainingSources,heldOutSources,
+      scope:{metricFingerprint,scorerContextFingerprint,kind,candidateKeys:[candidateKey]}}))
+  })
+  const informative=summaries.filter(x=>x.quality.coordinates||x.observedSize.censoredCoordinates)
+  if(!informative.length)return {...base,status:'unpriced',reason:'no-qualified-matched-context-corpus'}
+  return {...base,status:'observed',summaries:informative}
+}
+
 /** Strict native framehash parser for research crops. No inferred cadence or
  * generated timestamps are accepted as evidence. */
 export function parseTemporalContextFrameHashes(text){
