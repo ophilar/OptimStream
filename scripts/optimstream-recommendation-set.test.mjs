@@ -3,7 +3,7 @@ import { validateFrozenSamplingPlan, chooseProgressiveAuditBatch, createIndepend
 import { candidateEncodingKey } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
 import { test } from 'node:test'
 import { planColdTemporalContextPilot, parseTemporalContextFrameHashes, sameTemporalContextFrames, pairTemporalContextTrial, summarizeMatchedContextEvidence, observeMatchedContextCorpus, fullFileCalibrationPolicyScope, boundFullFileQualificationScope, installFullFileCalibration, registerFullFileCalibrationPlan, collectFullFileCalibrationTrajectory, calibratedPanelEconomicHeadroom, calibratedFullFileEconomicHeadroom, evaluateFullFileApproval, evaluateAuditedStagingApproval, resolveCalibratedCardinality, applyCalibratedCardinality, captureFullFileReference, createFullFileReferenceObserver, assembleFullFileCalibration, resolveFullFileCalibration, canonicalPriorSourceKeys, assertReferenceTrainingContext, evaluateResearchAuditStop, assembleJointReferenceCalibration, usesIsolatedJointEvidence, createJointReferenceObserver, evaluateLiveJointEpoch, evaluateJointDecisionEnvelope, calibrateJointDecisionResolution, replayJointDecision, replayJointCatalogueTrajectory } from './optimstream-adaptive-calibration.mjs'
-import { evaluateOutputContinuation, linkedFidelityOutputEvidence, priceAuditCompletion, priceProbeAuditCompletion, priceRefinementAuditCompletion, refinementContinuationHistory, priceJointAuditReveal, outputRevealUtility, estimateOutputOpportunityRate, stagedOutputScenarios, priceStagedOutputAction, fidelityTransferGeometry, fidelityPairSupport, historicalFidelityPairs, modelMatchedOutputErrors, expectedGainWithMatchedOutputErrors, matchedOutputContextPairs, provisionalRecommendationSet, isFeasibleAnchoredRecommendation, summarizeRecommendationProjection, summarizeMeasuredActionDomain, createMeasuredSubsetRefinement, compatibleRefinedKeys, createNestedFidelityProgression, chooseConcurrentScoreCapacity, summarizeConcurrentActionDomain, accumulatePairedDiscrepancy, completedOutputDiscrepancies, widenWithPairedDiscrepancy, evaluateJointActionEconomics, jointEconomicStopReceipt, jointSearchCompletion, preferredProbeAcquisition, measuredAuditPair, estimateConcurrentRecommendationPair, planConcurrentQuadratureRefinement, estimateConcurrentBatchCost, selectRecommendationAction, nominateAuditReplacementPool, measureBatchMarginalUtility, matchedRecommendationPanelEvidence, boundJointRecommendationGap, estimateFidelityAction, estimateJointFidelityAction, nominateConcurrentRefinement, buildMixedMeasuredActionPanel, summarizeMixedConcurrentDomain, summarizeProbeMeasuredConcurrentDomain, combineConcurrentActionDomains, matchedFidelityFrameEvidence, measuredFidelityPair, recommendationQuality, recommendationVideoRate, recommendationEncodeEffort, measuredRecommendationPoints, selectAnchoredRecommendationSet, measuredRecommendationSet, prepareAnchoredReplacementGain, prepareJointQualityDiscovery, measureMarginalUtility, estimateMarginalUtilityRate, estimateTitleMarginalUtilityRate, estimatedEconomicBound } from '../src/main/services/OptimStreamRecommendationSet.mjs'
+import { evaluateOutputContinuation, linkedFidelityOutputEvidence, priceAuditCompletion, priceProbeAuditCompletion, priceRefinementAuditCompletion, refinementContinuationHistory, priceJointAuditReveal, priceJointAcquisitionCompletion, outputRevealUtility, estimateOutputOpportunityRate, stagedOutputScenarios, priceStagedOutputAction, fidelityTransferGeometry, fidelityPairSupport, historicalFidelityPairs, modelMatchedOutputErrors, expectedGainWithMatchedOutputErrors, matchedOutputContextPairs, provisionalRecommendationSet, isFeasibleAnchoredRecommendation, summarizeRecommendationProjection, summarizeMeasuredActionDomain, createMeasuredSubsetRefinement, compatibleRefinedKeys, createNestedFidelityProgression, chooseConcurrentScoreCapacity, summarizeConcurrentActionDomain, accumulatePairedDiscrepancy, completedOutputDiscrepancies, widenWithPairedDiscrepancy, evaluateJointActionEconomics, jointEconomicStopReceipt, jointSearchCompletion, preferredProbeAcquisition, measuredAuditPair, estimateConcurrentRecommendationPair, planConcurrentQuadratureRefinement, estimateConcurrentBatchCost, selectRecommendationAction, nominateAuditReplacementPool, measureBatchMarginalUtility, matchedRecommendationPanelEvidence, boundJointRecommendationGap, estimateFidelityAction, estimateJointFidelityAction, nominateConcurrentRefinement, buildMixedMeasuredActionPanel, summarizeMixedConcurrentDomain, summarizeProbeMeasuredConcurrentDomain, combineConcurrentActionDomains, matchedFidelityFrameEvidence, measuredFidelityPair, recommendationQuality, recommendationVideoRate, recommendationEncodeEffort, measuredRecommendationPoints, selectAnchoredRecommendationSet, measuredRecommendationSet, prepareAnchoredReplacementGain, prepareJointQualityDiscovery, measureMarginalUtility, estimateMarginalUtilityRate, estimateTitleMarginalUtilityRate, estimatedEconomicBound } from '../src/main/services/OptimStreamRecommendationSet.mjs'
 
 const p = (key, mean, p5, savings, effort) => ({ key, mean, p5, savings, effort })
 const sample = [p('quality', .99, .98, .1, 2), p('compact', .9, .89, .8, 1),
@@ -2577,4 +2577,33 @@ test('progressive audit cache reuses pooled frames until a coordinate receives n
  assert.equal(rejected.pooled.frames,2)
  assert.deepEqual(cache.progress(candidate,3,pool),rejected)
  assert.equal(calls,6)
+})
+
+test('joint acquisition continuation uses correlated probe/refinement outcomes and counts each later audit dispatch once',()=>{
+ const point=(responseFingerprint,mean=90,videoRate=4)=>({responseFingerprint,mean,p5:80,videoRate})
+ const plan=[[.2,.8],[1,1]],geometry=JSON.stringify([...plan,'acquisition'])
+ const g0=JSON.stringify([...plan,[2,2],0]),g1=JSON.stringify([...plan,[1,1],1])
+ const members=[{key:'x',lane:'gpu0',kind:'probe'},{key:'y',lane:'gpu1',kind:'refine',prefix:point('parent')}]
+ const common=(sourceKey,identity,geometry,costSeconds,members)=>({sourceKey,identity,geometry,costSeconds,members,runIdentity:sourceKey,auditScope:'scope'})
+ const root=source=>({...common(source,source+'root',geometry,2,[
+  {key:'x',lane:'gpu0',kind:'probe',commandFingerprint:'cx',anchorResponseFingerprint:'tx',after:point('tx'),outcome:'completed'},
+  {key:'y',lane:'gpu1',kind:'refine',commandFingerprint:'cy',anchorResponseFingerprint:'ty',before:point('parent'),after:point('ry'),outcome:'completed'}
+ ]),acquisition:true,maximumVideoRate:8})
+ const entry=(key,lane,commandFingerprint,before,after,nominationResponseFingerprint)=>({key,lane,commandFingerprint,before,after,
+  nominationResponseFingerprint,outcome:'completed'})
+ const first=source=>common(source,source+'first',g0,3,[
+  entry('x','gpu0','cx',point('tx'),point('mx'),'tx'),entry('y','gpu1','cy',point('ty'),point('my'),'ry')])
+ const end=source=>common(source,source+'end',g1,4,[
+  entry('x','gpu0','cx',point('mx'),point('zx',92,2)),entry('y','gpu1','cy',point('my'),point('zy',91,3))])
+ const history=['a','b'].flatMap(source=>[root(source),first(source),end(source)])
+ const args={sourceKey:'current',members,geometry,terminal:[],sourceBytes:1000,durationSeconds:100,retainedRate:2,
+  remainingBlocks:2,terminalPrice:s=>({key:s.key,status:'priced',axes:['mean','p5','savings'],expectedTerminalUtility:.5,estimatedAttemptCostSeconds:5})}
+ const action=priceJointAcquisitionCompletion(history,args)
+ assert.equal(action.costSeconds,9);assert.equal(action.sources,2)
+ assert.deepEqual(action.scenarios.map(s=>s.terminal.map(t=>t.key)),[['x','y'],['x','y']])
+ assert.equal(priceJointAcquisitionCompletion(history.filter(r=>r.identity!=='aend'),args),undefined)
+ assert.equal(priceJointAcquisitionCompletion(history.map(r=>r.identity==='afirst'?{...r,members:r.members.map(m=>({...m,nominationResponseFingerprint:'wrong'}))}:r),args),undefined)
+ assert.equal(priceJointAcquisitionCompletion([...history,{...end('a'),identity:'ambiguous'}],args),undefined)
+ const split=history.flatMap(r=>r.identity==='aend'?r.members.map((m,i)=>({...r,identity:r.identity+i,members:[m],costSeconds:2})):r)
+ assert.equal(priceJointAcquisitionCompletion(split,args).costSeconds,9)
 })

@@ -1638,7 +1638,77 @@ export function priceJointAuditReveal(history,{sourceKey,members,geometry,termin
     remainingBlocks,terminal,sourceBytes,durationSeconds,retainedRate,terminalPrice})
 }
 
-/** Single-output continuation economics. All choices use the same terminal
+/** A heterogeneous acquisition batch is one paid observation, followed by
+ * exact observed audit dispatches. Only use suffixes whose entire dispatch
+ * belongs to the active coordinates; never attribute unrelated overlap. */
+export function priceJointAcquisitionCompletion(history,{sourceKey,members,geometry,terminal,sourceBytes,
+  durationSeconds,retainedRate,terminalPrice,remainingBlocks}){
+  if(!Array.isArray(members)||members.length<2||new Set(members.map(m=>m.key)).size!==members.length||
+    members.some(m=>!m.key||!m.lane||!['probe','refine','qualify'].includes(m.kind)||
+      m.kind!=='probe'&&!validContinuationPoint(m.prefix))||
+    !Array.isArray(terminal)||terminal.some(p=>members.some(m=>m.key===p.key))||
+    !Number.isSafeInteger(remainingBlocks)||remainingBlocks<1||
+    ![sourceBytes,durationSeconds].every(x=>Number.isFinite(x)&&x>0)||
+    !Number.isFinite(retainedRate)||retainedRate<0||sourceBytes/durationSeconds<=retainedRate)return undefined
+  const signature=rows=>JSON.stringify(rows.map(m=>[m.key,m.lane,m.kind,m.block]))
+  const rows=[...new Map(history.filter(r=>r.sourceKey!==sourceKey&&Array.isArray(r.members))
+    .map(r=>[r.identity,r])).values()]
+  const paths=[]
+  let plan
+  try{plan=JSON.parse(geometry)}catch{return undefined}
+  if(!Array.isArray(plan?.[0])||!Array.isArray(plan?.[1])||plan[1].length!==remainingBlocks)return undefined
+  for(const root of rows.filter(r=>r.acquisition&&r.geometry===geometry&&signature(r.members)===signature(members))){
+    if(!root.runIdentity||!root.auditScope||!Number.isFinite(root.costSeconds)||root.costSeconds<=0||
+      !Number.isFinite(root.maximumVideoRate)||root.maximumVideoRate<=0)return undefined
+    let costSeconds=root.costSeconds
+    const states=root.members.map((m,i)=>({member:m,target:members[i],after:m.after,
+      next:m.kind==='qualify'?m.block+1:0,rejected:m.outcome==='rejected'}))
+    if(states.some(({member:m,after,next,rejected})=>!m.commandFingerprint||
+      !Number.isSafeInteger(next)||next<0||next>remainingBlocks||
+      m.kind!=='probe'&&!validContinuationPoint(m.before)))return undefined
+    if(states.some(({member:m,after,rejected})=>m.outcome==='unresolved'||
+      !['completed','rejected'].includes(m.outcome)||rejected&&m.kind!=='qualify'||
+      !rejected&&(!validContinuationPoint(after)||!after.responseFingerprint)||
+      m.kind!=='qualify'&&!m.anchorResponseFingerprint))return undefined
+    const used=new Set()
+    while(states.some(s=>!s.rejected&&s.next<remainingBlocks)){
+      const pending=states.filter(s=>!s.rejected&&s.next<remainingBlocks)
+      const match=(s,m,block)=>{
+        const a=s.member
+        return s.next===block&&a.key===m.key&&a.lane===m.lane&&a.commandFingerprint===m.commandFingerprint&&
+          (block===0&&a.kind!=='qualify'?
+            m.before?.responseFingerprint===a.anchorResponseFingerprint&&m.nominationResponseFingerprint===s.after.responseFingerprint:
+            sameRevealPoint(s.after,m.before))
+      }
+      const first=pending[0],matches=rows.filter(row=>{
+        if(row.acquisition||row.sourceKey!==root.sourceKey||row.runIdentity!==root.runIdentity||
+          row.auditScope!==root.auditScope||used.has(row.identity))return false
+        const g=auditRevealGeometry(row.geometry)
+        return g&&JSON.stringify(g.slice(0,2))===JSON.stringify(plan.slice(0,2))&&
+          row.members.some(m=>match(first,m,g[3]))
+      })
+      if(matches.length!==1)return undefined
+      const row=matches[0],block=auditRevealGeometry(row.geometry)[3]
+      if(!Number.isFinite(row.costSeconds)||row.costSeconds<=0||
+        row.members.some(m=>!pending.some(s=>match(s,m,block))||
+          !['completed','rejected'].includes(m.outcome)||m.outcome==='completed'&&!validContinuationPoint(m.after)))return undefined
+      used.add(row.identity);costSeconds+=row.costSeconds
+      for(const m of row.members){
+        const state=pending.find(s=>match(s,m,block))
+        state.rejected=m.outcome==='rejected';state.after=m.after;state.next++
+      }
+    }
+    const points=states.flatMap(({member:m,target,after,rejected})=>rejected?[]:[
+      m.kind==='probe'?{key:m.key,mean:after.mean,p5:after.p5,
+        videoRate:after.videoRate/root.maximumVideoRate*(sourceBytes/durationSeconds-retainedRate)}:
+        transferContinuationPoint(m.key,target.prefix,m.before,after)])
+    paths.push({sourceKey:root.sourceKey,costSeconds,points})
+  }
+  return priceObservedCompletion(paths,{key:JSON.stringify(['joint-acquisition-completion',geometry]),
+    evidence:'observed-joint-acquisition-and-audit-suffix',remainingBlocks,terminal,sourceBytes,durationSeconds,retainedRate,terminalPrice})
+}
+
+ /** Single-output continuation economics. All choices use the same terminal
  * objective, keep-original baseline and frozen axes. An information action
  * reveals a distribution of terminal decision states, not an oracle for
  * the outcome of a future encode. Charge the latter once in each branch.

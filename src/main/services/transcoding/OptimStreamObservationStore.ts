@@ -1077,15 +1077,24 @@ export function createOptimStreamObservationStore(directory: string, options: Op
 
   type JointAuditReveal = {
     identity:string;sourceKey:string;geometry:string;costSeconds:number;runIdentity?:string;auditScope?:string;
-    members:{key:string;lane:string;commandFingerprint?:string;before:AuditRevealPoint;after?:AuditRevealPoint;outcome:'completed'|'rejected'|'unresolved'}[];
+    acquisition?:true;maximumVideoRate?:number;
+    members:{key:string;lane:string;commandFingerprint?:string;before?:AuditRevealPoint;after?:AuditRevealPoint;
+      kind?:'probe'|'refine'|'qualify';block?:number;anchorResponseFingerprint?:string;
+      nominationResponseFingerprint?:string;outcome:'completed'|'rejected'|'unresolved'}[];
     valuation?:AuditRevealTransition['valuation']
   }
   const validJointAuditReveal=(r:JointAuditReveal)=>Boolean(r&&[r.identity,r.sourceKey].every(v=>SHA256.test(v))&&
     r.geometry&&isFinitePositive(r.costSeconds)&&[r.runIdentity,r.auditScope].every(v=>v===undefined||SHA256.test(v))&&
     Array.isArray(r.members)&&r.members.length>=1&&
     new Set(r.members.map(m=>m.key)).size===r.members.length&&r.members.every(m=>m.key&&m.lane&&
-      (m.commandFingerprint===undefined||SHA256.test(m.commandFingerprint))&&validRevealOutcome(m))&&
-    validRevealValuation(r.valuation))
+      (m.commandFingerprint===undefined||SHA256.test(m.commandFingerprint))&&
+      [m.anchorResponseFingerprint,m.nominationResponseFingerprint].every(v=>v===undefined||SHA256.test(v))&&
+      (r.acquisition?Boolean(m.commandFingerprint&&['probe','refine','qualify'].includes(m.kind??'')&&
+        (m.kind==='qualify'?Number.isSafeInteger(m.block)&&m.block!>=0:m.block===undefined)&&
+        (m.kind==='probe'?m.before===undefined&&(m.outcome==='completed'?validAuditRevealPoint(m.after):
+          m.outcome==='unresolved'&&m.after===undefined):validRevealOutcome({before:m.before!,after:m.after,outcome:m.outcome})):
+        m.kind===undefined&&validRevealOutcome({before:m.before!,after:m.after,outcome:m.outcome})))&&
+    (!r.acquisition||Boolean(r.runIdentity&&r.auditScope&&isFinitePositive(r.maximumVideoRate)))&&validRevealValuation(r.valuation))
   const recordJointAuditReveal=async(scope:string,row:JointAuditReveal)=>{
     if(!validJointAuditReveal(row))throw new Error('Invalid joint audit reveal')
     await recordTransitionReceipt(scope,row)
