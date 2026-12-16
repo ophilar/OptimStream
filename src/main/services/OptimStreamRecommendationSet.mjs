@@ -1569,6 +1569,51 @@ export function priceRefinementAuditCompletion(refinements,audits,{sourceKey,can
     remainingBlocks,evidence:'same-run-refinement-and-audit-suffix'}
 }
 
+/** Joint last-audit-block reveal. Transfer both outcomes from the same
+ * observed batch, never form independent products or sum individual times.
+ * Missing or unresolved members invalidate the compatible scenario set. */
+export function priceJointAuditReveal(history,{sourceKey,members,geometry,terminal,sourceBytes,
+  durationSeconds,retainedRate,terminalPrice}){
+  const validPoint=p=>p&&[p.mean,p.p5].every(x=>Number.isFinite(x)&&x>=0&&x<=100)&&Number.isFinite(p.videoRate)&&p.videoRate>0
+  if(!Array.isArray(members)||members.length<2||new Set(members.map(m=>m.key)).size!==members.length||
+    members.some(m=>!validPoint(m.prefix)||!m.key||!m.lane)||!Array.isArray(terminal)||
+    terminal.some(p=>members.some(m=>m.key===p.key))||![sourceBytes,durationSeconds].every(x=>Number.isFinite(x)&&x>0)||
+    !Number.isFinite(retainedRate)||retainedRate<0)return undefined
+  const match=rows=>JSON.stringify(rows.map(m=>[m.key,m.lane]))
+  const signature=match(members),groups=new Map()
+  for(const row of new Map(history.filter(r=>r.sourceKey!==sourceKey&&r.geometry===geometry&&
+    Array.isArray(r.members)&&match(r.members)===signature).map(r=>[r.identity,r])).values()){
+    if(!Number.isFinite(row.costSeconds)||row.costSeconds<=0||row.members.some(m=>!validPoint(m.before)||
+      !['completed','rejected'].includes(m.outcome)||(m.outcome==='completed'&&!validPoint(m.after))))return undefined
+    const rows=groups.get(row.sourceKey)??[];rows.push(row);groups.set(row.sourceKey,rows)
+  }
+  if(groups.size<2)return undefined
+  let costSeconds=0
+  const scenarios=[]
+  for(const [supportSource,rows] of groups)for(const row of rows){
+    const weight=1/groups.size/rows.length
+    costSeconds+=weight*row.costSeconds
+    const next=[...terminal]
+    for(const [i,m] of row.members.entries()){
+      if(m.outcome==='rejected')continue
+      const {prefix,key}=members[i]
+      const quality={mean:prefix.mean+m.after.mean-m.before.mean,p5:prefix.p5+m.after.p5-m.before.p5}
+      const videoRate=prefix.videoRate*m.after.videoRate/m.before.videoRate
+      if(!validPoint({...quality,videoRate}))return undefined
+      const projectedBytes=(videoRate+retainedRate)*durationSeconds
+      if(!Number.isFinite(projectedBytes)||projectedBytes<=0)return undefined
+      if(Math.round(projectedBytes)<sourceBytes){
+        const price=terminalPrice({key,quality,projectedBytes,excludedSource:supportSource})
+        if(!price||price.status!=='priced'||price.key!==key)return undefined
+        next.push(price)
+      }
+    }
+    scenarios.push({weight,terminal:next})
+  }
+  return {key:JSON.stringify(['joint-audit-reveal',signature,geometry]),costSeconds,scenarios,sources:groups.size,
+    evidence:'observed-joint-final-audit-reveal',statisticalCoverage:false}
+}
+
 /** Single-output continuation economics. All choices use the same terminal
  * objective, keep-original baseline and frozen axes. An information action
  * reveals a distribution of terminal decision states, not an oracle for

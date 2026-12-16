@@ -1,4 +1,4 @@
-import { measuredRecommendationSet, isFeasibleAnchoredRecommendation, provisionalRecommendationSet, summarizeRecommendationProjection, recommendationQuality, measuredFidelityPair, matchedFidelityFrameEvidence, estimateFidelityAction, estimateJointFidelityAction, fidelityTransferGeometry, fidelityPairSupport, historicalFidelityPairs, nominateConcurrentRefinement, buildMixedMeasuredActionPanel, summarizeMixedConcurrentDomain, summarizeProbeMeasuredConcurrentDomain, combineConcurrentActionDomains, summarizeConcurrentActionDomain, measuredAuditPair, nominateAuditReplacementPool, selectRecommendationAction, accumulatePairedDiscrepancy, completedOutputDiscrepancies, modelMatchedOutputErrors, stagedOutputScenarios, priceStagedOutputAction, evaluateOutputContinuation, linkedFidelityOutputEvidence, priceAuditCompletion, priceProbeAuditCompletion, priceRefinementAuditCompletion, outputRevealUtility, estimateOutputOpportunityRate, recommendationVideoRate, recommendationEncodeEffort, evaluateJointActionEconomics, jointEconomicStopReceipt, jointSearchCompletion, preferredProbeAcquisition, createNestedFidelityProgression, estimateTitleMarginalUtilityRate, createMeasuredSubsetRefinement, measuredRecommendationPoints, compatibleRefinedKeys, summarizeMeasuredActionDomain } from '../src/main/services/OptimStreamRecommendationSet.mjs'
+import { measuredRecommendationSet, isFeasibleAnchoredRecommendation, provisionalRecommendationSet, summarizeRecommendationProjection, recommendationQuality, measuredFidelityPair, matchedFidelityFrameEvidence, estimateFidelityAction, estimateJointFidelityAction, fidelityTransferGeometry, fidelityPairSupport, historicalFidelityPairs, nominateConcurrentRefinement, buildMixedMeasuredActionPanel, summarizeMixedConcurrentDomain, summarizeProbeMeasuredConcurrentDomain, combineConcurrentActionDomains, summarizeConcurrentActionDomain, measuredAuditPair, nominateAuditReplacementPool, selectRecommendationAction, accumulatePairedDiscrepancy, completedOutputDiscrepancies, modelMatchedOutputErrors, stagedOutputScenarios, priceStagedOutputAction, evaluateOutputContinuation, linkedFidelityOutputEvidence, priceAuditCompletion, priceProbeAuditCompletion, priceRefinementAuditCompletion, priceJointAuditReveal, outputRevealUtility, estimateOutputOpportunityRate, recommendationVideoRate, recommendationEncodeEffort, evaluateJointActionEconomics, jointEconomicStopReceipt, jointSearchCompletion, preferredProbeAcquisition, createNestedFidelityProgression, estimateTitleMarginalUtilityRate, createMeasuredSubsetRefinement, measuredRecommendationPoints, compatibleRefinedKeys, summarizeMeasuredActionDomain } from '../src/main/services/OptimStreamRecommendationSet.mjs'
 import { independentComparisonPlan, independentValidationPlan, validateFrozenSamplingPlan, orderIndependentAuditPlan, isAbortFrom, createOptimizationTimeBudget, estimateFinalistPanelMs, planActionableFinalistReserve, FINALIST_VALIDATION_POSITIONS, FINALIST_VALIDATION_WINDOW_SECONDS, COMPLETED_OUTPUT_VALIDATION_POSITIONS, createIndependentFinalistPanel, selectIndependentPanelFinalist, evaluateFinalistMeasurement, validateSelectionBindings, selectionApprovalBinding, qualifiedObservationBinding, chooseProgressiveAuditBatch, auditProgressiveRecommendationSet, captureMatchedCataloguePanels, createProgressiveAuditReceiptCache } from '../src/main/services/OptimizationFinalistValidation.mjs'
 import { link, lstat, mkdir, mkdtemp, open, readFile, readdir, stat, statfs } from 'node:fs/promises'
 import { randomInt, randomUUID } from 'node:crypto'
@@ -2636,6 +2636,11 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     const refinementRevealScope=terminalAuditScope?optimStreamMeasurementKey(['ordinary-refinement-reveal-v1',terminalAuditScope]):undefined
     const refinementRevealHistory=refinementRevealScope?await modules.observationStore.readAuditRevealTransitions(refinementRevealScope,sourceKey):[]
     const continuationRunIdentity=probeRevealScope?optimStreamMeasurementKey(['ordinary-continuation-run-v1',randomUUID()]):undefined
+    const jointAuditRevealScope=admitOutputFeedback&&concurrentProbes&&grainPolicy==='preserve'&&!selection&&
+      sourceIdentity.kind==='filesystem-v1'&&!modules.options.captureContextEvidence&&!modules.options.compareSolvers&&
+      modules.options.solverKind==='anchored-replacement-experimental'&&progressiveBlocks.length>1&&batchCostScope
+      ?optimStreamMeasurementKey(['joint-final-audit-reveal-v1',outputFeedbackScope,batchCostScope,policy.MEASUREMENT_VERSION]):undefined
+    const jointAuditRevealHistory=jointAuditRevealScope?await modules.observationStore.readJointAuditReveals(jointAuditRevealScope,sourceKey):[]
     const terminalAuditShadow=[]
     let contextTrial
     const contextAcquisition=modules.options.captureContextEvidence?{gates:{},maxNominated:0,maxAffordableCold:0}:undefined
@@ -3330,6 +3335,50 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         auditScope:auditMeasurementScope,commandFingerprint,...(responseFingerprint?{responseFingerprint}:{}),
         costSeconds,maximumVideoRate:maximumOutputBytesPerSecond})
     }
+    const beginJointAuditReveal=(actions,projection)=>{
+      if(!jointAuditRevealScope||actions.length<2||actions.some(a=>a.block!==progressiveBlocks.length-1))return undefined
+      const ordered=actions.map((a,index)=>({a,index,key:policy.candidateEncodingKey(a.candidate),
+        lane:policy.candidateDeviceKey(a.candidate),progress:auditProgressFor(a.candidate)}))
+        .sort((a,b)=>a.key.localeCompare(b.key))
+      if(ordered.some(m=>m.progress.nextBlock!==m.a.block||m.progress.rejected))return undefined
+      const members=ordered.map(m=>({key:m.key,lane:m.lane,prefix:continuationPoint(m.progress.pooled)}))
+      if(members.some(m=>!m.prefix))return undefined
+      const geometry=JSON.stringify([auditPlan.positions,auditPlan.windows.map(w=>w.durationSeconds),
+        ordered.map(m=>m.progress.pooled.sampledDurationSeconds),actions[0].block])
+      const effortReference=projection?.effortReference
+      const axes=effortReference===undefined?['mean','p5','savings']:['mean','p5','savings','encode-effort']
+      const terminal=continuationTerminals(effortReference)
+      const opportunity=estimateOutputOpportunityRate(jointAuditRevealHistory,{sourceKey,axes,effortReference})
+      const action=priceJointAuditReveal(jointAuditRevealHistory,{sourceKey,members,geometry,terminal,
+        sourceBytes:Number(input.size),durationSeconds:analysis.durationMs/1000,retainedRate:retainedBytesPerSecond,
+        terminalPrice:({key,...scenario})=>continuationPrice(ordered.find(m=>m.key===key).a.candidate,key,effortReference,scenario)})
+      const continuation=evaluateOutputContinuation({terminal,measurements:[action??{
+        key:JSON.stringify(['joint-audit-reveal',members.map(m=>[m.key,m.lane]),geometry])}],axes,opportunityRate:opportunity?.rate,
+        remainingSeconds:Math.max(0,(budget.totalDeadline-performance.now())/1000)})
+      const shadow={kind:'joint-audit-reveal',keys:members.map(m=>m.key),opportunity,continuation,measurementPriced:Boolean(action),
+        ...(action?{}:{reason:'insufficient-compatible-joint-final-audit-evidence'}),changesSearch:false,stagingConditional:true}
+      terminalAuditShadow.push(shadow);trace?.('joint-audit-continuation-shadow',shadow)
+      return {ordered,members,geometry,axes,effortReference,terminal}
+    }
+    const settleJointAuditReveal=async(state,receipts,elapsedMs)=>{
+      if(!state||!Number.isFinite(elapsedMs)||elapsedMs<=0)return
+      const {ordered,members,geometry,axes,effortReference,terminal}=state
+      // Cache replays have different elapsed-cost semantics. A real
+      // unresolved attempt is retained and blocks extrapolation.
+      if(ordered.some(m=>receipts[m.index]?.reused))return
+      const revealed=ordered.map((m,i)=>{
+        const progress=auditProgressFor(m.a.candidate),after=progress.complete?continuationPoint(progress.pooled):undefined
+        return {key:m.key,lane:m.lane,before:members[i].prefix,...(after?{after}:{}),
+          outcome:after?'completed':progress.rejected?'rejected':'unresolved'}
+      })
+      const beforeValue=outputRevealUtility(terminal,axes),afterValue=outputRevealUtility(continuationTerminals(effortReference),axes)
+      if(!await sourceUnchanged())throw new Error('Source changed before recording joint audit reveal')
+      await modules.observationStore.recordJointAuditReveal(jointAuditRevealScope,{
+        identity:optimStreamMeasurementKey(['joint-audit-reveal-v1',sourceKey,randomUUID()]),sourceKey,geometry,
+        costSeconds:elapsedMs/1000,members:revealed,
+        ...(revealed.every(m=>m.outcome!=='unresolved')&&beforeValue!==undefined&&afterValue!==undefined
+          ?{valuation:{axes,effortReference,before:beforeValue,after:afterValue}}:{})})
+    }
     const measureAuditReveal=async(candidate,index,requestSignal,projection)=>{
       if(!terminalAuditScope||index<0||index>=progressiveBlocks.length||
         !projection?.axes?.length||![3,4].includes(projection.axes.length))
@@ -3752,11 +3801,13 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
           selectBatch:pending=>chooseProgressiveAuditBatch(pending,{price:auditActionPrice,history:auditBatchHistory,
             remainingSeconds:Math.max(0,(budget.totalDeadline-performance.now())/1000),pipelinedPairs:automaticPipeline}),
           async measureBatch(actions){
+            const jointReveal=beginJointAuditReveal(actions,tuningRecommendationSet)
             const prices=actions.map(auditActionPrice),started=performance.now(),receipts=new Array(actions.length)
             await modules.engine.runOptimizationProbeBatch(actions.map((action,index)=>({action,index})),async({action,index})=>{
               receipts[index]=await qualificationReceipts.measure(action.candidate,action.block,budget.validationSignal)
             })
             const elapsedMs=performance.now()-started,deviceKey=JSON.stringify(actions.map(a=>a.candidate.gpuId??null).sort())
+            await settleJointAuditReveal(jointReveal,receipts,elapsedMs)
             const predictedMaxMs=Math.max(...prices)*1000
             const usable=receipts.every(r=>!r.reused&&r.result?.sample&&r.result?.candidate&&policy.isComparableOptimStreamObservation(r.result.candidate))
             if(usable&&Number.isFinite(predictedMaxMs)&&predictedMaxMs>0){

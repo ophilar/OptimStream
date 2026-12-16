@@ -1072,6 +1072,36 @@ export function createOptimStreamObservationStore(directory: string, options: Op
     }))
   }
 
+  type JointAuditReveal = {
+    identity:string;sourceKey:string;geometry:string;costSeconds:number;
+    members:{key:string;lane:string;before:AuditRevealPoint;after?:AuditRevealPoint;outcome:'completed'|'rejected'|'unresolved'}[];
+    valuation?:AuditRevealTransition['valuation']
+  }
+  const validJointAuditReveal=(r:JointAuditReveal)=>Boolean(r&&[r.identity,r.sourceKey].every(v=>SHA256.test(v))&&
+    r.geometry&&isFinitePositive(r.costSeconds)&&Array.isArray(r.members)&&r.members.length>=2&&
+    new Set(r.members.map(m=>m.key)).size===r.members.length&&r.members.every(m=>m.key&&m.lane&&
+      validAuditRevealPoint(m.before)&&(m.outcome==='completed'?validAuditRevealPoint(m.after):
+        ['rejected','unresolved'].includes(m.outcome)&&m.after===undefined))&&
+    (!r.valuation||(['mean,p5,savings','mean,p5,savings,encode-effort'].includes(r.valuation.axes.join(','))&&
+      (r.valuation.axes.length===3?r.valuation.effortReference===undefined:isFinitePositive(r.valuation.effortReference))&&
+      [r.valuation.before,r.valuation.after].every(v=>Number.isFinite(v)&&v>=0&&v<=1))))
+  const recordJointAuditReveal=async(scope:string,row:JointAuditReveal)=>{
+    assertIdentity(scope)
+    if(!validJointAuditReveal(row))throw new Error('Invalid joint audit reveal')
+    await withDatabase(db=>db.prepare('INSERT OR IGNORE INTO fidelity_transition_receipts VALUES (?,?,?,?)')
+      .run(scope,row.identity,row.sourceKey,JSON.stringify(row)))
+  }
+  const readJointAuditReveals=async(scope:string,sourceKey:string):Promise<JointAuditReveal[]>=>{
+    assertIdentity(scope);assertIdentity(sourceKey)
+    return withDatabase(db=>db.prepare<[string,string,number],{payload:string}>(
+      'SELECT payload FROM fidelity_transition_receipts WHERE scope=? AND source_key<>? ORDER BY rowid DESC LIMIT ?'
+    ).all(scope,sourceKey,Math.min(maxEntries,DEFAULT_WARM_START_LIMIT)).map(({payload})=>{
+      const row:JointAuditReveal=JSON.parse(payload)
+      if(!validJointAuditReveal(row))throw new Error('Invalid stored joint audit reveal')
+      return row
+    }))
+  }
+
   type OutputTuningAnchor = { scope:string; responseFingerprint:string; selectionApprovalIdentity:string }
   const validateOutputTuningAnchor = (anchor:OutputTuningAnchor|undefined) => {
     if(anchor)for(const key of [anchor.scope,anchor.responseFingerprint,anchor.selectionApprovalIdentity])assertIdentity(key)
@@ -1307,5 +1337,5 @@ export function createOptimStreamObservationStore(directory: string, options: Op
     }).immediate())
   }
 
-  return { recordFidelityTransition, readFidelityTransitions, recordAuditRevealTransition, readAuditRevealTransitions, recordTuningProbeReveal, readTuningProbeReveals, readVerifiedOutputFeedback, recordVerifiedOutputFeedback, readRejectedOutputFeedback, recordRejectedOutputFeedback, registerFullFileCalibrationPlan, readFullFileCalibrationPlan, recordFullFileCalibrationTrajectory, rejectFullFileCalibrationPlan, readActiveFullFileCalibration, activateFullFileCalibration, readFullFileReferenceCoordinate, readContextPairByNomination, readMatchedContextShadowCorpus, recordFullFileReferenceCoordinate, readConcurrentBatchCosts, recordConcurrentBatchCost, trainingPriorFingerprint, readMuxProjection, recordMuxProjection, readSourcePacketMetrics, recordSourcePacketMetrics, readSamplingPlan, recordSamplingPlan, recordSelectionApprovals, hasSelectionApproval, read, readExact, readProgressiveAuditBlock, upsert, upsertMany, upsertMeasured, readWarmStarts, readSameSourceWarmStarts, readTransferObservations, upsertSizeRejection, readSizeRejections, archivedObservationCount, upsertMarginalUtilityTrajectory, readMarginalUtilityHistory }
+  return { recordFidelityTransition, readFidelityTransitions, recordAuditRevealTransition, readAuditRevealTransitions, recordJointAuditReveal, readJointAuditReveals, recordTuningProbeReveal, readTuningProbeReveals, readVerifiedOutputFeedback, recordVerifiedOutputFeedback, readRejectedOutputFeedback, recordRejectedOutputFeedback, registerFullFileCalibrationPlan, readFullFileCalibrationPlan, recordFullFileCalibrationTrajectory, rejectFullFileCalibrationPlan, readActiveFullFileCalibration, activateFullFileCalibration, readFullFileReferenceCoordinate, readContextPairByNomination, readMatchedContextShadowCorpus, recordFullFileReferenceCoordinate, readConcurrentBatchCosts, recordConcurrentBatchCost, trainingPriorFingerprint, readMuxProjection, recordMuxProjection, readSourcePacketMetrics, recordSourcePacketMetrics, readSamplingPlan, recordSamplingPlan, recordSelectionApprovals, hasSelectionApproval, read, readExact, readProgressiveAuditBlock, upsert, upsertMany, upsertMeasured, readWarmStarts, readSameSourceWarmStarts, readTransferObservations, upsertSizeRejection, readSizeRejections, archivedObservationCount, upsertMarginalUtilityTrajectory, readMarginalUtilityHistory }
 }
