@@ -236,6 +236,34 @@ it('coalesces in-flight exact score requests and does not retain failed measurem
 })
 
 
+it('retries a failed shared reference preparation but memoizes a proven non-match', async () => {
+  const directory = await mkdtemp(resolve(tmpdir(), 'optimstream-reference-retry-'))
+  const cache = createMeasurementReferenceCache(directory)
+  try {
+    let calls = 0
+    const failed = async () => { calls++; throw new Error('reference preparation failed') }
+    const results = await Promise.allSettled([cache.get('window', failed), cache.get('window', failed)])
+    expect(results.map(result => result.status)).toEqual(['rejected', 'rejected'])
+    expect(calls).toBe(1)
+
+    const recovered = await cache.get('window', async file => {
+      calls++
+      await writeFile(file, 'reference')
+      return true
+    })
+    expect(recovered).toBeDefined()
+    expect(await cache.get('window', failed)).toBe(recovered)
+    expect(calls).toBe(2)
+
+    expect(await cache.get('non-match', async () => { calls++; return false })).toBeUndefined()
+    expect(await cache.get('non-match', failed)).toBeUndefined()
+    expect(calls).toBe(3)
+  } finally {
+    await cache.dispose()
+    await rm(directory, { recursive: true, force: true })
+  }
+})
+
 it('shares both outputs of a combined scoring dispatch atomically', async () => {
   const directory = await mkdtemp(resolve(tmpdir(), 'optimstream-score-pair-'))
   const cache = createMeasurementReferenceCache(directory)

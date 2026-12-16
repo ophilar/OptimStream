@@ -72,7 +72,11 @@ export function createMeasurementReferenceCache(root: string) {
         })()
         entries.set(key, entry)
       }
-      const result = await entry
+      const result = await entry.catch(error => {
+        // A failed process did not establish an equivalence result.
+        if (entries.get(key) === entry) entries.delete(key)
+        throw error
+      })
       if (!result) return undefined
       if (!sameOptimStreamSourceStat(result.identity, await fs.lstat(result.file, { bigint: true }))) {
         throw new Error('Verified reference clip changed during measurement')
