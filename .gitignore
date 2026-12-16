@@ -5,3 +5,18 @@ vendor/fluxcommon/
 *.sqlite-wal
 *.sqlite-shm
 .env
+.env.*
+!.env.example
+!.env.template
+!.env.sample
+
+# Local credentials and machine metadata
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+*.keystore
+.DS_Store
+Thumbs.db
+Desktop.ini
