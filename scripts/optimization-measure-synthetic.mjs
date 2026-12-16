@@ -3232,13 +3232,13 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       if(choice?.kind!=='measured-pair')return executeMeasuredAction(choice)
       const beforeFidelity=fidelityHistory.length,beforeQualification=qualificationHistory.length
       const jointReveal=choice.actions.every(action=>action.kind==='qualify')
-        ?beginJointAuditReveal(choice.actions.map(action=>({candidate:action.row,block:action.block})),projection??set):undefined
+        ?beginAuditReveal(choice.actions.map(action=>({candidate:action.row,block:action.block})),projection??set):undefined
       const started=performance.now(),results=new Array(choice.actions.length)
       await modules.engine.runOptimizationProbeBatch(choice.actions.map((action,index)=>({action,index})),async({action,index})=>{
         results[index]=await executeMeasuredAction(action,'concurrent-measured-pair')
       })
       const elapsedMs=performance.now()-started,receipts=[...fidelityHistory.slice(beforeFidelity),...qualificationHistory.slice(beforeQualification)]
-      if(jointReveal)await settleJointAuditReveal(jointReveal,choice.actions.map(action=>
+      if(jointReveal)await settleAuditReveal(jointReveal,choice.actions.map(action=>
         qualificationHistory.slice(beforeQualification).find(row=>row.key===policy.candidateEncodingKey(action.row)&&row.block===action.block)),elapsedMs)
       const usable=results.every(Boolean)&&receipts.length===choice.actions.length&&receipts.every(row=>row.status==='paired'&&!row.reused)
       const receipt={actionKind:choice.actionKind,actionKinds:choice.actions.map(a=>a.kind),keys:choice.actions.map(a=>policy.candidateEncodingKey(a.row)),
@@ -3347,96 +3347,88 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         auditScope:auditMeasurementScope,commandFingerprint,...(responseFingerprint?{responseFingerprint}:{}),
         costSeconds,maximumVideoRate:maximumOutputBytesPerSecond})
     }
-    const beginJointAuditReveal=(actions,projection)=>{
-      if(!jointAuditRevealScope||!actions.length||actions.some(a=>a.block!==actions[0].block)||
+    // The progressive receipt cache owns every actual observation. Capture
+    // the same frozen prefix and settle the same reveal for both timing
+    // regimes; persist each in its existing compatible history scope.
+    const beginAuditReveal=(actions,projection)=>{
+      const joint=Boolean(jointAuditRevealScope),scope=joint?jointAuditRevealScope:terminalAuditScope
+      if(!scope||!actions.length||!joint&&actions.length!==1||actions.some(a=>a.block!==actions[0].block)||
         actions[0].block<0||actions[0].block>=progressiveBlocks.length)return undefined
+      const effortReference=projection?.effortReference
+      if(!joint&&projection?.axes?.join(',')!==(effortReference===undefined?'mean,p5,savings':'mean,p5,savings,encode-effort'))
+        return undefined
       const block=actions[0].block,remainingBlocks=progressiveBlocks.length-block
       const ordered=actions.map((a,index)=>({a,index,key:policy.candidateEncodingKey(a.candidate),
         lane:policy.candidateDeviceKey(a.candidate),progress:auditProgressFor(a.candidate)}))
         .sort((a,b)=>a.key.localeCompare(b.key))
-      if(ordered.some(m=>m.progress.nextBlock!==m.a.block||m.progress.rejected))return undefined
-      const members=ordered.map(m=>({key:m.key,lane:m.lane,
-        commandFingerprint:optimStreamCommandFingerprint(commandFor(m.a.candidate)),
-        prefix:continuationPoint(block===0?m.a.candidate:m.progress.pooled)}))
+      if(ordered.some(m=>m.progress.nextBlock!==block||m.progress.rejected))return undefined
+      const members=ordered.map(m=>{
+        const baseline=block===0?m.a.candidate:m.progress.pooled
+        return {key:m.key,lane:m.lane,commandFingerprint:optimStreamCommandFingerprint(commandFor(m.a.candidate)),
+          prefix:continuationPoint(baseline),sampledDurationSeconds:baseline?.sampledDurationSeconds,
+          nominationResponseFingerprint:block===0?fidelityProgress.read(m.a.candidate,
+            probeWallMsByCandidate.get(m.key)).row.sampleResponseFingerprint:undefined}
+      })
       if(members.some(m=>!m.prefix))return undefined
-      const geometry=JSON.stringify([auditPlan.positions,auditPlan.windows.map(w=>w.durationSeconds),
-        ordered.map(m=>(block===0?m.a.candidate:m.progress.pooled).sampledDurationSeconds),block,
+      const first=members[0],geometry=JSON.stringify([auditPlan.positions,auditPlan.windows.map(w=>w.durationSeconds),
+        joint?members.map(m=>m.sampledDurationSeconds):first.sampledDurationSeconds,block,
         ...(block===0?[[samplePositions,searchWindows.map(w=>w.durationSeconds)]]:[])])
-      const effortReference=projection?.effortReference,state=continuationState(jointAuditRevealHistory,effortReference)
-      const {terminal}=state
-      const action=members.length>1?priceJointAuditReveal(jointAuditRevealHistory,{sourceKey,members,geometry,terminal,remainingBlocks,
-        sourceBytes:Number(input.size),durationSeconds:analysis.durationMs/1000,retainedRate:retainedBytesPerSecond,
-        terminalPrice:({key,...scenario})=>continuationPrice(ordered.find(m=>m.key===key).a.candidate,key,effortReference,scenario)}):undefined
-      if(members.length>1)reportContinuation(state,action,
-        JSON.stringify(['joint-audit-reveal',members.map(m=>[m.key,m.lane]),geometry]),
-        {kind:'joint-audit-reveal',keys:members.map(m=>m.key),remainingBlocks},
-        'insufficient-compatible-joint-audit-suffix-evidence','joint-audit-continuation-shadow')
-      return {ordered,members,geometry,state,remainingBlocks}
+      const history=joint?jointAuditRevealHistory:terminalAuditHistory
+      const state=continuationState(history,effortReference),{terminal}=state
+      const options={sourceKey,geometry,terminal,remainingBlocks,sourceBytes:Number(input.size),
+        durationSeconds:analysis.durationMs/1000,retainedRate:retainedBytesPerSecond}
+      if(joint){
+        if(members.length>1){
+          const action=priceJointAuditReveal(history,{...options,members,
+            terminalPrice:({key,...scenario})=>continuationPrice(ordered.find(m=>m.key===key).a.candidate,key,effortReference,scenario)})
+          reportContinuation(state,action,JSON.stringify(['joint-audit-reveal',members.map(m=>[m.key,m.lane]),geometry]),
+            {kind:'joint-audit-reveal',keys:members.map(m=>m.key),remainingBlocks},
+            'insufficient-compatible-joint-audit-suffix-evidence','joint-audit-continuation-shadow')
+        }
+      }else{
+        const {key,lane,prefix}=first
+        const action=priceAuditCompletion(history,{...options,candidateKey:key,lane,prefix,
+          terminalPrice:scenario=>continuationPrice(ordered[0].a.candidate,key,effortReference,scenario)})
+        reportContinuation(state,action,JSON.stringify(['audit-completion',key,geometry]),
+          {key,block,remainingBlocks,serialSuffix:true},'insufficient-compatible-audit-suffix-evidence','audit-continuation-shadow')
+      }
+      return {joint,scope,ordered,members,geometry,state,remainingBlocks}
     }
-    const settleJointAuditReveal=async(state,receipts,elapsedMs)=>{
-      if(!state||!Number.isFinite(elapsedMs)||elapsedMs<=0)return
-      const {ordered,members,geometry,state:valuationState,remainingBlocks}=state
-      // Cache replays have different elapsed-cost semantics. A real
-      // unresolved attempt is retained and blocks extrapolation.
+    const settleAuditReveal=async(capture,receipts,elapsedMs)=>{
+      if(!capture||!Number.isFinite(elapsedMs)||elapsedMs<=0)return
+      const {joint,scope,ordered,members,geometry,state,remainingBlocks}=capture
+      // Cache replays have different cost semantics. Fresh unresolved
+      // measurements remain explicit; neither a cache hit nor a missing
+      // response is a completed terminal reveal.
       if(ordered.some(m=>receipts[m.index]?.reused))return
       const revealed=ordered.map((m,i)=>{
         const progress=auditProgressFor(m.a.candidate)
         const after=progress.nextBlock===m.a.block+1&&!progress.rejected?continuationPoint(progress.pooled):undefined
-        return {key:m.key,lane:m.lane,commandFingerprint:members[i].commandFingerprint,before:members[i].prefix,...(after?{after}:{}),
+        const {key,lane,commandFingerprint,prefix,nominationResponseFingerprint}=members[i]
+        return {key,lane,commandFingerprint,before:prefix,...(after?{after}:{}),
+          ...(nominationResponseFingerprint?{nominationResponseFingerprint}:{}),
           outcome:after?'completed':progress.rejected?'rejected':'unresolved'}
       })
-      const valuation=remainingBlocks===1&&revealed.every(m=>m.outcome!=='unresolved')?revealValuation(valuationState):undefined
-      if(!await sourceUnchanged())throw new Error('Source changed before recording joint audit reveal')
-      await modules.observationStore.recordJointAuditReveal(jointAuditRevealScope,{
-        identity:optimStreamMeasurementKey(['joint-audit-reveal-v2',jointAuditRunIdentity,randomUUID()]),sourceKey,geometry,
-        runIdentity:jointAuditRunIdentity,auditScope:auditMeasurementScope,costSeconds:elapsedMs/1000,members:revealed,
-        ...(valuation?{valuation}:{})})
+      const valuation=remainingBlocks===1&&revealed.every(m=>m.outcome!=='unresolved')?revealValuation(state):undefined
+      if(!await sourceUnchanged())throw new Error('Source changed before recording audit reveal')
+      const common={sourceKey,geometry,auditScope:auditMeasurementScope,costSeconds:elapsedMs/1000,...(valuation?{valuation}:{})}
+      if(joint){
+        await modules.observationStore.recordJointAuditReveal(scope,{
+          ...common,identity:optimStreamMeasurementKey(['joint-audit-reveal-v2',jointAuditRunIdentity,randomUUID()]),
+          runIdentity:jointAuditRunIdentity,members:revealed})
+      }else{
+        const {key:candidateKey,...member}=revealed[0]
+        await modules.observationStore.recordAuditRevealTransition(scope,{
+          ...common,...member,candidateKey,identity:optimStreamMeasurementKey(['audit-reveal-v2',continuationRunIdentity,
+            sourceKey,candidateKey,auditMeasurementScope,member.commandFingerprint,member.before.responseFingerprint,
+            member.after?.responseFingerprint??member.outcome]),runIdentity:continuationRunIdentity})
+      }
     }
     const measureAuditReveal=async(candidate,index,requestSignal,projection)=>{
-      if(!terminalAuditScope||index<0||index>=progressiveBlocks.length||
-        !projection?.axes?.length||![3,4].includes(projection.axes.length))
-        return qualificationReceipts.measure(candidate,index,requestSignal)
-      const {axes,effortReference}=projection
-      if(axes.join(',')!==(effortReference===undefined?'mean,p5,savings':'mean,p5,savings,encode-effort'))
-        return qualificationReceipts.measure(candidate,index,requestSignal)
-      const key=policy.candidateEncodingKey(candidate),lane=policy.candidateDeviceKey(candidate)
-      const progress=auditProgressFor
-      const before=progress(candidate)
-      if(before.nextBlock!==index||index>0&&!before.pooled||before.rejected)
-        return qualificationReceipts.measure(candidate,index,requestSignal)
-      const baseline=index===0?candidate:before.pooled
-      const point=continuationPoint
-      const prefix=point(baseline)
-      const nominationResponseFingerprint=index===0?fidelityProgress.read(candidate,
-        probeWallMsByCandidate.get(key)).row.sampleResponseFingerprint:undefined
-      if(!prefix)return qualificationReceipts.measure(candidate,index,requestSignal)
-      // The sampling geometry includes declared relative locations, ordered
-      // durations and actual prefix duration; no same-title or lane transfer.
-      const geometry=JSON.stringify([auditPlan.positions,auditPlan.windows.map(w=>w.durationSeconds),
-        baseline.sampledDurationSeconds,index,...(index===0?[[samplePositions,searchWindows.map(w=>w.durationSeconds)]]:[])])
-      const remainingBlocks=progressiveBlocks.length-index
-      const durationSeconds=analysis.durationMs/1000,sourceBytes=Number(input.size)
-      const state=continuationState(terminalAuditHistory,effortReference),{terminal}=state
-      const action=priceAuditCompletion(terminalAuditHistory,{sourceKey,candidateKey:key,lane,geometry,prefix,terminal,
-        sourceBytes,durationSeconds,retainedRate:retainedBytesPerSecond,remainingBlocks,
-        terminalPrice:scenario=>continuationPrice(candidate,key,effortReference,scenario)})
-      reportContinuation(state,action,JSON.stringify(['audit-completion',key,geometry]),
-        {key,block:index,remainingBlocks,serialSuffix:true},'insufficient-compatible-audit-suffix-evidence','audit-continuation-shadow')
+      const capture=beginAuditReveal([{candidate,block:index}],projection)
+      const started=performance.now()
       const receipt=await qualificationReceipts.measure(candidate,index,requestSignal)
-      const after=progress(candidate),revealed=after.nextBlock===index+1&&!after.rejected?point(after.pooled):undefined
-      if(!receipt.reused&&receipt.elapsedMs>0&&(revealed||after.rejected)){
-        const valuation=remainingBlocks===1?revealValuation(state):undefined
-        if(!await sourceUnchanged())throw new Error('Source changed before recording final audit transition')
-        const commandFingerprint=optimStreamCommandFingerprint(commandFor(candidate))
-        await modules.observationStore.recordAuditRevealTransition(terminalAuditScope,{
-          identity:optimStreamMeasurementKey(['audit-reveal-v2',continuationRunIdentity,sourceKey,key,auditMeasurementScope,
-            commandFingerprint,prefix.responseFingerprint,revealed?.responseFingerprint??'rejected']),
-          sourceKey,runIdentity:continuationRunIdentity,candidateKey:key,lane,geometry,auditScope:auditMeasurementScope,commandFingerprint,
-          ...(nominationResponseFingerprint?{nominationResponseFingerprint}:{}),
-          before:prefix,...(revealed?{after:revealed}:{}),outcome:revealed?'completed':'rejected',
-          costSeconds:receipt.elapsedMs/1000,
-          ...(valuation?{valuation}:{})})
-      }
+      await settleAuditReveal(capture,[receipt],capture?.joint?performance.now()-started:receipt.elapsedMs)
       return receipt
     }
     const buildTuningRecommendationSet = rows => {
@@ -3805,13 +3797,13 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
           selectBatch:pending=>chooseProgressiveAuditBatch(pending,{price:auditActionPrice,history:auditBatchHistory,
             remainingSeconds:Math.max(0,(budget.totalDeadline-performance.now())/1000),pipelinedPairs:automaticPipeline}),
           async measureBatch(actions){
-            const jointReveal=beginJointAuditReveal(actions,tuningRecommendationSet)
+            const jointReveal=beginAuditReveal(actions,tuningRecommendationSet)
             const prices=actions.map(auditActionPrice),started=performance.now(),receipts=new Array(actions.length)
             await modules.engine.runOptimizationProbeBatch(actions.map((action,index)=>({action,index})),async({action,index})=>{
               receipts[index]=await qualificationReceipts.measure(action.candidate,action.block,budget.validationSignal)
             })
             const elapsedMs=performance.now()-started,deviceKey=JSON.stringify(actions.map(a=>a.candidate.gpuId??null).sort())
-            await settleJointAuditReveal(jointReveal,receipts,elapsedMs)
+            await settleAuditReveal(jointReveal,receipts,elapsedMs)
             const predictedMaxMs=Math.max(...prices)*1000
             const usable=receipts.every(r=>!r.reused&&r.result?.sample&&r.result?.candidate&&policy.isComparableOptimStreamObservation(r.result.candidate))
             if(usable&&Number.isFinite(predictedMaxMs)&&predictedMaxMs>0){
@@ -3869,11 +3861,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
             auditStop,shadowOnly:!modules.options.jointAuditStop,liveQualification:false}
         }:undefined,
         async measureBlock(candidate,index) {
-          const jointReveal=beginJointAuditReveal([{candidate,block:index}],tuningRecommendationSet)
-          const started=performance.now()
-          const receipt=await measureAuditReveal(candidate,index,budget.validationSignal,tuningRecommendationSet)
-          await settleJointAuditReveal(jointReveal,[receipt],performance.now()-started)
-          return receipt.result
+          return (await measureAuditReveal(candidate,index,budget.validationSignal,tuningRecommendationSet)).result
         },poolBlocks:measurement.poolProgressiveAuditCandidate}) : undefined
     const provisionalSet=anchoredSolver
       ? provisionalRecommendationSet(nominationCandidates,tuningRecommendationSet,recommendationPanel,recommendationOptions) : undefined
