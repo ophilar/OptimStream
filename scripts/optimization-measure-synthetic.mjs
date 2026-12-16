@@ -1590,8 +1590,8 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     ? retainedStreams.reduce((sum, stream) => sum + Number(stream.bit_rate) / 8, 0) : undefined
   let retainedRateEvidence = knownRetainedRates ? 'stream-metadata' : 'unmeasured'
   // Legacy capture and comparisons retain their original projection policy.
-  // Anchored filesystem discovery can resolve missing retained stream rates
-  // from authoritative packet accounting before tuning begins.
+  // Local discovery can resolve missing retained stream rates from
+  // authoritative packet accounting before tuning begins.
   let maximumOutputBytesPerSecond = projectedVideoRateCeiling(Number(input.size), analysis.durationMs,
     capture ? 0 : retainedBytesPerSecond, modules.options.videoRateCeiling)
   if ((qualification || calibrationPath) && !(maximumOutputBytesPerSecond > 0))
@@ -1657,7 +1657,8 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       { expectedStat: input, identityMode: 'filesystem', signal: parentSignal })) : sourceKey
     const packetAccounting=sourceIdentity.kind==='filesystem-v1'&&!capture&&!session&&!reviewDirectory&&
       !experimentalMeasurement&&!qualification&&!calibrationPath&&
-      (anchoredSelection||modules.options.solverKind==='anchored-replacement-experimental')
+      (anchoredSelection||modules.options.solverKind==='anchored-replacement-experimental'||
+        (!knownRetainedRates&&!modules.options.experiment&&!modules.options.qsvDiagnostic))
     if(packetAccounting || comparisonMux || contextPacketAccounting){
       // A streaming packet scan is not a ten-second metadata probe. Use
       // the caller's operational budget/cancellation rather than a stale
