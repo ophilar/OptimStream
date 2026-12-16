@@ -1995,3 +1995,15 @@ test('joint audit continuation transfers across titles without merging exact bat
   assert.notEqual(historyScope,jointAuditContinuationScope(digest('a'),decisionScope,1))
   assert.notEqual(historyScope,jointAuditContinuationScope(outputScope,digest('b'),1))
 })
+
+test('local progress reports an early failure without adding stdout or logging source arguments',()=>{
+  const source='PRIVATE_TEST_PATH_SENTINEL.mkv'
+  const run=spawnSync(process.execPath,[path.resolve(import.meta.dirname,'optimization-replay.mjs'),
+    '--measure-file',source,'--anchored-search','--capture-context-evidence'],{encoding:'utf8',timeout:10000})
+  assert.equal(run.status,1)
+  assert.equal(run.stdout,'')
+  const lifecycle=run.stderr.split(/\r?\n/).filter(line=>line.startsWith('{')).map(JSON.parse)
+  assert.deepEqual(lifecycle.map(({diagnostic,event,status})=>[diagnostic,event,status]),
+    [['optimstream-cli','start',undefined],['optimstream-cli','terminal','failed']])
+  assert.ok(!JSON.stringify(lifecycle).includes(source))
+})

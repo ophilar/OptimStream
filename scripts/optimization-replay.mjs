@@ -445,6 +445,25 @@ async function discoverCapabilities(options) {
   }, false, options)
 }
 
+const localMeasureProgress = {
+  enabled: () => process.argv[2] === '--measure-file',
+  write(event, fields={}) {
+    process.stderr.write(JSON.stringify({diagnostic:'optimstream-cli',version:1,event,
+      elapsedMs:Math.round(performance.now()),...fields})+'\n')
+  },
+  sink() {
+    // Emit only fixed stage labels; never serialize paths or per-probe events.
+    const preflight=new Set(['source-probe','source-identity','source-identity-complete',
+      'source-metadata-complete','encoder-capabilities','scratch-workspace','measurement-fingerprint','measurement-cache-identity'])
+    const milestones=new Set(['source-size-projection','measurement-cache','search-start','search-stop','profile-validation'])
+    const seen=new Set()
+    return ({event,stage})=>{
+      const phase=event==='preflight'&&preflight.has(stage)?stage:milestones.has(event)?event:undefined
+      if(phase&&!seen.has(phase)){seen.add(phase);this.write('stage',{stage:phase})}
+    }
+  },
+}
+
 async function main() {
   const args = process.argv.slice(2)
   if (args.length === 1 && args[0] === '--verify-affinity') {
@@ -785,6 +804,7 @@ async function main() {
       throw new Error('--expected-source-sha256 is restricted to research captures and comparisons')
     if (options.expectedSourceKey && (options.capture || options.compareSolvers || process.env.TOTALITY_OPTIMSTREAM_ADAPTIVE_QUALIFICATION === '1' || process.env.TOTALITY_OPTIMSTREAM_ADAPTIVE_CALIBRATION))
       throw new Error('--expected-source-key is for local production measurement')
+    if(localMeasureProgress.enabled()) options.trace ??= localMeasureProgress.sink()
     const measure = args[0] === '--measure-file' ? measureLocalVideo : measureLocalFolder
     result = await withPolicy((policy, measurement, _, modules) => options.compareSolvers
       ? compareLocalSolvers(policy, measurement, modules, args[1])
@@ -853,9 +873,13 @@ export function optimizationResultExitCode(result) {
 }
 
 if (process.argv[1] && pathToFileURL(realpathSync(process.argv[1])).href === import.meta.url) {
+  const progress=localMeasureProgress.enabled()
+  if(progress)localMeasureProgress.write('start')
   try {
     await main()
+    if(progress)localMeasureProgress.write('terminal',{status:process.exitCode===2?'incomplete':'completed',exitCode:process.exitCode??0})
   } catch (error) {
+    if(progress)localMeasureProgress.write('terminal',{status:'failed',exitCode:1})
     console.error(error instanceof Error ? error.message : error)
     process.exitCode = 1
   }
