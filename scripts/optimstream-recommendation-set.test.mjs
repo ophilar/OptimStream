@@ -2183,3 +2183,12 @@ test('matched covariance excludes contradictory evidence and out-of-scope config
   assert.equal(result.quality.mean,null)
   assert.equal(result.costs.refinementDispatch.meanMs,null)
 })
+
+
+test('native context crops preserve unspecified range without assigning it',async()=>{
+  const {temporalCropCarrier}=await import('./optimization-measure-synthetic.mjs')
+  assert.deepEqual(temporalCropCarrier(undefined),{codec:'rawvideo',extension:'.mkv'})
+  assert.deepEqual(temporalCropCarrier('unknown'),{codec:'rawvideo',extension:'.mkv'})
+  assert.deepEqual(temporalCropCarrier('tv'),{codec:'ffv1',extension:'.mkv'})
+  assert.deepEqual(temporalCropCarrier('pc'),{codec:'ffv1',extension:'.mkv'})
+})

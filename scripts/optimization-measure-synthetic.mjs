@@ -899,6 +899,12 @@ export async function runLocalExportStage(stage, signal, trace, work) {
 }
 
 
+/** FFV1 declares a default video range when input range is unknown. Preserve
+ * the native metadata of those research windows with a rawvideo carrier. */
+export function temporalCropCarrier(colorRange){
+  return colorRange==='tv'||colorRange==='pc'?{codec:'ffv1',extension:'.mkv'}:{codec:'rawvideo',extension:'.mkv'}
+}
+
 /** One explicitly requested smoke trial, never a calibration or a selection. */
 export async function captureLocalTemporalContext({trial,sourcePath,sourceBytes,workDirectory,signal,sourceUnchanged,contentSha256,
   measureRows,measureFrames,matchedFrames,cutCenter,scoreCenter,encodeFull,checkpoint,contract,sampleOnly=false,resumeContinuous=false}) {
@@ -3257,11 +3263,16 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
           // Reuse native frame hashes already measured for this exact input and window.
           const expected=verifiedFrames??await measureFrames(file,start,offset,n)
           if(expected.sequence.length!==n)throw new Error('Short native crop source')
-          await runner.run(modules.ffmpeg,[...cropArgs(file,start,offset,n),'-n','-c:v','ffv1','-threads','1','-enc_time_base','demux',cut],contextSignal)
-          const [frames,before,after]=await Promise.all([measureFrames(cut,0,0,n),tags(file),tags(cut)])
-          if(JSON.stringify(before)!==JSON.stringify(after)||!sameTemporalContextFrames(expected,frames))
-            throw new Error('Native lossless crop changed pixels, color metadata or frame cadence')
-          return {file:cut,frames}
+          const before=await tags(file)
+          const carrier=temporalCropCarrier(before[3])
+          const target=path.join(path.dirname(cut),path.parse(cut).name+carrier.extension)
+          await runner.run(modules.ffmpeg,[...cropArgs(file,start,offset,n),'-n','-c:v',carrier.codec,'-threads','1','-enc_time_base','demux',target],contextSignal)
+          const [frames,after]=await Promise.all([measureFrames(target,0,0,n),tags(target)])
+          if(JSON.stringify(before)!==JSON.stringify(after))
+            throw new Error('Native lossless crop changed color metadata')
+          if(!sameTemporalContextFrames(expected,frames))
+            throw new Error('Native lossless crop changed pixels or frame cadence')
+          return {file:target,frames}
         }
         return captureLocalTemporalContext({
           trial,sourcePath,sourceBytes:Number(input.size),workDirectory:directory,signal:contextSignal,sourceUnchanged,
