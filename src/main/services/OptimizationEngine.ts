@@ -178,7 +178,9 @@ export interface OptimizationEngineRun {
   /** Whole-action-domain economic receipt from the current decision epoch. */
   jointEconomicStop?: () => NonNullable<Parameters<NonNullable<OptimStreamProbeOptions['onDecision']>>[0]['economicStop']> | undefined
   initialConcurrentBatchCosts?: ReadonlyMap<string, readonly { elapsedMs: number; predictedMaxMs: number; scoreCapacity: number }[]>
-  onConcurrentBatch?: (receipt: { keys: string[]; deviceIds: (string | null)[]; individualPredictedMs: (number | undefined)[]; elapsedMs: number; predictedMaxMs?: number; scoreCapacity: number; utility?: MarginalUtilityReceipt }) => unknown
+  /** Observe the actual dispatched probe batch, with its pre-reveal state. */
+  onConcurrentBatchStart?: (points: readonly CandidateEncodingParameters[], scoreCapacity: number) => void
+  onConcurrentBatch?: (receipt: { keys: string[]; completedKeys: string[]; deviceIds: (string | null)[]; individualPredictedMs: (number | undefined)[]; elapsedMs: number; predictedMaxMs?: number; scoreCapacity: number; utility?: MarginalUtilityReceipt }) => unknown
   onConcurrentChoice?: (receipt: { keys: string[]; selected: boolean; estimatedBatchSeconds: number; costEvidence: string;
     costSamples: number; scoreCapacity: number; capacityTrial: boolean; firstGain: number; secondGain: number; pairGain: number; scenarios: number;
     inferenceMs?: number; quadratureOrder?: number; evaluations?: number; numericalChange?: number;
@@ -485,6 +487,7 @@ export function createOptimizationEngine(deadline: number | (() => number), solv
           if(companion&&(points.length!==1||candidateEncodingKey(points[0])!==companion.probeKey))
             throw new Error('Mixed action dispatch changed its frozen coordinate')
           if(concurrent)options.deviceScheduler!.setScoreCapacity(points.length>1?nextScoreCapacity:1)
+          if(points.length>1)options.onConcurrentBatchStart?.(points,nextScoreCapacity)
           const batchStartedAt = performance.now()
           const beforeBatch = [...measurements]
           const epoch = revealEpoch++
@@ -621,7 +624,7 @@ export function createOptimizationEngine(deadline: number | (() => number), solv
               history.push({elapsedMs,predictedMaxMs,scoreCapacity:nextScoreCapacity})
               batchCosts.set(key,history)
             }
-            await options.onConcurrentBatch?.({ keys: points.map(candidateEncodingKey), deviceIds:points.map(point=>point.gpuId??null),
+            await options.onConcurrentBatch?.({ keys: points.map(candidateEncodingKey), completedKeys:[...completedKeys], deviceIds:points.map(point=>point.gpuId??null),
               individualPredictedMs:estimates,elapsedMs,predictedMaxMs,scoreCapacity:nextScoreCapacity,utility })
           }
           if(concurrent)options.deviceScheduler!.setScoreCapacity(1)

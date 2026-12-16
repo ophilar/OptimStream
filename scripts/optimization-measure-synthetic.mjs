@@ -3455,7 +3455,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     }
     // Reuse the existing joint receipt relation and terminal evaluator for
     // probe/refinement/qualification mixtures. No second dispatch or cost.
-    const beginJointAcquisition=(actions,projection)=>{
+    const beginJointAcquisition=(actions,projection,scoreCapacity=modules.deviceScheduler?.scoreCapacity)=>{
       if(!jointAuditRevealScope||actions.length<2||!(maximumOutputBytesPerSecond>0))return
       const ordered=actions.map(a=>{
         const row=a.row,key=policy.candidateEncodingKey(row),kind=a.kind
@@ -3473,7 +3473,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       const members=ordered.map(({key,lane,kind,block,prefix})=>({key,lane,kind,block,prefix}))
       const geometry=JSON.stringify([auditPlan.positions,auditPlan.windows.map(w=>w.durationSeconds),
         ordered.map(m=>[m.key,m.lane,m.kind,m.block??null,m.transfer??null,m.duration??null]),
-        [samplePositions,searchWindows.map(w=>w.durationSeconds)]])
+        [samplePositions,searchWindows.map(w=>w.durationSeconds)],scoreCapacity])
       const effortReference=projection?.effortReference,state=continuationState(jointAuditRevealHistory,effortReference)
       const action=priceJointAcquisitionCompletion(jointAuditRevealHistory,{sourceKey,members,geometry,
         terminal:state.terminal,remainingBlocks:progressiveBlocks.length,sourceBytes:Number(input.size),
@@ -3483,14 +3483,15 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         {kind:'joint-acquisition-completion',keys:members.map(m=>m.key)},'insufficient-complete-joint-acquisition-trajectory','joint-acquisition-continuation-shadow')
       return {ordered,geometry}
     }
-    const settleJointAcquisition=async(capture,receipts,elapsedMs,probeResolved=true)=>{
+    const settleJointAcquisition=async(capture,receipts,elapsedMs,probeResolved=true,completedKeys)=>{
       if(!capture||!Number.isFinite(elapsedMs)||elapsedMs<=0||receipts.some(r=>r.reused))return
       const members=capture.ordered.map(m=>{
         const {key,lane,kind,block,commandFingerprint,prefix,anchorResponseFingerprint}=m
         const receipt=receipts.find(r=>r.key===key)
         let after,rejected=false,anchor=anchorResponseFingerprint
         if(kind==='probe'){
-          const row=probeResolved?measured.find(r=>policy.candidateEncodingKey(r)===key):undefined
+          const row=probeResolved&&(!completedKeys||completedKeys.has(key))
+            ?measured.find(r=>policy.candidateEncodingKey(r)===key):undefined
           after=continuationPoint(row);anchor=after?.responseFingerprint
         }else if(kind==='refine'){
           if(receipt?.status==='paired')after=continuationPoint(fidelityProgress.read(m.row,probeWallMsByCandidate.get(key)).row)
@@ -3677,10 +3678,18 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     }
 
     const concurrentBatches = [],concurrentChoices=[]
+    let dispatchedProbeBatch
     if(!selection)await search.run({
       deviceScheduler: modules.deviceScheduler, concurrentProbes, pipelinedPairs:automaticPipeline,
       initialConcurrentBatchCosts:historyForKind('probe'),
+      onConcurrentBatchStart: (points,scoreCapacity)=>{
+        dispatchedProbeBatch=beginJointAcquisition(points.map(row=>({kind:'probe',row})),
+          continuationProjection?.measuredCount===measured.length?continuationProjection:undefined,scoreCapacity)
+      },
       onConcurrentBatch: async receipt => {
+        const capture=dispatchedProbeBatch
+        dispatchedProbeBatch=undefined
+        await settleJointAcquisition(capture,[],receipt.elapsedMs,true,new Set(receipt.completedKeys))
         concurrentBatches.push(receipt);trace?.('concurrent-batch',receipt)
         if(receipt.utility&&receipt.predictedMaxMs!==undefined)await persistBatchCost('probe',receipt)
       },
