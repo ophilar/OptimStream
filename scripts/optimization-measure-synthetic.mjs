@@ -2592,7 +2592,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     const qualificationHistory=[], qualificationAttempted=new Set()
     let cachedAuditPairs, usedCachedAuditPairs=false
     const prefixScope=count=>scopeForWindows(auditPlan.windows.slice(0,count),'finalist-audit-prefix')
-    const pairOptions={candidateKey:policy.candidateEncodingKey,
+    const measurementPairOptions={candidateKey:policy.candidateEncodingKey,
       comparable:policy.isComparableOptimStreamObservation,sameMetricContract:policy.sameOptimizationMetricContract,
       qualityBasis:grainPolicy==='remove'?'primary-reference':'symmetric-filtered'}
     const fidelityDiscrepancies=new Map(),auditDiscrepancies=new Map()
@@ -2991,7 +2991,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
           const result=receipt?.result
           if(!result?.sample||result.sample.screeningOnly)return []
           const pooled=measurement.poolProgressiveAuditCandidate([result])
-          const pair=pooled&&measuredAuditPair(row,pooled,{...pairOptions,baselineScope:measurementScope,
+          const pair=pooled&&measuredAuditPair(row,pooled,{...measurementPairOptions,baselineScope:measurementScope,
             refinedScope:prefixScope(1),baselineWallMs:probeWallMsByCandidate.get(key),refinedWallMs:receipt.elapsedMs})
           return pair&&Number.isFinite(pair.baselineWallMs)&&Number.isFinite(pair.refinedWallMs)?[{lane:lane(row),pair}]:[]
         })
@@ -3296,10 +3296,10 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
           :await qualificationReceipts.measure(candidate,block,searchSignal)
         const progress=qualificationReceipts.progress(candidate,progressiveBlocks.length,measurement.poolProgressiveAuditCandidate)
         const audited=progress.nextBlock===block+1?progress.pooled:undefined
-        const pair=audited&&measuredAuditPair(previous.baseline,audited,{...pairOptions,
+        const pair=audited&&measuredAuditPair(previous.baseline,audited,{...measurementPairOptions,
           baselineScope:block?prefixScope(block):measurementScope,refinedScope:prefixScope(block+1),
           baselineWallMs:previous.baselineWallMs,refinedWallMs:receipt.elapsedMs})
-        const fromTuning=audited&&measuredAuditPair(candidate,audited,{...pairOptions,
+        const fromTuning=audited&&measuredAuditPair(candidate,audited,{...measurementPairOptions,
           baselineScope:measurementScope,refinedScope:prefixScope(block+1),
           baselineWallMs:probeWallMsByCandidate.get(key),refinedWallMs:progress.elapsedMs})
         const evidence={key,lane:lane(candidate),block,action,pair,fromTuning,status:pair?'paired':progress.rejected?'rejected':'unresolved',
@@ -3425,10 +3425,9 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
             baselineScope: state.scope, refinedScope, windows, sampledSavingsRejections: result.sampledSavingsRejections, refinedWallMs })
         }
       }
-      const pairOptions={candidateKey:policy.candidateEncodingKey,comparable:policy.isComparableOptimStreamObservation,
-        sameMetricContract:policy.sameOptimizationMetricContract,qualityBasis,refinedScope,refinedWallMs}
-      const pair=measuredFidelityPair(state.row,refined,{...pairOptions,baselineScope:state.scope,baselineWallMs})
-      const fromBaseline=pair&&measuredFidelityPair(anchor,refined,{...pairOptions,baselineScope:measurementScope,
+      const refinementPairOptions={...measurementPairOptions,refinedScope,refinedWallMs}
+      const pair=measuredFidelityPair(state.row,refined,{...refinementPairOptions,baselineScope:state.scope,baselineWallMs})
+      const fromBaseline=pair&&measuredFidelityPair(anchor,refined,{...refinementPairOptions,baselineScope:measurementScope,
         baselineWallMs:probeWallMsByCandidate.get(anchorKey)})
       const previousFrames=baselineFrameReceipts.get(anchorKey)
       const matchedFrames=pair&&previousFrames?matchedFidelityFrameEvidence(previousFrames,refinedFrames):undefined
