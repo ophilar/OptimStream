@@ -999,7 +999,13 @@ it('fits the anchored posterior to weighted projections without substituting phy
   const result=run(weighted)
   expect(result.forecasts.length).toBeGreaterThan(0)
   expect(result.forecasts).toEqual(run(equivalent).forecasts)
-  expect(result.phase).toEqual(run(equivalent).phase)
+  const withoutTiming = (phases: typeof result.phase) => phases.map(([{objectiveTiming,...phase}])=>{
+    expect(objectiveTiming).toMatchObject({candidatesVisited:1,freshPredictions:1,cachedPredictions:0})
+    expect(objectiveTiming!.discoveryUtilityMs).toBeGreaterThan(0)
+    expect(objectiveTiming!.utilityMs).toBeGreaterThanOrEqual(objectiveTiming!.discoveryUtilityMs)
+    return phase
+  })
+  expect(withoutTiming(result.phase)).toEqual(withoutTiming(run(equivalent).phase))
   expect(raw.outputBytes).toBe(80)
   expect(raw.encodingDurationMs).toBe(3000)
 })

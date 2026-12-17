@@ -117,6 +117,10 @@ export type OptimStreamRecommendationPhase = {
   blocking: number
   total: number
   missingMeasuredQuality?: number
+  objectiveTiming?: { wallMs: number; fittingMs: number; predictionMs: number; utilityMs: number;
+    economicUtilityMs: number; discoveryUtilityMs: number; replacementUtilityMs: number; unattributedMs: number;
+    candidatesVisited: number; freshPredictions: number; cachedPredictions: number; freshChannels: number;
+    cachedChannels: number; freshFits: number; cachedFits: number }
   probePricing?: { priced: number; total: number; minimumCostSeconds?: number;
     devices?: { gpuId: string | null; pending: number; priced: number; minimumCostSeconds?: number }[] }
   optimalityCertified: false
@@ -544,6 +548,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
   cap: number, budget: OptimStreamTimeBudget | undefined, cache: OptimStreamPosteriorCache,
   forecastPoints: readonly CandidateEncodingParameters[], policy: OptimStreamFeasibilityPolicy,
   resolvedTrajectory: boolean, decisionDeadline: number): Generator<void, HierarchicalPrediction | undefined> {
+  const objectiveStartedAt = performance.now()
   const calibrationEligible = resolvedTrajectory && !budget && (!policy.calibration || !policy.unsupportedKeys?.size)
   const requested: OptimStreamTerminalObjectives = policy.economics?.terminalObjectives ?? ['savings', 'p5', 'mean', 'banding']
   const encodingEffort = Boolean(policy.recommendationAcquisition) || hasOptimStreamObjective(requested, 'encode-effort')
@@ -754,6 +759,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
   let globalBest: { point: CandidateEncodingParameters; gain: number; cost: number; net: number; gainIsUpperBound: boolean } | undefined
   let fittingMs = 0, predictionMs = 0, utilityMs = 0, cachedPredictions = 0, freshPredictions = 0, cachedChannels = 0, freshChannels = 0
   let cachedFits = 0, freshFits = 0
+  let discoveryUtilityMs = 0, replacementUtilityMs = 0, candidatesVisited = 0
   let unknownCost = false
   let costAdmissibleActions = 0, maximumFirstGain = 0, minimumFirstCost = Infinity
   let maximumQualityUpper = 0, maximumQualityCoordinate: CandidateEncodingParameters | undefined
@@ -763,6 +769,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
   let qualityBlockingBounds: OptimStreamEconomicAssessment['qualityBlockingBounds']
   for (const candidate of forecastPoints) {
     yield
+    candidatesVisited++
     const key = candidateDeviceKey(candidate), encodingKey = candidateEncodingKey(candidate)
     const numeric = numericCoordinate(candidate)
     let cached = laneCache.get(key)
@@ -1000,9 +1007,11 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
       const probeSeconds = Number.isFinite(seconds) && seconds > 0 ? seconds : meanMeasuredSeconds
       if (probeSeconds !== undefined && probeSeconds > 0) {
         const widen = (g: Gaussian, residual: number | undefined) => ({ mean: g.mean, sd: g.sd + (residual ?? 0) / z })
+        const discoveryStartedAt = performance.now()
         const gain = expectedGainWithMatchedOutputErrors(matchedOutputError,
           [widen(mean, acquisitionResidual?.mean), widen(q, acquisitionResidual?.p5), widen(rate, qualityResidual?.logRate)],
           axes => jointQuality.expectedGain(axes[0], axes[1], axes[2]))
+        discoveryUtilityMs += performance.now() - discoveryStartedAt
         if (gain !== undefined) {
           const perSecond = gain * Math.exp(logFinish) / probeSeconds
           if (perSecond > bestQualityRate) {
@@ -1030,9 +1039,11 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
           widen(rate, residual?.logRate, 'survival'),
           ...(replacement.effortReference === undefined ? [] : [widen(encode!, residual?.logEncodeEffort, 'survival')]),
         ]
+        const replacementStartedAt = performance.now()
         const modeledGain = expectedGainWithMatchedOutputErrors(matchedOutputError, acquisitionChannels,
           axes => replacement.expectedGain(axes))
         const gain = (modeledGain ?? replacement.expectedGain(acquisitionChannels)) * cap / scope.sourceRate
+        replacementUtilityMs += performance.now() - replacementStartedAt
         const perSecond = gain * Math.exp(logFinish) / probeSeconds
         if (perSecond > bestReplacementRate) {
           const choice = proposal()
@@ -1427,7 +1438,13 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
       }) : undefined
     const stop = bound?.stop === true && scale !== undefined && bound.remainingUtility * scale < bound.minimumCost * scale &&
       Number.isFinite(bound.minimumCost * scale)
+    const wallMs = performance.now() - objectiveStartedAt
+    const measuredUtilityMs = utilityMs + discoveryUtilityMs + replacementUtilityMs
     policy.onRecommendationPhase?.({
+      objectiveTiming: { wallMs, fittingMs, predictionMs, utilityMs: measuredUtilityMs,
+        economicUtilityMs: utilityMs, discoveryUtilityMs, replacementUtilityMs,
+        unattributedMs: Math.max(0, wallMs - fittingMs - predictionMs - measuredUtilityMs),
+        candidatesVisited, freshPredictions, cachedPredictions, freshChannels, cachedChannels, freshFits, cachedFits },
       ...(bound ? { economicBound: { ...bound, stop, pricedForecasts: pricedRecommendationForecasts,
         minimumProbeSeconds: minimumRecommendationProbeSeconds } } : {}),
       ...(valuation ? { marginalValuation: { ...valuation, effortReference: valuationReference, phase: valuationPhase } } : {}),

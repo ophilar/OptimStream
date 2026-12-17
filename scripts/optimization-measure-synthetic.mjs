@@ -1452,7 +1452,9 @@ export function searchDecisionProgress(decision, { catalogue, attempted, measure
     acquisitionScope: scope?.stage ?? null, eligibleCoordinates: scope?.eligible ?? null, pendingCoordinates: scope?.pending ?? null,
     proposalCostSeconds: finiteProgressValue((decision?.prediction?.probeWallMs ?? decision?.expectedProbeMs) / 1000),
     preparationMs: finiteProgressValue(timing?.preparationMs), objectiveMs: finiteProgressValue(timing?.objectiveMs),
-    selectorMs: finiteProgressValue(decision?.optimizerWallMs ?? timing?.totalMs) }
+    selectorMs: finiteProgressValue(decision?.optimizerWallMs ?? timing?.totalMs),
+    ...(phase?.objectiveTiming ? { objectiveTiming: Object.fromEntries(
+      Object.entries(phase.objectiveTiming).map(([key,value])=>[key,finiteProgressValue(value)])) } : {}) }
 }
 
 export function continuationEconomicsProgress({ economics, domains, controlContrast, qualityDiscovery, projectionMatches,
