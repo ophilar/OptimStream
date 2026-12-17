@@ -2734,6 +2734,19 @@ test('joint acquisition continuation uses correlated probe/refinement outcomes a
  assert.equal(priceJointAcquisitionCompletion([...history,{...end('a'),identity:'ambiguous'}],args),undefined)
  const split=history.flatMap(r=>r.identity==='aend'?r.members.map((m,i)=>({...r,identity:r.identity+i,members:[m],costSeconds:2})):r)
  assert.equal(priceJointAcquisitionCompletion(split,args).costSeconds,9)
+ const axes=['mean','p5','savings'],auditMembers=first('a').members.map(m=>({key:m.key,lane:m.lane,prefix:m.before}))
+ const audit=priceJointAuditReveal(history,{...args,members:auditMembers,geometry:g0})
+ const unexpectedCohort=priceJointAcquisitionCompletion(history,{...args,members:members.slice(0,1)})
+ assert.equal(unexpectedCohort,undefined)
+ const shadow=shadowQualificationChoice({terminal:[],measurements:[
+   {...action,kind:'probe'}, {...audit,kind:'audit'}, {key:'unsupported-cohort',kind:'probe'},
+ ],axes,opportunityRate:.01,remainingSeconds:30,scope:'nominated-concurrent-subset'})
+ assert.equal(shadow.scope,'nominated-concurrent-subset')
+ assert.equal(shadow.decision,'audit')
+ assert.deepEqual(shadow.priced.map(row=>[row.kind,row.measurementCostSeconds]),[['probe',9],['audit',7]])
+ assert.deepEqual(shadow.unpriced,[{kind:'measurement',key:'unsupported-cohort'}])
+ assert.equal(shadow.optimalityCertified,false)
+ assert.equal(shadow.changesSearch,false)
 })
 
 test('conditional continuation chooses a further measurement only after the first reveal',()=>{

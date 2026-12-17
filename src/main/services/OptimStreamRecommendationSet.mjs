@@ -1849,10 +1849,10 @@ export function evaluateOutputContinuation({terminal,measurements=[],axes,opport
     changesSearch:false}
 }
 
-/** Compare only serial actions nominated at one frozen evidence state.
+/** Compare only actions nominated at one frozen evidence state.
  * Future encode and suffix costs are priced by the common evaluator once.
  * A known-subset preference is not permission to stop or execute. */
-export function shadowQualificationChoice({terminal,measurements,axes,opportunityRate,remainingSeconds}){
+export function shadowQualificationChoice({terminal,measurements,axes,opportunityRate,remainingSeconds,scope='nominated-serial-subset'}){
   const value=evaluateOutputContinuation({terminal,measurements,axes,opportunityRate,remainingSeconds})
   if(!value)return undefined
   const byKey=new Map(measurements.map(row=>[row.key,row.kind]))
@@ -1864,7 +1864,7 @@ export function shadowQualificationChoice({terminal,measurements,axes,opportunit
   // fidelity and/or concurrent pairs). Do not summarize their value as zero.
   return {objective:value.objective,axes,status:value.status,opportunityRate:value.opportunityRate,
     decision:best?.kind??'insufficient-evidence',...(best?{preferredKey:best.key}:{}),
-    baseline:value.baseline,priced,unpriced:value.unresolved,scope:'nominated-serial-subset',
+    baseline:value.baseline,priced,unpriced:value.unresolved,scope,
     changesSearch:false,statisticalCoverage:false,optimalityCertified:false,publicationQualified:false}
 }
 

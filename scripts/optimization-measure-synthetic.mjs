@@ -2814,7 +2814,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
           panel?[{windows:panel,kind,scope:scopeForWindows(panel,'refinement')}]:[])
       }
     })
-    const learnFidelity = async decision => {
+    const learnFidelity = async (decision,probeNomination) => {
       continuationProjection=undefined
       latestJointEconomics=undefined
       latestJointPanelDecision=undefined
@@ -3245,6 +3245,8 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       const choice=selectRecommendationAction({probe:proposedAcquisition,refinements:[...estimates,...concurrentMeasured],
         qualification:qualificationEstimates,modelRefinement:modelPriced,cold:coldActions,
         remainingSeconds:searchBudgetMs===undefined?Infinity:Math.max(0,(budget.tuningDeadline-performance.now())/1000),opportunityRate})
+      shadowConcurrentQualificationEpoch(probeNomination,qualificationCandidates,
+        concurrentMeasured.find(row=>row.actionKind==='qualify'),set,phase,pricing?.total)
       // An explicit decline of the priced nomination is not a request to
       // dispatch it anyway. Unpriced/omitted actions still prohibit a
       // whole-domain economic stop; proceed to independent finalists.
@@ -3633,7 +3635,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       terminalAuditShadow.push({kind:'same-state-probe-audit',...receipt})
       trace?.('qualification-action-shadow',receipt)
     }
-    const beginAuditReveal=(actions,projection)=>{
+    const captureAuditReveal=(actions,projection)=>{
       const joint=Boolean(jointAuditRevealScope),scope=joint?jointAuditRevealScope:terminalAuditScope
       if(!scope||!actions.length||!joint&&actions.length!==1||actions.some(a=>a.block!==actions[0].block)||
         actions[0].block<0||actions[0].block>=progressiveBlocks.length)return undefined
@@ -3653,17 +3655,28 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
             probeWallMsByCandidate.get(m.key)).row.sampleResponseFingerprint:undefined}
       })
       if(members.some(m=>!m.prefix))return undefined
-      const first=members[0],geometry=auditRevealGeometry(block,members.map(m=>m.sampledDurationSeconds),joint)
+      const geometry=auditRevealGeometry(block,members.map(m=>m.sampledDurationSeconds),joint)
+      return {joint,scope,ordered,members,geometry,remainingBlocks}
+    }
+    const auditContinuationOptions=({ordered,members,geometry,remainingBlocks},{terminal,effortReference})=>({
+      sourceKey,geometry,terminal,remainingBlocks,sourceBytes:Number(input.size),members,
+      durationSeconds:analysis.durationMs/1000,retainedRate:retainedBytesPerSecond,
+      terminalPrice:({key,...scenario})=>continuationPrice(ordered.find(m=>m.key===key).a.candidate,key,effortReference,scenario),
+    })
+    const jointAuditKey=({members,geometry})=>JSON.stringify(['joint-audit-reveal',
+      JSON.stringify(members.map(m=>[m.key,m.lane])),geometry])
+    const beginAuditReveal=(actions,projection)=>{
+      const capture=captureAuditReveal(actions,projection)
+      if(!capture)return
+      const {joint,ordered,members,geometry,remainingBlocks}=capture
+      const block=actions[0].block,first=members[0],effortReference=projection?.effortReference
       const history=joint?jointAuditRevealHistory:terminalAuditHistory
-      const state=continuationState(history,effortReference),{terminal}=state
-      const options={sourceKey,geometry,terminal,remainingBlocks,sourceBytes:Number(input.size),
-        durationSeconds:analysis.durationMs/1000,retainedRate:retainedBytesPerSecond}
-      const terminalPrice=({key,...scenario})=>continuationPrice(ordered.find(m=>m.key===key).a.candidate,key,effortReference,scenario)
-      const alternatives=remainingBlocks>1?[priceAdaptiveAuditReveal(history,{...options,members,terminalPrice})??
+      const state=continuationState(history,effortReference),options=auditContinuationOptions(capture,state)
+      const alternatives=remainingBlocks>1?[priceAdaptiveAuditReveal(history,options)??
         {key:JSON.stringify(['adaptive-audit-reveal',members.map(m=>[m.key,m.lane]),geometry])}]:[]
       if(joint){
-        const action=priceJointAuditReveal(history,{...options,members,terminalPrice})
-        reportContinuation(state,action,JSON.stringify(['joint-audit-reveal',members.map(m=>[m.key,m.lane]),geometry]),
+        const action=priceJointAuditReveal(history,options)
+        reportContinuation(state,action,jointAuditKey(capture),
           {kind:'joint-audit-reveal',keys:members.map(m=>m.key),remainingBlocks},
           'insufficient-compatible-joint-audit-suffix-evidence','joint-audit-continuation-shadow',alternatives)
       }else{
@@ -3673,7 +3686,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         reportContinuation(state,action,JSON.stringify(['audit-completion',key,geometry]),
           {key,block,remainingBlocks,serialSuffix:true},'insufficient-compatible-audit-suffix-evidence','audit-continuation-shadow',alternatives)
       }
-      return {joint,scope,ordered,members,geometry,state,remainingBlocks}
+      return {...capture,state}
     }
     const settleAuditReveal=async(capture,receipts,elapsedMs)=>{
       if(!capture||!Number.isFinite(elapsedMs)||elapsedMs<=0)return
@@ -3712,7 +3725,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     }
     // Reuse the existing joint receipt relation and terminal evaluator for
     // probe/refinement/qualification mixtures. No second dispatch or cost.
-    const beginJointAcquisition=(actions,projection,scoreCapacity=modules.deviceScheduler?.scoreCapacity)=>{
+    const captureJointAcquisition=(actions,scoreCapacity)=>{
       if(!jointAuditRevealScope||actions.length<2||!(maximumOutputBytesPerSecond>0))return
       const ordered=actions.map(a=>{
         const row=a.row,key=policy.candidateEncodingKey(row),kind=a.kind
@@ -3731,14 +3744,52 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       const geometry=JSON.stringify([auditPlan.positions,auditPlan.windows.map(w=>w.durationSeconds),
         ordered.map(m=>[m.key,m.lane,m.kind,m.block??null,m.transfer??null,m.duration??null]),
         [samplePositions,searchWindows.map(w=>w.durationSeconds)],scoreCapacity])
-      const effortReference=projection?.effortReference,state=continuationState(jointAuditRevealHistory,effortReference)
-      const action=priceJointAcquisitionCompletion(jointAuditRevealHistory,{sourceKey,members,geometry,
-        terminal:state.terminal,remainingBlocks:progressiveBlocks.length,sourceBytes:Number(input.size),
+      return {ordered,members,geometry}
+    }
+    const jointAcquisitionKey=({geometry})=>JSON.stringify(['joint-acquisition-completion',geometry])
+    const priceCapturedJointAcquisition=({ordered,members,geometry},{terminal,effortReference})=>
+      priceJointAcquisitionCompletion(jointAuditRevealHistory,{sourceKey,members,geometry,
+        terminal,remainingBlocks:progressiveBlocks.length,sourceBytes:Number(input.size),
         durationSeconds:analysis.durationMs/1000,retainedRate:retainedBytesPerSecond,
         terminalPrice:({key,...scenario})=>continuationPrice(ordered.find(m=>m.key===key).row,key,effortReference,scenario)})
-      reportContinuation(state,action,JSON.stringify(['joint-acquisition-completion',geometry]),
-        {kind:'joint-acquisition-completion',keys:members.map(m=>m.key)},'insufficient-complete-joint-acquisition-trajectory','joint-acquisition-continuation-shadow')
-      return {ordered,geometry}
+    const beginJointAcquisition=(actions,projection,scoreCapacity=modules.deviceScheduler?.scoreCapacity)=>{
+      const capture=captureJointAcquisition(actions,scoreCapacity)
+      if(!capture)return
+      const state=continuationState(jointAuditRevealHistory,projection?.effortReference)
+      const action=priceCapturedJointAcquisition(capture,state)
+      reportContinuation(state,action,jointAcquisitionKey(capture),
+        {kind:'joint-acquisition-completion',keys:capture.members.map(m=>m.key)},'insufficient-complete-joint-acquisition-trajectory','joint-acquisition-continuation-shadow')
+      return capture
+    }
+    const shadowConcurrentQualificationEpoch=(probeNomination,candidates,auditPair,set,phase,totalProbeCoordinates)=>{
+      if(!jointAuditRevealScope||searchSignal.aborted||!probeNomination||!candidates.length||!set.keys.length)return
+      const state=continuationState(jointAuditRevealHistory,set.effortReference),{axes,terminal,opportunity}=state
+      if(JSON.stringify(axes)!==JSON.stringify(set.axes))return
+      const {points,scoreCapacity}=probeNomination
+      const batch=captureJointAcquisition(points.map(row=>({kind:'probe',row})),scoreCapacity)
+      const probe=batch&&opportunity?priceCapturedJointAcquisition(batch,state):undefined
+      const actions=[{...(probe??{key:batch?jointAcquisitionKey(batch):
+        JSON.stringify(['unsupported-concurrent-probe',points.map(policy.candidateEncodingKey),scoreCapacity])}),kind:'probe'}]
+      const selected=new Set(set.keys),included=new Set()
+      const audit=(members)=>{
+        const capture=captureAuditReveal(members,set)
+        const action=capture&&opportunity?priceJointAuditReveal(jointAuditRevealHistory,auditContinuationOptions(capture,state)):undefined
+        for(const {candidate} of members)included.add(policy.candidateEncodingKey(candidate))
+        actions.push({...(action??{key:capture?jointAuditKey(capture):
+          JSON.stringify(['unsupported-concurrent-audit',members.map(({candidate,block})=>[policy.candidateEncodingKey(candidate),block])])}),
+          kind:'audit'})
+      }
+      for(const {row,block} of candidates)if(selected.has(policy.candidateEncodingKey(row)))audit([{candidate:row,block}])
+      if(auditPair)audit(auditPair.actions.map(({row,block})=>({candidate:row,block})))
+      if(actions.length<2)return
+      const decision=shadowQualificationChoice({terminal,measurements:actions,axes,opportunityRate:opportunity?.rate,
+        remainingSeconds:Math.max(0,(budget.totalDeadline-performance.now())/1000),scope:'nominated-concurrent-subset'})
+      if(!decision)return
+      const receipt={...decision,phase,omittedAlternatives:'unpriced',
+        omittedAuditCoordinates:candidates.length-included.size,
+        omittedProbeCoordinates:Number.isSafeInteger(totalProbeCoordinates)?Math.max(0,totalProbeCoordinates-points.length):'unknown'}
+      terminalAuditShadow.push({kind:'same-state-concurrent-probe-audit',...receipt})
+      trace?.('qualification-concurrent-action-shadow',receipt)
     }
     const settleJointAcquisition=async(capture,receipts,elapsedMs,probeResolved=true,completedKeys)=>{
       if(!capture||!Number.isFinite(elapsedMs)||elapsedMs<=0||receipts.some(r=>r.reused))return
@@ -3995,8 +4046,8 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         trace?.('probe-start', { point, attempt: attempted.size, remainingBudgetMs: Math.floor(remainingMs) })
         progress?.('tuning-probe-start', { coordinate: acquisitionCoordinateToken(policy.candidateEncodingKey(point)), attempt: attempted.size })
       },
-      refineBeforeProbe: modules.options.jointPanelCapture ? undefined : async decision => {
-        const action = await learnFidelity(decision)
+      refineBeforeProbe: modules.options.jointPanelCapture ? undefined : async (decision,probeNomination) => {
+        const action = await learnFidelity(decision,probeNomination)
         if (action === true) reconcileFinalistReserve('measured-fidelity-or-qualification')
         return action
       },

@@ -140,8 +140,9 @@ describe('OptimStream search catalogue', () => {
     await search.run({
       catalogue: [point], measurements: [], attempted, admission, profile: 'balanced', nativeBitDepth: 8,
       ordered: false, enforceBudget: true, probeWallMs: new Map(),
-      refineBeforeProbe: async decision => {
+      refineBeforeProbe: async (decision, nomination) => {
         expect(decision?.point).toEqual(point)
+        expect(nomination).toEqual({ points: [point], scoreCapacity: 1 })
         events.push('declined')
         return events.length === 1 ? 'defer-to-finalists' : false
       },

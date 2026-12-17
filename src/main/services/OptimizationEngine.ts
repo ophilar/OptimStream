@@ -174,7 +174,8 @@ export interface OptimizationEngineRun {
   onAdmissionRejected?: (point: CandidateEncodingParameters, status: 'unsupported' | 'unverified') => void
   measure: (point: CandidateEncodingParameters, dispatchStartedAt: number) => Promise<void>
   /** One alternative measurement action, or an explicit end to tuning without a whole-domain stopping claim. */
-  refineBeforeProbe?: (decision: Parameters<NonNullable<OptimStreamProbeOptions['onDecision']>>[0] | undefined) => Promise<boolean | MixedProbeCompanion | 'defer-to-finalists'>
+  refineBeforeProbe?: (decision: Parameters<NonNullable<OptimStreamProbeOptions['onDecision']>>[0] | undefined,
+    probeNomination: { points: readonly CandidateEncodingParameters[]; scoreCapacity: number }) => Promise<boolean | MixedProbeCompanion | 'defer-to-finalists'>
   /** Whole-action-domain economic receipt from the current decision epoch. */
   jointEconomicStop?: () => NonNullable<Parameters<NonNullable<OptimStreamProbeOptions['onDecision']>>[0]['economicStop']> | undefined
   initialConcurrentBatchCosts?: ReadonlyMap<string, readonly { elapsedMs: number; predictedMaxMs: number; scoreCapacity: number }[]>
@@ -455,7 +456,7 @@ export function createOptimizationEngine(deadline: number | (() => number), solv
           }
           const dispatchPoints = await nominateConcurrent()
           const alternative=solver.kind==='anchored-replacement-experimental'&&options.refineBeforeProbe?
-            await options.refineBeforeProbe(latestDecision):false
+            await options.refineBeforeProbe(latestDecision,{points:dispatchPoints,scoreCapacity:nextScoreCapacity}):false
           if(typeof alternative==='object'){
             if(!concurrent||!proposed[0]||alternative.probeKey!==candidateEncodingKey(proposed[0]))
               throw new Error('Mixed action lost its admitted probe nomination')
