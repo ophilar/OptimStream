@@ -1388,6 +1388,26 @@ export function sampleProjectionCutoff(maximumRate, { solverKind, sharedAnchored
   return solverKind === 'anchored-replacement-experimental' || sharedAnchoredComparison ? undefined : maximumRate
 }
 
+export function auditAcquisitionProgress({ qualificationDomain, eligible, opportunityRate, probe, choice, economicStop = false }) {
+  const value = action => ({
+    costSeconds: Number.isFinite(action?.costSeconds) ? action.costSeconds : null,
+    gainPerSecond: Number.isFinite(action?.gainPerSecond) ? action.gainPerSecond : null,
+  })
+  return {
+    auditEligible: eligible,
+    auditPending: qualificationDomain.pending,
+    auditPriced: qualificationDomain.priced,
+    auditUnpriced: qualificationDomain.pending - qualificationDomain.priced,
+    opportunityRate: Number.isFinite(opportunityRate) ? opportunityRate : null,
+    probe: value(probe),
+    selected: {
+      kind: economicStop ? 'economic-stop' : choice?.kind ?? 'none',
+      ...(choice?.actionKind ? { actionKind: choice.actionKind } : {}),
+      ...value(choice),
+    },
+  }
+}
+
 export async function measureLocalVideo(policy, measurement, modules, sourcePath) {
   const parentSignal = modules.options.signal
   if (modules.options.measurementVersion !== undefined && modules.options.measurementVersion !== policy.MEASUREMENT_VERSION)
@@ -2646,6 +2666,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     const contextAcquisition=modules.options.captureContextEvidence?{gates:{},maxNominated:0,maxAffordableCold:0}:undefined
     const contextGate=(reason)=>{
       if(contextAcquisition)contextAcquisition.gates[reason]=(contextAcquisition.gates[reason]??0)+1
+      if (!reason.startsWith('selected-')) progress?.('acquisition-gate', { gate: reason })
       return false
     }
     const measuredBatchHistory={refine:historyForKind('refine'),qualify:historyForKind('qualify'),mixed:historyForKind('mixed'),'probe-refine':historyForKind('probe-refine'),'probe-qualify':historyForKind('probe-qualify')},measuredActionBatches=[]
@@ -2957,7 +2978,12 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       latestJointEconomics.measuredActionDomains={fidelity:fidelityDomain,qualification:qualificationDomain}
       latestJointEconomics.utilityBasis=projectionMatches&&calibratedPanel?calibratedPanel.basis:'model-estimated-utility'
       if(projectionMatches&&liveFullFileHeadroom)latestJointEconomics.statisticalEvidence=liveFullFileHeadroom
-      if(jointEconomicStopReceipt(latestJointEconomics,Number(input.size)))return false
+      if(jointEconomicStopReceipt(latestJointEconomics,Number(input.size))){
+        progress?.('acquisition-decision', { auditAcquisition: auditAcquisitionProgress({
+          qualificationDomain, eligible: qualificationCandidates.length, opportunityRate, probe: proposedAcquisition, economicStop: true,
+        }) })
+        return false
+      }
       // Existing cold-start probes are still needed to learn the discrepancy
       // model. Use explicit unpriced learning only before a comparable
       // positive forecast is available, never label it expected improvement.
@@ -3029,6 +3055,9 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         qualification:qualificationEstimates,modelRefinement:modelPriced,cold:coldActions,
         remainingSeconds:searchBudgetMs===undefined?Infinity:Math.max(0,(budget.tuningDeadline-performance.now())/1000),opportunityRate})
       contextGate('selected-'+(choice?.kind??'none'))
+      progress?.('acquisition-decision', { auditAcquisition: auditAcquisitionProgress({
+        qualificationDomain, eligible: qualificationCandidates.length, opportunityRate, probe: proposedAcquisition, choice,
+      }) })
       if(choice?.kind==='model-refinement'){
         const started=performance.now()
         subsetState??=createMeasuredSubsetRefinement(points,{effortReference:set.effortReference})

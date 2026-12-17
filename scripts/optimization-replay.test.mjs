@@ -1,6 +1,6 @@
 import { jointAuditContinuationScope, sampleProjectionCutoff, buildLocalSearchCatalogue, resolveBenchmarkCapturePoints, packReplayCatalogue, unpackReplayCatalogue, summarizeSolverDomains, withComparisonCheckpoint, compactComparisonReport, matchedMuxArms, canPersistComparisonTuning, readFrozenComparisonEvidence, freezeComparisonEvidence } from './optimization-measure-synthetic.mjs'
 import { candidateDeviceKey, candidateFamilyKey, candidateEncodingKey, optimStreamMeasurementKey, optimStreamMeasurementScope, optimStreamCommandFingerprint, optimStreamObservationMatches, hashOptimStreamSourceIdentity, resolveOptimStreamSourceIdentity, optimStreamSourceKey, sameOptimStreamSourceStat } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
-import { summarizeSoftwareDecodeChecks } from './optimization-measure-synthetic.mjs'
+import { summarizeSoftwareDecodeChecks, auditAcquisitionProgress } from './optimization-measure-synthetic.mjs'
 import { auditRankedFinalists, independentComparisonPlan, independentValidationPlan, finalistValidationReserveMs, createOptimizationTimeBudget, estimateFinalistPanelMs, planActionableFinalistReserve, evaluateFinalistMeasurement, validateSelectionBindings, createIndependentFinalistPanel, selectIndependentPanelFinalist } from '../src/main/services/OptimizationFinalistValidation.mjs'
 import { optimStreamReportBinding, isTemporalContextPacketStudy, projectedVideoRateCeiling, projectRetainedPacketBudget, resolveTargetMuxPacketBudget, estimateIncrementalMuxOverhead, selectedOutputSizeRejection } from './optimization-measure-synthetic.mjs'
 import { spawnSync } from 'node:child_process'
@@ -748,6 +748,19 @@ test('versioned OptimStream requests reject incompatible contracts before runnin
   const malformed = runStandalone(['--request', '-'], { input: '{bad' })
   assert.equal(malformed.status, 1, malformed.stderr)
   assert.equal(requestErrorEnvelope.parse(JSON.parse(malformed.stdout)).error.kind, 'invalid-request')
+})
+
+test('audit acquisition progress reports only compact pricing and selection evidence', () => {
+  const qualificationDomain = { pending: 8, priced: 3, unresolved: [{ key: 'private-candidate' }] }
+  const probe = { kind: 'probe', row: { path: 'private-source' }, costSeconds: 6, gainPerSecond: .1 }
+  const choice = { kind: 'probe-measured-pair', actionKind: 'probe-qualify', costSeconds: 8, gainPerSecond: .2, candidate: 'private' }
+  const evidence = auditAcquisitionProgress({ qualificationDomain, eligible: 4, opportunityRate: .15, probe, choice })
+  assert.deepEqual(evidence, { auditEligible: 4, auditPending: 8, auditPriced: 3, auditUnpriced: 5,
+    opportunityRate: .15, probe: { costSeconds: 6, gainPerSecond: .1 },
+    selected: { kind: 'probe-measured-pair', actionKind: 'probe-qualify', costSeconds: 8, gainPerSecond: .2 } })
+  const stop = auditAcquisitionProgress({ qualificationDomain, eligible: 0, economicStop: true })
+  assert.equal(stop.opportunityRate, null)
+  assert.deepEqual(stop.selected, { kind: 'economic-stop', costSeconds: null, gainPerSecond: null })
 })
 
 test('standalone discovery preserves live phase and terminal failure diagnostics on stderr', () => {
