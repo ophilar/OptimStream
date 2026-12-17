@@ -325,7 +325,9 @@ export function sourceContentSimilarity(a: SourceContentDescriptor, b: SourceCon
 function hierarchicalCovariance(a: SourceCoordinate, b: SourceCoordinate, p: TransferKernel): number {
   const similarity = p.contentScales && p.contentBandwidth && a.sourceContent && b.sourceContent
     ? sourceContentSimilarity(a.sourceContent,b.sourceContent,p.contentScales,p.contentBandwidth) : 1
-  const shared = p.shared * similarity * Math.exp(-0.5 * ((a.logCapRatio - b.logCapRatio) / p.bandwidth) ** 2)
+  const capSimilarity = a.logCapRatio === b.logCapRatio ? 1 :
+    Math.exp(-0.5 * ((a.logCapRatio - b.logCapRatio) / p.bandwidth) ** 2)
+  const shared = p.shared * similarity * capSimilarity
   return Math.exp(-squaredDistance(a.coordinate, b.coordinate) / 2) *
     (shared + (a.source === b.source ? 1 - p.shared : 0))
 }
