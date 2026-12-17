@@ -1,6 +1,6 @@
 import { jointAuditContinuationScope, sampleProjectionCutoff, buildLocalSearchCatalogue, resolveBenchmarkCapturePoints, packReplayCatalogue, unpackReplayCatalogue, summarizeSolverDomains, withComparisonCheckpoint, compactComparisonReport, matchedMuxArms, canPersistComparisonTuning, readFrozenComparisonEvidence, freezeComparisonEvidence } from './optimization-measure-synthetic.mjs'
 import { candidateDeviceKey, candidateFamilyKey, candidateEncodingKey, optimStreamMeasurementKey, optimStreamMeasurementScope, optimStreamCommandFingerprint, optimStreamObservationMatches, hashOptimStreamSourceIdentity, resolveOptimStreamSourceIdentity, optimStreamSourceKey, sameOptimStreamSourceStat } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
-import { summarizeSoftwareDecodeChecks, auditAcquisitionProgress, controlContrastAuditProgress, comparableQualityDiscoveryProbe, acquisitionCoordinateToken, searchDecisionProgress, continuationEconomicsProgress } from './optimization-measure-synthetic.mjs'
+import { summarizeSoftwareDecodeChecks, auditAcquisitionProgress, controlContrastAuditProgress, comparableQualityDiscoveryProbe, hasPositiveCompletedSavings, acquisitionCoordinateToken, searchDecisionProgress, continuationEconomicsProgress } from './optimization-measure-synthetic.mjs'
 import { auditRankedFinalists, independentComparisonPlan, independentValidationPlan, finalistValidationReserveMs, createOptimizationTimeBudget, estimateFinalistPanelMs, planActionableFinalistReserve, evaluateFinalistMeasurement, validateSelectionBindings, createIndependentFinalistPanel, selectIndependentPanelFinalist } from '../src/main/services/OptimizationFinalistValidation.mjs'
 import { optimStreamReportBinding, isTemporalContextPacketStudy, projectedVideoRateCeiling, projectRetainedPacketBudget, resolveTargetMuxPacketBudget, estimateIncrementalMuxOverhead, selectedOutputSizeRejection } from './optimization-measure-synthetic.mjs'
 import { spawnSync } from 'node:child_process'
@@ -731,6 +731,28 @@ test('public CLI exposes only protocol operations, not research switches', () =>
     assert.equal(result.stdout, '')
     assert.match(result.stderr, /--help/)
   }
+})
+
+test('actual output savings reject empty, equal-size and larger completed containers', () => {
+  assert.equal(hasPositiveCompletedSavings(10_000n, 9_999n), true)
+  assert.equal(hasPositiveCompletedSavings(10_000n, 10_000n), false)
+  assert.equal(hasPositiveCompletedSavings(10_000n, 10_001n), false)
+  assert.equal(hasPositiveCompletedSavings(10_000n, 0n), false)
+})
+
+test('a public HEVC output request cannot reuse the original as its output', () => {
+  const directory = mkdtempSync(path.join(os.tmpdir(), 'optimstream-preserve-original-'))
+  try {
+    const sourcePath = path.join(directory, 'original.mkv')
+    const original = Buffer.from('original source sentinel')
+    writeFileSync(sourcePath, original)
+    const result = runStandalone(['--request', '-'], {
+      input: JSON.stringify({protocolVersion: 2, sourcePath, outputPath: sourcePath, targetCodec: 'hevc'}),
+    })
+    assert.equal(result.status, 1, result.stderr)
+    assert.match(requestErrorEnvelope.parse(JSON.parse(result.stdout)).error.message, /refusing to overwrite/)
+    assert.deepEqual(readFileSync(sourcePath), original)
+  } finally { rmSync(directory, { recursive: true, force: true }) }
 })
 
 test('installed executable entry point works through a symlink', { skip: process.platform === 'win32' }, () => {

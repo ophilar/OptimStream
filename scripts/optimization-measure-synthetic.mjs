@@ -1634,8 +1634,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
   }
   const nativeMetric= ['vmaf_v1.0.16_3d0h','hdr_vmaf_v1.1.8_3d0h'].includes(metricBasis?.model)
   const absoluteQualityUnestablished = metricBasis?.qualityContract === 'uncalibrated'
-  const targetCodecs = modules.codec.OPTIMIZATION_VIDEO_CODECS.map(codec => codec.value)
-    .filter(codec => (!modules.options.targetCodec || codec === modules.options.targetCodec) && !modules.codec.isSameVideoCodec(analysis.video.codec, codec))
+  const targetCodecs = modules.codec.measuredOptimizationTargetCodecs(analysis.video.codec, modules.options.targetCodec)
   progress?.('encoder-capabilities')
   trace?.('preflight', { stage: 'encoder-capabilities', targetCodecs })
   const { snapshot, fingerprint } = await modules.capabilities()
@@ -4322,7 +4321,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
             }))
             await spend('verification', async () => {
               const stagedStat = await stat(staged, { bigint: true })
-              if (stagedStat.size <= 0n || stagedStat.size >= input.size) {
+              if (!hasPositiveCompletedSavings(input.size, stagedStat.size)) {
                 const reason = new Error('Encoded result is empty or does not reduce the original size')
                 if (stagedStat.size >= input.size && stagedStat.size > 0n) {
                   const bytes = Number(stagedStat.size)
@@ -4703,6 +4702,11 @@ export function selectedOutputSizeRejection(error, evidence, stageTimesMs, signa
   if (!evidence || signal.aborted || error !== evidence.reason) return undefined
   return { status: 'no-verified-output', reason: evidence.reason.message, stageTimesMs,
     ...(evidence.censored ? { lowerBoundBytes: evidence.bytes } : { actualOutputBytes: evidence.bytes }) }
+}
+
+// A full-file result must be nonempty and actually smaller than the original.
+export function hasPositiveCompletedSavings(sourceBytes, outputBytes) {
+  return outputBytes > 0n && outputBytes < sourceBytes
 }
 
 export function localEncodeEvidenceBlocker({

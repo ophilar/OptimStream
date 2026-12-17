@@ -4,7 +4,7 @@ import type { MeasurementProcessRunner } from '../MeasuredOptimizationService'
 import type { TranscodeOptions } from './types'
 import { normalizeLanguage } from '../../constants/languages'
 import { normalizeVideoCodec } from '../MediaNormalizer'
-import { isSameVideoCodec } from './OptimizationCodecPolicy'
+import { allowsMeasuredVideoConversion, isSameVideoCodec } from './OptimizationCodecPolicy'
 import { buildStreamSelectionPlan, type StreamSelectionPlan } from './StreamSelectionPlan'
 import { validateTargetTranscodeBitrate } from './TargetTranscodePlan'
 
@@ -28,7 +28,11 @@ export function verifyPlannedStreams(sourceAnalysis: FileAnalysisResult, outputA
     }
     verifyPlannedVideo(outputAnalysis, options)
     if (params.encoder === 'copy' && !isSameVideoCodec(sourceAnalysis.video?.codec, outputAnalysis.video.codec)) throw new Error('Stream-copy output changed the video codec')
-    if (params.encoder !== 'copy' && isSameVideoCodec(sourceAnalysis.video?.codec, outputAnalysis.video.codec)) throw new Error('Same-codec video recompression is prohibited')
+    if (params.encoder !== 'copy' && isSameVideoCodec(sourceAnalysis.video?.codec, outputAnalysis.video.codec) &&
+      (!options.targetCodec || !isSameVideoCodec(options.targetCodec, outputAnalysis.video.codec) ||
+        !allowsMeasuredVideoConversion(sourceAnalysis.video?.codec, options.targetCodec))) {
+      throw new Error('Same-codec output does not match a supported approved recompression')
+    }
     const streamPlan = buildStreamSelectionPlan(sourceAnalysis, options)
     for (const [index, sourceIndex] of streamPlan.audioStreamIndexes.entries()) {
       const source = sourceAnalysis.audioTracks.find(track => track.index === sourceIndex)!
