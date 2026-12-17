@@ -732,18 +732,29 @@ export function createOptimStreamObservationStore(directory: string, options: Op
   }
 
   /** Restore only exact frame receipts with compatible original timing. */
+  const readProgressiveAuditBlocks = async (identity: string, points: readonly CandidateEncodingParameters[],
+    metricBasis: OptimizationMetricBasis | undefined, timingMode: NonNullable<OptimStreamObservation['timingMode']>,
+    commandFor: (point: CandidateEncodingParameters) => readonly string[]) => {
+    const candidates = new Map(points.map(point => [candidateEncodingKey(point), point]))
+    const hits = new Map<string, {
+      result: { candidate: MeasuredCandidate; sample: MeasuredCandidateSample }
+      elapsedMs: number | undefined
+      reused: true
+    }>()
+    for (const row of (await read(identity)).toReversed()) {
+      const key = candidateEncodingKey(row.candidate), point = candidates.get(key)
+      if (!point || hits.has(key) || !row.auditSample || (row.timingMode ?? 'isolated') !== timingMode ||
+        !sameOptimizationMetricContract(metricBasis, row.candidate.metricBasis) ||
+        !optimStreamObservationMatches(row.commandFingerprint, commandFor(point))) continue
+      hits.set(key, { result: { candidate: { ...row.candidate, playbackBlockers: [] }, sample: { ...row.auditSample, samplePath: '' } },
+        elapsedMs: row.probeWallMs, reused: true as const })
+    }
+    return hits
+  }
   const readProgressiveAuditBlock = async (identity: string, point: CandidateEncodingParameters,
     metricBasis: OptimizationMetricBasis | undefined, timingMode: NonNullable<OptimStreamObservation['timingMode']>,
-    command: readonly string[]) => {
-    const rows = (await read(identity)).toReversed()
-    const row = rows.find(row => row.auditSample && (row.timingMode ?? 'isolated') === timingMode &&
-      candidateEncodingKey(row.candidate) === candidateEncodingKey(point) &&
-      sameOptimizationMetricContract(metricBasis, row.candidate.metricBasis) &&
-      optimStreamObservationMatches(row.commandFingerprint, command))
-    if (!row?.auditSample) return undefined
-    return { result: { candidate: { ...row.candidate, playbackBlockers: [] }, sample: { ...row.auditSample, samplePath: '' } },
-      elapsedMs: row.probeWallMs, reused: true as const }
-  }
+    command: readonly string[]) =>
+    (await readProgressiveAuditBlocks(identity, [point], metricBasis, timingMode, () => command)).get(candidateEncodingKey(point))
 
   /** Both feasible and oversized scored evidence, excluding the current title. */
   const readTransferObservations = (source: OptimStreamWarmSource,
@@ -1346,5 +1357,5 @@ export function createOptimStreamObservationStore(directory: string, options: Op
     }).immediate())
   }
 
-  return { recordFidelityTransition, readFidelityTransitions, recordAuditRevealTransition, readAuditRevealTransitions, recordJointAuditReveal, readJointAuditReveals, recordTuningProbeReveal, readTuningProbeReveals, readVerifiedOutputFeedback, recordVerifiedOutputFeedback, readRejectedOutputFeedback, recordRejectedOutputFeedback, registerFullFileCalibrationPlan, readFullFileCalibrationPlan, recordFullFileCalibrationTrajectory, rejectFullFileCalibrationPlan, readActiveFullFileCalibration, activateFullFileCalibration, readFullFileReferenceCoordinate, readContextPairByNomination, readMatchedContextShadowCorpus, recordFullFileReferenceCoordinate, readConcurrentBatchCosts, recordConcurrentBatchCost, trainingPriorFingerprint, readMuxProjection, recordMuxProjection, readSourcePacketMetrics, recordSourcePacketMetrics, readSamplingPlan, recordSamplingPlan, recordSelectionApprovals, hasSelectionApproval, read, readExact, readProgressiveAuditBlock, upsert, upsertMany, upsertMeasured, readWarmStarts, readSameSourceWarmStarts, readTransferObservations, upsertSizeRejection, readSizeRejections, archivedObservationCount, upsertMarginalUtilityTrajectory, readMarginalUtilityHistory }
+  return { recordFidelityTransition, readFidelityTransitions, recordAuditRevealTransition, readAuditRevealTransitions, recordJointAuditReveal, readJointAuditReveals, recordTuningProbeReveal, readTuningProbeReveals, readVerifiedOutputFeedback, recordVerifiedOutputFeedback, readRejectedOutputFeedback, recordRejectedOutputFeedback, registerFullFileCalibrationPlan, readFullFileCalibrationPlan, recordFullFileCalibrationTrajectory, rejectFullFileCalibrationPlan, readActiveFullFileCalibration, activateFullFileCalibration, readFullFileReferenceCoordinate, readContextPairByNomination, readMatchedContextShadowCorpus, recordFullFileReferenceCoordinate, readConcurrentBatchCosts, recordConcurrentBatchCost, trainingPriorFingerprint, readMuxProjection, recordMuxProjection, readSourcePacketMetrics, recordSourcePacketMetrics, readSamplingPlan, recordSamplingPlan, recordSelectionApprovals, hasSelectionApproval, read, readExact, readProgressiveAuditBlock, readProgressiveAuditBlocks, upsert, upsertMany, upsertMeasured, readWarmStarts, readSameSourceWarmStarts, readTransferObservations, upsertSizeRejection, readSizeRejections, archivedObservationCount, upsertMarginalUtilityTrajectory, readMarginalUtilityHistory }
 }

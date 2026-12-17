@@ -2570,13 +2570,14 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     const progressiveBlocks = modules.options.solverKind==='anchored-replacement-experimental'&&auditPlan?.independent
       ? auditPlan.windows.map((window,index)=>({index,windows:[window],positions:[auditPlan.positions[index]],
         preparation:{samples:[]},scope:scopeForWindows([window],'finalist-audit')})) : []
+    // Preserve reference and calibrated trajectories' declared reveal policy.
+    const reusableAuditCache=measurementKey&&!session&&!isolatedJointEvidence&&!referenceRun&&!configuredFullFileCalibration&&!reviewDirectory
     const qualificationReceipts=createProgressiveAuditReceiptCache(async(candidate,index,requestSignal)=>{
       let sample
       const result=await measureFinalist(candidate,requestSignal,{...progressiveBlocks[index],onScoredSample:row=>{sample=row}})
       return {candidate:result?.candidates[0],sample}
     },async(candidate,index)=>{
-      // Preserve reference and calibrated trajectories' declared reveal policy.
-      if(!measurementKey||session||isolatedJointEvidence||referenceRun||configuredFullFileCalibration||reviewDirectory)return undefined
+      if(!reusableAuditCache)return undefined
       const previous=await modules.observationStore.readProgressiveAuditBlock(progressiveBlocks[index].scope,
         candidate,metricBasis,timingMode,commandFor(candidate))
       if(!previous||!recommendationQuality(previous.result.candidate,grainPolicy==='remove'?'primary-reference':'symmetric-filtered'))return undefined
@@ -2585,6 +2586,11 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       return previous
     },measurement.poolProgressiveAuditCandidate)
     const qualificationHistory=[], qualificationAttempted=new Set()
+    let cachedAuditPairs, usedCachedAuditPairs=false
+    const prefixScope=count=>scopeForWindows(auditPlan.windows.slice(0,count),'finalist-audit-prefix')
+    const pairOptions={candidateKey:policy.candidateEncodingKey,
+      comparable:policy.isComparableOptimStreamObservation,sameMetricContract:policy.sameOptimizationMetricContract,
+      qualityBasis:grainPolicy==='remove'?'primary-reference':'symmetric-filtered'}
     const fidelityDiscrepancies=new Map(),auditDiscrepancies=new Map()
     const outputFeedbackScope=measurementKey&&sizeRejectionSource&&(anchoredSelection||modules.options.solverKind==='anchored-replacement-experimental')
       ?optimStreamMeasurementKey(['verified-output-feedback-v1',sizeRejectionSource.compatibility,evidenceTimingMode,
@@ -2965,7 +2971,29 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       // A priced continuation uses the actually revealed pooled prefix.
       // This mixed-fidelity panel is model evidence only, not qualification.
       const qualificationModelRows=measured.map(row=>auditProgress.get(policy.candidateEncodingKey(row))?.pooled??row)
-      const auditPairs=({row,block})=>qualificationHistory.filter(entry=>entry.pair&&entry.block===block&&entry.lane===lane(row)).map(entry=>entry.pair)
+      // Reuse already-exposed first-block measurements as model evidence, not
+      // as a newly revealed prefix or independent validation. Later blocks need
+      // their actual pooled parent, not an isolated audit measurement.
+      if(!cachedAuditPairs&&qualificationCandidates.some(candidate=>candidate.block===0)&&reusableAuditCache){
+        const hits=await modules.observationStore.readProgressiveAuditBlocks(progressiveBlocks[0].scope,
+          domainRows,metricBasis,timingMode,row=>commandFor(row))
+        cachedAuditPairs=domainRows.flatMap(row=>{
+          const key=policy.candidateEncodingKey(row),receipt=hits.get(key)
+          const result=receipt?.result
+          if(!result?.sample||result.sample.screeningOnly)return []
+          const pooled=measurement.poolProgressiveAuditCandidate([result])
+          const pair=pooled&&measuredAuditPair(row,pooled,{...pairOptions,baselineScope:measurementScope,
+            refinedScope:prefixScope(1),baselineWallMs:probeWallMsByCandidate.get(key),refinedWallMs:receipt.elapsedMs})
+          return pair&&Number.isFinite(pair.baselineWallMs)&&Number.isFinite(pair.refinedWallMs)?[{lane:lane(row),pair}]:[]
+        })
+        trace?.('cached-audit-pair-support',{block:0,cachedBlocks:hits.size,compatiblePairs:cachedAuditPairs.length})
+      }
+      const auditPairs=({row,block})=>{
+        const matching=entry=>entry.pair&&entry.lane===lane(row)
+        const current=qualificationHistory.filter(entry=>entry.block===block&&matching(entry))
+        const prior=block===0?cachedAuditPairs?.filter(matching)??[]:[]
+        return [...new Map([...prior,...current].map(entry=>[entry.pair.key,entry.pair])).values()]
+      }
       const unpricedAuditReasons={}
       const recordUnpricedAudit=reason=>{ unpricedAuditReasons[reason]=(unpricedAuditReasons[reason]??0)+1 }
       const qualificationEstimates=(comparablePhase&&projectionMatches||qualityProbe)?qualificationCandidates.flatMap(candidate=>{
@@ -2978,7 +3006,9 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
           recordUnpricedAudit('frozen-target-evidence-mismatch')
           return []
         }
-        const estimate=estimateFidelityAction(qualityProbe?decisionRows:qualificationModelRows,target,auditPairs(candidate),{...options,
+        const pairs=auditPairs(candidate)
+        if(block===0&&cachedAuditPairs?.some(entry=>entry.lane===lane(row)))usedCachedAuditPairs=true
+        const estimate=estimateFidelityAction(qualityProbe?decisionRows:qualificationModelRows,target,pairs,{...options,
           ...(qualityProbe?{qualityDiscoveryProjection:qualityProbe.qualityProjection,
             canContinue:()=>!searchSignal.aborted&&performance.now()<budget.tuningDeadline}:
             {effortReference:projection.effortReference,expectedAxes:projection.axes}),baselineWallMs,onUnpriced:recordUnpricedAudit})
@@ -3235,9 +3265,6 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
           :await qualificationReceipts.measure(candidate,block,searchSignal)
         const progress=qualificationReceipts.progress(candidate,progressiveBlocks.length,measurement.poolProgressiveAuditCandidate)
         const audited=progress.nextBlock===block+1?progress.pooled:undefined
-        const prefixScope=count=>scopeForWindows(auditPlan.windows.slice(0,count),'finalist-audit-prefix')
-        const pairOptions={candidateKey:policy.candidateEncodingKey,
-          comparable:policy.isComparableOptimStreamObservation,sameMetricContract:policy.sameOptimizationMetricContract,qualityBasis}
         const pair=audited&&measuredAuditPair(previous.baseline,audited,{...pairOptions,
           baselineScope:block?prefixScope(block):measurementScope,refinedScope:prefixScope(block+1),
           baselineWallMs:previous.baselineWallMs,refinedWallMs:receipt.elapsedMs})
@@ -4138,7 +4165,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       [...tuningEvidence,...auditPlan.windows.map((w,i)=>({...w,label:'audit-'+i}))]):undefined
     let anchoredApproval=anchoredSolver?evaluateFullFileApproval(fullFileCalibration,fullFileEvaluation,
       recommendationPanel?.set?.keys??[],{
-        auditComplete:recommendationPanel?.status==='panel-observed'&&recommendationPanel.prefixes.at(-1)?.blocks===auditPlan?.windows.length,
+        auditComplete:!usedCachedAuditPairs&&recommendationPanel?.status==='panel-observed'&&recommendationPanel.prefixes.at(-1)?.blocks===auditPlan?.windows.length,
         outputPlanIndependent:qualifiedOutputPlan?.independent===true}):undefined
     if(anchoredApproval?.status==='validated'&&(!nativeMetric||!measurementKey||
       modules.options.videoRateCeiling!==undefined||retainedStreams.some(s=>!['audio','subtitle'].includes(s.codec_type))))
@@ -4149,14 +4176,15 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     const stagingApproval=anchoredSolver&&anchoredApproval?.status!=='validated'&&!referenceRun&&
       !session&&!reviewDirectory&&!experimentalMeasurement&&!modules.options.anchoredSearch&&!jointInput
       ?evaluateAuditedStagingApproval({scope:fullFilePolicyScope,selectedKeys:recommendationPanel?.set?.keys,
-        auditComplete:recommendationPanel?.status==='panel-observed'&&recommendationPanel.prefixes.at(-1)?.blocks===auditPlan?.windows.length,
+        auditComplete:!usedCachedAuditPairs&&recommendationPanel?.status==='panel-observed'&&recommendationPanel.prefixes.at(-1)?.blocks===auditPlan?.windows.length,
         outputPlanIndependent:qualifiedOutputPlan?.independent===true,
         eligible:Boolean(nativeMetric&&measurementKey&&sourceIdentity.kind==='filesystem-v1'&&modules.options.videoRateCeiling===undefined&&
           retainedStreams.every(s=>['audio','subtitle'].includes(s.codec_type))&&recommendationPanel?.recommendations.every(row=>isFeasibleAnchoredRecommendation(row,recommendationOptions)))})
       :undefined
     let executionApproval=anchoredApproval?.status==='validated'?anchoredApproval:stagingApproval
-    if(recommendationPanel&&qualificationHistory.length){
+    if(recommendationPanel&&(qualificationHistory.length||usedCachedAuditPairs)){
       recommendationPanel.adaptiveExposure=true
+      if(usedCachedAuditPairs)recommendationPanel.statisticalCoverage=false
       if(recommendationPanel.qualification==='independent-panel-measured')recommendationPanel.qualification='adaptive-panel-measured'
     }
     const diagnosticChoices = capture || anchoredSolver || selection ? undefined : policy.inBudgetOptimStreamChoices(measured, maximumOutputBytesPerSecond, economics)

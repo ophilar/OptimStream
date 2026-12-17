@@ -143,6 +143,11 @@ describe('OptimStreamObservationStore', () => {
       const reopened=createOptimStreamObservationStore(directory)
       expect(await reopened.readProgressiveAuditBlock(identity,row,row.metricBasis,'isolated',command))
         .toMatchObject({elapsedMs:42,reused:true,result:{sample:{...sample,samplePath:''}}})
+      const missing={...row,quality:row.quality+1}
+      const batch=await reopened.readProgressiveAuditBlocks(identity,[missing,row],row.metricBasis,'isolated',()=>command)
+      expect([...batch.values()]).toMatchObject([{elapsedMs:42,reused:true,result:{sample:{samplePath:''}}}])
+      expect((await reopened.readProgressiveAuditBlocks(identity,[row],row.metricBasis,'parallel-devices',()=>command)).size).toBe(0)
+      expect((await reopened.readProgressiveAuditBlocks(identity,[row],row.metricBasis,'isolated',()=>['other'])).size).toBe(0)
       expect(await reopened.readProgressiveAuditBlock(identity,row,row.metricBasis,'parallel-devices',command)).toBeUndefined()
       expect(await reopened.readProgressiveAuditBlock(identity,row,row.metricBasis,'isolated',['other'])).toBeUndefined()
       await expect(store.upsertMeasured(identity,row,{probeWallMs:42,auditSample:{...sample,vmafScores:[1,2]}},()=>command)).rejects.toThrow(/Invalid or oversized/)
