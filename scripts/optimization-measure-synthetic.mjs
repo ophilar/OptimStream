@@ -1388,6 +1388,14 @@ export function sampleProjectionCutoff(maximumRate, { solverKind, sharedAnchored
   return solverKind === 'anchored-replacement-experimental' || sharedAnchoredComparison ? undefined : maximumRate
 }
 
+export function admitsControlContrastAudit(decision, projectionMatches, probe) {
+  const phase = decision?.recommendationPhase?.phase
+  return decision?.acquisitionScope?.stage === 'control-contrast' && Boolean(decision.point) &&
+    (phase === 'recommendation-search' || phase === 'estimated-economic-stop') && Boolean(projectionMatches) &&
+    Number.isFinite(probe?.costSeconds) && probe.costSeconds > 0 &&
+    Number.isFinite(probe.gainPerSecond) && probe.gainPerSecond >= 0
+}
+
 export function auditAcquisitionProgress({ qualificationDomain, eligible, opportunityRate, probe, choice, economicStop = false }) {
   const value = action => ({
     costSeconds: Number.isFinite(action?.costSeconds) ? action.costSeconds : null,
@@ -2269,8 +2277,12 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       }
     }
     if(isolatedJointEvidence)trace?.('measurement-cache',{...measurementCache,readsSkipped:'isolated-joint-evidence'})
-    else if (measurementKey && !qualification && !calibratedPolicy)
+    else if (measurementKey && !qualification && !calibratedPolicy) {
       trace?.('measurement-cache', { ...measurementCache, compatibleWarmStarts: warmStarts.length, transferObservations: transferHistory.length, reusedSizeRejections: sampledSavingsRejections.length })
+      progress?.('measurement-cache', { exactReused: measurementCache.reused,
+        exactWithoutCompatibleTiming: measurementCache.reusedWithoutCompatibleTiming,
+        sizeRejectionsReused: sampledSavingsRejections.length })
+    }
     else if (experimentalMeasurement) trace?.('measurement-cache', { ...measurementCache, readsSkipped: 'isolated-measurement-experiment' })
     // Keep historical timing contracts unchanged for reference, capture and review.
     const evidenceDrivenReserve = Boolean(comparisonMux || (!session && !referenceRun && !experimentalMeasurement &&
@@ -2702,7 +2714,9 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       latestJointEconomics=undefined
       latestJointPanelDecision=undefined
       if (decision?.reason === 'objective-no-time-fit') return contextGate('new-coordinate-time-boundary')
-      if (decision?.acquisitionScope && decision.acquisitionScope.stage !== 'unrestricted') return contextGate('restricted-'+decision.acquisitionScope.stage)
+      const stage = decision?.acquisitionScope?.stage
+      const controlContrast = stage === 'control-contrast'
+      if (stage && stage !== 'unrestricted' && !controlContrast) return contextGate('restricted-'+stage)
       if (search.solverKind !== 'anchored-replacement-experimental' || capture || reviewDirectory || !auditPlan?.independent)
         return contextGate('ineligible-research-mode-or-audit')
       if (!(maximumOutputBytesPerSecond > 0)) return contextGate('missing-measured-positive-video-budget')
@@ -2726,7 +2740,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       const set=preferredKeys?measuredRecommendationSet(decisionRows,{...options,preferredKeysByCardinality:preferredKeys}):initialSet
       // Reuse the acquisition's actual frozen projection. A diagnostic
       // must not solve the same measured recommendation set again.
-      if(probeRevealScope)continuationProjection={axes:set.axes,effortReference:set.effortReference,
+      if(probeRevealScope&&!controlContrast)continuationProjection={axes:set.axes,effortReference:set.effortReference,
         measuredCount:measured.length}
       const selectorSeconds=(performance.now()-modelStarted)/1000
       const pool=coldQualityDiscovery?undefined:nominateAuditReplacementPool(decisionRows,set,options)
@@ -2742,7 +2756,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       // audit loop. A prefix envelope must cover every eligible adaptive
       // decision in the reference trajectory, not only the last panel.
       let liveFullFileHeadroom
-      if((jointEnvelope||referenceObserver||fullFileCalibration?.status==='available')&&lastJointEpoch?.measuredCount===measured.length&&
+      if(!controlContrast&&(jointEnvelope||referenceObserver||fullFileCalibration?.status==='available')&&lastJointEpoch?.measuredCount===measured.length&&
           lastJointEpoch?.attemptedCount===attempted.size){
         const auditRows=domainRows.flatMap(row=>{
           const progress=auditProgress.get(policy.candidateEncodingKey(row))
@@ -2773,7 +2787,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       const nominatedKeys=new Set(pool?.keys??set.keys)
       const alternatives=domainRows.filter(row=>recommendationQuality(row,qualityBasis)&&
         (fullActions||nominatedKeys.has(policy.candidateEncodingKey(row))))
-      const domainStates=domainRows.map(row=>fidelityProgress.read(row,probeWallMsByCandidate.get(policy.candidateEncodingKey(row))))
+      const domainStates=controlContrast?[]:domainRows.map(row=>fidelityProgress.read(row,probeWallMsByCandidate.get(policy.candidateEncodingKey(row))))
       const actionKey=(state,plan)=>JSON.stringify([policy.candidateEncodingKey(state.origin),plan?.transitionKey])
       const fidelityActions=[]
       for(const state of domainStates){
@@ -2814,6 +2828,11 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
           comparablePhase&&projectionMatches&&prediction?prediction.gainPerSecond:undefined}:undefined
       const proposedAcquisition=preferredProbeAcquisition(probe,
         comparablePhase&&projectionMatches?decision?.concurrentProposal:undefined)
+      // Restricted probing must not imply evidence that the whole domain is
+      // exhausted. It may compete with an already measured candidate's
+      // independent audit using the same comparable utility and elapsed cost.
+      if (controlContrast && !admitsControlContrastAudit(decision, projectionMatches, proposedAcquisition))
+        return contextGate('control-contrast-no-comparable-probe')
       const cold=candidates.filter(candidate=>fidelityPairSupport(compatiblePairs(candidate))<2&&
         (fullActions||set.keys.includes(policy.candidateEncodingKey(candidate.state.origin))))
         .map(({state,plan,key})=>({kind:'refine',row:state.origin,actionKey:key,
@@ -2865,7 +2884,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       const modelCost=subsetCostSeconds??selectorSeconds
       const previousModel=modelRefinementHistory.filter(row=>row.signature===signature)
       const modelGain=previousModel.length?previousModel.reduce((sum,row)=>sum+row.gain,0)/previousModel.length:undefined
-      const modelAction=comparablePhase&&projectionMatches&&numericalGap>0&&Number.isFinite(modelCost)&&modelCost>0&&
+      const modelAction=!controlContrast&&comparablePhase&&projectionMatches&&numericalGap>0&&Number.isFinite(modelCost)&&modelCost>0&&
         !modelSnapshot?.complete
         ?{kind:'model-refinement',costSeconds:modelCost,
           gainPerSecond:modelGain===undefined?undefined:Math.min(numericalGap,modelGain)/modelCost,
@@ -2951,7 +2970,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       // Batch ratios learned only by device are scheduling priors. They
       // cannot certify exact action geometry for the new refinement domain.
       const experimentalRefinements=concurrentProbes&&fidelityActions.some(({plan,status})=>plan&&status!=='excluded')
-      const concurrentDomain=combineConcurrentActionDomains([
+      const concurrentDomain=controlContrast?undefined:combineConcurrentActionDomains([
         ...(experimentalRefinements?[{kind:'concurrent',complete:false,pending:0,priced:0,
           reason:'exact-refinement-batch-cost-coverage-unverified'}]:[]),
         decision?.concurrentPricing??{kind:'concurrent',complete:!concurrentProbes,pending:concurrentProbes?undefined:0,priced:concurrentProbes?undefined:0},
@@ -2962,7 +2981,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
           modules.deviceScheduler?.maxScoreCapacity??1,concurrentProbes,automaticPipeline),
         probeMeasuredDomain('probe-refine',fidelityDomainRows,fidelityDomain,fidelityPrices),
         probeMeasuredDomain('probe-qualify',auditDomainRows,qualificationDomain,qualificationPrices)])
-      latestJointEconomics=evaluateJointActionEconomics({remainingUtility,valuation:opportunityRate,domains:[
+      latestJointEconomics=controlContrast?undefined:evaluateJointActionEconomics({remainingUtility,valuation:opportunityRate,domains:[
         {kind:'probe',complete:pricing!==undefined&&decision?.acquisitionScope?.stage==='unrestricted'&&
           decision?.recommendationPhase?.coverage==='model-covered'&&
           decision?.resolution?.unresolvedAttempted.length===0,
@@ -2975,11 +2994,13 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
           priced:modelSnapshot?.complete===true||numericalGap===0?0:modelPriced.length,
           minimumCostSeconds:modelPriced[0]?.costSeconds},
       ]})
-      latestJointEconomics.measuredActionDomains={fidelity:fidelityDomain,qualification:qualificationDomain}
-      latestJointEconomics.utilityBasis=projectionMatches&&calibratedPanel?calibratedPanel.basis:'model-estimated-utility'
-      if(projectionMatches&&liveFullFileHeadroom)latestJointEconomics.statisticalEvidence=liveFullFileHeadroom
+      if (latestJointEconomics) {
+        latestJointEconomics.measuredActionDomains={fidelity:fidelityDomain,qualification:qualificationDomain}
+        latestJointEconomics.utilityBasis=projectionMatches&&calibratedPanel?calibratedPanel.basis:'model-estimated-utility'
+        if(projectionMatches&&liveFullFileHeadroom)latestJointEconomics.statisticalEvidence=liveFullFileHeadroom
+      }
       if(jointEconomicStopReceipt(latestJointEconomics,Number(input.size))){
-        progress?.('acquisition-decision', { auditAcquisition: auditAcquisitionProgress({
+        progress?.('acquisition-decision', { acquisitionScope: stage, auditAcquisition: auditAcquisitionProgress({
           qualificationDomain, eligible: qualificationCandidates.length, opportunityRate, probe: proposedAcquisition, economicStop: true,
         }) })
         return false
@@ -2988,7 +3009,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       // model. Use explicit unpriced learning only before a comparable
       // positive forecast is available, never label it expected improvement.
       const concurrentMeasured=[]
-      if(concurrentProbes&&projectionMatches&&comparablePhase){
+      if(!controlContrast&&concurrentProbes&&projectionMatches&&comparablePhase){
         const bestRate=Math.max(0,opportunityRate??0,proposedAcquisition?.gainPerSecond??0,
           ...estimates.map(a=>a.gainPerSecond),...qualificationEstimates.map(a=>a.gainPerSecond))
         const pricePair=(kind,actions,modelRows,describe)=>{
@@ -3055,7 +3076,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         qualification:qualificationEstimates,modelRefinement:modelPriced,cold:coldActions,
         remainingSeconds:searchBudgetMs===undefined?Infinity:Math.max(0,(budget.tuningDeadline-performance.now())/1000),opportunityRate})
       contextGate('selected-'+(choice?.kind??'none'))
-      progress?.('acquisition-decision', { auditAcquisition: auditAcquisitionProgress({
+      progress?.('acquisition-decision', { acquisitionScope: stage, auditAcquisition: auditAcquisitionProgress({
         qualificationDomain, eligible: qualificationCandidates.length, opportunityRate, probe: proposedAcquisition, choice,
       }) })
       if(choice?.kind==='model-refinement'){

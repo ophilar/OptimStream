@@ -1,6 +1,6 @@
 import { jointAuditContinuationScope, sampleProjectionCutoff, buildLocalSearchCatalogue, resolveBenchmarkCapturePoints, packReplayCatalogue, unpackReplayCatalogue, summarizeSolverDomains, withComparisonCheckpoint, compactComparisonReport, matchedMuxArms, canPersistComparisonTuning, readFrozenComparisonEvidence, freezeComparisonEvidence } from './optimization-measure-synthetic.mjs'
 import { candidateDeviceKey, candidateFamilyKey, candidateEncodingKey, optimStreamMeasurementKey, optimStreamMeasurementScope, optimStreamCommandFingerprint, optimStreamObservationMatches, hashOptimStreamSourceIdentity, resolveOptimStreamSourceIdentity, optimStreamSourceKey, sameOptimStreamSourceStat } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
-import { summarizeSoftwareDecodeChecks, auditAcquisitionProgress } from './optimization-measure-synthetic.mjs'
+import { summarizeSoftwareDecodeChecks, auditAcquisitionProgress, admitsControlContrastAudit } from './optimization-measure-synthetic.mjs'
 import { auditRankedFinalists, independentComparisonPlan, independentValidationPlan, finalistValidationReserveMs, createOptimizationTimeBudget, estimateFinalistPanelMs, planActionableFinalistReserve, evaluateFinalistMeasurement, validateSelectionBindings, createIndependentFinalistPanel, selectIndependentPanelFinalist } from '../src/main/services/OptimizationFinalistValidation.mjs'
 import { optimStreamReportBinding, isTemporalContextPacketStudy, projectedVideoRateCeiling, projectRetainedPacketBudget, resolveTargetMuxPacketBudget, estimateIncrementalMuxOverhead, selectedOutputSizeRejection } from './optimization-measure-synthetic.mjs'
 import { spawnSync } from 'node:child_process'
@@ -748,6 +748,20 @@ test('versioned OptimStream requests reject incompatible contracts before runnin
   const malformed = runStandalone(['--request', '-'], { input: '{bad' })
   assert.equal(malformed.status, 1, malformed.stderr)
   assert.equal(requestErrorEnvelope.parse(JSON.parse(malformed.stdout)).error.kind, 'invalid-request')
+})
+
+test('only a comparable priced control-contrast probe admits competing audit evidence', () => {
+  const decision = { acquisitionScope: { stage: 'control-contrast' }, point: {},
+    recommendationPhase: { phase: 'recommendation-search' } }
+  const probe = { costSeconds: 4, gainPerSecond: .2 }
+  assert.equal(admitsControlContrastAudit(decision, true, probe), true)
+  assert.equal(admitsControlContrastAudit(decision, false, probe), false)
+  assert.equal(admitsControlContrastAudit(decision, true, { ...probe, gainPerSecond: undefined }), false)
+  assert.equal(admitsControlContrastAudit(decision, true, { ...probe, costSeconds: 0 }), false)
+  assert.equal(admitsControlContrastAudit({ ...decision, point: undefined }, true, probe), false)
+  for (const stage of ['hardware-seed', 'hardware-preset', 'software-reserve', 'unrestricted'])
+    assert.equal(admitsControlContrastAudit({ ...decision, acquisitionScope: { stage } }, true, probe), false)
+  assert.equal(admitsControlContrastAudit({ ...decision, recommendationPhase: { phase: 'quality-discovery' } }, true, probe), false)
 })
 
 test('audit acquisition progress reports only compact pricing and selection evidence', () => {
