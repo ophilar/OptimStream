@@ -2996,13 +2996,19 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       }
       const unpricedAuditReasons={}
       const recordUnpricedAudit=reason=>{ unpricedAuditReasons[reason]=(unpricedAuditReasons[reason]??0)+1 }
+      const frozenQualityTargets=qualityProbe?new Map(decisionRows.map(row=>[policy.candidateEncodingKey(row),row])):undefined
+      const qualificationTarget=({row,baseline})=>{
+        if(!frozenQualityTargets)return baseline
+        const target=frozenQualityTargets.get(policy.candidateEncodingKey(row))
+        return target?.sampleResponseFingerprint&&target.sampleResponseFingerprint===baseline.sampleResponseFingerprint?target:undefined
+      }
       const qualificationEstimates=(comparablePhase&&projectionMatches||qualityProbe)?qualificationCandidates.flatMap(candidate=>{
-        const {row,block,baseline,baselineWallMs}=candidate
+        const {row,block,baselineWallMs}=candidate
         // Only replace the response on which the quality probe was priced.
         // An existing audit prefix or a refined tuning response is a different
         // comparison unless its actual nomination is in that frozen panel.
-        const target=qualityProbe?decisionRows.find(point=>policy.candidateEncodingKey(point)===policy.candidateEncodingKey(row)):baseline
-        if(qualityProbe&&(!target?.sampleResponseFingerprint||target.sampleResponseFingerprint!==baseline.sampleResponseFingerprint)){
+        const target=qualificationTarget(candidate)
+        if(!target){
           recordUnpricedAudit('frozen-target-evidence-mismatch')
           return []
         }
@@ -3016,8 +3022,8 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       }):[]
       if(!(comparablePhase&&projectionMatches||qualityProbe)&&qualificationCandidates.length)
         unpricedAuditReasons['incomparable-qualification-phase-or-projection']=qualificationCandidates.length
-      const qualificationCold=qualificationCandidates.filter(candidate=>(fullActions||set.keys.includes(policy.candidateEncodingKey(candidate.row)))&&
-        new Set(auditPairs(candidate).map(pair=>pair.key)).size<2)
+      const qualificationCold=qualificationCandidates.filter(candidate=>qualificationTarget(candidate)&&
+        (fullActions||set.keys.includes(policy.candidateEncodingKey(candidate.row)))&&fidelityPairSupport(auditPairs(candidate))<2)
         .map(({row,block,baseline,baselineWallMs})=>({kind:'qualify',row,block,costSeconds:baselineWallMs/1000*
           progressiveBlocks[block].windows[0].durationSeconds/baseline.sampledDurationSeconds,evidence:'cold-start-audit-learning'}))
       const modelSnapshot=subsetState?.snapshot()
@@ -3036,7 +3042,10 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       // justify the estimated cost at the current opportunity rate.
       const modelCold=modelAction&&modelAction.gainPerSecond===undefined&&
         (!Number.isFinite(opportunityRate)||modelAction.maximumGainPerSecond>opportunityRate)?[modelAction]:[]
-      const coldActions=[...cold,...(qualityProbe?[]:qualificationCold),...modelCold].sort((a,b)=>a.costSeconds-b.costSeconds)
+      // A frozen quality probe is not necessarily affordable or worthwhile.
+      // Let the shared selector consider comparable unpriced audit learning
+      // only if no viable priced action wins; do not invent its expected gain.
+      const coldActions=[...cold,...qualificationCold,...modelCold]
       const pricing=decision?.recommendationPhase?.probePricing
       // The shadow calibration epoch can precede a fidelity or audit reveal.
       // Economic stopping uses only the current frozen projection.

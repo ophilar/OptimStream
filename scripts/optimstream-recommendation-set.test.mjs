@@ -2713,3 +2713,13 @@ test('frozen calibration roster automatically assigns disjoint roles independent
  assert.throws(()=>assignFullFileCalibrationCohort({...input,sourceKeys:sourceKeys.slice(1)}),/Insufficient/)
  assert.throws(()=>assignFullFileCalibrationCohort({...input,sourceKeys:[...sourceKeys,sourceKeys[0]]}),/Invalid/)
 })
+
+test('a comparable cold audit can learn when a priced quality probe cannot win',()=>{
+ const audit={kind:'qualify',costSeconds:2,evidence:'cold-start-audit-learning'}
+ const probe={kind:'probe',costSeconds:5,gainPerSecond:.2}
+ const options={probe,cold:[audit]}
+ assert.equal(selectRecommendationAction({...options,remainingSeconds:3}),audit)
+ assert.equal(selectRecommendationAction({...options,opportunityRate:.3}),audit)
+ assert.equal(selectRecommendationAction({...options,opportunityRate:.1}),probe)
+ assert.equal(selectRecommendationAction({...options,remainingSeconds:1}),undefined)
+})
