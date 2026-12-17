@@ -1,4 +1,4 @@
-import { measuredRecommendationSet, prepareJointQualityDiscovery, isFeasibleAnchoredRecommendation, provisionalRecommendationSet, summarizeRecommendationProjection, recommendationQuality, measuredFidelityPair, matchedFidelityFrameEvidence, estimateFidelityAction, estimateJointFidelityAction, fidelityTransferGeometry, fidelityPairSupport, historicalFidelityPairs, nominateConcurrentRefinement, buildMixedMeasuredActionPanel, summarizeMixedConcurrentDomain, summarizeProbeMeasuredConcurrentDomain, combineConcurrentActionDomains, summarizeConcurrentActionDomain, measuredAuditPair, nominateAuditReplacementPool, selectRecommendationAction, accumulatePairedDiscrepancy, completedOutputDiscrepancies, modelMatchedOutputErrors, stagedOutputScenarios, priceStagedOutputAction, evaluateOutputContinuation, linkedFidelityOutputEvidence, priceAuditCompletion, priceProbeAuditCompletion, priceRefinementAuditCompletion, refinementContinuationHistory, priceJointAuditReveal, priceJointAcquisitionCompletion, priceAdaptiveAuditReveal, outputRevealUtility, estimateOutputOpportunityRate, recommendationVideoRate, recommendationEncodeEffort, evaluateJointActionEconomics, jointEconomicStopReceipt, jointSearchCompletion, preferredProbeAcquisition, createNestedFidelityProgression, estimateTitleMarginalUtilityRate, createMeasuredSubsetRefinement, measuredRecommendationPoints, compatibleRefinedKeys, summarizeMeasuredActionDomain } from '../src/main/services/OptimStreamRecommendationSet.mjs'
+import { measuredRecommendationSet, prepareJointQualityDiscovery, isFeasibleAnchoredRecommendation, provisionalRecommendationSet, summarizeRecommendationProjection, recommendationQuality, measuredFidelityPair, matchedFidelityFrameEvidence, estimateFidelityAction, estimateJointFidelityAction, fidelityTransferGeometry, fidelityPairSupport, historicalFidelityPairs, nominateConcurrentRefinement, buildMixedMeasuredActionPanel, summarizeMixedConcurrentDomain, summarizeProbeMeasuredConcurrentDomain, combineConcurrentActionDomains, summarizeConcurrentActionDomain, measuredAuditPair, nominateAuditReplacementPool, selectRecommendationAction, accumulatePairedDiscrepancy, completedOutputDiscrepancies, modelMatchedOutputErrors, stagedOutputScenarios, priceStagedOutputAction, evaluateOutputContinuation, linkedFidelityOutputEvidence, priceAuditCompletion, priceProbeAuditCompletion, priceRefinementAuditCompletion, refinementContinuationHistory, priceJointAuditReveal, priceJointAcquisitionCompletion, priceAdaptiveAuditReveal, shadowQualificationChoice, outputRevealUtility, estimateOutputOpportunityRate, recommendationVideoRate, recommendationEncodeEffort, evaluateJointActionEconomics, jointEconomicStopReceipt, jointSearchCompletion, preferredProbeAcquisition, createNestedFidelityProgression, estimateTitleMarginalUtilityRate, createMeasuredSubsetRefinement, measuredRecommendationPoints, compatibleRefinedKeys, summarizeMeasuredActionDomain } from '../src/main/services/OptimStreamRecommendationSet.mjs'
 import { independentComparisonPlan, independentValidationPlan, validateFrozenSamplingPlan, orderIndependentAuditPlan, isAbortFrom, createOptimizationTimeBudget, estimateFinalistPanelMs, planActionableFinalistReserve, FINALIST_VALIDATION_POSITIONS, FINALIST_VALIDATION_WINDOW_SECONDS, COMPLETED_OUTPUT_VALIDATION_POSITIONS, createIndependentFinalistPanel, selectIndependentPanelFinalist, evaluateFinalistMeasurement, validateSelectionBindings, selectionApprovalBinding, qualifiedObservationBinding, chooseProgressiveAuditBatch, auditProgressiveRecommendationSet, captureMatchedCataloguePanels, createProgressiveAuditReceiptCache } from '../src/main/services/OptimizationFinalistValidation.mjs'
 import { link, lstat, mkdir, mkdtemp, open, readFile, readdir, stat, statfs } from 'node:fs/promises'
 import { randomInt, randomUUID } from 'node:crypto'
@@ -2978,6 +2978,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       }):[]
       // A priced continuation uses the actually revealed pooled prefix.
       // This mixed-fidelity panel is model evidence only, not qualification.
+      shadowQualificationEpoch(decision?.point,qualificationCandidates,set,phase)
       const qualificationModelRows=measured.map(row=>auditProgress.get(policy.candidateEncodingKey(row))?.pooled??row)
       // Reuse already-exposed first-block measurements as model evidence, not
       // as a newly revealed prefix or independent validation. Later blocks need
@@ -3599,6 +3600,39 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     // regimes; persist each in its existing compatible history scope.
     const auditRevealGeometry=(block,durations,joint)=>JSON.stringify([auditPlan.positions,auditPlan.windows.map(w=>w.durationSeconds),
       joint?durations:durations[0],block,...(block===0?[[samplePositions,searchWindows.map(w=>w.durationSeconds)]]:[])])
+    const shadowQualificationEpoch=(point,candidates,set,phase)=>{
+      if(!probeRevealScope||!point||!candidates.length||!set.keys.length)return
+      const {effortReference}=set,state=continuationState(terminalAuditHistory,effortReference),{terminal,axes,opportunity}=state
+      if(JSON.stringify(axes)!==JSON.stringify(set.axes))return
+      const probeKey=policy.candidateEncodingKey(point),probeGeometry=probeRevealGeometry()
+      const context={sourceKey,terminal,sourceBytes:Number(input.size),durationSeconds:analysis.durationMs/1000,retainedRate:retainedBytesPerSecond}
+      const price=(row,key)=>scenario=>continuationPrice(row,key,effortReference,scenario)
+      const probe=opportunity?priceProbeAuditCompletion(probeRevealHistory,terminalAuditHistory,{
+        ...context,candidateKey:probeKey,lane:policy.candidateDeviceKey(point),geometry:probeGeometry,
+        remainingBlocks:progressiveBlocks.length,terminalPrice:price(point,probeKey)}):undefined
+      const actions=[{...(probe??{key:JSON.stringify(['probe-audit-completion',probeKey,probeGeometry])}),kind:'probe'}]
+      const selected=new Set(set.keys)
+      // Reuse the current shortlist. Other coordinates and batches remain
+      // omitted, and this counterfactual never enters dispatch or stopping.
+      for(const {row,baseline,block} of candidates){
+        const key=policy.candidateEncodingKey(row)
+        if(!selected.has(key))continue
+        const geometry=auditRevealGeometry(block,[baseline.sampledDurationSeconds],false)
+        const args={...context,candidateKey:key,lane:policy.candidateDeviceKey(row),geometry,
+          prefix:continuationPoint(baseline),remainingBlocks:progressiveBlocks.length-block,terminalPrice:price(row,key)}
+        const action=opportunity?priceAuditCompletion(terminalAuditHistory,args):undefined
+        actions.push({...(action??{key:JSON.stringify(['audit-completion',key,geometry])}),kind:'audit'})
+      }
+      if(actions.length<2)return
+      const decision=shadowQualificationChoice({terminal,measurements:actions,axes,opportunityRate:opportunity?.rate,
+        remainingSeconds:Math.max(0,(budget.totalDeadline-performance.now())/1000)})
+      if(!decision)return
+      const receipt={...decision,phase,omittedAuditCoordinates:candidates.length-(actions.length-1)}
+      // Persist the single-output shadow separately from recommendation-set
+      // acquisition and do not dispatch any extra measurement.
+      terminalAuditShadow.push({kind:'same-state-probe-audit',...receipt})
+      trace?.('qualification-action-shadow',receipt)
+    }
     const beginAuditReveal=(actions,projection)=>{
       const joint=Boolean(jointAuditRevealScope),scope=joint?jointAuditRevealScope:terminalAuditScope
       if(!scope||!actions.length||!joint&&actions.length!==1||actions.some(a=>a.block!==actions[0].block)||

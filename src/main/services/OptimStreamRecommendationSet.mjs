@@ -1849,6 +1849,25 @@ export function evaluateOutputContinuation({terminal,measurements=[],axes,opport
     changesSearch:false}
 }
 
+/** Compare only serial actions nominated at one frozen evidence state.
+ * Future encode and suffix costs are priced by the common evaluator once.
+ * A known-subset preference is not permission to stop or execute. */
+export function shadowQualificationChoice({terminal,measurements,axes,opportunityRate,remainingSeconds}){
+  const value=evaluateOutputContinuation({terminal,measurements,axes,opportunityRate,remainingSeconds})
+  if(!value)return undefined
+  const byKey=new Map(measurements.map(row=>[row.key,row.kind]))
+  const priced=(value.actions??[]).map(({key,incrementalNet,measurementCostSeconds,continuationCostSeconds})=>({
+    key,kind:byKey.get(key),incrementalNet,measurementCostSeconds,continuationCostSeconds,
+    gainPerSecond:incrementalNet/measurementCostSeconds}))
+  const best=priced.reduce((a,b)=>b.gainPerSecond>0&&(!a||b.gainPerSecond>a.gainPerSecond)?b:a,undefined)
+  // This diagnostic always omits live alternatives (other coordinates,
+  // fidelity and/or concurrent pairs). Do not summarize their value as zero.
+  return {objective:value.objective,axes,status:value.status,opportunityRate:value.opportunityRate,
+    decision:best?.kind??'insufficient-evidence',...(best?{preferredKey:best.key}:{}),
+    baseline:value.baseline,priced,unpriced:value.unresolved,scope:'nominated-serial-subset',
+    changesSearch:false,statisticalCoverage:false,optimalityCertified:false,publicationQualified:false}
+}
+
 export function completedOutputDiscrepancies(receipts,excludedSource){
   const lanes=new Map(),seen=new Set()
   for(const row of receipts){
