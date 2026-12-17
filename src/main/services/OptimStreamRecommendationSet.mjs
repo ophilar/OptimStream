@@ -716,40 +716,44 @@ export function estimateFidelityAction(measurements,target,pairs,options){
  * Independent product resampling is a model assumption, not calibration.
  * Stop numerical evaluation when its caller's economic work budget expires. */
 export function estimateJointFidelityAction(measurements,actions,options){
+  const reject=reason=>{ options.onUnpriced?.(reason); return undefined }
   const probe=options.newProbe
-  if(!Array.isArray(actions)||!actions.length&&!probe||actions.length+(probe?1:0)>2)return undefined
+  if(!Array.isArray(actions)||!actions.length&&!probe||actions.length+(probe?1:0)>2)return reject("invalid-action-set")
   const basis=options.qualityBasis??'primary-reference',canContinue=options.canContinue??(()=>true)
   const base=measuredRecommendationPoints(measurements,{...options,includeInfeasible:false,
     includeEffort:options.expectedAxes?.length!==3})
   const coldQuality=options.coldQualityDiscovery===true
   const qualityProjection=options.qualityDiscoveryProjection
   if(!base||(!base.length&&!coldQuality)||coldQuality&&(base.length||probe||actions.length!==1)||
-    qualityProjection&&(coldQuality||probe||actions.length!==1))return undefined
+    qualityProjection&&(coldQuality||probe||actions.length!==1))return reject("incompatible-measurement-panel")
   const qualityFrontier=qualityProjection&&prepareJointQualityDiscovery(base)
-  if(qualityProjection&&JSON.stringify(qualityFrontier.frontier)!==qualityProjection.frontierKey)return undefined
+  if(qualityProjection&&JSON.stringify(qualityFrontier.frontier)!==qualityProjection.frontierKey)return reject("quality-frontier-mismatch")
   const selection=qualityProjection?undefined:selectAnchoredRecommendationSet(base,{effortReference:options.effortReference}),reference=selection?.effortReference
-  if(options.expectedAxes&&JSON.stringify(selection.axes)!==JSON.stringify(options.expectedAxes))return undefined
+  if(options.expectedAxes&&JSON.stringify(selection.axes)!==JSON.stringify(options.expectedAxes))return reject("objective-axes-mismatch")
   const projection={...options,effortReference:reference,includeEffort:reference!==undefined,includeInfeasible:false}
   const keys=new Set(),models=[]
   const clamp=q=>Math.max(0,Math.min(100,q))
   for(const {target,pairs,baselineWallMs} of actions){
     const key=options.candidateKey(target)
-    if(keys.has(key)||!measurements.some(row=>options.candidateKey(row)===key)||!Array.isArray(pairs)||
-      !Number.isFinite(baselineWallMs)||baselineWallMs<=0)return undefined
+    if(keys.has(key)||!measurements.some(row=>options.candidateKey(row)===key))return reject("missing-or-duplicate-target")
+    if(!Array.isArray(pairs))return reject("invalid-pair-evidence")
+    if(!Number.isFinite(baselineWallMs)||baselineWallMs<=0)return reject("missing-baseline-timing")
     const targetPoint=measuredRecommendationPoints([target],{...options,includeInfeasible:true})?.[0]
     const usable=pairs.filter(p=>p.qualityBasis===basis&&
       [p.deltaMean,p.deltaP5,p.logRateRatio,p.refinedWallMs,p.baselineWallMs].every(Number.isFinite)&&
       p.refinedWallMs>0&&p.baselineWallMs>0)
-    if(!targetPoint||fidelityPairSupport(usable)<2||
-      (reference!==undefined&&(targetPoint.effort===undefined||usable.some(p=>!Number.isFinite(p.logEffortRatio)))))return undefined
+    if(!targetPoint)return reject("target-metrics-unavailable")
+    if(fidelityPairSupport(usable)<2)return reject("insufficient-compatible-pair-support")
+    if(reference!==undefined&&(targetPoint.effort===undefined||usable.some(p=>!Number.isFinite(p.logEffortRatio))))
+      return reject("encode-effort-evidence-unavailable")
     keys.add(key)
     const weight=p=>Number.isFinite(p.scenarioWeight)&&p.scenarioWeight>0?p.scenarioWeight:1
     const totalWeight=usable.reduce((sum,p)=>sum+weight(p),0)
     const costSeconds=baselineWallMs*usable.reduce((sum,p)=>sum+weight(p)*p.refinedWallMs/p.baselineWallMs,0)/totalWeight/1000
-    if(!Number.isFinite(costSeconds)||costSeconds<=0)return undefined
+    if(!Number.isFinite(costSeconds)||costSeconds<=0)return reject("invalid-estimated-cost")
     const outcomes=[]
     for(const p of usable){
-      if(!canContinue())return undefined
+      if(!canContinue())return reject("valuation-budget-exhausted")
     const quality = recommendationQuality(target,basis)
     const updated = {...target, outputBytes:target.outputBytes*Math.exp(p.logRateRatio),
       ...(reference===undefined ? {} : {encodingDurationMs:target.encodingDurationMs*Math.exp(p.logEffortRatio)})}
@@ -777,7 +781,7 @@ export function estimateJointFidelityAction(measurements,actions,options){
       const points=measuredRecommendationPoints([row],projection)
       return points&&prepareJointQualityDiscovery(points).baseline*weight
     })
-    if(gains.some(g=>!Number.isFinite(g)))return undefined
+    if(gains.some(g=>!Number.isFinite(g)))return reject("scenario-metrics-unavailable")
     const gain=gains.reduce((sum,g)=>sum+g,0)
     return {keys:[model.key],gain,costSeconds:model.costSeconds,gainPerSecond:gain/model.costSeconds,
       scenarios:gains.length,axes:['mean','p5'],evidence:'empty-frontier-paired-quality-discovery',
@@ -790,9 +794,9 @@ export function estimateJointFidelityAction(measurements,actions,options){
     const model=models[0]
     let signedGain=0
     for(const {row,weight} of model.outcomes){
-      if(!canContinue())return undefined
+      if(!canContinue())return reject("valuation-budget-exhausted")
       const actual=measuredRecommendationPoints([row],projection)
-      if(!actual)return undefined
+      if(!actual)return reject("scenario-metrics-unavailable")
       const peers=base.filter(point=>point.key!==model.key)
       signedGain+=weight*(prepareJointQualityDiscovery([...peers,...actual]).baseline-qualityFrontier.baseline)
     }
@@ -805,29 +809,29 @@ export function estimateJointFidelityAction(measurements,actions,options){
     savingsScale:options.maximumVideoRate*options.durationSeconds/options.sourceBytes}):[{rows:[],weight:1}]
   if(!probeOutcomes||probe&&(measurements.some(row=>options.candidateKey(row)===probe.key)||
     !Number.isFinite(probe.costSeconds)||probe.costSeconds<=0||
-    Math.abs((options.maximumVideoRate+options.retainedBytesPerSecond)*options.durationSeconds/options.sourceBytes-1)>1e-12))return undefined
+    Math.abs((options.maximumVideoRate+options.retainedBytesPerSecond)*options.durationSeconds/options.sourceBytes-1)>1e-12))return reject("incompatible-probe-projection")
   if(probe)keys.add(probe.key)
   const scenarios=[],decisions=new Map([[JSON.stringify([...selection.keys].sort()),selection.keys],['[]',[]]])
   const replacements=new Map()
   function visit(index,weight=1){
-    if(!canContinue())return false
+    if(!canContinue())return reject("valuation-budget-exhausted")
     if(index<models.length){
       const model=models[index]
       for(const outcome of model.outcomes){replacements.set(model.key,outcome.row);if(!visit(index+1,weight*outcome.weight))return false}
       replacements.delete(model.key);return true
     }
     const rows=measuredRecommendationPoints(measurements.map(row=>replacements.get(options.candidateKey(row))??row),projection)
-    if(!rows)return false
+    if(!rows)return reject("scenario-metrics-unavailable")
     // Newly measured coordinates are unavailable to the pre-dispatch
     // decision, but may enter the post-dispatch anchored set.
     const existing=selectAnchoredRecommendationSet(rows,{effortReference:reference})
-    if(existing.keys.length&&JSON.stringify(existing.axes)!==JSON.stringify(selection.axes))return false
+    if(existing.keys.length&&JSON.stringify(existing.axes)!==JSON.stringify(selection.axes))return reject("scenario-axes-mismatch")
     decisions.set(JSON.stringify([...existing.keys].sort()),existing.keys)
     for(const outcome of probeOutcomes){
-      if(!canContinue())return false
+      if(!canContinue())return reject("valuation-budget-exhausted")
       const realized=[...rows,...outcome.rows]
       const set=selectAnchoredRecommendationSet(realized,{effortReference:reference})
-      if(set.keys.length&&JSON.stringify(set.axes)!==JSON.stringify(selection.axes))return false
+      if(set.keys.length&&JSON.stringify(set.axes)!==JSON.stringify(selection.axes))return reject("scenario-axes-mismatch")
       scenarios.push({rows:realized,set,weight:weight*outcome.weight})
     }
     return true
@@ -837,10 +841,10 @@ export function estimateJointFidelityAction(measurements,actions,options){
   let informed=0,mass=0
   for(const {rows,set,weight} of scenarios){
     mass+=weight
-    if(!canContinue())return undefined
+    if(!canContinue())return reject("valuation-budget-exhausted")
     let best=0
     for(const [i,choice] of choices.entries()){
-      if(!canContinue())return undefined
+      if(!canContinue())return reject("valuation-budget-exhausted")
       // Same policy as singleton information value: abstain from
       // infeasible coordinates, retaining a feasible quality anchor.
       const selected=rows.filter(row=>choice.includes(row.key))
@@ -856,7 +860,7 @@ export function estimateJointFidelityAction(measurements,actions,options){
   }
   const gain=Math.max(0,(informed-Math.max(...totals))/mass)
   const costSeconds=options.batchCostSeconds??models.reduce((sum,row)=>sum+row.costSeconds,probe?.costSeconds??0)
-  if(!Number.isFinite(costSeconds)||costSeconds<=0)return undefined
+  if(!Number.isFinite(costSeconds)||costSeconds<=0)return reject("invalid-estimated-cost")
   return {keys:[...keys],gain,costSeconds,gainPerSecond:gain/costSeconds,scenarios:scenarios.length,axes:selection.axes,
     effortReference:reference,evidence:probe?'gaussian-empirical-product-information-value':'restricted-empirical-product-information-value',statisticalCoverage:false,optimalityCertified:false}
 }

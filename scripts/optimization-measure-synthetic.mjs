@@ -1421,7 +1421,7 @@ export function acquisitionCoordinateToken(coordinateKey) {
   return optimStreamMeasurementKey(['acquisition-coordinate-v1', coordinateKey]).slice(0, 12)
 }
 
-export function auditAcquisitionProgress({ qualificationDomain, eligible, opportunityRate, probe, choice, economicStop = false }) {
+export function auditAcquisitionProgress({ qualificationDomain, eligible, unpricedReasons = {}, opportunityRate, probe, choice, economicStop = false }) {
   const value = action => ({
     costSeconds: Number.isFinite(action?.costSeconds) ? action.costSeconds : null,
     gainPerSecond: Number.isFinite(action?.gainPerSecond) ? action.gainPerSecond : null,
@@ -1431,6 +1431,7 @@ export function auditAcquisitionProgress({ qualificationDomain, eligible, opport
     auditPending: qualificationDomain.pending,
     auditPriced: qualificationDomain.priced,
     auditUnpriced: qualificationDomain.pending - qualificationDomain.priced,
+    unpricedEligibleAuditsByReason: unpricedReasons,
     opportunityRate: Number.isFinite(opportunityRate) ? opportunityRate : null,
     probe: value(probe),
     selected: {
@@ -1466,7 +1467,19 @@ export function continuationEconomicsProgress({ economics, domains, controlContr
       unpriced: pending !== null && priced !== null ? pending - priced : null,
       minimumCostSeconds: finiteProgressValue(state?.minimumCostSeconds) }
   }
+  const coverage = ['probe', 'fidelity', 'qualification', 'concurrent', 'model-refinement'].map(domain)
   return {
+    stoppingBlockers: [
+      controlContrast && 'restricted-control-contrast',
+      qualityDiscovery && 'quality-discovery',
+      !projectionMatches && 'projection-not-matched',
+      !(Number.isFinite(remainingUtility)&&remainingUtility>=0&&remainingUtility<=1) && 'unknown-remaining-utility',
+      !(Number.isFinite(opportunityRate)&&opportunityRate>0) &&
+        economics?.reason!=='declared-action-domain-exhausted' && 'unknown-opportunity-rate',
+      ...coverage.filter(row=>!row.complete||row.pending===null||row.pending<0||row.priced!==row.pending||
+        row.pending>0&&!(row.minimumCostSeconds>0)).map(row=>'incomplete-'+row.kind+'-coverage'),
+      economics?.reason==='additional-utility-not-excluded' && economics.reason,
+    ].filter(Boolean),
     reason: controlContrast ? 'restricted-control-contrast' : qualityDiscovery ? 'quality-discovery' : economics?.reason ?? 'not-evaluated',
     comparisonComplete: economics?.complete === true,
     estimatedStopSupported: economics?.reason === 'estimated-global-economic-bound' && economics?.adequate === true,
@@ -1486,7 +1499,7 @@ export function continuationEconomicsProgress({ economics, domains, controlContr
       currentTitleIncluded: valuation?.currentTitle ?? false,
       samples: finiteProgressValue(valuation?.samples),
     },
-    domains: ['probe', 'fidelity', 'qualification', 'concurrent', 'model-refinement'].map(domain),
+    domains: coverage,
   }
 }
 
@@ -2953,19 +2966,26 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       // This mixed-fidelity panel is model evidence only, not qualification.
       const qualificationModelRows=measured.map(row=>auditProgress.get(policy.candidateEncodingKey(row))?.pooled??row)
       const auditPairs=({row,block})=>qualificationHistory.filter(entry=>entry.pair&&entry.block===block&&entry.lane===lane(row)).map(entry=>entry.pair)
+      const unpricedAuditReasons={}
+      const recordUnpricedAudit=reason=>{ unpricedAuditReasons[reason]=(unpricedAuditReasons[reason]??0)+1 }
       const qualificationEstimates=(comparablePhase&&projectionMatches||qualityProbe)?qualificationCandidates.flatMap(candidate=>{
         const {row,block,baseline,baselineWallMs}=candidate
         // Only replace the response on which the quality probe was priced.
         // An existing audit prefix or a refined tuning response is a different
         // comparison unless its actual nomination is in that frozen panel.
         const target=qualityProbe?decisionRows.find(point=>policy.candidateEncodingKey(point)===policy.candidateEncodingKey(row)):baseline
-        if(qualityProbe&&(!target?.sampleResponseFingerprint||target.sampleResponseFingerprint!==baseline.sampleResponseFingerprint))return []
+        if(qualityProbe&&(!target?.sampleResponseFingerprint||target.sampleResponseFingerprint!==baseline.sampleResponseFingerprint)){
+          recordUnpricedAudit('frozen-target-evidence-mismatch')
+          return []
+        }
         const estimate=estimateFidelityAction(qualityProbe?decisionRows:qualificationModelRows,target,auditPairs(candidate),{...options,
           ...(qualityProbe?{qualityDiscoveryProjection:qualityProbe.qualityProjection,
             canContinue:()=>!searchSignal.aborted&&performance.now()<budget.tuningDeadline}:
-            {effortReference:projection.effortReference,expectedAxes:projection.axes}),baselineWallMs})
+            {effortReference:projection.effortReference,expectedAxes:projection.axes}),baselineWallMs,onUnpriced:recordUnpricedAudit})
         return estimate?[{...estimate,kind:'qualify',row,block}]:[]
       }):[]
+      if(!(comparablePhase&&projectionMatches||qualityProbe)&&qualificationCandidates.length)
+        unpricedAuditReasons['incomparable-qualification-phase-or-projection']=qualificationCandidates.length
       const qualificationCold=qualificationCandidates.filter(candidate=>(fullActions||set.keys.includes(policy.candidateEncodingKey(candidate.row)))&&
         new Set(auditPairs(candidate).map(pair=>pair.key)).size<2)
         .map(({row,block,baseline,baselineWallMs})=>({kind:'qualify',row,block,costSeconds:baselineWallMs/1000*
@@ -3100,7 +3120,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       })
       if(jointEconomicStopReceipt(latestJointEconomics,Number(input.size))){
         progress?.('acquisition-decision', { acquisitionScope: stage, continuation: logContinuation(), auditAcquisition: auditAcquisitionProgress({
-          qualificationDomain, eligible: qualificationCandidates.length, opportunityRate, probe: proposedAcquisition, economicStop: true,
+          qualificationDomain, eligible: qualificationCandidates.length, unpricedReasons: unpricedAuditReasons, opportunityRate, probe: proposedAcquisition, economicStop: true,
         }) })
         return false
       }
@@ -3176,7 +3196,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         remainingSeconds:searchBudgetMs===undefined?Infinity:Math.max(0,(budget.tuningDeadline-performance.now())/1000),opportunityRate})
       contextGate('selected-'+(choice?.kind??'none'))
       progress?.('acquisition-decision', { acquisitionScope: stage, continuation: logContinuation(), auditAcquisition: auditAcquisitionProgress({
-        qualificationDomain, eligible: qualificationCandidates.length, opportunityRate, probe: proposedAcquisition, choice,
+        qualificationDomain, eligible: qualificationCandidates.length, unpricedReasons: unpricedAuditReasons, opportunityRate, probe: proposedAcquisition, choice,
       }) })
       if(choice?.kind==='model-refinement'){
         const started=performance.now()

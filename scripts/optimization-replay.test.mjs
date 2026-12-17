@@ -841,9 +841,9 @@ test('audit acquisition progress reports only compact pricing and selection evid
   const qualificationDomain = { pending: 8, priced: 3, unresolved: [{ key: 'private-candidate' }] }
   const probe = { kind: 'probe', row: { path: 'private-source' }, costSeconds: 6, gainPerSecond: .1 }
   const choice = { kind: 'probe-measured-pair', actionKind: 'probe-qualify', costSeconds: 8, gainPerSecond: .2, candidate: 'private' }
-  const evidence = auditAcquisitionProgress({ qualificationDomain, eligible: 4, opportunityRate: .15, probe, choice })
+  const evidence = auditAcquisitionProgress({ qualificationDomain, eligible: 4, unpricedReasons: { 'missing-baseline-timing': 1 }, opportunityRate: .15, probe, choice })
   assert.deepEqual(evidence, { auditEligible: 4, auditPending: 8, auditPriced: 3, auditUnpriced: 5,
-    opportunityRate: .15, probe: { costSeconds: 6, gainPerSecond: .1 },
+    unpricedEligibleAuditsByReason: { 'missing-baseline-timing': 1 }, opportunityRate: .15, probe: { costSeconds: 6, gainPerSecond: .1 },
     selected: { kind: 'probe-measured-pair', actionKind: 'probe-qualify', costSeconds: 8, gainPerSecond: .2 } })
   const stop = auditAcquisitionProgress({ qualificationDomain, eligible: 0, economicStop: true })
   assert.equal(stop.opportunityRate, null)
@@ -879,6 +879,8 @@ test('continuation diagnostics separate missing valuations, blocked domains and 
   assert.doesNotMatch(JSON.stringify(pending), /private/)
   const restricted = continuationEconomicsProgress({ ...base, controlContrast: true })
   assert.equal(restricted.reason, 'restricted-control-contrast')
+  assert.deepEqual(restricted.stoppingBlockers, ['restricted-control-contrast', 'unknown-opportunity-rate',
+    'incomplete-probe-coverage', 'incomplete-concurrent-coverage', 'incomplete-model-refinement-coverage'])
   const estimated = continuationEconomicsProgress({ ...base, opportunityRate: .01,
     economics: { complete: true, adequate: true, reason: 'estimated-global-economic-bound', minimumCost: .03, utilityBasis: 'model-estimated-utility' } })
   assert.equal(estimated.estimatedStopSupported, true)

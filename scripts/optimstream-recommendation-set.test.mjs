@@ -142,7 +142,15 @@ test('paired audit can beat a new probe on the same nonempty quality frontier wi
   assert.equal(selectRecommendationAction({probe,qualification:[{ kind: 'qualify', ...better }]}).kind, 'qualify')
   assert.equal(selectRecommendationAction({probe,qualification:[{ kind: 'qualify', ...better }],remainingSeconds:.5}),undefined)
   assert.equal(better.optimalityCertified,false)
-  assert.equal(estimateFidelityAction([row],row,[pair('a',10)],opts),undefined)
+  const rejections=[]
+  assert.equal(estimateFidelityAction([row],row,[pair('a',10)],{...opts,onUnpriced:r=>rejections.push(r)}),undefined)
+  assert.equal(estimateFidelityAction([row],row,[pair('a',10),pair('b',10)],{
+    ...opts,baselineWallMs:undefined,onUnpriced:r=>rejections.push(r),
+  }),undefined)
+  assert.equal(estimateFidelityAction([row],row,[pair('a',10),pair('b',10)],{
+    ...opts,canContinue:()=>false,onUnpriced:r=>rejections.push(r),
+  }),undefined)
+  assert.deepEqual(rejections,['insufficient-compatible-pair-support','missing-baseline-timing','valuation-budget-exhausted'])
   const risk = estimateFidelityAction([row],row,[pair('a',10),pair('b',10,Math.log(2))],opts)
   assert.equal(risk.gain,0)
   assert.equal(selectRecommendationAction({probe,qualification:[{kind:'qualify',...risk}]}).kind,'probe')
