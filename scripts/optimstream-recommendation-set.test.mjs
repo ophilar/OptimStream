@@ -158,6 +158,32 @@ test('paired audit can beat a new probe on the same nonempty quality frontier wi
     ...opts,qualityDiscoveryProjection:{frontierKey:'[]'}, }),undefined)
 })
 
+test('reports quality-audit recourse as unpriced when paired point shifts do not model decision admissibility',()=>{
+  const row=(key,quality,outputBytes)=>({key,outputBytes,sampledDurationSeconds:1,vmafMean:quality,vmafP5:quality})
+  const a=row('candidate',80,80),b=row('alternative',70,70)
+  const opts={sourceBytes:100,durationSeconds:1,retainedBytesPerSecond:0,maximumVideoRate:100,
+    candidateKey:x=>x.key,comparable:()=>true,baselineWallMs:2000,
+    qualityDiscoveryProjection:{frontierKey:JSON.stringify(prepareJointQualityDiscovery([{mean:.8,p5:.8},{mean:.7,p5:.7}]).frontier)}}
+  const pair=(key,ratio,shift=0)=>({key,qualityBasis:'primary-reference',deltaMean:shift,deltaP5:shift,
+    logRateRatio:Math.log(ratio),baselineWallMs:2000,refinedWallMs:1000})
+  const measured=[a,b],mixed=[pair('fits',1),pair('oversized',1.5)]
+  // A conditional qualification policy could select the better valid
+  // coordinate in each scenario: .565 informed versus .49 best fixed.
+  // These observations alone do not bind that admissibility policy.
+  assert.ok(Math.abs((.64+.49)/2-Math.max(.64/2,.49)-.075)<1e-12)
+  assert.equal(estimateFidelityAction(measured,a,mixed,opts).gain,0)
+  const diagnostics=[]
+  const qualification={...opts,actionKind:'qualify',onUnpriced:(reason,details)=>diagnostics.push({reason,...details})}
+  assert.equal(estimateFidelityAction(measured,a,mixed,qualification),undefined)
+  assert.equal(diagnostics[0].reason,'qualification-recourse-unmodeled')
+  assert.equal(diagnostics[0].costSeconds,1)
+  assert.ok(diagnostics[0].signedPointFrontierGain<0)
+  const gains=[pair('better-a',1,10),pair('better-b',1,10)]
+  assert.ok(estimateFidelityAction(measured,a,gains,opts).gain>0)
+  assert.equal(estimateFidelityAction(measured,a,gains,qualification),undefined)
+  assert.ok(diagnostics[1].signedPointFrontierGain>0)
+})
+
 test('uses whole-container savings and requires known retained rates', () => {
   const row = { key: 'a', outputBytes: 60, sampledDurationSeconds: 1, vmafMean: 100, vmafP5: 100, encodingDurationMs: 1000 }
   const options = { sourceBytes: 1000, durationSeconds: 10, retainedBytesPerSecond: 20, maximumVideoRate: 80,

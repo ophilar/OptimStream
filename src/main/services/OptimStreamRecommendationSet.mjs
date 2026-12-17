@@ -716,7 +716,7 @@ export function estimateFidelityAction(measurements,target,pairs,options){
  * Independent product resampling is a model assumption, not calibration.
  * Stop numerical evaluation when its caller's economic work budget expires. */
 export function estimateJointFidelityAction(measurements,actions,options){
-  const reject=reason=>{ options.onUnpriced?.(reason); return undefined }
+  const reject=(reason,details)=>{ options.onUnpriced?.(reason,details); return undefined }
   const probe=options.newProbe
   if(!Array.isArray(actions)||!actions.length&&!probe||actions.length+(probe?1:0)>2)return reject("invalid-action-set")
   const basis=options.qualityBasis??'primary-reference',canContinue=options.canContinue??(()=>true)
@@ -800,6 +800,11 @@ export function estimateJointFidelityAction(measurements,actions,options){
       const peers=base.filter(point=>point.key!==model.key)
       signedGain+=weight*(prepareJointQualityDiscovery([...peers,...actual]).baseline-qualityFrontier.baseline)
     }
+    // Observed point displacement does not tell us which decisions become
+    // admissible after qualification. Without that conditional decision
+    // model, neither a nonpositive nor a positive shift prices this action.
+    if(options.actionKind==='qualify')return reject('qualification-recourse-unmodeled',{
+      signedPointFrontierGain:signedGain,costSeconds:model.costSeconds,scenarios:model.outcomes.length})
     const gain=Math.max(0,signedGain)
     return {keys:[model.key],gain,costSeconds:model.costSeconds,gainPerSecond:gain/model.costSeconds,
       scenarios:model.outcomes.length,axes:['mean','p5'],evidence:'paired-quality-frontier-acquisition',

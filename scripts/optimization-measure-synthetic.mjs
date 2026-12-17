@@ -2998,7 +2998,10 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         return [...new Map([...prior,...current].map(entry=>[entry.pair.key,entry.pair])).values()]
       }
       const unpricedAuditReasons={}
-      const recordUnpricedAudit=reason=>{ unpricedAuditReasons[reason]=(unpricedAuditReasons[reason]??0)+1 }
+      const recordUnpricedAudit=(reason,details)=>{
+        unpricedAuditReasons[reason]=(unpricedAuditReasons[reason]??0)+1
+        if(details)trace?.('audit-valuation-unpriced',{reason,...details})
+      }
       const frozenQualityTargets=qualityProbe?new Map(decisionRows.map(row=>[policy.candidateEncodingKey(row),row])):undefined
       const qualificationTarget=({row,baseline})=>{
         if(!frozenQualityTargets)return baseline
@@ -3020,7 +3023,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         const estimate=estimateFidelityAction(qualityProbe?decisionRows:qualificationModelRows,target,pairs,{...options,
           ...(qualityProbe?{qualityDiscoveryProjection:qualityProbe.qualityProjection,
             canContinue:()=>!searchSignal.aborted&&performance.now()<budget.tuningDeadline}:
-            {effortReference:projection.effortReference,expectedAxes:projection.axes}),baselineWallMs,onUnpriced:recordUnpricedAudit})
+            {effortReference:projection.effortReference,expectedAxes:projection.axes}),actionKind:'qualify',baselineWallMs,onUnpriced:recordUnpricedAudit})
         return estimate?[{...estimate,kind:'qualify',row,block}]:[]
       }):[]
       if(!(comparablePhase&&projectionMatches||qualityProbe)&&qualificationCandidates.length)
