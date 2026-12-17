@@ -26,6 +26,12 @@ export function nativeOptimizationBitDepth(pixelFormat?: string): 8 | 10 | undef
   return pixelFormat === 'yuv420p' ? 8 : pixelFormat === 'yuv420p10le' ? 10 : undefined
 }
 
+/** Explicit same-range alias conversion for filtergraphs which disable automatic conversion. */
+export function fullRangePlanar420Filter(pixelFormat?: string, colorRange?: string): string | undefined {
+  return pixelFormat === 'yuv420p' && colorRange === 'pc'
+    ? 'scale=in_range=pc:out_range=pc,format=yuv420p' : undefined
+}
+
 export function parseFrameRate(frameRateStr?: string): number | undefined {
   if (!frameRateStr || frameRateStr === '0/0') return undefined
 

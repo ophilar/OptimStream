@@ -148,6 +148,8 @@ it.skipIf(process.env.TOTALITY_FFMPEG_SMOKE !== '1')('preserves decoded full-ran
     const result = await service['inspectWindow']('ffmpeg', reference, { startSeconds: 0, durationSeconds: 1 })
     verifyReferenceBoundScoredOutput(sourceTiming, result, resolveOptimizationMetricBasis(sourceTiming))
     expect(result.frameChecksums).toEqual(sourceTiming.frameChecksums)
+    const residual = await service['measureNativeResidual']('ffmpeg', source, window, sourceTiming, [], [])
+    expect(residual).toEqual({ frames: sourceTiming.frames, bitDepth: 8, normalizedRms: { y: 0, u: 0, v: 0 } })
     const scorer = new FfmpegFrameMetricScorer(runner)
     const metric = fullWindowScorer(resolveOptimizationMetricBasis(sourceTiming), sourceTiming)
     const common = { binary: 'ffmpeg', distortedPath: source, distortedStartSeconds: window.startSeconds,

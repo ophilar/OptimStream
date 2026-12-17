@@ -14,7 +14,7 @@ export { OptimStreamTerminationError, MediaProcessExitError }
 import { LEGACY_VMAF_AUDIT, LEGACY_VMAF_MODEL, SDR_VMAF_V1_MODEL, HDR_VMAF_V1_MODEL, VMAF_SCORE_MAXIMUM, resolveOptimizationMetricBasis, assessOptimizationMetricBasis, OptimizationMetricEligibilityError, sameOptimizationMetricContract, type OptimizationMetricBasis } from './OptimizationMetricBasis'
 export { resolveOptimizationMetricBasis, type OptimizationMetricBasis } from './OptimizationMetricBasis'
 
-import { nativeOptimizationBitDepth, normalizeFfmpegPixelEvidence } from './utils/ffprobeMetadata'
+import { fullRangePlanar420Filter, nativeOptimizationBitDepth, normalizeFfmpegPixelEvidence } from './utils/ffprobeMetadata'
 export { nativeOptimizationBitDepth } from './utils/ffprobeMetadata'
 
 import { samplePanelResponseFingerprint } from './transcoding/SamplePanelResponse'
@@ -856,8 +856,7 @@ export class MeasuredOptimizationService {
     if (!pixelFormat || !nativeOptimizationBitDepth(pixelFormat)) return reject('unsupported native pixel format')
     // FFV1 accepts the canonical planar layout, not FFmpeg's yuvj spelling.
     // Keep full-range sample values, and prove the decoded bytes below.
-    const layoutFilter = pixelFormat === 'yuv420p' && colorRange === 'pc'
-      ? 'scale=in_range=pc:out_range=pc,format=yuv420p' : undefined
+    const layoutFilter = fullRangePlanar420Filter(pixelFormat, colorRange)
     const trim = 'trim=duration=' + window.durationSeconds + ',setpts=PTS-STARTPTS'
     await this.processRunner.run(binary, buildMeasuredCandidateArgs([
       '-n', '-v', 'error', '-noauto_conversion_filters', '-i', '<input>', '-map', '0:v:0',
@@ -973,7 +972,8 @@ export class MeasuredOptimizationService {
   ) {
     const bitDepth = nativeOptimizationBitDepth(timing.pixelFormat)
     if (!bitDepth) throw new Error('Residual measurement requires native 8/10-bit 4:2:0')
-    const prefix = `trim=duration=${window.durationSeconds},settb=AVTB,setpts=N,`
+    const layoutFilter = fullRangePlanar420Filter(timing.pixelFormat, timing.colorRange)
+    const prefix = `trim=duration=${window.durationSeconds},settb=AVTB,setpts=N,${layoutFilter ? layoutFilter + ',' : ''}`
     const graph = `[0:v]${prefix}format=pix_fmts=${timing.pixelFormat}[a];[1:v]${prefix}${rightFilter ? rightFilter + ',' : ''}format=pix_fmts=${timing.pixelFormat}[b];[a][b]psnr=shortest=1:repeatlast=0,metadata=print:file=-:direct=1`
     const input = (args: string[]) => [...args, '-ss', String(window.startSeconds), '-noautorotate', '-i', PathUtils.sanitizeAbsolutePath(file)]
     const output = await this.processRunner.run(binary, [
@@ -1452,7 +1452,7 @@ export class MeasuredOptimizationService {
         // threshold; cache it with the existing preparation and observations.
         if (!legacyAudit && metricBasis?.domain === 'sdr' && !request.referenceFilter && !request.referenceInputArgs?.length) {
           grainSource.nativeNoise = await detectSourceNoise(this.processRunner, binary, request.inputPath, {
-            width: source.width, height: source.height, pixelFormat: source.pixelFormat, durationMs: request.durationMs,
+            width: source.width, height: source.height, pixelFormat: source.pixelFormat, colorRange: source.colorRange, durationMs: request.durationMs,
           }, request.signal, undefined, { startsMs: [window.startSeconds * 1000], primaryVideo: true })
         }
         if (source.signalledGrainFrames) grainSource.signalledFrames = source.signalledGrainFrames

@@ -1,3 +1,4 @@
+import { fullRangePlanar420Filter, nativeOptimizationBitDepth } from './utils/ffprobeMetadata'
 import { MediaProcessExitError, OptimStreamTerminationError, runOptimStreamMediaProcess } from './transcoding/OptimStreamMediaProcess'
 import { lstat, mkdtemp, readFile, rm, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -123,13 +124,13 @@ async function compareLibaomWindow(process: SourceNoiseProcess, ffmpeg: string, 
  * on precisely the same original frames. No custom grain estimation. */
 export async function detectSourceNoise(
   process: SourceNoiseProcess, binary: string, sourcePath: string,
-  video: { width?: number; height?: number; durationMs?: number; pixelFormat?: string; index?: number }, signal?: AbortSignal,
+  video: { width?: number; height?: number; durationMs?: number; pixelFormat?: string; colorRange?: string; index?: number }, signal?: AbortSignal,
   libaom?: LibaomComparison,
   plan?: { startsMs: readonly number[]; primaryVideo?: boolean },
 ): Promise<SourceNoiseEvidence> {
   signal?.throwIfAborted()
-  const { pixelFormat, index, durationMs, width, height } = video
-  const bitDepth = pixelFormat === 'yuv420p' ? 8 : pixelFormat === 'yuv420p10le' ? 10 : null
+  const { pixelFormat, index, durationMs, width, height, colorRange } = video
+  const bitDepth = nativeOptimizationBitDepth(pixelFormat) ?? null
   const windows: SourceNoiseWindow[] = []
   const starts = plan?.startsMs ?? POSITIONS.map(position => durationMs! * position)
   let activeStartMs = 0
@@ -149,7 +150,7 @@ export async function detectSourceNoise(
   }
   const filters = [
     `trim=end_frame=${FRAMES}`,
-    `format=pix_fmts=${pixelFormat}`,
+    fullRangePlanar420Filter(pixelFormat, colorRange) ?? `format=pix_fmts=${pixelFormat}`,
     ...Array.from({ length: bitDepth }, (_, i) => `bitplanenoise=bitplane=${i + 1}:filter=0`),
     'metadata=print:file=-:direct=1',
   ].join(',')
