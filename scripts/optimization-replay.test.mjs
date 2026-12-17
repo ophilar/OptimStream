@@ -841,9 +841,12 @@ test('audit acquisition progress reports only compact pricing and selection evid
   const qualificationDomain = { pending: 8, priced: 3, unresolved: [{ key: 'private-candidate' }] }
   const probe = { kind: 'probe', row: { path: 'private-source' }, costSeconds: 6, gainPerSecond: .1 }
   const choice = { kind: 'probe-measured-pair', actionKind: 'probe-qualify', costSeconds: 8, gainPerSecond: .2, candidate: 'private' }
-  const evidence = auditAcquisitionProgress({ qualificationDomain, eligible: 4, unpricedReasons: { 'missing-baseline-timing': 1 }, opportunityRate: .15, probe, choice })
+  const evidence = auditAcquisitionProgress({ qualificationDomain, eligible: 4, unpricedReasons: { 'missing-baseline-timing': 1 }, opportunityRate: .15, probe, choice,
+    qualification:[{costSeconds:2,gainPerSecond:.03,row:{path:'private-source'}},
+      {costSeconds:4,gainPerSecond:.07},{costSeconds:0,gainPerSecond:undefined}] })
   assert.deepEqual(evidence, { auditEligible: 4, auditPending: 8, auditPriced: 3, auditUnpriced: 5,
     unpricedEligibleAuditsByReason: { 'missing-baseline-timing': 1 }, opportunityRate: .15, probe: { costSeconds: 6, gainPerSecond: .1 },
+    bestPricedAudit: { costSeconds: 4, gainPerSecond: .07 },
     selected: { kind: 'probe-measured-pair', actionKind: 'probe-qualify', costSeconds: 8, gainPerSecond: .2 } })
   const stop = auditAcquisitionProgress({ qualificationDomain, eligible: 0, economicStop: true })
   assert.equal(stop.opportunityRate, null)

@@ -120,7 +120,7 @@ export type OptimStreamRecommendationPhase = {
   objectiveTiming?: { wallMs: number; fittingMs: number; predictionMs: number; utilityMs: number;
     economicUtilityMs: number; discoveryUtilityMs: number; replacementUtilityMs: number; unattributedMs: number;
     candidatesVisited: number; freshPredictions: number; cachedPredictions: number; freshChannels: number;
-    cachedChannels: number; freshFits: number; cachedFits: number }
+    cachedChannels: number; freshFits: number; cachedFits: number; deferredForecasts?: number }
   probePricing?: { priced: number; total: number; minimumCostSeconds?: number;
     devices?: { gpuId: string | null; pending: number; priced: number; minimumCostSeconds?: number }[] }
   optimalityCertified: false
@@ -158,6 +158,8 @@ export type OptimStreamFeasibilityPolicy = {
   unsupportedKeys?: ReadonlySet<string>
   /** Initial hardware coverage: rank the restricted seed domain, never stop globally. */
   coverageOnly?: boolean
+  /** A restricted nomination can defer out-of-scope forecasts after finding a real quality blocker. */
+  deferRestrictedForecasts?: boolean
   /** Additional solver nominations for lookahead; full forecast coverage is unchanged. */
   acquisitionNominations?: ReadonlySet<string>
   /** The caller must validate the independent-title receipt against the full
@@ -769,7 +771,24 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
   let qualityBlockingCount = 0
   let qualityBlockingCoordinate: CandidateEncodingParameters | undefined
   let qualityBlockingBounds: OptimStreamEconomicAssessment['qualityBlockingBounds']
-  for (const candidate of forecastPoints) {
+  // Rank eligible coordinates first. An eligible blocker proves the full
+  // frontier cannot be covered; excluded coordinates cannot change the
+  // restricted nomination or repair that blocker on this frozen posterior.
+  // When no blocker was found, still evaluate the entire forecast domain.
+  const deferRestricted=policy.deferRestrictedForecasts&&policy.recommendationAcquisition&&
+    !policy.calibration&&!policy.onForecast&&forecastPoints.length>candidateKeys.size
+  let deferredForecasts=0
+  const nominationForecasts=function*(){
+    if(!deferRestricted){ yield* forecastPoints; return }
+    const excluded: CandidateEncodingParameters[]=[]
+    for(const point of forecastPoints){
+      if(candidateKeys.has(candidateEncodingKey(point)))yield point
+      else excluded.push(point)
+    }
+    if(qualityBlockers>0)deferredForecasts=excluded.length
+    else yield* excluded
+  }
+  for (const candidate of nominationForecasts()) {
     yield
     candidatesVisited++
     const key = candidateDeviceKey(candidate), encodingKey = candidateEncodingKey(candidate)
@@ -1446,7 +1465,8 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
       objectiveTiming: { wallMs, fittingMs, predictionMs, utilityMs: measuredUtilityMs,
         economicUtilityMs: utilityMs, discoveryUtilityMs, replacementUtilityMs,
         unattributedMs: Math.max(0, wallMs - fittingMs - predictionMs - measuredUtilityMs),
-        candidatesVisited, freshPredictions, cachedPredictions, freshChannels, cachedChannels, freshFits, cachedFits },
+        candidatesVisited, freshPredictions, cachedPredictions, freshChannels, cachedChannels, freshFits, cachedFits,
+        ...(deferredForecasts ? { deferredForecasts } : {}) },
       ...(bound ? { economicBound: { ...bound, stop, pricedForecasts: pricedRecommendationForecasts,
         minimumProbeSeconds: minimumRecommendationProbeSeconds } } : {}),
       ...(valuation ? { marginalValuation: { ...valuation, effortReference: valuationReference, phase: valuationPhase } } : {}),

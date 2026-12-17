@@ -1024,3 +1024,29 @@ it('scores frozen simultaneous outcomes by joint density and conditional censori
   expect(pair(x,y,2,1,1,0)).toBeUndefined()
   expect(pair(x,y,0,1,1,0,true,true)).toBeCloseTo(single(x,1,0,true)!+single(y,1,0,true)!,12)
 })
+
+it('skips only excluded forecasts once a restricted quality blocker proves noncoverage',()=>{
+  const a=point('a',20), b=point('a',21), c=point('a',22), excluded=point('b',24)
+  const domain=[a,excluded,b,c], eligible=[b,c]
+  const run=(rows: MeasuredCandidate[],deferRestrictedForecasts:boolean, onForecast?:()=>void)=>{
+    const onRecommendationPhase=vi.fn()
+    const selected=solveOptimStreamProbe(domain,eligible,rows,rows.map(row=>({point:row,probeMs:1000})),100,
+      undefined,false,createOptimStreamPosteriorCache(),[],{
+        history:[],recommendationAcquisition:true,metricModel:'vmaf_v1.0.16_3d0h',
+        recommendationQualityBasis:'primary-reference',recommendationSource:{sourceRate:100,retainedRate:0},
+        economics:{sourceDurationSeconds:10},deferRestrictedForecasts,onRecommendationPhase,onForecast})
+    return {selected,phase:onRecommendationPhase.mock.lastCall![0]}
+  }
+  const rows=[measured(a)]
+  const full=run(rows,false), fast=run(rows,true)
+  expect(fast.selected).toEqual(full.selected)
+  expect(fast.phase).toMatchObject({phase:full.phase.phase,coverage:'incomplete',optimalityCertified:false,
+    objectiveTiming:{candidatesVisited:2,deferredForecasts:1},probePricing:{total:3,priced:2}})
+  expect(fast.phase.remainingUtility).toBeUndefined()
+  const onForecast=vi.fn()
+  expect(run(rows,true,onForecast).phase.objectiveTiming.candidatesVisited).toBe(3)
+  expect(onForecast.mock.calls).toHaveLength(3)
+  const noBlocker=run([measured(a,{vmafMean:100,vmafP5:100})],true)
+  expect(noBlocker.phase.objectiveTiming.candidatesVisited).toBe(3)
+  expect(noBlocker.phase.objectiveTiming.deferredForecasts).toBeUndefined()
+})

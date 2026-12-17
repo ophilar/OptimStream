@@ -1087,7 +1087,8 @@ export async function nextOptimStreamProbeAsync(
     return optimStreamObjectiveSteps(catalogue, choices, explored, evidence, options.maximumOutputBytesPerSecond,
       budget && { ...budget, remainingMs: Math.max(0, deadline - performance.now()),
         onPredictedNoFit: () => { predictedNoFit++; budget.onPredictedNoFit?.() } },
-      options.firstProbe, options.posteriorCache, sizeLowerBounds, feasibilityPolicy && { ...feasibilityPolicy, coverageOnly })
+      options.firstProbe, options.posteriorCache, sizeLowerBounds, feasibilityPolicy && { ...feasibilityPolicy, coverageOnly,
+        deferRestrictedForecasts: !coverageOnly && acquisitionScope?.stage === 'control-contrast' })
   }
   objectiveStartedAt = performance.now()
   let steps = objective(choices, seedChoices.length > 0 && reservedSoftware.length === 0)

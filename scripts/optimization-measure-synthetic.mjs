@@ -1421,11 +1421,13 @@ export function acquisitionCoordinateToken(coordinateKey) {
   return optimStreamMeasurementKey(['acquisition-coordinate-v1', coordinateKey]).slice(0, 12)
 }
 
-export function auditAcquisitionProgress({ qualificationDomain, eligible, unpricedReasons = {}, opportunityRate, probe, choice, economicStop = false }) {
+export function auditAcquisitionProgress({ qualificationDomain, eligible, unpricedReasons = {}, opportunityRate, probe, qualification = [], choice, economicStop = false }) {
   const value = action => ({
     costSeconds: Number.isFinite(action?.costSeconds) ? action.costSeconds : null,
     gainPerSecond: Number.isFinite(action?.gainPerSecond) ? action.gainPerSecond : null,
   })
+  const bestPricedAudit=qualification.reduce((best,action)=>Number.isFinite(action.gainPerSecond)&&
+    (!best||action.gainPerSecond>best.gainPerSecond)?action:best,undefined)
   return {
     auditEligible: eligible,
     auditPending: qualificationDomain.pending,
@@ -1434,6 +1436,7 @@ export function auditAcquisitionProgress({ qualificationDomain, eligible, unpric
     unpricedEligibleAuditsByReason: unpricedReasons,
     opportunityRate: Number.isFinite(opportunityRate) ? opportunityRate : null,
     probe: value(probe),
+    bestPricedAudit: value(bestPricedAudit),
     selected: {
       kind: economicStop ? 'economic-stop' : choice?.kind ?? 'none',
       ...(choice?.actionKind ? { actionKind: choice.actionKind } : {}),
@@ -3159,7 +3162,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       })
       if(jointEconomicStopReceipt(latestJointEconomics,Number(input.size))){
         progress?.('acquisition-decision', { acquisitionScope: stage, continuation: logContinuation(), auditAcquisition: auditAcquisitionProgress({
-          qualificationDomain, eligible: qualificationCandidates.length, unpricedReasons: unpricedAuditReasons, opportunityRate, probe: proposedAcquisition, economicStop: true,
+          qualificationDomain, eligible: qualificationCandidates.length, unpricedReasons: unpricedAuditReasons, opportunityRate, probe: proposedAcquisition, qualification:qualificationEstimates, economicStop: true,
         }) })
         return false
       }
@@ -3235,7 +3238,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         remainingSeconds:searchBudgetMs===undefined?Infinity:Math.max(0,(budget.tuningDeadline-performance.now())/1000),opportunityRate})
       contextGate('selected-'+(choice?.kind??'none'))
       progress?.('acquisition-decision', { acquisitionScope: stage, continuation: logContinuation(), auditAcquisition: auditAcquisitionProgress({
-        qualificationDomain, eligible: qualificationCandidates.length, unpricedReasons: unpricedAuditReasons, opportunityRate, probe: proposedAcquisition, choice,
+        qualificationDomain, eligible: qualificationCandidates.length, unpricedReasons: unpricedAuditReasons, opportunityRate, probe: proposedAcquisition, qualification:qualificationEstimates, choice,
       }) })
       if(choice?.kind==='model-refinement'){
         const started=performance.now()
