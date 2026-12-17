@@ -476,7 +476,7 @@ async function main() {
     return
   }
   if (args[0] === '--request' && (args.length === 2 || args.length === 3 && args[2] === '--supervised' && args[1] !== '-')) {
-    let request, supervisor
+    let request, supervisor, standaloneProgress
     let kind = 'invalid-request'
     try {
       request = productionRequest.parse(await readEvidence(args[1], args[2] === '--supervised' ? 32 * 1024 * 1024 : undefined))
@@ -532,8 +532,17 @@ async function main() {
           samplePositions:selection.samplePositions, sampleDurationSeconds:selection.sampleDurationSeconds,
           selectedExecution:selection,
         } : { ...requestOptions, solverKind: resolveProductionDiscoverySolver(request) }
-        const onProgress = supervisor && !request.reviewDirectory ? phase =>
-          process.stderr.write(JSON.stringify({ event: 'optimization-progress', phase }) + '\n') : undefined
+        if (!supervisor) {
+          const startedAt = performance.now()
+          const operation = selection ? 'encode-selection' : request.operation ?? 'discover'
+          standaloneProgress = (phase, outcome) => process.stderr.write(JSON.stringify({
+            event: 'optimization-progress', operation, phase, pid: process.pid,
+            timestamp: new Date().toISOString(), elapsedMs: Math.round(performance.now() - startedAt), ...outcome,
+          }) + '\n')
+          standaloneProgress('request-start')
+        }
+        const onProgress = request.reviewDirectory ? undefined : standaloneProgress ?? (phase =>
+          process.stderr.write(JSON.stringify({ event: 'optimization-progress', phase }) + '\n'))
         const reviewEvent = options.reviewDirectory ? async event => {
           supervisor?.signal.throwIfAborted()
           const sequence = ++reviewSequence
@@ -585,6 +594,7 @@ async function main() {
           } }))
         } else console.log(JSON.stringify({ protocolVersion: version, ...(selection?{operation:'encode-selection'}:{}), report }))
         process.exitCode = optimizationResultExitCode(report)
+        standaloneProgress?.('request-end', { exitCode: process.exitCode })
       } finally {
         reviewAcknowledgements?.close()
         if (supervisor) {
@@ -606,6 +616,7 @@ async function main() {
       console.log(JSON.stringify(receipt))
       console.error(receipt.error.message)
       process.exitCode = 1
+      standaloneProgress?.('request-end', { exitCode: process.exitCode, errorKind: failure })
     }
     return
   }

@@ -2296,6 +2296,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       }
       if (!await sourceUnchanged()) throw new Error('Source changed during review resumption')
     }
+    progress?.('search-start')
     trace?.('search-start', { searchBudgetMs: searchBudgetMs ?? null, finalistValidationReserveMs: budget.reserveMs, model: metricBasis?.model ?? measurement.VMAF_MODEL_VERSION,
       sourceIdentity, ...(contentSha256 ? { contentSha256 } : {}), measurementScope, qualityAcceptanceEvaluated: !absoluteQualityUnestablished, catalogueSize: catalogue.length, targetCodecs, windows: searchWindows,
       ...(adaptiveQualification ? { adaptiveQualification } : {}),
@@ -3845,6 +3846,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     }
     const searchStop = stopping.reason === 'operational-budget' ? 'measurement-deadline'
       : stopping.reason === 'catalogue-exhausted' ? 'configured-catalogue-exhausted' : stopping.reason
+    progress?.('search-stop: ' + searchStop)
     trace?.('search-stop', { reason: searchStop, searchElapsedMs: tuningElapsedMs, finalistValidationReserveMs: budget.reserveMs, attempted: attempted.size, resolved: resolvedCount,
       measured: measured.length, probeFailures, catalogueSize: catalogue.length, stopping, economicStop: search.economicStop,
       unsupportedCount: search.unsupportedKeys.size })
@@ -4366,6 +4368,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         return {...projected,qualification:receipt.qualification,selectionReceipt:receipt}
       })
     }
+    progress?.('result-assembly')
     trace?.('file-result', { decision, qualityAcceptanceEvaluated: !absoluteQualityUnestablished,
       finalistStatus: validation?.status, encodingStatus: encoding?.status, searchComplete: !partialSearch, stopping })
     const jointReferenceTrajectory=referenceObserver?.finish({

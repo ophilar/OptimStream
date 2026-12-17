@@ -750,6 +750,28 @@ test('versioned OptimStream requests reject incompatible contracts before runnin
   assert.equal(requestErrorEnvelope.parse(JSON.parse(malformed.stdout)).error.kind, 'invalid-request')
 })
 
+test('standalone discovery preserves live phase and terminal failure diagnostics on stderr', () => {
+  const directory = mkdtempSync(path.join(os.tmpdir(), 'optimstream-progress-'))
+  try {
+    const sourcePath = path.join(directory, 'missing-private-source.mkv')
+    const result = runStandalone(['--request', '-'], { input: JSON.stringify({ protocolVersion: 2, sourcePath }) })
+    assert.equal(result.status, 1, result.stderr)
+    const receipt = requestErrorEnvelope.parse(JSON.parse(result.stdout))
+    assert.equal(receipt.error.kind, 'request-failed')
+    const events = result.stderr.split('\n').filter(line => line.startsWith('{"event":"optimization-progress"')).map(JSON.parse)
+    assert.equal(events[0]?.phase, 'request-start')
+    assert.ok(events.slice(1, -1).some(row => row.phase === 'source-probe'))
+    assert.equal(events.at(-1)?.phase, 'request-end')
+    assert.equal(events.at(-1)?.exitCode, 1)
+    assert.equal(events.at(-1)?.errorKind, receipt.error.kind)
+    assert.ok(events[0].pid > 0)
+    assert.ok(events.every(row => row.operation === 'discover' && row.pid === events[0].pid))
+    assert.ok(events.every(row => Number.isFinite(Date.parse(row.timestamp)) && row.elapsedMs >= 0))
+    assert.ok(events.slice(1).every((row, index) => row.elapsedMs >= events[index].elapsedMs))
+    assert.doesNotMatch(JSON.stringify(events), /missing-private-source/)
+  } finally { rmSync(directory, { recursive: true, force: true }) }
+})
+
 test('supervised request cancels when its caller closes stdin', () => {
   const directory = mkdtempSync(path.join(os.tmpdir(), 'optimstream-supervised-'))
   try {
