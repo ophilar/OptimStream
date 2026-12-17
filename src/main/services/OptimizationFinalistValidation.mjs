@@ -419,7 +419,7 @@ export function selectIndependentPanelFinalist(policy, profile, cap, economics, 
  * frame vectors for exact pooling; no disk-cache summary can replace them.
  * Incomplete or unpoolable attempts must not poison later retries. */
 export function createProgressiveAuditReceiptCache(measureBlock, readBlock, poolBlocks) {
-  const receipts=new Map(),prefixes=new Map()
+  const receipts=new Map(),prefixes=new Map(),cacheMisses=new Set()
   const rejected=row=>Boolean(row?.qualityRejectedReason||row?.playbackBlockers?.length)
   const usable=(result,candidate)=>{
     const row=result?.candidate
@@ -427,14 +427,55 @@ export function createProgressiveAuditReceiptCache(measureBlock, readBlock, pool
       (rejected(row)||(!row.incompleteMeasurement&&result.sample&&!result.sample.screeningOnly&&
         (!poolBlocks||poolBlocks([result])))))
   }
+  const readPersisted=async(candidate,index,signal,key)=>{
+    if(cacheMisses.has(key)||!readBlock)return undefined
+    signal?.throwIfAborted?.()
+    const previous=await readBlock(candidate,index,signal)
+    if(previous&&usable(previous.result,candidate)&&!rejected(previous.result.candidate))
+      return {...previous,reused:true,persisted:true}
+    cacheMisses.add(key)
+  }
   return {
+    async hydratePrefix(candidate,blockCount,signal){
+      if(!readBlock)return
+      const coordinate=candidateEncodingKey(candidate)
+      for(let index=0;index<blockCount;index++){
+        const key=JSON.stringify([coordinate,index]),existing=receipts.get(key)
+        if(!existing&&cacheMisses.has(key))break
+        const entry=existing??{pending:readPersisted(candidate,index,signal,key)}
+        if(!existing)receipts.set(key,entry)
+        try{
+          const receipt=await entry.pending
+          if(!usable(receipt?.result,candidate)||rejected(receipt.result.candidate)){
+            if(!existing&&receipts.get(key)===entry)receipts.delete(key)
+            break
+          }
+          if(!existing){
+            entry.receipt=receipt
+            prefixes.delete(coordinate)
+          }
+        }catch(error){
+          if(!existing&&receipts.get(key)===entry)receipts.delete(key)
+          throw error
+        }
+      }
+    },
+    hasPersistedExposure(){
+      return [...receipts.values()].some(entry=>entry.receipt?.persisted)
+    },
     async measure(candidate,index,signal){
       const coordinate=candidateEncodingKey(candidate),key=JSON.stringify([coordinate,index])
-      if(receipts.has(key))return {...await receipts.get(key).pending,reused:true}
+      if(receipts.has(key)){
+        const entry=receipts.get(key)
+        const receipt=await entry.pending
+        if(receipt)return {...receipt,reused:true}
+        if(receipts.get(key)===entry)receipts.delete(key)
+        return this.measure(candidate,index,signal)
+      }
       const pending=(async()=>{
         signal?.throwIfAborted?.()
-        const previous=await readBlock?.(candidate,index,signal)
-        if(previous&&usable(previous.result,candidate)&&!rejected(previous.result.candidate))return {...previous,reused:true}
+        const previous=await readPersisted(candidate,index,signal,key)
+        if(previous)return previous
         const started=performance.now()
         const result=await measureBlock(candidate,index,signal)
         return {result,elapsedMs:performance.now()-started,reused:false}
@@ -466,7 +507,7 @@ export function createProgressiveAuditReceiptCache(measureBlock, readBlock, pool
       const coordinate=candidateEncodingKey(candidate),cached=prefixes.get(coordinate)
       if(cached?.blockCount===blockCount&&cached.poolBlocks===poolBlocks)return {...cached.progress}
       const blocks=[]
-      let elapsedMs=0,rejected=false
+      let elapsedMs=0,paidElapsedMs=0,persistedBlocks=0,rejected=false
       for(let index=0;index<blockCount;index++){
         const receipt=receipts.get(JSON.stringify([coordinate,index]))?.receipt
         if(!receipt)break
@@ -474,9 +515,11 @@ export function createProgressiveAuditReceiptCache(measureBlock, readBlock, pool
         if(row.qualityRejectedReason||row.playbackBlockers?.length){rejected=true;break}
         blocks.push(receipt.result)
         elapsedMs+=receipt.elapsedMs
+        if(receipt.persisted)persistedBlocks++
+        else paidElapsedMs+=receipt.elapsedMs
       }
       const pooled=blocks.length?poolBlocks(blocks):undefined
-      const progress={nextBlock:blocks.length,pooled,elapsedMs,rejected,complete:!rejected&&blocks.length===blockCount&&(blocks.length===0||Boolean(pooled)),
+      const progress={nextBlock:blocks.length,pooled,elapsedMs,paidElapsedMs,persistedBlocks,rejected,complete:!rejected&&blocks.length===blockCount&&(blocks.length===0||Boolean(pooled)),
         usable:blocks.length===0||Boolean(pooled)}
       if(blocks.length||rejected)prefixes.set(coordinate,{blockCount,poolBlocks,progress})
       return {...progress}

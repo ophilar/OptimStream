@@ -2860,6 +2860,14 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       // new-coordinate search, or when evaluating convergence.
       const domainRows=measured.filter(policy.isComparableOptimStreamObservation)
       const domainKeys=domainRows.map(policy.candidateEncodingKey)
+      if(reusableAuditCache&&!experimentalMeasurement&&!modules.options.anchoredSearch&&!jointInput){
+        const nominees=new Set(pool?.keys??set.keys)
+        for(const row of domainRows){
+          if(searchSignal.aborted)break
+          if(nominees.has(policy.candidateEncodingKey(row)))
+            await qualificationReceipts.hydratePrefix(row,progressiveBlocks.length,searchSignal)
+        }
+      }
       const auditProgress=new Map(domainRows.map(row=>[policy.candidateEncodingKey(row),
         qualificationReceipts.progress(row,progressiveBlocks.length,measurement.poolProgressiveAuditCandidate)]))
       // Capture the actual tuning-time audit exposure as well as the final
@@ -4281,9 +4289,12 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     const qualifiedOutputPlan=anchoredSolver&&auditPlan?.independent?independentValidationPlan(measurement,analysis.durationMs,
       COMPLETED_OUTPUT_VALIDATION_POSITIONS,modules.config.transcoding.sampleDurationSeconds,
       [...tuningEvidence,...auditPlan.windows.map((w,i)=>({...w,label:'audit-'+i}))]):undefined
+    const cachedAuditExposure=usedCachedAuditPairs||qualificationReceipts.hasPersistedExposure()
+    const freshCompleteAudit=!cachedAuditExposure&&recommendationPanel?.status==='panel-observed'&&
+      recommendationPanel.prefixes.at(-1)?.blocks===auditPlan?.windows.length
     let anchoredApproval=anchoredSolver?evaluateFullFileApproval(fullFileCalibration,fullFileEvaluation,
       recommendationPanel?.set?.keys??[],{
-        auditComplete:!usedCachedAuditPairs&&recommendationPanel?.status==='panel-observed'&&recommendationPanel.prefixes.at(-1)?.blocks===auditPlan?.windows.length,
+        auditComplete:freshCompleteAudit,
         outputPlanIndependent:qualifiedOutputPlan?.independent===true}):undefined
     if(anchoredApproval?.status==='validated'&&(!nativeMetric||!measurementKey||
       modules.options.videoRateCeiling!==undefined||retainedStreams.some(s=>!['audio','subtitle'].includes(s.codec_type))))
@@ -4294,15 +4305,18 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     const stagingApproval=anchoredSolver&&anchoredApproval?.status!=='validated'&&!referenceRun&&
       !session&&!reviewDirectory&&!experimentalMeasurement&&!modules.options.anchoredSearch&&!jointInput
       ?evaluateAuditedStagingApproval({scope:fullFilePolicyScope,selectedKeys:recommendationPanel?.set?.keys,
-        auditComplete:!usedCachedAuditPairs&&recommendationPanel?.status==='panel-observed'&&recommendationPanel.prefixes.at(-1)?.blocks===auditPlan?.windows.length,
+        auditComplete:freshCompleteAudit,
         outputPlanIndependent:qualifiedOutputPlan?.independent===true,
         eligible:Boolean(nativeMetric&&measurementKey&&sourceIdentity.kind==='filesystem-v1'&&modules.options.videoRateCeiling===undefined&&
           retainedStreams.every(s=>['audio','subtitle'].includes(s.codec_type))&&recommendationPanel?.recommendations.every(row=>isFeasibleAnchoredRecommendation(row,recommendationOptions)))})
       :undefined
     let executionApproval=anchoredApproval?.status==='validated'?anchoredApproval:stagingApproval
-    if(recommendationPanel&&(qualificationHistory.length||usedCachedAuditPairs)){
+    if(recommendationPanel&&(qualificationHistory.length||cachedAuditExposure)){
       recommendationPanel.adaptiveExposure=true
-      if(usedCachedAuditPairs)recommendationPanel.statisticalCoverage=false
+      if(cachedAuditExposure){
+        recommendationPanel.cachedAuditExposure=true
+        recommendationPanel.statisticalCoverage=false
+      }
       if(recommendationPanel.qualification==='independent-panel-measured')recommendationPanel.qualification='adaptive-panel-measured'
     }
     const diagnosticChoices = capture || anchoredSolver || selection ? undefined : policy.inBudgetOptimStreamChoices(measured, maximumOutputBytesPerSecond, economics)

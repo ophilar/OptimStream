@@ -437,6 +437,41 @@ test('progressive audit cache rehydrates exact persisted blocks before dispatch'
  assert.equal(dispatches,1)
 })
 
+test('ordinary valuation sees a persisted prefix without dispatch or fresh qualification',async()=>{
+ const candidate={encoder:'x265',preset:'medium',quality:20}
+ const result={candidate,sample:{vmafScores:[90]}}
+ const pool=()=>candidate
+ let dispatches=0
+ const reads=[]
+ const cache=createProgressiveAuditReceiptCache(async()=>{dispatches++;return result},async(_,index)=>{
+   reads.push(index)
+   return index!==1?{result,elapsedMs:50}:undefined
+ },pool)
+ assert.equal(cache.progress(candidate,3,pool).nextBlock,0)
+ assert.equal(cache.hasPersistedExposure(),false)
+ await cache.hydratePrefix(candidate,3)
+ await cache.hydratePrefix(candidate,3)
+ const prefix=cache.progress(candidate,3,pool)
+ assert.deepEqual(reads,[0,1])
+ assert.equal(dispatches,0)
+ assert.equal(prefix.nextBlock,1)
+ assert.equal(prefix.persistedBlocks,1)
+ assert.equal(prefix.elapsedMs,50)
+ assert.equal(prefix.paidElapsedMs,0)
+ assert.equal((await cache.measure(candidate,0)).persisted,true)
+ await cache.measure(candidate,1)
+ const last=await cache.measure(candidate,2)
+ assert.equal(last.persisted,true)
+ assert.equal(dispatches,1)
+ const complete=cache.progress(candidate,3,pool)
+ assert.equal(complete.complete,true)
+ assert.equal(complete.persistedBlocks,2)
+ assert.ok(Math.abs(complete.paidElapsedMs-(complete.elapsedMs-100))<1e-9)
+ const input={scope:'a'.repeat(64),selectedKeys:['candidate'],eligible:true,outputPlanIndependent:true}
+ assert.equal(evaluateAuditedStagingApproval({...input,auditComplete:complete.complete}).status,'validated')
+ assert.equal(evaluateAuditedStagingApproval({...input,auditComplete:complete.complete&&!cache.hasPersistedExposure()}).status,'insufficient-validation')
+})
+
 test('progressive finalist audit shares frozen blocks and withholds incomplete prefixes',async()=>{
   const metricBasis={model:'vmaf_v1.0.16_3d0h',domain:'sdr',vmafMaximum:100,
     qualityContract:'uncalibrated',colorEvidence:'embedded',rangeEvidence:'embedded'}
