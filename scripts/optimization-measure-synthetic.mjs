@@ -4390,7 +4390,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
           const tuningAnchor=anchoredSelection&&selection?{scope:selection.measurementScope,
             responseFingerprint:selection.tuningResponseFingerprint,
             selectionApprovalIdentity:optimStreamMeasurementKey(selectionApprovalBinding(selection))}:undefined
-          const recordRejection = async (outputBytes, reason, evidence, censored = false) => {
+          const recordRejection = async details => {
             const approved = currentValidation?.winner
             if (!outputFeedbackScope || !approved?.sampleResponseFingerprint || !await sourceUnchanged()) return
             signal.throwIfAborted()
@@ -4398,15 +4398,18 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
             await modules.observationStore.recordRejectedOutputFeedback(outputFeedbackScope, {
               identity: optimStreamMeasurementKey(['rejected-output-v1', sourceKey, coordinate, commandFingerprint,
                 approved.sampleResponseFingerprint, outputAttempt]),
-              method: 'selected-output-v1', outcome: 'rejected', reason, sourceKey, candidateKey: coordinate,
+              method: 'selected-output-v1', outcome: 'rejected', sourceKey, candidateKey: coordinate,
               auditResponseFingerprint: approved.sampleResponseFingerprint, commandFingerprint,
               lane:policy.candidateDeviceKey(selected), auditScope:auditMeasurementScope,
               ...(tuningAnchor?{tuningAnchor}:{}),
-              sourceBytes: Number(input.size), durationSeconds:analysis.durationMs/1000, ...(censored ? { lowerBoundBytes: outputBytes } : { actualOutputBytes: outputBytes }), stageTimesMs: { ...stageTimes },
-              ...(evidence ? { stage: evidence.stage, completeness: 'matched-quality-only', quality: evidence.evidence } :
-                { stage: 'size', completeness: censored ? 'censored-container-bytes' : 'completed-container-bytes' }),
+              sourceBytes: Number(input.size), durationSeconds:analysis.durationMs/1000, stageTimesMs: { ...stageTimes },
+              ...details,
             })
           }
+          const recordSizeRejection = (bytes, reason, censored = false) => recordRejection({
+            reason, stage: 'size', completeness: censored ? 'censored-container-bytes' : 'completed-container-bytes',
+            ...(censored ? { lowerBoundBytes: bytes } : { actualOutputBytes: bytes }),
+          })
           const exportStage = (stage, work) => runLocalExportStage(stage, signal, (event, details) => {
             if (event === 'export-stage-end') stageTimes[stage] = details.wallMs
             if (event === 'export-stage-start') progress?.(stage)
@@ -4415,7 +4418,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
           const encodeScratch = await mkdtemp(path.join(outputDirectory, '.totality-encode-'))
           const staged = path.join(encodeScratch, 'candidate' + outputExtension)
           trace?.('export-candidate-start', { coordinate })
-          let sizeLimitBytes, selectedSizeEvidence
+          let sizeLimitBytes, selectedSizeEvidence, qualityRejection
           try {
             const options = optionsFor(selected)
             const template = modules.command.TranscodeCommandFactory.buildMeasuredCandidateTemplate(options, analysis, outputExtension)
@@ -4438,7 +4441,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
                 const reason = new Error('Encoded result is empty or does not reduce the original size')
                 if (stagedStat.size >= input.size && stagedStat.size > 0n) {
                   const bytes = Number(stagedStat.size)
-                  await recordRejection(bytes, reason.message)
+                  await recordSizeRejection(bytes, reason.message)
                   if (anchoredSelection) selectedSizeEvidence = { bytes, reason, censored: false }
                 }
                 throw reason
@@ -4451,8 +4454,10 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
                 durationMs: analysis.durationMs, samplePositions: validationPositions, qualityProfile, signal, referenceFilter,
                 approvedFinalist: auditPlan && currentValidation?.winner ? { plan: auditPlan, measurement: currentValidation.winner } : undefined,
               })).catch(async error => {
-                if (error instanceof measurement.FullOutputQualityRegressionError && error.evidence)
-                  await recordRejection(Number(stagedStat.size), error.message, error)
+                if (error instanceof measurement.FullOutputQualityRegressionError) {
+                  qualityRejection = matchedOutputQualityRejection(error, Number(input.size), Number(stagedStat.size), stageTimes)
+                  if (qualityRejection.completeness) await recordRejection(qualityRejection)
+                }
                 throw error
               })
               const stagedMetadata = await exportStage('output-metadata', () => probe(staged))
@@ -4529,7 +4534,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
               break
             }
             if (!terminationUnconfirmed && sizeLimitBytes !== undefined && !signal.aborted)
-              await recordRejection(sizeLimitBytes, error.message, undefined, true)
+              await recordSizeRejection(sizeLimitBytes, error.message, true)
             const rejectedSize = anchoredSelection && selectedOutputSizeRejection(error, selectedSizeEvidence, stageTimes, signal)
             if (rejectedSize) {
               outputRejections.push({ coordinate, reason: rejectedSize.reason,
@@ -4540,10 +4545,11 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
               break
             }
             if (!(error instanceof measurement.FullOutputQualityRegressionError)) throw error
-            outputRejections.push({ coordinate, reason: error.message })
+            const rejection = qualityRejection ?? { reason: error.message }
+            outputRejections.push({ coordinate, ...rejection })
             trace?.('export-candidate-rejected', outputRejections.at(-1))
             if(selection){
-              encoding={status:'no-verified-output',reason:error.message}
+              encoding={status:'no-verified-output',...rejection}
               break
             }
           } finally {
@@ -4815,6 +4821,15 @@ export function selectedOutputSizeRejection(error, evidence, stageTimesMs, signa
   if (!evidence || signal.aborted || error !== evidence.reason) return undefined
   return { status: 'no-verified-output', reason: evidence.reason.message, stageTimesMs,
     ...(evidence.censored ? { lowerBoundBytes: evidence.bytes } : { actualOutputBytes: evidence.bytes }) }
+}
+
+/** Report only measured bytes, timings and matched quality on a confirmed
+ * regression. Matched windows do not certify full decode or stream integrity. */
+export function matchedOutputQualityRejection(error, sourceBytes, actualOutputBytes, stageTimesMs) {
+  return {
+    reason: error.message, stage: error.stage, sourceBytes, actualOutputBytes, stageTimesMs: { ...stageTimesMs },
+    ...(error.evidence ? { completeness: 'matched-quality-only', quality: error.evidence } : {}),
+  }
 }
 
 // A full-file result must be nonempty and actually smaller than the original.

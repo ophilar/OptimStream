@@ -2,7 +2,7 @@ import { jointAuditContinuationScope, sampleProjectionCutoff, buildLocalSearchCa
 import { candidateDeviceKey, candidateFamilyKey, candidateEncodingKey, optimStreamMeasurementKey, optimStreamMeasurementScope, optimStreamCommandFingerprint, optimStreamObservationMatches, hashOptimStreamSourceIdentity, resolveOptimStreamSourceIdentity, optimStreamSourceKey, sameOptimStreamSourceStat } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
 import { summarizeSoftwareDecodeChecks, auditAcquisitionProgress, controlContrastAuditProgress, comparableQualityDiscoveryProbe, hasPositiveCompletedSavings, acquisitionCoordinateToken, searchDecisionProgress, continuationEconomicsProgress } from './optimization-measure-synthetic.mjs'
 import { auditRankedFinalists, independentComparisonPlan, independentValidationPlan, finalistValidationReserveMs, createOptimizationTimeBudget, estimateFinalistPanelMs, planActionableFinalistReserve, evaluateFinalistMeasurement, validateSelectionBindings, createIndependentFinalistPanel, selectIndependentPanelFinalist } from '../src/main/services/OptimizationFinalistValidation.mjs'
-import { optimStreamReportBinding, isTemporalContextPacketStudy, projectedVideoRateCeiling, projectRetainedPacketBudget, resolveTargetMuxPacketBudget, estimateIncrementalMuxOverhead, selectedOutputSizeRejection } from './optimization-measure-synthetic.mjs'
+import { optimStreamReportBinding, isTemporalContextPacketStudy, projectedVideoRateCeiling, projectRetainedPacketBudget, resolveTargetMuxPacketBudget, estimateIncrementalMuxOverhead, selectedOutputSizeRejection, matchedOutputQualityRejection } from './optimization-measure-synthetic.mjs'
 import { spawnSync } from 'node:child_process'
 import { requestErrorEnvelope } from '../src/shared/optimstream-protocol.mjs'
 import { nativeOptimStreamCacheDirectory, resolveOptimStreamStorage } from '../src/main/services/transcoding/OptimStreamDataDirectory.mjs'
@@ -2069,6 +2069,29 @@ test('selected execution reports measured or censored size rejection, not an unr
   }
   active.abort()
   assert.equal(selectedOutputSizeRejection(reason, { reason, bytes: 1234 }, timings, active.signal), undefined)
+})
+
+test('matched output regression preserves measured bytes, timing and limited absolute quality evidence', () => {
+  const quality = {
+    metricBasis: { model: 'vmaf_v1.0.16_3d0h', domain: 'sdr', qualityContract: 'uncalibrated' },
+    windows: [{ startSeconds: 20, durationSeconds: 1, frames: 24 }],
+    primary: { frames: 24, approvedMean: 90, approvedP5: 85, outputMean: 89.9, outputP5: 85.1 },
+    pooledDenoised: { frames: 24, approvedMean: 93, approvedP5: 89, outputMean: 92.9, outputP5: 89.1 },
+  }
+  const error = Object.assign(new Error('Matched mean regressed'), { stage: 'primary', evidence: quality })
+  const stageTimesMs = { encoding: 120, 'quality-verification': 15 }
+  const rejection = matchedOutputQualityRejection(error, 1000, 500, stageTimesMs)
+  const encoding = JSON.parse(JSON.stringify({ status: 'no-verified-output', ...rejection }))
+  assert.deepEqual(encoding, {
+    status: 'no-verified-output', reason: error.message, stage: 'primary', sourceBytes: 1000, actualOutputBytes: 500,
+    stageTimesMs, completeness: 'matched-quality-only', quality,
+  })
+  assert.equal(optimizationResultExitCode({ encoding }), 2)
+  stageTimesMs.encoding = 999
+  assert.equal(rejection.stageTimesMs.encoding, 120)
+  const withoutMatchedEvidence = matchedOutputQualityRejection({ message: error.message, stage: 'structural' }, 1000, 500, stageTimesMs)
+  assert.equal(withoutMatchedEvidence.quality, undefined)
+  assert.equal(withoutMatchedEvidence.completeness, undefined)
 })
 
 test('cross-container packets cannot qualify a size ceiling without matched target mux evidence', () => {
