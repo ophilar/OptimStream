@@ -1388,12 +1388,25 @@ export function sampleProjectionCutoff(maximumRate, { solverKind, sharedAnchored
   return solverKind === 'anchored-replacement-experimental' || sharedAnchoredComparison ? undefined : maximumRate
 }
 
-export function admitsControlContrastAudit(decision, projectionMatches, probe) {
+export function controlContrastAuditProgress(decision, projectionMatches, probe) {
   const phase = decision?.recommendationPhase?.phase
-  return decision?.acquisitionScope?.stage === 'control-contrast' && Boolean(decision.point) &&
-    (phase === 'recommendation-search' || phase === 'estimated-economic-stop') && Boolean(projectionMatches) &&
-    Number.isFinite(probe?.costSeconds) && probe.costSeconds > 0 &&
-    Number.isFinite(probe.gainPerSecond) && probe.gainPerSecond >= 0
+  const recommendationPhase = ['quality-discovery', 'recommendation-search', 'estimated-economic-stop', 'fallback'].includes(phase)
+    ? phase : null
+  const blockers = [
+    decision?.acquisitionScope?.stage !== 'control-contrast' && 'not-control-contrast',
+    !decision?.point && 'missing-probe',
+    phase !== 'recommendation-search' && phase !== 'estimated-economic-stop' && 'incomparable-recommendation-phase',
+    !projectionMatches && 'projection-not-matched',
+    !(Number.isFinite(probe?.costSeconds) && probe.costSeconds > 0) && 'missing-positive-probe-cost',
+    !(Number.isFinite(probe?.gainPerSecond) && probe.gainPerSecond >= 0) && 'missing-nonnegative-probe-value',
+  ].filter(Boolean)
+  return { recommendationPhase, blockers }
+}
+
+// The coordinate key represents encoder settings, not the source, its path,
+// the candidate's evidence, or the FFmpeg command and its local arguments.
+export function acquisitionCoordinateToken(coordinateKey) {
+  return optimStreamMeasurementKey(['acquisition-coordinate-v1', coordinateKey]).slice(0, 12)
 }
 
 export function auditAcquisitionProgress({ qualificationDomain, eligible, opportunityRate, probe, choice, economicStop = false }) {
@@ -2438,6 +2451,9 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     }
     const auditCache = { saved: 0 }
     const measureFinalist = async (candidate, auditSignal, block) => {
+        const auditCoordinate = progress ? { coordinate: acquisitionCoordinateToken(policy.candidateEncodingKey(candidate)),
+          block: block?.index === undefined ? null : block.index + 1 } : undefined
+        progress?.('audit-measurement-start', auditCoordinate)
           const measure = async () => {
             const started = performance.now()
             let auditSample
@@ -2472,13 +2488,14 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
           return undefined
         })
         if (result) traceScores('audit', candidate, result)
+        progress?.('audit-measurement-end', { ...auditCoordinate, scored: result?.candidates.length ?? 0 })
         return result
     }
     const finalistPanel = auditPlan?.independent && maximumOutputBytesPerSecond !== undefined
       ? createIndependentFinalistPanel(signal, candidate => measureFinalist(candidate, budget.validationSignal)) : undefined
     const audit = requiresIndependentValidation && Boolean(finalistPanel)
     const progressiveBlocks = modules.options.solverKind==='anchored-replacement-experimental'&&auditPlan?.independent
-      ? auditPlan.windows.map((window,index)=>({windows:[window],positions:[auditPlan.positions[index]],
+      ? auditPlan.windows.map((window,index)=>({index,windows:[window],positions:[auditPlan.positions[index]],
         preparation:{samples:[]},scope:scopeForWindows([window],'finalist-audit')})) : []
     const qualificationReceipts=createProgressiveAuditReceiptCache(async(candidate,index,requestSignal)=>{
       let sample
@@ -2491,6 +2508,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         candidate,metricBasis,timingMode,commandFor(candidate))
       if(!previous||!recommendationQuality(previous.result.candidate,grainPolicy==='remove'?'primary-reference':'symmetric-filtered'))return undefined
       auditCache.reused=(auditCache.reused??0)+1
+      progress?.('audit-cache-hit', { coordinate: acquisitionCoordinateToken(policy.candidateEncodingKey(candidate)), block: index + 1 })
       return previous
     },measurement.poolProgressiveAuditCandidate)
     const qualificationHistory=[], qualificationAttempted=new Set()
@@ -2676,9 +2694,9 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     let continuationProjection
     let contextTrial
     const contextAcquisition=modules.options.captureContextEvidence?{gates:{},maxNominated:0,maxAffordableCold:0}:undefined
-    const contextGate=(reason)=>{
+    const contextGate=(reason,evidence)=>{
       if(contextAcquisition)contextAcquisition.gates[reason]=(contextAcquisition.gates[reason]??0)+1
-      if (!reason.startsWith('selected-')) progress?.('acquisition-gate', { gate: reason })
+      if (!reason.startsWith('selected-')) progress?.('acquisition-gate', { gate: reason, ...evidence })
       return false
     }
     const measuredBatchHistory={refine:historyForKind('refine'),qualify:historyForKind('qualify'),mixed:historyForKind('mixed'),'probe-refine':historyForKind('probe-refine'),'probe-qualify':historyForKind('probe-qualify')},measuredActionBatches=[]
@@ -2831,8 +2849,12 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       // Restricted probing must not imply evidence that the whole domain is
       // exhausted. It may compete with an already measured candidate's
       // independent audit using the same comparable utility and elapsed cost.
-      if (controlContrast && !admitsControlContrastAudit(decision, projectionMatches, proposedAcquisition))
-        return contextGate('control-contrast-no-comparable-probe')
+      if (controlContrast) {
+        const readiness = controlContrastAuditProgress(decision, projectionMatches, proposedAcquisition)
+        if (readiness.blockers.length) return contextGate('control-contrast-no-comparable-probe', {
+          controlContrast: { ...readiness, projectionPresent: Boolean(projection), measuredCandidates: measured.length },
+        })
+      }
       const cold=candidates.filter(candidate=>fidelityPairSupport(compatiblePairs(candidate))<2&&
         (fullActions||set.keys.includes(policy.candidateEncodingKey(candidate.state.origin))))
         .map(({state,plan,key})=>({kind:'refine',row:state.origin,actionKey:key,
@@ -3781,7 +3803,10 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         }
       },
       onDispatchBlocked: (point, reason, remainingMs, dispatchEstimateMs) => trace?.('probe-dispatch-blocked', { reason, point, remainingMs, dispatchEstimateMs }),
-      onProbeStart: (point, remainingMs) => trace?.('probe-start', { point, attempt: attempted.size, remainingBudgetMs: Math.floor(remainingMs) }),
+      onProbeStart: (point, remainingMs) => {
+        trace?.('probe-start', { point, attempt: attempted.size, remainingBudgetMs: Math.floor(remainingMs) })
+        progress?.('tuning-probe-start', { coordinate: acquisitionCoordinateToken(policy.candidateEncodingKey(point)), attempt: attempted.size })
+      },
       refineBeforeProbe: modules.options.jointPanelCapture ? undefined : async decision => {
         const action = await learnFidelity(decision)
         if (action === true) reconcileFinalistReserve('measured-fidelity-or-qualification')

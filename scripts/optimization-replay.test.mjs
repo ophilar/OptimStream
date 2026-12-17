@@ -1,6 +1,6 @@
 import { jointAuditContinuationScope, sampleProjectionCutoff, buildLocalSearchCatalogue, resolveBenchmarkCapturePoints, packReplayCatalogue, unpackReplayCatalogue, summarizeSolverDomains, withComparisonCheckpoint, compactComparisonReport, matchedMuxArms, canPersistComparisonTuning, readFrozenComparisonEvidence, freezeComparisonEvidence } from './optimization-measure-synthetic.mjs'
 import { candidateDeviceKey, candidateFamilyKey, candidateEncodingKey, optimStreamMeasurementKey, optimStreamMeasurementScope, optimStreamCommandFingerprint, optimStreamObservationMatches, hashOptimStreamSourceIdentity, resolveOptimStreamSourceIdentity, optimStreamSourceKey, sameOptimStreamSourceStat } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
-import { summarizeSoftwareDecodeChecks, auditAcquisitionProgress, admitsControlContrastAudit } from './optimization-measure-synthetic.mjs'
+import { summarizeSoftwareDecodeChecks, auditAcquisitionProgress, controlContrastAuditProgress, acquisitionCoordinateToken } from './optimization-measure-synthetic.mjs'
 import { auditRankedFinalists, independentComparisonPlan, independentValidationPlan, finalistValidationReserveMs, createOptimizationTimeBudget, estimateFinalistPanelMs, planActionableFinalistReserve, evaluateFinalistMeasurement, validateSelectionBindings, createIndependentFinalistPanel, selectIndependentPanelFinalist } from '../src/main/services/OptimizationFinalistValidation.mjs'
 import { optimStreamReportBinding, isTemporalContextPacketStudy, projectedVideoRateCeiling, projectRetainedPacketBudget, resolveTargetMuxPacketBudget, estimateIncrementalMuxOverhead, selectedOutputSizeRejection } from './optimization-measure-synthetic.mjs'
 import { spawnSync } from 'node:child_process'
@@ -770,18 +770,32 @@ test('versioned OptimStream requests reject incompatible contracts before runnin
   assert.equal(requestErrorEnvelope.parse(JSON.parse(malformed.stdout)).error.kind, 'invalid-request')
 })
 
-test('only a comparable priced control-contrast probe admits competing audit evidence', () => {
-  const decision = { acquisitionScope: { stage: 'control-contrast' }, point: {},
-    recommendationPhase: { phase: 'recommendation-search' } }
-  const probe = { costSeconds: 4, gainPerSecond: .2 }
-  assert.equal(admitsControlContrastAudit(decision, true, probe), true)
-  assert.equal(admitsControlContrastAudit(decision, false, probe), false)
-  assert.equal(admitsControlContrastAudit(decision, true, { ...probe, gainPerSecond: undefined }), false)
-  assert.equal(admitsControlContrastAudit(decision, true, { ...probe, costSeconds: 0 }), false)
-  assert.equal(admitsControlContrastAudit({ ...decision, point: undefined }, true, probe), false)
+test('control contrast reports each blocked comparison without exposing decision internals', () => {
+  const decision = { acquisitionScope: { stage: 'control-contrast' }, point: { path: 'private-coordinate' },
+    recommendationPhase: { phase: 'recommendation-search', evidence: 'private-evidence' } }
+  const probe = { costSeconds: 4, gainPerSecond: .2, path: 'private-probe' }
+  const readiness = (d, matches, p) => controlContrastAuditProgress(d, matches, p).blockers
+  assert.deepEqual(readiness(decision, true, probe), [])
+  assert.deepEqual(readiness(decision, true, { ...probe, gainPerSecond: 0 }), [])
+  assert.deepEqual(readiness(decision, false, probe), ['projection-not-matched'])
+  assert.deepEqual(readiness(decision, true, { ...probe, gainPerSecond: undefined }), ['missing-nonnegative-probe-value'])
+  assert.deepEqual(readiness(decision, true, { ...probe, costSeconds: 0 }), ['missing-positive-probe-cost'])
+  assert.deepEqual(readiness({ ...decision, point: undefined }, true, probe), ['missing-probe'])
   for (const stage of ['hardware-seed', 'hardware-preset', 'software-reserve', 'unrestricted'])
-    assert.equal(admitsControlContrastAudit({ ...decision, acquisitionScope: { stage } }, true, probe), false)
-  assert.equal(admitsControlContrastAudit({ ...decision, recommendationPhase: { phase: 'quality-discovery' } }, true, probe), false)
+    assert.deepEqual(readiness({ ...decision, acquisitionScope: { stage } }, true, probe), ['not-control-contrast'])
+  assert.deepEqual(controlContrastAuditProgress({ ...decision, recommendationPhase: { phase: 'quality-discovery' } }, false, undefined), {
+    recommendationPhase: 'quality-discovery',
+    blockers: ['incomparable-recommendation-phase', 'projection-not-matched', 'missing-positive-probe-cost', 'missing-nonnegative-probe-value'],
+  })
+  assert.doesNotMatch(JSON.stringify(controlContrastAuditProgress(decision, false, probe)), /private/)
+})
+
+test('default acquisition diagnostics distinguish settings with the same visible encoder and quality', () => {
+  const first = acquisitionCoordinateToken('nvenc_av1|p5|25|lookahead32|aq-on')
+  const second = acquisitionCoordinateToken('nvenc_av1|p5|25|lookahead32|aq-off')
+  assert.match(first, /^[0-9a-f]{12}$/)
+  assert.equal(first, acquisitionCoordinateToken('nvenc_av1|p5|25|lookahead32|aq-on'))
+  assert.notEqual(first, second)
 })
 
 test('audit acquisition progress reports only compact pricing and selection evidence', () => {
