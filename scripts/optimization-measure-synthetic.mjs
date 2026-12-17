@@ -2248,10 +2248,6 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         const info=await lstat(calibrationFile)
         if(!info.isFile()||info.size>64*1024*1024)throw new Error('Invalid local full-file calibration artifact')
         configuredFullFileCalibration=JSON.parse(await readFile(calibrationFile,'utf8'))
-      }else if(modules.observationStore){
-        configuredFullFileCalibration=await modules.observationStore.readActiveFullFileCalibration(fullFilePolicyScope)
-        if(configuredFullFileCalibration&&configuredFullFileCalibration.policyScope!==fullFilePolicyScope)
-          throw new Error('Stored whole-file calibration policy mismatch')
       }
     }
     const trainingSources=referenceRun?canonicalPriorSourceKeys(modules.options.referencePriorSources??
@@ -2580,7 +2576,10 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       ? auditPlan.windows.map((window,index)=>({index,windows:[window],positions:[auditPlan.positions[index]],
         preparation:{samples:[]},scope:scopeForWindows([window],'finalist-audit')})) : []
     // Preserve reference and calibrated trajectories' declared reveal policy.
-    const reusableAuditCache=measurementKey&&!session&&!isolatedJointEvidence&&!referenceRun&&!configuredFullFileCalibration&&!reviewDirectory
+    // Ordinary qualification must use unrevealed audit blocks. Reuse remains
+    // available to tuning evidence, while research/reference runs retain their
+    // declared replay behavior.
+    const reusableAuditCache=measurementKey&&!anchoredSolver&&!session&&!isolatedJointEvidence&&!referenceRun&&!configuredFullFileCalibration&&!reviewDirectory
     const qualificationReceipts=createProgressiveAuditReceiptCache(async(candidate,index,requestSignal)=>{
       let sample
       const result=await measureFinalist(candidate,requestSignal,{...progressiveBlocks[index],onScoredSample:row=>{sample=row}})
@@ -3852,10 +3851,14 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       const rows = anchoredSolver ? fidelityProgress.project(measured) : measured
       const byKey = new Map(rows.map(row=>[policy.candidateEncodingKey(row),row]))
       let keys = []
-      if (audit && anchoredSolver) keys = (buildTuningRecommendationSet(rows)?.keys ?? []).filter(key=>{
+      if (audit && anchoredSolver) {
+        const tuningSet = buildTuningRecommendationSet(rows)
+        const auditPool = tuningSet ? nominateAuditReplacementPool(rows, tuningSet, recommendationOptions) : undefined
+        keys = (auditPool?.keys ?? tuningSet?.keys ?? []).filter(key=>{
         const state=qualificationReceipts.progress(byKey.get(key),progressiveBlocks.length,measurement.poolProgressiveAuditCandidate)
         return !state.complete&&!state.rejected
-      })
+        })
+      }
       if (audit && !anchoredSolver) {
         const economics = { sourceDurationSeconds:analysis.durationMs/1000,sourceSizeBytes:Number(input.size),
           bytesPerComputeSecond:policy.configuredOptimStreamComputeValue() }
@@ -4357,9 +4360,9 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       selected = recommendationPanel?.recommendations[0]
       decision = selected ? recommendationPanel?.status==='panel-prefix-observed'?'research-prefix-relative-recommendation':
         recommendationPanel?.adaptiveExposure?'adaptively-audited-relative-recommendation':'independently-measured-relative-recommendation' : provisionalSet ? 'sample-relative-recommendation' : 'insufficient-validation'
-      validation = executionApproval?.status==='validated'&&selected?
+        validation = executionApproval?.status==='validated'&&selected?
         {status:'validated',winner:selected,qualification:executionApproval,observations:recommendationPanel.observations}:
-        {status:'insufficient-validation',reason:anchoredApproval?.reason??'anchored-calibrated-qualification-pending',
+        {status:'insufficient-validation',reason:stagingApproval?.reason??anchoredApproval?.reason??'independent-audit-incomplete',
           observations:recommendationPanel?.observations??[]}
       if(validation.status==='validated')decision=executionApproval.qualification
     } else if (requiresIndependentValidation && auditPlan) {
