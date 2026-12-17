@@ -709,7 +709,7 @@ export function historicalFidelityPairs(history,{sourceKey,candidateKey,geometry
 
 export function estimateFidelityAction(measurements,target,pairs,options){
   const result=estimateJointFidelityAction(measurements,[{target,pairs,baselineWallMs:options.baselineWallMs}],options)
-  return result&&{...result,key:options.candidateKey(target),evidence:options.coldQualityDiscovery?result.evidence:'restricted-empirical-information-value'}
+  return result&&{...result,key:options.candidateKey(target),evidence:(options.coldQualityDiscovery||options.qualityDiscoveryProjection)?result.evidence:'restricted-empirical-information-value'}
 }
 
 /** Joint empirical information value on one frozen utility projection.
@@ -722,8 +722,12 @@ export function estimateJointFidelityAction(measurements,actions,options){
   const base=measuredRecommendationPoints(measurements,{...options,includeInfeasible:false,
     includeEffort:options.expectedAxes?.length!==3})
   const coldQuality=options.coldQualityDiscovery===true
-  if(!base||(!base.length&&!coldQuality)||coldQuality&&(base.length||probe||actions.length!==1))return undefined
-  const selection=selectAnchoredRecommendationSet(base,{effortReference:options.effortReference}),reference=selection.effortReference
+  const qualityProjection=options.qualityDiscoveryProjection
+  if(!base||(!base.length&&!coldQuality)||coldQuality&&(base.length||probe||actions.length!==1)||
+    qualityProjection&&(coldQuality||probe||actions.length!==1))return undefined
+  const qualityFrontier=qualityProjection&&prepareJointQualityDiscovery(base)
+  if(qualityProjection&&JSON.stringify(qualityFrontier.frontier)!==qualityProjection.frontierKey)return undefined
+  const selection=qualityProjection?undefined:selectAnchoredRecommendationSet(base,{effortReference:options.effortReference}),reference=selection?.effortReference
   if(options.expectedAxes&&JSON.stringify(selection.axes)!==JSON.stringify(options.expectedAxes))return undefined
   const projection={...options,effortReference:reference,includeEffort:reference!==undefined,includeInfeasible:false}
   const keys=new Set(),models=[]
@@ -777,6 +781,24 @@ export function estimateJointFidelityAction(measurements,actions,options){
     const gain=gains.reduce((sum,g)=>sum+g,0)
     return {keys:[model.key],gain,costSeconds:model.costSeconds,gainPerSecond:gain/model.costSeconds,
       scenarios:gains.length,axes:['mean','p5'],evidence:'empty-frontier-paired-quality-discovery',
+      statisticalCoverage:false,optimalityCertified:false}
+  }
+  if(qualityProjection){
+    // Same feasible joint mean/P5 area as the new-coordinate objective.
+    // Replace the incumbent measurement in each outcome; do not count both,
+    // and keep losses signed before averaging the paired reveal scenarios.
+    const model=models[0]
+    let signedGain=0
+    for(const {row,weight} of model.outcomes){
+      if(!canContinue())return undefined
+      const actual=measuredRecommendationPoints([row],projection)
+      if(!actual)return undefined
+      const peers=base.filter(point=>point.key!==model.key)
+      signedGain+=weight*(prepareJointQualityDiscovery([...peers,...actual]).baseline-qualityFrontier.baseline)
+    }
+    const gain=Math.max(0,signedGain)
+    return {keys:[model.key],gain,costSeconds:model.costSeconds,gainPerSecond:gain/model.costSeconds,
+      scenarios:model.outcomes.length,axes:['mean','p5'],evidence:'paired-quality-frontier-acquisition',
       statisticalCoverage:false,optimalityCertified:false}
   }
   const probeOutcomes=probe?gaussianRecommendationOutcomes(probe,{effortReference:reference,

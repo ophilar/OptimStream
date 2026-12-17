@@ -180,6 +180,7 @@ export type OptimStreamProbePrediction = {
   meanUpper?: number
   cambiLower?: number
   encodeEffortLower?: number
+  qualityDiscoveryAcquisition?: { qualityBasis: RecommendationQualityBasis; frontierKey: string; costSeconds: number; gainPerSecond: number }
   recommendationAcquisition?: { axes: readonly string[]; effortReference?: number; incumbentKeys: readonly string[]; expectedGainLower: number; gainPerSecond: number;
     channels?: readonly GaussianUtilityAxis[] }
   transferGuard?: Partial<Record<keyof HierarchicalChannels, { weight: number; scored: number }>>
@@ -649,6 +650,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
     }) : []
   const replacement = prepareAnchoredReplacementGain(recommendationPoints,{refinement:policy.recommendationRefinement?.current})
   const jointQuality = anchoredDomain ? prepareJointQualityDiscovery(recommendationPoints) : undefined
+  const qualityFrontierKey = jointQuality ? JSON.stringify(jointQuality.frontier) : undefined
   let bestQuality: HierarchicalPrediction | undefined, bestQualityRate = -Infinity
   let qualityForecasts = 0, qualityBlockers = 0, pricedRecommendationForecasts = 0
   let minimumRecommendationProbeSeconds = Infinity
@@ -1005,7 +1007,14 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
           const perSecond = gain * Math.exp(logFinish) / probeSeconds
           if (perSecond > bestQualityRate) {
             bestQualityRate = perSecond
-            bestQuality = { ...proposal(), gainPerSecond: perSecond }
+            const candidateProposal = proposal()
+            bestQuality = { ...candidateProposal, gainPerSecond: perSecond,
+              ...(candidateProposal.prediction && qualityFrontierKey && recommendationBasis ? {
+                prediction: { ...candidateProposal.prediction, qualityDiscoveryAcquisition: {
+                  qualityBasis: recommendationBasis, frontierKey: qualityFrontierKey,
+                  costSeconds: probeSeconds, gainPerSecond: perSecond,
+                } },
+              } : {}) }
           }
         }
       }

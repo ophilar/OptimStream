@@ -1,4 +1,4 @@
-import { measuredRecommendationSet, isFeasibleAnchoredRecommendation, provisionalRecommendationSet, summarizeRecommendationProjection, recommendationQuality, measuredFidelityPair, matchedFidelityFrameEvidence, estimateFidelityAction, estimateJointFidelityAction, fidelityTransferGeometry, fidelityPairSupport, historicalFidelityPairs, nominateConcurrentRefinement, buildMixedMeasuredActionPanel, summarizeMixedConcurrentDomain, summarizeProbeMeasuredConcurrentDomain, combineConcurrentActionDomains, summarizeConcurrentActionDomain, measuredAuditPair, nominateAuditReplacementPool, selectRecommendationAction, accumulatePairedDiscrepancy, completedOutputDiscrepancies, modelMatchedOutputErrors, stagedOutputScenarios, priceStagedOutputAction, evaluateOutputContinuation, linkedFidelityOutputEvidence, priceAuditCompletion, priceProbeAuditCompletion, priceRefinementAuditCompletion, refinementContinuationHistory, priceJointAuditReveal, priceJointAcquisitionCompletion, priceAdaptiveAuditReveal, outputRevealUtility, estimateOutputOpportunityRate, recommendationVideoRate, recommendationEncodeEffort, evaluateJointActionEconomics, jointEconomicStopReceipt, jointSearchCompletion, preferredProbeAcquisition, createNestedFidelityProgression, estimateTitleMarginalUtilityRate, createMeasuredSubsetRefinement, measuredRecommendationPoints, compatibleRefinedKeys, summarizeMeasuredActionDomain } from '../src/main/services/OptimStreamRecommendationSet.mjs'
+import { measuredRecommendationSet, prepareJointQualityDiscovery, isFeasibleAnchoredRecommendation, provisionalRecommendationSet, summarizeRecommendationProjection, recommendationQuality, measuredFidelityPair, matchedFidelityFrameEvidence, estimateFidelityAction, estimateJointFidelityAction, fidelityTransferGeometry, fidelityPairSupport, historicalFidelityPairs, nominateConcurrentRefinement, buildMixedMeasuredActionPanel, summarizeMixedConcurrentDomain, summarizeProbeMeasuredConcurrentDomain, combineConcurrentActionDomains, summarizeConcurrentActionDomain, measuredAuditPair, nominateAuditReplacementPool, selectRecommendationAction, accumulatePairedDiscrepancy, completedOutputDiscrepancies, modelMatchedOutputErrors, stagedOutputScenarios, priceStagedOutputAction, evaluateOutputContinuation, linkedFidelityOutputEvidence, priceAuditCompletion, priceProbeAuditCompletion, priceRefinementAuditCompletion, refinementContinuationHistory, priceJointAuditReveal, priceJointAcquisitionCompletion, priceAdaptiveAuditReveal, outputRevealUtility, estimateOutputOpportunityRate, recommendationVideoRate, recommendationEncodeEffort, evaluateJointActionEconomics, jointEconomicStopReceipt, jointSearchCompletion, preferredProbeAcquisition, createNestedFidelityProgression, estimateTitleMarginalUtilityRate, createMeasuredSubsetRefinement, measuredRecommendationPoints, compatibleRefinedKeys, summarizeMeasuredActionDomain } from '../src/main/services/OptimStreamRecommendationSet.mjs'
 import { independentComparisonPlan, independentValidationPlan, validateFrozenSamplingPlan, orderIndependentAuditPlan, isAbortFrom, createOptimizationTimeBudget, estimateFinalistPanelMs, planActionableFinalistReserve, FINALIST_VALIDATION_POSITIONS, FINALIST_VALIDATION_WINDOW_SECONDS, COMPLETED_OUTPUT_VALIDATION_POSITIONS, createIndependentFinalistPanel, selectIndependentPanelFinalist, evaluateFinalistMeasurement, validateSelectionBindings, selectionApprovalBinding, qualifiedObservationBinding, chooseProgressiveAuditBatch, auditProgressiveRecommendationSet, captureMatchedCataloguePanels, createProgressiveAuditReceiptCache } from '../src/main/services/OptimizationFinalistValidation.mjs'
 import { link, lstat, mkdir, mkdtemp, open, readFile, readdir, stat, statfs } from 'node:fs/promises'
 import { randomInt, randomUUID } from 'node:crypto'
@@ -1388,15 +1388,27 @@ export function sampleProjectionCutoff(maximumRate, { solverKind, sharedAnchored
   return solverKind === 'anchored-replacement-experimental' || sharedAnchoredComparison ? undefined : maximumRate
 }
 
-export function controlContrastAuditProgress(decision, projectionMatches, probe) {
+export function comparableQualityDiscoveryProbe(decision, points, qualityBasis) {
+  const receipt = decision?.prediction?.qualityDiscoveryAcquisition
+  if (decision?.recommendationPhase?.phase !== 'quality-discovery' || decision.reason !== 'objective-improvement' ||
+      !decision.point || !receipt || receipt.qualityBasis !== qualityBasis ||
+      !Number.isFinite(receipt.costSeconds) || receipt.costSeconds <= 0 ||
+      !Number.isFinite(receipt.gainPerSecond) || receipt.gainPerSecond < 0 ||
+      JSON.stringify(prepareJointQualityDiscovery(points).frontier) !== receipt.frontierKey) return undefined
+  return { kind: 'probe', costSeconds: receipt.costSeconds, gainPerSecond: receipt.gainPerSecond,
+    qualityProjection: { frontierKey: receipt.frontierKey } }
+}
+
+export function controlContrastAuditProgress(decision, projectionMatches, probe, qualityProjectionMatches = false) {
   const phase = decision?.recommendationPhase?.phase
   const recommendationPhase = ['quality-discovery', 'recommendation-search', 'estimated-economic-stop', 'fallback'].includes(phase)
     ? phase : null
   const blockers = [
     decision?.acquisitionScope?.stage !== 'control-contrast' && 'not-control-contrast',
     !decision?.point && 'missing-probe',
-    phase !== 'recommendation-search' && phase !== 'estimated-economic-stop' && 'incomparable-recommendation-phase',
-    !projectionMatches && 'projection-not-matched',
+    phase !== 'recommendation-search' && phase !== 'estimated-economic-stop' &&
+      !(phase === 'quality-discovery' && qualityProjectionMatches) && 'incomparable-recommendation-phase',
+    !(projectionMatches || qualityProjectionMatches) && 'projection-not-matched',
     !(Number.isFinite(probe?.costSeconds) && probe.costSeconds > 0) && 'missing-positive-probe-cost',
     !(Number.isFinite(probe?.gainPerSecond) && probe.gainPerSecond >= 0) && 'missing-nonnegative-probe-value',
   ].filter(Boolean)
@@ -1443,7 +1455,7 @@ export function searchDecisionProgress(decision, { catalogue, attempted, measure
     selectorMs: finiteProgressValue(decision?.optimizerWallMs ?? timing?.totalMs) }
 }
 
-export function continuationEconomicsProgress({ economics, domains, controlContrast, projectionMatches,
+export function continuationEconomicsProgress({ economics, domains, controlContrast, qualityDiscovery, projectionMatches,
   axes, effortReference, remainingUtility, opportunityRate, valuation }) {
   const domain = (name, i) => {
     const state = domains[i]
@@ -1453,12 +1465,12 @@ export function continuationEconomicsProgress({ economics, domains, controlContr
       minimumCostSeconds: finiteProgressValue(state?.minimumCostSeconds) }
   }
   return {
-    reason: controlContrast ? 'restricted-control-contrast' : economics?.reason ?? 'not-evaluated',
+    reason: controlContrast ? 'restricted-control-contrast' : qualityDiscovery ? 'quality-discovery' : economics?.reason ?? 'not-evaluated',
     comparisonComplete: economics?.complete === true,
     estimatedStopSupported: economics?.reason === 'estimated-global-economic-bound' && economics?.adequate === true,
     utilityBasis: economics?.utilityBasis ?? null,
     costUnits: 'incremental-search-seconds',
-    utilityUnits: 'normalized-recommendation-set-utility',
+    utilityUnits: qualityDiscovery ? 'feasible-joint-quality-frontier-area' : 'normalized-recommendation-set-utility',
     frozenAxes: (axes ?? []).filter(axis => ['mean', 'p5', 'savings', 'encode-effort'].includes(axis)),
     projectionMatches: Boolean(projectionMatches),
     effortReference: finiteProgressValue(effortReference),
@@ -2888,16 +2900,17 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       const utilityPhase=comparablePhase?'recommendation-search':phase==='quality-discovery'||coldQualityDiscovery?'quality-discovery':undefined
       const projection=prediction??(comparablePhase?{axes:set.axes,effortReference:set.effortReference}:undefined)
       const projectionMatches=projection&&JSON.stringify(projection.axes)===JSON.stringify(set.axes)&&projection.effortReference===set.effortReference
-      const probe=decision?.point?{kind:'probe',costSeconds:(decision.prediction?.probeWallMs??decision.expectedProbeMs)/1000,
+      const qualityProbe=!coldQualityDiscovery?comparableQualityDiscoveryProbe(decision,points,qualityBasis):undefined
+      const probe=qualityProbe??(decision?.point?{kind:'probe',costSeconds:(decision.prediction?.probeWallMs??decision.expectedProbeMs)/1000,
         gainPerSecond:coldQualityDiscovery&&phase==='quality-discovery'&&decision.reason==='objective-improvement'?decision.priority:
-          comparablePhase&&projectionMatches&&prediction?prediction.gainPerSecond:undefined}:undefined
+          comparablePhase&&projectionMatches&&prediction?prediction.gainPerSecond:undefined}:undefined)
       const proposedAcquisition=preferredProbeAcquisition(probe,
         comparablePhase&&projectionMatches?decision?.concurrentProposal:undefined)
       // Restricted probing must not imply evidence that the whole domain is
       // exhausted. It may compete with an already measured candidate's
       // independent audit using the same comparable utility and elapsed cost.
       if (controlContrast) {
-        const readiness = controlContrastAuditProgress(decision, projectionMatches, proposedAcquisition)
+        const readiness = controlContrastAuditProgress(decision, projectionMatches, proposedAcquisition, Boolean(qualityProbe))
         if (readiness.blockers.length) return contextGate('control-contrast-no-comparable-probe', {
           controlContrast: { ...readiness, projectionPresent: Boolean(projection), measuredCandidates: measured.length },
         })
@@ -2922,7 +2935,8 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         return estimate?[{...estimate,kind:'refine',row:state.origin,actionKey:key}]:[]
       }):[]
       const opportunityRate=valuation?.phase==='recommendation-search'&&projectionMatches&&
-        valuation.effortReference===projection.effortReference?valuation.rate:undefined
+        valuation.effortReference===projection.effortReference?valuation.rate:
+        qualityProbe&&valuation?.phase==='quality-discovery'&&valuation.effortReference===undefined?valuation.rate:undefined
       // Price the next reserved qualification block on the same projection.
       // It remains separate evidence, not a fresh independent test after
       // adaptive use. Subsequent matched blocks are owned by the final audit.
@@ -2938,10 +2952,17 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       // This mixed-fidelity panel is model evidence only, not qualification.
       const qualificationModelRows=measured.map(row=>auditProgress.get(policy.candidateEncodingKey(row))?.pooled??row)
       const auditPairs=({row,block})=>qualificationHistory.filter(entry=>entry.pair&&entry.block===block&&entry.lane===lane(row)).map(entry=>entry.pair)
-      const qualificationEstimates=comparablePhase&&projectionMatches?qualificationCandidates.flatMap(candidate=>{
+      const qualificationEstimates=(comparablePhase&&projectionMatches||qualityProbe)?qualificationCandidates.flatMap(candidate=>{
         const {row,block,baseline,baselineWallMs}=candidate
-        const estimate=estimateFidelityAction(qualificationModelRows,baseline,auditPairs(candidate),{...options,
-          effortReference:projection.effortReference,expectedAxes:projection.axes,baselineWallMs})
+        // Only replace the response on which the quality probe was priced.
+        // An existing audit prefix or a refined tuning response is a different
+        // comparison unless its actual nomination is in that frozen panel.
+        const target=qualityProbe?decisionRows.find(point=>policy.candidateEncodingKey(point)===policy.candidateEncodingKey(row)):baseline
+        if(qualityProbe&&(!target?.sampleResponseFingerprint||target.sampleResponseFingerprint!==baseline.sampleResponseFingerprint))return []
+        const estimate=estimateFidelityAction(qualityProbe?decisionRows:qualificationModelRows,target,auditPairs(candidate),{...options,
+          ...(qualityProbe?{qualityDiscoveryProjection:qualityProbe.qualityProjection,
+            canContinue:()=>!searchSignal.aborted&&performance.now()<budget.tuningDeadline}:
+            {effortReference:projection.effortReference,expectedAxes:projection.axes}),baselineWallMs})
         return estimate?[{...estimate,kind:'qualify',row,block}]:[]
       }):[]
       const qualificationCold=qualificationCandidates.filter(candidate=>(fullActions||set.keys.includes(policy.candidateEncodingKey(candidate.row)))&&
@@ -2964,7 +2985,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       // justify the estimated cost at the current opportunity rate.
       const modelCold=modelAction&&modelAction.gainPerSecond===undefined&&
         (!Number.isFinite(opportunityRate)||modelAction.maximumGainPerSecond>opportunityRate)?[modelAction]:[]
-      const coldActions=[...cold,...qualificationCold,...modelCold].sort((a,b)=>a.costSeconds-b.costSeconds)
+      const coldActions=[...cold,...(qualityProbe?[]:qualificationCold),...modelCold].sort((a,b)=>a.costSeconds-b.costSeconds)
       const pricing=decision?.recommendationPhase?.probePricing
       // The shadow calibration epoch can precede a fidelity or audit reveal.
       // Economic stopping uses only the current frozen projection.
@@ -3063,7 +3084,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
           priced:modelSnapshot?.complete===true||numericalGap===0?0:modelPriced.length,
           minimumCostSeconds:modelPriced[0]?.costSeconds},
       ]
-      latestJointEconomics=controlContrast?undefined:evaluateJointActionEconomics({
+      latestJointEconomics=controlContrast||qualityProbe?undefined:evaluateJointActionEconomics({
         remainingUtility,valuation:opportunityRate,domains:actionDomains,
       })
       if (latestJointEconomics) {
@@ -3072,8 +3093,9 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         if(projectionMatches&&liveFullFileHeadroom)latestJointEconomics.statisticalEvidence=liveFullFileHeadroom
       }
       const logContinuation = () => continuationEconomicsProgress({
-        economics: latestJointEconomics, domains: actionDomains, controlContrast, projectionMatches,
-        axes: set.axes, effortReference: set.effortReference, remainingUtility, opportunityRate, valuation,
+        economics: latestJointEconomics, domains: actionDomains, controlContrast, qualityDiscovery: Boolean(qualityProbe),
+        projectionMatches: projectionMatches||Boolean(qualityProbe), axes: qualityProbe?['mean','p5']:set.axes,
+        effortReference: qualityProbe?undefined:set.effortReference, remainingUtility, opportunityRate, valuation,
       })
       if(jointEconomicStopReceipt(latestJointEconomics,Number(input.size))){
         progress?.('acquisition-decision', { acquisitionScope: stage, continuation: logContinuation(), auditAcquisition: auditAcquisitionProgress({
@@ -3205,8 +3227,9 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
           elapsedMs:receipt.elapsedMs,reused:receipt.reused,executionContext,adaptiveExposure:true}
         qualificationHistory.push(evidence)
         if(pair&&!receipt.reused&&executionContext==='single-action'){
-          const after=qualificationModelRows.map(row=>policy.candidateEncodingKey(row)===key?audited:row)
-          observeActionUtility(qualificationModelRows,after,actionCostSeconds())
+          const before=qualityProbe?decisionRows:qualificationModelRows
+          const after=before.map(row=>policy.candidateEncodingKey(row)===key?audited:row)
+          observeActionUtility(before,after,actionCostSeconds())
         }
         if(fromTuning)auditDiscrepancies.set(lane(candidate),accumulatePairedDiscrepancy(auditDiscrepancies.get(lane(candidate)),fromTuning))
         trace?.('qualification-action',evidence)

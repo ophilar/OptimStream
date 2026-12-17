@@ -1,6 +1,6 @@
 import { jointAuditContinuationScope, sampleProjectionCutoff, buildLocalSearchCatalogue, resolveBenchmarkCapturePoints, packReplayCatalogue, unpackReplayCatalogue, summarizeSolverDomains, withComparisonCheckpoint, compactComparisonReport, matchedMuxArms, canPersistComparisonTuning, readFrozenComparisonEvidence, freezeComparisonEvidence } from './optimization-measure-synthetic.mjs'
 import { candidateDeviceKey, candidateFamilyKey, candidateEncodingKey, optimStreamMeasurementKey, optimStreamMeasurementScope, optimStreamCommandFingerprint, optimStreamObservationMatches, hashOptimStreamSourceIdentity, resolveOptimStreamSourceIdentity, optimStreamSourceKey, sameOptimStreamSourceStat } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
-import { summarizeSoftwareDecodeChecks, auditAcquisitionProgress, controlContrastAuditProgress, acquisitionCoordinateToken, searchDecisionProgress, continuationEconomicsProgress } from './optimization-measure-synthetic.mjs'
+import { summarizeSoftwareDecodeChecks, auditAcquisitionProgress, controlContrastAuditProgress, comparableQualityDiscoveryProbe, acquisitionCoordinateToken, searchDecisionProgress, continuationEconomicsProgress } from './optimization-measure-synthetic.mjs'
 import { auditRankedFinalists, independentComparisonPlan, independentValidationPlan, finalistValidationReserveMs, createOptimizationTimeBudget, estimateFinalistPanelMs, planActionableFinalistReserve, evaluateFinalistMeasurement, validateSelectionBindings, createIndependentFinalistPanel, selectIndependentPanelFinalist } from '../src/main/services/OptimizationFinalistValidation.mjs'
 import { optimStreamReportBinding, isTemporalContextPacketStudy, projectedVideoRateCeiling, projectRetainedPacketBudget, resolveTargetMuxPacketBudget, estimateIncrementalMuxOverhead, selectedOutputSizeRejection } from './optimization-measure-synthetic.mjs'
 import { spawnSync } from 'node:child_process'
@@ -788,6 +788,23 @@ test('control contrast reports each blocked comparison without exposing decision
     blockers: ['incomparable-recommendation-phase', 'projection-not-matched', 'missing-positive-probe-cost', 'missing-nonnegative-probe-value'],
   })
   assert.doesNotMatch(JSON.stringify(controlContrastAuditProgress(decision, false, probe)), /private/)
+})
+
+test('control staging admits a priced quality probe only on the same frozen feasible frontier', () => {
+  const points = [{ mean: .9, p5: .8 }, { mean: .8, p5: .9 }]
+  const basis = 'symmetric-filtered'
+  const frontierKey = JSON.stringify([{ x: .8, y: .9 }, { x: .9, y: .8 }])
+  const decision = { reason: 'objective-improvement', point: {}, acquisitionScope: { stage: 'control-contrast' },
+    recommendationPhase: { phase: 'quality-discovery' },
+    prediction: { qualityDiscoveryAcquisition: { qualityBasis: basis, frontierKey, costSeconds: 2, gainPerSecond: .01 } } }
+  const probe = comparableQualityDiscoveryProbe(decision, points, basis)
+  assert.deepEqual(probe, { kind: 'probe', costSeconds: 2, gainPerSecond: .01, qualityProjection: { frontierKey } })
+  assert.deepEqual(controlContrastAuditProgress(decision, false, probe, true).blockers, [])
+  assert.notEqual(controlContrastAuditProgress(decision, false, probe).blockers.length, 0)
+  assert.equal(comparableQualityDiscoveryProbe(decision, [{ mean: .9, p5: .8 }], basis), undefined)
+  assert.equal(comparableQualityDiscoveryProbe(decision, points, 'primary-reference'), undefined)
+  assert.equal(comparableQualityDiscoveryProbe({ ...decision, reason: 'objective-warm-start' }, points, basis), undefined)
+  assert.equal(comparableQualityDiscoveryProbe({ ...decision, prediction: { recommendationAcquisition: { gainPerSecond: .01 } } }, points, basis), undefined)
 })
 
 test('default acquisition diagnostics distinguish settings with the same visible encoder and quality', () => {
