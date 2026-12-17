@@ -6,7 +6,7 @@ import { optimStreamReportBinding, isTemporalContextPacketStudy, projectedVideoR
 import { spawnSync } from 'node:child_process'
 import { requestErrorEnvelope } from '../src/shared/optimstream-protocol.mjs'
 import { nativeOptimStreamCacheDirectory, resolveOptimStreamStorage } from '../src/main/services/transcoding/OptimStreamDataDirectory.mjs'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, rmdirSync, writeFileSync, statSync, symlinkSync } from 'node:fs'
+import { closeSync, openSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, rmdirSync, writeFileSync, statSync, symlinkSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
@@ -1163,7 +1163,9 @@ test('public file CLI scans and samples its explicit input without writing media
     const env = { ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(temp|tmp|tmpdir|appdata|home|xdg_config_home)$/i.test(key))),
       ...isolatedHome(nested), TEMP: temp, TMP: temp, TMPDIR: temp, TOTALITY_USER_DATA_DIR: nested }
     const expected = await resolveOptimStreamSourceIdentity(fixture)
-    const file = runResearch(['--measure-file', fixture, '--expected-source-key', expected.key, '--timeout-seconds', '10', '--trace-search'], { env, timeout })
+    // This is a real scored-media smoke, not a speed qualification. Leave
+    // time for native device admission to finish before asserting scores.
+    const file = runResearch(['--measure-file', fixture, '--expected-source-key', expected.key, '--timeout-seconds', '30', '--trace-search'], { env, timeout })
     assert.ok([0, 2].includes(file.status), file.stderr)
     const measured = JSON.parse(file.stdout)
     assert.equal(measured.evidenceKind, 'local-file-sample')
@@ -1187,7 +1189,8 @@ test('public file CLI scans and samples its explicit input without writing media
     const depths = start.families.map(({ key }) => JSON.parse(key)).filter(family => family[0] === 'x265').map(family => family[3])
     assert.deepEqual([...new Set(depths)].sort((a, b) => a - b), [8, 10])
     const controls = trace.filter(row => row.event === 'control-preflight')
-    const traceFields = new Set(['trace', 'event', 'file', 'elapsedMs'])
+    const traceFields = new Set(['trace', 'traceSchema', 'event', 'file', 'elapsedMs'])
+    assert.ok(controls.every(row => row.traceSchema === 2), 'Control receipts must retain their trace schema')
     const observedControls = controls.map(row => Object.fromEntries(Object.entries(row).filter(([key]) => !traceFields.has(key))))
     assert.deepEqual(observedControls, measured.controlPreflight)
     const choices = trace.filter(row => row.event === 'search-choice')
@@ -1213,7 +1216,7 @@ test('public file CLI scans and samples its explicit input without writing media
     assert.ok(scores.every(row => row.frames > 0 && Number.isFinite(row.vmafMean) && Number.isFinite(row.vmafP5) && Number.isFinite(row.cambiMean)))
     assert.ok(trace.findIndex(row => row.event === 'sample-scores') < trace.findIndex(row => row.event === 'probe-result'))
     const complete = trace.flatMap(row => row.event === 'probe-result' && row.phase === 'tuning' ? row.scores : [])
-    assert.deepEqual(complete, measured.measurements)
+    assert.deepEqual(complete, compactComparisonReport({ measurements: measured.measurements }).measurements)
     const stop = trace.find(row => row.event === 'search-stop')
     assert.ok(stop?.reason && stop.stopping?.reason, 'A bounded run must explain why it stopped')
     assert.equal(stop.reason, measured.catalogueCoverage.stop)
@@ -1852,7 +1855,7 @@ test('live searches reject overrides that restrict the comparison catalogue or s
 
 test('real comparison shares the full native catalogue and isolates the sampling control', {
   skip: process.env.TOTALITY_FFMPEG_SMOKE !== '1' && 'set TOTALITY_FFMPEG_SMOKE=1 for the real FFmpeg smoke',
-}, () => {
+}, async () => {
   const temp = mkdtempSync(path.join(os.tmpdir(), 'optimstream-comparison-'))
   const source = path.join(temp, 'source.mkv')
   try {
@@ -1860,15 +1863,27 @@ test('real comparison shares the full native catalogue and isolates the sampling
       'testsrc2=size=320x240:rate=4,setparams=range=limited:color_primaries=bt709:color_trc=bt709:colorspace=bt709',
       '-t', '60', '-c:v', 'ffv1', '-threads', '1', source], { encoding: 'utf8', timeout: 30_000 })
     assert.equal(generated.status, 0, generated.stderr)
-    const result = runResearch(['--measure-file', source, '--compare-solvers', '--timeout-seconds', '3'],
-      { env: { ...process.env, TOTALITY_USER_DATA_DIR: temp, TEMP: temp, TMP: temp, TMPDIR: temp }, timeout: 120_000 })
-    assert.ok([0, 2].includes(result.status), result.error?.message ?? result.stderr)
-    const comparison = JSON.parse(result.stdout)
+    // Preserve the complete hardware catalogue without the test runner's
+    // capture-buffer limit. Status and parsed evidence are still checked.
+    const stdoutPath = path.join(temp, 'comparison.json'), stderrPath = path.join(temp, 'comparison.stderr.log')
+    const stdout = openSync(stdoutPath, 'wx')
+    let result
+    try {
+      const stderr = openSync(stderrPath, 'wx')
+      try {
+        result = runResearch(['--measure-file', source, '--compare-solvers', '--timeout-seconds', '3'],
+          { env: { ...process.env, TOTALITY_USER_DATA_DIR: temp, TEMP: temp, TMP: temp, TMPDIR: temp },
+            timeout: 120_000, stdio: ['ignore', stdout, stderr] })
+      } finally { closeSync(stderr) }
+    } finally { closeSync(stdout) }
+    assert.ok([0, 2].includes(result.status), result.error?.message ?? readFileSync(stderrPath, 'utf8'))
+    const comparison = JSON.parse(readFileSync(stdoutPath, 'utf8'))
     assert.equal(comparison.failure, undefined)
     assert.equal(comparison.sourceHashReads, 0)
     assert.match(comparison.catalogueKey, /^[a-f0-9]{64}$/)
     const native = comparison.results.filter(row => row.sampling === 'native')
-    assert.deepEqual(native.map(row => row.solverKind), solverKinds)
+    const registered = await withPolicy((_, __, ___, modules) => modules.solver.optimizationSolverKinds, true, { software: true })
+    assert.deepEqual(native.map(row => row.solverKind), registered)
     assert.equal(new Set(native.map(row => row.report.measurementScope)).size, 1)
     assert.match(native[0].report.measurementCache.seedKey, /^[a-f0-9]{64}$/)
     for (const { report } of native) {
@@ -1879,6 +1894,8 @@ test('real comparison shares the full native catalogue and isolates the sampling
         !row.qualityRejectedReason && !row.playbackBlockers?.length && row.metricBasis).length - seedCache.reused)
     }
     assert.deepEqual(comparison.results.filter(row => row.sampling === 'equal-gap').map(row => row.solverKind), ['current-adaptive'])
+    assert.deepEqual(comparison.results.filter(row => row.sampling === 'content-aware').map(row => row.solverKind),
+      registered.includes('anchored-replacement-experimental') ? ['anchored-replacement-experimental'] : [])
     for (const { solverKind, report } of comparison.results) {
       assert.equal(report.solverKind, solverKind)
       assert.equal(report.searchBudgetMs, 3000)
