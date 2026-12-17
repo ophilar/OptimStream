@@ -815,19 +815,27 @@ export async function captureFullFileReference({catalogue,sourceFrames,scope,sou
  * Their actual container bytes and full-encode elapsed time are normalized
  * independently of the sample's retained-stream estimate. */
 export function createFullFileReferenceObserver(report,{scope,sourceKey,contentSha256,catalogue,tuningWindows,auditWindows,
-  options,sameMetricContract,metricBasis,commandFingerprint}){
+  options,sameMetricContract,metricBasis,commandFingerprint,measurementFingerprint,capabilityFingerprint}){
   const r=report?.reference,p=r?.fullFileEvidence,keys=catalogue.map(candidateEncodingKey)
   const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b)
-  if(!validHash(scope)||!validHash(sourceKey)||!validHash(contentSha256)||report?.sourceIdentity?.kind!=='filesystem-v1'||
+  const local=report?.evidenceKind==='full-file-local-reference-capture-v2'
+  const identityMatches=local
+    ? contentSha256===undefined&&p?.contentSha256===undefined&&p?.sourceIdentityKind==='filesystem-v1'&&
+      p.statisticalCoverage===false&&report.statisticalCoverage===false&&report.publicationQualified===false&&
+      validHash(measurementFingerprint)&&report.measurementFingerprint===measurementFingerprint&&
+      validHash(capabilityFingerprint)&&report.capabilityFingerprint===capabilityFingerprint
+    : validHash(contentSha256)&&p?.contentSha256===contentSha256&&p?.sourceIdentityKind===undefined
+  if(!validHash(scope)||!validHash(sourceKey)||!identityMatches||report?.sourceIdentity?.kind!=='filesystem-v1'||
     report.sourceIdentity.key!==sourceKey||report.fullFileQualificationScope!==scope||
     r?.status!=='catalogue-full-files-observed'||r.scope!==scope||r.sourceKey!==sourceKey||
     p?.target!=='complete-encoded-file'||p.coverage!=='all-aligned-frames'||p.rateBasis!=='actual-container-bytes'||
     p.effortBasis!=='actual-full-encode-wall-time'||p.catalogueComplete!==true||p.coordinateCount!==keys.length||
-    p.contentSha256!==contentSha256||!same(r.keys,keys)||!keys.length||new Set(keys).size!==keys.length||
+    !same(r.keys,keys)||!keys.length||new Set(keys).size!==keys.length||
     !Number.isSafeInteger(r.sourceFrames)||r.sourceFrames<1||!Array.isArray(r.rows)||r.rows.length!==keys.length||
     !same(report.tuningWindows,tuningWindows)||!same(report.auditWindows,auditWindows)||
     !['sourceBytes','durationSeconds','retainedBytesPerSecond','maximumVideoRate'].every(k=>report[k]===options[k])||
-    p.referenceFingerprint!==digest(['optimstream-full-file-reference-v1',scope,sourceKey,contentSha256,r.sourceFrames,keys,r.rows]))
+    p.referenceFingerprint!==digest([local?'optimstream-full-file-local-reference-v2':'optimstream-full-file-reference-v1',
+      scope,sourceKey,contentSha256,r.sourceFrames,keys,r.rows]))
     throw new Error('Incompatible whole-file reference trajectory')
   const truth=new Map()
   for(const [index,row] of r.rows.entries()){
@@ -1049,6 +1057,8 @@ export async function registerFullFileCalibrationPlan(input,store){
  * complete holdout cannot be replaced by rerunning it. */
 export async function collectFullFileCalibrationTrajectory(report,store){
   const policyScope=report?.fullFilePolicyScope
+  if(report?.jointReferenceTrajectory?.titles?.some(row=>row.fullFileEvidence?.sourceIdentityKind==='filesystem-v1'))
+    return {status:'research-only',reason:'independent-content-identity-unavailable'}
   if(!validHash(policyScope))return {status:'not-registered'}
   const registration=await store.readFullFileCalibrationPlan(policyScope)
   if(!registration)return {status:'not-registered'}

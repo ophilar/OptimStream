@@ -1456,6 +1456,36 @@ test('full-file reference capture retains oversized results and rejects missing 
 })
 
 
+test('local full-file capture replays exact reference truth without admitting it as independent calibration',async()=>{
+ const h='a'.repeat(64),other='b'.repeat(64),metricBasis={model:'native'}
+ const catalogue=[{encoder:'x265',preset:'medium',quality:20}]
+ const reference=await captureFullFileReference({catalogue,sourceFrames:10,scope:h,sourceKey:h,sourceIdentityKind:'filesystem-v1',
+   measure:async point=>({...point,actualOutputBytes:200,actualEncodeWallMs:100,frameCount:10,outputFrameCount:10,
+     vmafMean:98,vmafP5:95,cambiMean:1,pooledStructuralVmaf:{frames:10,vmafMean:97,vmafP5:94},
+     streamsVerified:true,commandFingerprint:h,metricBasis})})
+ const tuningWindows=[{startSeconds:0,durationSeconds:1}],auditWindows=[{startSeconds:4,durationSeconds:1}]
+ const sizing={sourceBytes:100,durationSeconds:10,retainedBytesPerSecond:1,maximumVideoRate:9}
+ const report={...sizing,reference,tuningWindows,auditWindows,sourceIdentity:{kind:'filesystem-v1',key:h},
+   evidenceKind:'full-file-local-reference-capture-v2',publicationQualified:false,statisticalCoverage:false,
+   fullFilePolicyScope:h,fullFileQualificationScope:h,measurementFingerprint:h,capabilityFingerprint:h}
+ const args={scope:h,sourceKey:h,catalogue,tuningWindows,auditWindows,options:{...sizing,comparable:()=>true},
+   sameMetricContract:(a,b)=>a.model===b.model,metricBasis,commandFingerprint:()=>h,measurementFingerprint:h,capabilityFingerprint:h}
+ const observer=createFullFileReferenceObserver(report,args)
+ const outcome=observer.finish({auditCompleted:false,interrupted:true})
+ assert.equal(outcome.target,'complete-encoded-file')
+ assert.equal(outcome.statisticalCoverage,false)
+ assert.equal(outcome.liveQualification,false)
+ for(const change of [{sourceKey:other},{measurementFingerprint:other},{capabilityFingerprint:other},
+   {auditWindows:tuningWindows},{commandFingerprint:()=>other},{contentSha256:h}])
+   assert.throws(()=>createFullFileReferenceObserver(report,{...args,...change}),/Incompatible|incompatible/)
+ assert.throws(()=>createFullFileReferenceObserver({...report,reference:{...reference,rows:[{...reference.rows[0],actualOutputBytes:150}]}},args),
+   /Incompatible whole-file reference/)
+ // The registered collector must reject local-only proof before any store I/O.
+ const trajectory={...outcome,titles:[{fullFileEvidence:reference.fullFileEvidence}]}
+ assert.deepEqual(await collectFullFileCalibrationTrajectory({...report,jointReferenceTrajectory:trajectory},{}),
+   {status:'research-only',reason:'independent-content-identity-unavailable'})
+})
+
 test('incomplete qualification returns the measured set provisionally and excludes rejected coordinates',()=>{
   const row=(quality,vmafMean,vmafP5,outputBytes)=>({encoder:'x265',preset:'medium',quality,vmafMean,vmafP5,outputBytes,
     sampledDurationSeconds:1,encodingDurationMs:100})

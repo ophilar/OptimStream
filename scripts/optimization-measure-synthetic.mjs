@@ -171,7 +171,7 @@ function compactComparisonCheckpointReport(report, catalogue) {
   return compact
 }
 
-import { planColdTemporalContextPilot, observeMatchedContextCorpus, pairTemporalContextTrial, parseTemporalContextFrameHashes, sameTemporalContextFrames, fullFileCalibrationPolicyScope, boundFullFileQualificationScope, adaptiveCalibrationScope, adaptiveCatalogueDigest, prepareAdaptiveCalibration, calibrateJointDecisionResolution, evaluateLiveJointEpoch, createJointReferenceObserver, usesIsolatedJointEvidence, calibratedPanelEconomicHeadroom, calibratedFullFileEconomicHeadroom, evaluateFullFileApproval, evaluateAuditedStagingApproval, applyCalibratedCardinality, captureFullFileReference, canonicalPriorSourceKeys, assertReferenceTrainingContext, evaluateResearchAuditStop, collectFullFileCalibrationTrajectory } from './optimstream-adaptive-calibration.mjs'
+import { planColdTemporalContextPilot, observeMatchedContextCorpus, pairTemporalContextTrial, parseTemporalContextFrameHashes, sameTemporalContextFrames, fullFileCalibrationPolicyScope, boundFullFileQualificationScope, adaptiveCalibrationScope, adaptiveCatalogueDigest, prepareAdaptiveCalibration, calibrateJointDecisionResolution, evaluateLiveJointEpoch, createJointReferenceObserver, usesIsolatedJointEvidence, calibratedPanelEconomicHeadroom, calibratedFullFileEconomicHeadroom, evaluateFullFileApproval, evaluateAuditedStagingApproval, applyCalibratedCardinality, captureFullFileReference, createFullFileReferenceObserver, canonicalPriorSourceKeys, assertReferenceTrainingContext, evaluateResearchAuditStop, collectFullFileCalibrationTrajectory } from './optimstream-adaptive-calibration.mjs'
 
 const supportedFileExtensions = new Set(['.mkv', '.mp4', '.webm'])
 
@@ -1558,7 +1558,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     sharedAnchoredComparison: session?.requirePooledSeed })
   if (session && (session.sourcePath !== sourcePath || !sameOptimStreamSourceStat(session.input, input)))
     throw new Error('Source changed between solver arms')
-  if(modules.options.fullFileReference||
+  if((modules.options.fullFileReference&&modules.options.fullFileReference.evidenceKind!=='full-file-local-reference-capture-v2')||
       modules.options.jointReference||modules.options.jointCalibrationShadow||
       process.env.TOTALITY_OPTIMSTREAM_ADAPTIVE_QUALIFICATION==='1'||process.env.TOTALITY_OPTIMSTREAM_ADAPTIVE_CALIBRATION)
     throw new Error('Live statistical qualification requires independent content identity; historical evidence is offline only')
@@ -2733,13 +2733,17 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       if(jointEnvelope.scope!==jointDecisionScope||jointExcludedSources.includes(sourceKey)||sourceIdentity.sha256!==sourceKey)
         throw new Error('Joint shadow calibration is incompatible with this source or measurement policy')
     }
-    const referenceObserver=
+    const referenceOptions={sourceBytes:Number(input.size),durationSeconds:analysis.durationMs/1000,retainedBytesPerSecond,
+      maximumVideoRate:maximumOutputBytesPerSecond,candidateKey:policy.candidateEncodingKey,
+      comparable:policy.isComparableOptimStreamObservation,qualityBasis:'symmetric-filtered'}
+    const referenceObserver=modules.options.fullFileReference?createFullFileReferenceObserver(modules.options.fullFileReference,{
+      scope:fullFileQualificationScope,sourceKey,catalogue,tuningWindows:searchWindows,auditWindows:auditPlan?.windows,
+      options:referenceOptions,sameMetricContract:policy.sameOptimizationMetricContract,metricBasis,
+      measurementFingerprint,capabilityFingerprint:fingerprint,
+      commandFingerprint:point=>optimStreamCommandFingerprint(commandFor(point))}):
       modules.options.jointReference?createJointReferenceObserver(modules.options.jointReference,{
       scope:jointDecisionScope,sourceSha256:sourceKey,catalogue,tuningWindows:searchWindows,auditWindows:auditPlan?.windows,
-      options:{sourceBytes:Number(input.size),durationSeconds:analysis.durationMs/1000,retainedBytesPerSecond,
-        maximumVideoRate:maximumOutputBytesPerSecond,candidateKey:policy.candidateEncodingKey,
-        comparable:policy.isComparableOptimStreamObservation,qualityBasis:'symmetric-filtered'},
-      sameMetricContract:policy.sameOptimizationMetricContract}):undefined
+      options:referenceOptions,sameMetricContract:policy.sameOptimizationMetricContract}):undefined
     const jointForecasts=new Map()
     let lastJointEpoch
     const search = modules.engine.createOptimizationEngine(() => budget.tuningDeadline, modules.options.solverKind)
