@@ -1429,6 +1429,53 @@ export function auditAcquisitionProgress({ qualificationDomain, eligible, opport
   }
 }
 
+const finiteProgressValue = value => Number.isFinite(value) ? value : null
+
+export function searchDecisionProgress(decision, { catalogue, attempted, measured }) {
+  const phase = decision?.recommendationPhase
+  const scope = decision?.acquisitionScope
+  const timing = decision?.selectionTiming
+  return { reason: decision?.reason ?? null, phase: phase?.phase ?? null, coverage: phase?.coverage ?? null,
+    catalogue, attempted, measured, unresolvedAttempted: decision?.resolution?.unresolvedAttempted.length ?? null,
+    acquisitionScope: scope?.stage ?? null, eligibleCoordinates: scope?.eligible ?? null, pendingCoordinates: scope?.pending ?? null,
+    proposalCostSeconds: finiteProgressValue((decision?.prediction?.probeWallMs ?? decision?.expectedProbeMs) / 1000),
+    preparationMs: finiteProgressValue(timing?.preparationMs), objectiveMs: finiteProgressValue(timing?.objectiveMs),
+    selectorMs: finiteProgressValue(decision?.optimizerWallMs ?? timing?.totalMs) }
+}
+
+export function continuationEconomicsProgress({ economics, domains, controlContrast, projectionMatches,
+  axes, effortReference, remainingUtility, opportunityRate, valuation }) {
+  const domain = (name, i) => {
+    const state = domains[i]
+    const pending = finiteProgressValue(state?.pending), priced = finiteProgressValue(state?.priced)
+    return { kind: name, complete: state?.complete === true, pending, priced,
+      unpriced: pending !== null && priced !== null ? pending - priced : null,
+      minimumCostSeconds: finiteProgressValue(state?.minimumCostSeconds) }
+  }
+  return {
+    reason: controlContrast ? 'restricted-control-contrast' : economics?.reason ?? 'not-evaluated',
+    comparisonComplete: economics?.complete === true,
+    estimatedStopSupported: economics?.reason === 'estimated-global-economic-bound' && economics?.adequate === true,
+    utilityBasis: economics?.utilityBasis ?? null,
+    costUnits: 'incremental-search-seconds',
+    utilityUnits: 'normalized-recommendation-set-utility',
+    frozenAxes: (axes ?? []).filter(axis => ['mean', 'p5', 'savings', 'encode-effort'].includes(axis)),
+    projectionMatches: Boolean(projectionMatches),
+    effortReference: finiteProgressValue(effortReference),
+    optimisticRemainingUtility: finiteProgressValue(remainingUtility),
+    minimumContinuationCostUtility: finiteProgressValue(economics?.minimumCost),
+    opportunity: {
+      ratePerSecond: finiteProgressValue(opportunityRate),
+      historyEvidence: valuation?.evidence === 'observed-title-prefixes' ? valuation.evidence : null,
+      historicalTitles: finiteProgressValue(valuation?.historicalTitles),
+      incompleteTitles: finiteProgressValue(valuation?.incompleteTitles),
+      currentTitleIncluded: valuation?.currentTitle ?? false,
+      samples: finiteProgressValue(valuation?.samples),
+    },
+    domains: ['probe', 'fidelity', 'qualification', 'concurrent', 'model-refinement'].map(domain),
+  }
+}
+
 export async function measureLocalVideo(policy, measurement, modules, sourcePath) {
   const parentSignal = modules.options.signal
   if (modules.options.measurementVersion !== undefined && modules.options.measurementVersion !== policy.MEASUREMENT_VERSION)
@@ -2696,7 +2743,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     const contextAcquisition=modules.options.captureContextEvidence?{gates:{},maxNominated:0,maxAffordableCold:0}:undefined
     const contextGate=(reason,evidence)=>{
       if(contextAcquisition)contextAcquisition.gates[reason]=(contextAcquisition.gates[reason]??0)+1
-      if (!reason.startsWith('selected-')) progress?.('acquisition-gate', { gate: reason, ...evidence })
+      if (!reason.startsWith('selected-')) progress?.('acquisition-gate', { gate: reason, wholeDomainStop: 'not-evaluated', ...evidence })
       return false
     }
     const measuredBatchHistory={refine:historyForKind('refine'),qualify:historyForKind('qualify'),mixed:historyForKind('mixed'),'probe-refine':historyForKind('probe-refine'),'probe-qualify':historyForKind('probe-qualify')},measuredActionBatches=[]
@@ -3003,7 +3050,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
           modules.deviceScheduler?.maxScoreCapacity??1,concurrentProbes,automaticPipeline),
         probeMeasuredDomain('probe-refine',fidelityDomainRows,fidelityDomain,fidelityPrices),
         probeMeasuredDomain('probe-qualify',auditDomainRows,qualificationDomain,qualificationPrices)])
-      latestJointEconomics=controlContrast?undefined:evaluateJointActionEconomics({remainingUtility,valuation:opportunityRate,domains:[
+      const actionDomains=[
         {kind:'probe',complete:pricing!==undefined&&decision?.acquisitionScope?.stage==='unrestricted'&&
           decision?.recommendationPhase?.coverage==='model-covered'&&
           decision?.resolution?.unresolvedAttempted.length===0,
@@ -3015,14 +3062,21 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
           pending:modelSnapshot?.complete===true||numericalGap===0?0:1,
           priced:modelSnapshot?.complete===true||numericalGap===0?0:modelPriced.length,
           minimumCostSeconds:modelPriced[0]?.costSeconds},
-      ]})
+      ]
+      latestJointEconomics=controlContrast?undefined:evaluateJointActionEconomics({
+        remainingUtility,valuation:opportunityRate,domains:actionDomains,
+      })
       if (latestJointEconomics) {
         latestJointEconomics.measuredActionDomains={fidelity:fidelityDomain,qualification:qualificationDomain}
         latestJointEconomics.utilityBasis=projectionMatches&&calibratedPanel?calibratedPanel.basis:'model-estimated-utility'
         if(projectionMatches&&liveFullFileHeadroom)latestJointEconomics.statisticalEvidence=liveFullFileHeadroom
       }
+      const logContinuation = () => continuationEconomicsProgress({
+        economics: latestJointEconomics, domains: actionDomains, controlContrast, projectionMatches,
+        axes: set.axes, effortReference: set.effortReference, remainingUtility, opportunityRate, valuation,
+      })
       if(jointEconomicStopReceipt(latestJointEconomics,Number(input.size))){
-        progress?.('acquisition-decision', { acquisitionScope: stage, auditAcquisition: auditAcquisitionProgress({
+        progress?.('acquisition-decision', { acquisitionScope: stage, continuation: logContinuation(), auditAcquisition: auditAcquisitionProgress({
           qualificationDomain, eligible: qualificationCandidates.length, opportunityRate, probe: proposedAcquisition, economicStop: true,
         }) })
         return false
@@ -3098,7 +3152,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         qualification:qualificationEstimates,modelRefinement:modelPriced,cold:coldActions,
         remainingSeconds:searchBudgetMs===undefined?Infinity:Math.max(0,(budget.tuningDeadline-performance.now())/1000),opportunityRate})
       contextGate('selected-'+(choice?.kind??'none'))
-      progress?.('acquisition-decision', { acquisitionScope: stage, auditAcquisition: auditAcquisitionProgress({
+      progress?.('acquisition-decision', { acquisitionScope: stage, continuation: logContinuation(), auditAcquisition: auditAcquisitionProgress({
         qualificationDomain, eligible: qualificationCandidates.length, opportunityRate, probe: proposedAcquisition, choice,
       }) })
       if(choice?.kind==='model-refinement'){
@@ -3785,6 +3839,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       onDecision: choice => {
         continuationProjection=undefined
         acquisitionWallMs += choice.optimizerWallMs ?? 0
+        progress?.('search-decision', searchDecisionProgress(choice, { catalogue: catalogue.length, attempted: attempted.size, measured: measured.length }))
         trace?.('search-choice', { ...choice, attempted: attempted.size, remainingMs: Math.max(0, budget.tuningDeadline - performance.now()) })
         if(jointEnvelope||referenceObserver||fullFileCalibration?.status==='available'){
           const eligible=!choice.restrictedNomination&&choice.acquisitionScope?.stage==='unrestricted'

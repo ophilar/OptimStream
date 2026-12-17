@@ -1,6 +1,6 @@
 import { jointAuditContinuationScope, sampleProjectionCutoff, buildLocalSearchCatalogue, resolveBenchmarkCapturePoints, packReplayCatalogue, unpackReplayCatalogue, summarizeSolverDomains, withComparisonCheckpoint, compactComparisonReport, matchedMuxArms, canPersistComparisonTuning, readFrozenComparisonEvidence, freezeComparisonEvidence } from './optimization-measure-synthetic.mjs'
 import { candidateDeviceKey, candidateFamilyKey, candidateEncodingKey, optimStreamMeasurementKey, optimStreamMeasurementScope, optimStreamCommandFingerprint, optimStreamObservationMatches, hashOptimStreamSourceIdentity, resolveOptimStreamSourceIdentity, optimStreamSourceKey, sameOptimStreamSourceStat } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
-import { summarizeSoftwareDecodeChecks, auditAcquisitionProgress, controlContrastAuditProgress, acquisitionCoordinateToken } from './optimization-measure-synthetic.mjs'
+import { summarizeSoftwareDecodeChecks, auditAcquisitionProgress, controlContrastAuditProgress, acquisitionCoordinateToken, searchDecisionProgress, continuationEconomicsProgress } from './optimization-measure-synthetic.mjs'
 import { auditRankedFinalists, independentComparisonPlan, independentValidationPlan, finalistValidationReserveMs, createOptimizationTimeBudget, estimateFinalistPanelMs, planActionableFinalistReserve, evaluateFinalistMeasurement, validateSelectionBindings, createIndependentFinalistPanel, selectIndependentPanelFinalist } from '../src/main/services/OptimizationFinalistValidation.mjs'
 import { optimStreamReportBinding, isTemporalContextPacketStudy, projectedVideoRateCeiling, projectRetainedPacketBudget, resolveTargetMuxPacketBudget, estimateIncrementalMuxOverhead, selectedOutputSizeRejection } from './optimization-measure-synthetic.mjs'
 import { spawnSync } from 'node:child_process'
@@ -809,6 +809,44 @@ test('audit acquisition progress reports only compact pricing and selection evid
   const stop = auditAcquisitionProgress({ qualificationDomain, eligible: 0, economicStop: true })
   assert.equal(stop.opportunityRate, null)
   assert.deepEqual(stop.selected, { kind: 'economic-stop', costSeconds: null, gainPerSecond: null })
+})
+
+test('search diagnostics expose acquisition time and coverage without serializing raw decision evidence', () => {
+  const evidence = searchDecisionProgress({ reason: 'objective-improvement', optimizerWallMs: 21,
+    point: { path: 'private-source' }, resolution: { unresolvedAttempted: ['private-coordinate'] },
+    selectionTiming: { preparationMs: 3, objectiveMs: 16 }, recommendationPhase: { phase: 'recommendation-search', coverage: 'model-uncovered' },
+    acquisitionScope: { stage: 'control-contrast', eligible: 8, pending: 27 }, expectedProbeMs: 1500,
+  }, { catalogue: 30, attempted: 3, measured: 2 })
+  assert.deepEqual(evidence, { reason: 'objective-improvement', phase: 'recommendation-search', coverage: 'model-uncovered',
+    catalogue: 30, attempted: 3, measured: 2, unresolvedAttempted: 1, acquisitionScope: 'control-contrast',
+    eligibleCoordinates: 8, pendingCoordinates: 27, proposalCostSeconds: 1.5, preparationMs: 3, objectiveMs: 16, selectorMs: 21 })
+  assert.doesNotMatch(JSON.stringify(evidence), /private/)
+})
+
+test('continuation diagnostics separate missing valuations, blocked domains and estimated economic stopping', () => {
+  const base = { domains: [
+    { complete: false, pending: 8, priced: 3, minimumCostSeconds: 4, omitted: ['private-coordinate'] },
+    { complete: true, pending: 0, priced: 0 }, { complete: true, pending: 2, priced: 2, minimumCostSeconds: 20 },
+  ], axes: ['mean', 'p5', 'savings', 'encode-effort'], projectionMatches: true, effortReference: 4,
+  remainingUtility: .02, valuation: { evidence: 'observed-title-prefixes', historicalTitles: 3, incompleteTitles: 1, currentTitle: true, samples: 8 } }
+  const pending = continuationEconomicsProgress({ ...base, economics: { complete: false, reason: 'unpriced-action-domain' } })
+  assert.equal(pending.reason, 'unpriced-action-domain')
+  assert.equal(pending.comparisonComplete, false)
+  assert.equal(pending.estimatedStopSupported, false)
+  assert.equal(pending.opportunity.ratePerSecond, null)
+  assert.equal(pending.opportunity.historicalTitles, 3)
+  assert.deepEqual(pending.domains[0], { kind: 'probe', complete: false, pending: 8, priced: 3, unpriced: 5, minimumCostSeconds: 4 })
+  assert.equal(pending.domains[3].pending, null)
+  assert.doesNotMatch(JSON.stringify(pending), /private/)
+  const restricted = continuationEconomicsProgress({ ...base, controlContrast: true })
+  assert.equal(restricted.reason, 'restricted-control-contrast')
+  const estimated = continuationEconomicsProgress({ ...base, opportunityRate: .01,
+    economics: { complete: true, adequate: true, reason: 'estimated-global-economic-bound', minimumCost: .03, utilityBasis: 'model-estimated-utility' } })
+  assert.equal(estimated.estimatedStopSupported, true)
+  assert.equal(estimated.opportunity.ratePerSecond, .01)
+  assert.equal(estimated.optimisticRemainingUtility, .02)
+  assert.equal(estimated.minimumContinuationCostUtility, .03)
+  assert.equal(estimated.utilityUnits, 'normalized-recommendation-set-utility')
 })
 
 test('standalone discovery preserves live phase and terminal failure diagnostics on stderr', () => {
