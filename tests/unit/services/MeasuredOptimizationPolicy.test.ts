@@ -131,6 +131,30 @@ describe('OptimStream search catalogue', () => {
     } })).toEqual(c)
   })
 
+  it('does not dispatch a declined probe or claim global convergence', async () => {
+    const point: CandidateEncodingParameters = { encoder: 'nvenc_h265', gpuId: 'gpu', preset: 'p7', quality: 20 }
+    const search = createOptimizationEngine(Infinity, 'anchored-replacement-experimental')
+    const attempted = new Set<string>()
+    const events: string[] = []
+    const admission = createOptimStreamControlVerification(async () => { throw new Error('native control') }, [], 8, () => undefined)
+    await search.run({
+      catalogue: [point], measurements: [], attempted, admission, profile: 'balanced', nativeBitDepth: 8,
+      ordered: false, enforceBudget: true, probeWallMs: new Map(),
+      refineBeforeProbe: async decision => {
+        expect(decision?.point).toEqual(point)
+        events.push('declined')
+        return events.length === 1 ? 'defer-to-finalists' : false
+      },
+      async measure() { events.push('measured') },
+      onExhausted: async () => { events.push('finalists') },
+    })
+    expect(attempted.size).toBe(0)
+    expect(events).toEqual(['declined', 'finalists'])
+    expect(search.deferredToFinalists).toBe(true)
+    expect(search.economicStop).toBeUndefined()
+    expect(search.stoppingEvidence(1, 0, false).reason).not.toBe('catalogue-exhausted')
+  })
+
   it('runs the same ordered and adaptive dispatch lifecycle through the production engine', async () => {
     const first: CandidateEncodingParameters = { encoder: 'nvenc_h265', gpuId: 'gpu', preset: 'p7', quality: 20, measuredBitDepth: 8 }
     const second = { ...first, quality: 24 }

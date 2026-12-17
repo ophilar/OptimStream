@@ -3239,10 +3239,18 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       const choice=selectRecommendationAction({probe:proposedAcquisition,refinements:[...estimates,...concurrentMeasured],
         qualification:qualificationEstimates,modelRefinement:modelPriced,cold:coldActions,
         remainingSeconds:searchBudgetMs===undefined?Infinity:Math.max(0,(budget.tuningDeadline-performance.now())/1000),opportunityRate})
-      contextGate('selected-'+(choice?.kind??'none'))
+      // An explicit decline of the priced nomination is not a request to
+      // dispatch it anyway. Unpriced/omitted actions still prohibit a
+      // whole-domain economic stop; proceed to independent finalists.
+      const deferToFinalists=!choice&&Number.isFinite(opportunityRate)&&opportunityRate>0&&
+        Number.isFinite(proposedAcquisition?.costSeconds)&&proposedAcquisition.costSeconds>0&&
+        Number.isFinite(proposedAcquisition?.gainPerSecond)&&proposedAcquisition.gainPerSecond>=0&&
+        proposedAcquisition.gainPerSecond<=opportunityRate
+      contextGate(deferToFinalists?'priced-probe-below-opportunity-rate':'selected-'+(choice?.kind??'none'))
       progress?.('acquisition-decision', { acquisitionScope: stage, continuation: logContinuation(), auditAcquisition: auditAcquisitionProgress({
         qualificationDomain, eligible: qualificationCandidates.length, unpricedReasons: unpricedAuditReasons, opportunityRate, probe: proposedAcquisition, qualification:qualificationEstimates, choice,
       }) })
+      if(deferToFinalists)return 'defer-to-finalists'
       if(choice?.kind==='model-refinement'){
         const started=performance.now()
         subsetState??=createMeasuredSubsetRefinement(points,{effortReference:set.effortReference})
@@ -4061,6 +4069,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         sourceKey,complete:!partialSearch,receipts:search.recommendationMarginalUtility})
     }
     const searchStop = stopping.reason === 'operational-budget' ? 'measurement-deadline'
+      : search.deferredToFinalists ? 'priced-probe-below-opportunity-rate'
       : stopping.reason === 'catalogue-exhausted' ? 'configured-catalogue-exhausted' : stopping.reason
     progress?.('search-stop: ' + searchStop)
     trace?.('search-stop', { reason: searchStop, searchElapsedMs: tuningElapsedMs, finalistValidationReserveMs: budget.reserveMs, attempted: attempted.size, resolved: resolvedCount,

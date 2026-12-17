@@ -173,8 +173,8 @@ export interface OptimizationEngineRun {
   onProbeStart?: (point: CandidateEncodingParameters, remainingMs: number) => void
   onAdmissionRejected?: (point: CandidateEncodingParameters, status: 'unsupported' | 'unverified') => void
   measure: (point: CandidateEncodingParameters, dispatchStartedAt: number) => Promise<void>
-  /** One alternative measurement action before dispatching the proposed new coordinate. */
-  refineBeforeProbe?: (decision: Parameters<NonNullable<OptimStreamProbeOptions['onDecision']>>[0] | undefined) => Promise<boolean | MixedProbeCompanion>
+  /** One alternative measurement action, or an explicit end to tuning without a whole-domain stopping claim. */
+  refineBeforeProbe?: (decision: Parameters<NonNullable<OptimStreamProbeOptions['onDecision']>>[0] | undefined) => Promise<boolean | MixedProbeCompanion | 'defer-to-finalists'>
   /** Whole-action-domain economic receipt from the current decision epoch. */
   jointEconomicStop?: () => NonNullable<Parameters<NonNullable<OptimStreamProbeOptions['onDecision']>>[0]['economicStop']> | undefined
   initialConcurrentBatchCosts?: ReadonlyMap<string, readonly { elapsedMs: number; predictedMaxMs: number; scoreCapacity: number }[]>
@@ -198,6 +198,7 @@ export function createOptimizationEngine(deadline: number | (() => number), solv
   let noSafeProbe = false
   let economicStop: Parameters<NonNullable<OptimStreamProbeOptions['onDecision']>>[0]['economicStop']
   let newCoordinateEconomicStop: typeof economicStop
+  let deferredToFinalists = false
   let calibratedOptimalityGapUpperBound: number | undefined
   let optimalityGapTolerance: number | undefined
   let dispatchEstimateMs: number | undefined
@@ -220,6 +221,7 @@ export function createOptimizationEngine(deadline: number | (() => number), solv
     get noSafeProbe() { return noSafeProbe },
     get economicStop() { return economicStop },
     get newCoordinateEconomicStop() { return newCoordinateEconomicStop },
+    get deferredToFinalists() { return deferredToFinalists },
     get recommendationMarginalUtility() { return [...marginalUtilityReceipts] },
     /** The adaptive coordinator supplies completed, non-overlapping measured
      * actions on their frozen decision projection. Unresolved or reused
@@ -461,7 +463,7 @@ export function createOptimizationEngine(deadline: number | (() => number), solv
             nextScoreCapacity=1
             return [proposed[0]]
           }
-          if (!alternative) {
+          if (!alternative || alternative === 'defer-to-finalists') {
             if (options.refineBeforeProbe && solver.kind === 'anchored-replacement-experimental') {
               const jointStop = !noProbeFits ? options.jointEconomicStop?.() : undefined
               if (jointStop) {
@@ -473,6 +475,10 @@ export function createOptimizationEngine(deadline: number | (() => number), solv
                 newCoordinateEconomicStop = economicStop
                 economicStop = undefined
               }
+            }
+            if (alternative === 'defer-to-finalists') {
+              deferredToFinalists = true
+              return []
             }
             return dispatchPoints
           }
