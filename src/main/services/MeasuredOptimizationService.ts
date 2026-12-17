@@ -22,7 +22,8 @@ import { CandidateMeasurementError } from './transcoding/CandidateMeasurementErr
 import { buildMeasuredCandidateArgs, FfmpegMeasuredSampleEncoder, type MeasuredSampleEncoder } from './transcoding/MeasuredSampleEncoder'
 import { FfmpegFrameMetricScorer, type FrameMetricScorer, type VmafScoringOptions } from './transcoding/FrameMetricScorer'
 export { buildMeasuredCandidateArgs, verifyOptimStreamEncoderFrameProduction, verifyQsvQualityMode } from './transcoding/MeasuredSampleEncoder'
-import { hashOptimStreamSourceIdentity, sameOptimStreamSourceStat } from './transcoding/OptimStreamSourceIdentity.mjs'
+import { sameOptimStreamSourceStat } from './transcoding/OptimStreamSourceIdentity.mjs'
+import { fileStatIdentity } from './utils/FilesystemIdentity.mjs'
 import { GRAIN_REMOVAL_FILTER, GRAIN_REMOVAL_FILTER_NAME } from './transcoding/GrainPolicy'
 import { detectSourceNoise } from './SourceNoiseDetector'
 import { isNativeGrainControl } from './transcoding/OptimizationEncoderPolicy'
@@ -59,8 +60,8 @@ type MeasurementScoreKinds = {
 export function createMeasurementReferenceCache(root: string) {
   const directories = new Set<string>()
   const entries = new Map<string, Promise<{ file: string; identity: import('node:fs').BigIntStats } | undefined>>()
-  // Scores belong to this operation's exact, verified reference windows, not
-  // candidate coordinates. Never use a response fingerprint as content proof.
+  // Score reuse is confined to the same artifact snapshots and scorer inputs.
+  // Distinct candidate files never share scores based on apparent equality.
   const scores = new Map<string, Promise<MeasurementScoreKinds[keyof MeasurementScoreKinds]>>()
   return {
     async get(key: string, prepare: (file: string) => Promise<boolean>): Promise<string | undefined> {
@@ -86,14 +87,38 @@ export function createMeasurementReferenceCache(root: string) {
       }
       return result.file
     },
-    async score<K extends keyof MeasurementScoreKinds>(referenceKey: string, artifactSha256: string, kind: K,
-      measure: () => Promise<MeasurementScoreKinds[K]>): Promise<{ scores: MeasurementScoreKinds[K]; reused: boolean }> {
-      const key = JSON.stringify([referenceKey, artifactSha256, kind])
+    async score<K extends keyof MeasurementScoreKinds>(scorerKey: string, referencePath: string, artifactPath: string, kind: K,
+      measure: () => Promise<MeasurementScoreKinds[K]>, signal?: AbortSignal): Promise<{ scores: MeasurementScoreKinds[K]; reused: boolean }> {
+      signal?.throwIfAborted()
+      const paths = [referencePath, artifactPath]
+      const readStats = () => Promise.all(paths.map(file => fs.lstat(file, { bigint: true })))
+      const before = await readStats()
+      const verify = async () => {
+        const after = await readStats()
+        signal?.throwIfAborted()
+        if (before.some((previous, i) => !sameOptimStreamSourceStat(previous, after[i])))
+          throw new Error('Reference or encoded sample changed during scoring')
+      }
+      const snapshots = before.map(fileStatIdentity)
+      signal?.throwIfAborted()
+      const fresh = async () => {
+        const measured = await measure()
+        await verify()
+        return measured
+      }
+      // No usable inode means no same-instance reuse. Scoring the owned
+      // artifact still works and checks that it did not change mid-score.
+      if (before.some(snapshot => snapshot.ino <= 0n)) return { scores: await fresh(), reused: false }
+      const key = JSON.stringify([scorerKey, paths, snapshots, kind])
       const existing = scores.get(key) as Promise<MeasurementScoreKinds[K]> | undefined
-      if (existing) return { scores: structuredClone(await existing), reused: true }
-      // Claim the cache key before any scoring work starts. Concurrent
-      // consumers await the same validated result; failures remain retryable.
-      const pending = Promise.resolve().then(measure).then(measured => structuredClone(measured))
+      if (existing) {
+        const measured = await existing
+        await verify()
+        return { scores: structuredClone(measured), reused: true }
+      }
+      // Claim the key before scoring; failed or changed artifacts are never
+      // cached as valid measurements.
+      const pending = Promise.resolve().then(fresh).then(measured => structuredClone(measured))
       scores.set(key, pending)
       try {
         return { scores: structuredClone(await pending), reused: false }
@@ -1624,44 +1649,32 @@ export class MeasuredOptimizationService {
             const validationFilter = request.referenceFilter
             const scoringReference = scoringReferences[index] ?? request.inputPath
             const scoringWindow = { startSeconds: scoringReferences[index] ? 0 : starts[index], durationSeconds: length }
-            // Only the standard scorer and a verified lossless reference may
-            // share full-window scores. Each coordinate still encodes, proves
-            // alignment and requested depth, and undergoes playback validation.
+            // Same-instance scoring reuse is only for the standard scorer
+            // and a verified lossless reference. No encoded bytes are hashed.
             const scoreCache = !screeningOnly && !legacyAudit && !this.experiment.frameMetricScorer &&
               scoringReferences[index] && sourcePreparationKey ? request.referenceClips : undefined
-            const hashStartedAt = performance.now()
-            const artifactStat = scoreCache ? await fs.lstat(outputPath, { bigint: true }) : undefined
-            const artifactIdentity = artifactStat ? await hashOptimStreamSourceIdentity(outputPath, artifactStat, request.signal) : undefined
-            if (artifactIdentity) this.environment.log?.debug('[MeasuredOptimization]', 'Sample score identity', {
-              encoder: candidate.encoder, gpuId: candidate.gpuId, preset: candidate.preset, quality: candidate.quality,
-              sampleIndex: index, sha256: artifactIdentity.sha256, wallMs: Math.round(performance.now() - hashStartedAt),
-            })
-            const verifyArtifact = async () => {
-              request.signal?.throwIfAborted()
-              if (artifactStat && !sameOptimStreamSourceStat(artifactStat, await fs.lstat(outputPath, { bigint: true })))
-                throw new Error('Encoded sample changed during scoring')
-            }
+            const grainSource = grainSources[index]
+            const grainLog = path.join(request.outputDirectory, stem + '.structural.json')
+            const expectedFrames = referenceSamples[index].frames
+            const metric = fullWindowScorer(metricBasis!, referenceSamples[index])
+            const scorerKey = scoreCache ? JSON.stringify([sourcePreparationKey, index, scoringWindow,
+              expectedFrames, metric, validationFilter, request.referenceInputArgs]) : undefined
             const scoreWindow = async <K extends keyof MeasurementScoreKinds>(kind: K, metricLogPaths: readonly string[],
               measure: () => Promise<MeasurementScoreKinds[K]>) => {
               const fresh = async () => {
                 const scores = await stage('score', undefined, measure)
-                await verifyArtifact()
+                request.signal?.throwIfAborted()
                 for (const metricLogPath of metricLogPaths) await fs.unlink(metricLogPath)
                 return scores
               }
-              if (!scoreCache || !artifactIdentity) return fresh()
-              const receipt = await scoreCache.score(sourcePreparationKey + ':' + index, artifactIdentity.sha256, kind, fresh)
-              await verifyArtifact()
+              if (!scoreCache || scorerKey === undefined) return fresh()
+              const receipt = await scoreCache.score(scorerKey, scoringReference, outputPath, kind, fresh, request.signal)
               this.environment.log?.debug('[MeasuredOptimization]', 'Sample score reuse', {
                 encoder: candidate.encoder, gpuId: candidate.gpuId, preset: candidate.preset, quality: candidate.quality,
                 sampleIndex: index, kind, reused: receipt.reused,
               })
               return receipt.scores
             }
-            const grainSource = grainSources[index]
-            const grainLog = path.join(request.outputDirectory, stem + '.structural.json')
-            const expectedFrames = referenceSamples[index].frames
-            const metric = fullWindowScorer(metricBasis!, referenceSamples[index])
             let pairedStructural: FrameScores | undefined
             let primary = metrics
             // A combined scoring dispatch produces two inseparable cache

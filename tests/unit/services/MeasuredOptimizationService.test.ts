@@ -197,35 +197,54 @@ it.skipIf(process.env.TOTALITY_FFMPEG_SMOKE !== '1')('combines bounded inspectio
   } finally { await rm(directory, { recursive: true, force: true }) }
 }, 60_000)
 
-it('reuses full scores only for exact artifact bytes, reference scope and scoring kind', async () => {
+it('reuses full scores only for the same artifact instances and scorer inputs', async () => {
   const directory = await mkdtemp(resolve(tmpdir(), 'optimstream-score-reuse-'))
   const cache = createMeasurementReferenceCache(directory)
-  const { hashOptimStreamSourceIdentity } = await import('@main/services/transcoding/OptimStreamSourceIdentity.mjs')
-  const first = resolve(directory, 'first.mkv'), second = resolve(directory, 'second.mkv')
+  const reference = resolve(directory, 'reference'), otherReference = resolve(directory, 'other-reference')
+  const first = resolve(directory, 'first'), second = resolve(directory, 'second')
   try {
-    await writeFile(first, 'sample bytes')
-    await writeFile(second, 'sample bytes')
-    const a = await hashOptimStreamSourceIdentity(first)
-    const b = await hashOptimStreamSourceIdentity(second)
+    await Promise.all([writeFile(reference, 'reference bytes'), writeFile(otherReference, 'reference bytes'),
+      writeFile(first, 'sample bytes'), writeFile(second, 'sample bytes')])
     let calls = 0
     const measure = async () => { calls++; return { vmafScores: [95, 96], cambiScores: [1, 2] } }
-    const original = await cache.score('window-a', a.sha256, 'primary', measure)
+    const original = await cache.score('window-a', reference, first, 'primary', measure)
     expect(original.reused).toBe(false)
     original.scores.vmafScores[0] = 0
-    expect(await cache.score('window-a', b.sha256, 'primary', measure)).toEqual({
+    expect(await cache.score('window-a', reference, first, 'primary', measure)).toEqual({
       scores: { vmafScores: [95, 96], cambiScores: [1, 2] }, reused: true,
     })
     expect(calls).toBe(1)
-    expect((await cache.score('window-b', b.sha256, 'primary', measure)).reused).toBe(false)
-    expect((await cache.score('window-a', b.sha256, 'structural', measure)).reused).toBe(false)
-    await writeFile(second, 'changed data')
-    const changed = await hashOptimStreamSourceIdentity(second)
-    await expect(cache.score('window-a', changed.sha256, 'primary', async () => { throw new Error('measurement failed') }))
-      .rejects.toThrow('measurement failed')
-    expect((await cache.score('window-a', changed.sha256, 'primary', measure)).reused).toBe(false)
-    expect(calls).toBe(4)
+    expect((await cache.score('window-a', reference, second, 'primary', measure)).reused).toBe(false)
+    expect((await cache.score('window-a', otherReference, first, 'primary', measure)).reused).toBe(false)
+    expect((await cache.score('window-b', reference, first, 'primary', measure)).reused).toBe(false)
+    expect((await cache.score('window-a', reference, first, 'structural', measure)).reused).toBe(false)
+    await writeFile(first, 'different sample bytes')
+    expect((await cache.score('window-a', reference, first, 'primary', measure)).reused).toBe(false)
+    await writeFile(reference, 'different reference bytes')
+    expect((await cache.score('window-a', reference, first, 'primary', measure)).reused).toBe(false)
+    expect(calls).toBe(7)
     await cache.dispose()
-    expect((await cache.score('window-a', a.sha256, 'primary', measure)).reused).toBe(false)
+    expect((await cache.score('window-a', reference, first, 'primary', measure)).reused).toBe(false)
+  } finally {
+    await cache.dispose()
+    await rm(directory, { recursive: true, force: true })
+  }
+})
+
+it('rejects encoded or reference artifacts changed during scoring', async () => {
+  const directory = await mkdtemp(resolve(tmpdir(), 'optimstream-score-guard-'))
+  const cache = createMeasurementReferenceCache(directory)
+  const reference = resolve(directory, 'reference'), artifact = resolve(directory, 'artifact')
+  const scores = { vmafScores: [95], cambiScores: [1] }
+  try {
+    await Promise.all([writeFile(reference, 'reference'), writeFile(artifact, 'sample')])
+    for (const file of [artifact, reference]) {
+      await expect(cache.score('window', reference, artifact, 'primary', async () => {
+        await writeFile(file, 'changed during measurement')
+        return scores
+      })).rejects.toThrow('Reference or encoded sample changed during scoring')
+    }
+    expect(await cache.score('window', reference, artifact, 'primary', async () => scores)).toEqual({ scores, reused: false })
   } finally {
     await cache.dispose()
     await rm(directory, { recursive: true, force: true })
@@ -236,14 +255,18 @@ it('reuses full scores only for exact artifact bytes, reference scope and scorin
 it('coalesces in-flight exact score requests and does not retain failed measurements', async () => {
   const directory = await mkdtemp(resolve(tmpdir(), 'optimstream-score-concurrent-'))
   const cache = createMeasurementReferenceCache(directory)
+  const reference = resolve(directory, 'reference'), artifact = resolve(directory, 'artifact'), other = resolve(directory, 'other')
   try {
+    await Promise.all([writeFile(reference, 'reference'), writeFile(artifact, 'sample'), writeFile(other, 'other sample')])
     const scores = { vmafScores: [95, 96], cambiScores: [1, 2] }
     let calls = 0
-    let release!: () => void
+    let release!: () => void, entered!: () => void
     const gate = new Promise<void>(resolve => { release = resolve })
-    const measure = async () => { calls++; await gate; return scores }
-    const first = cache.score('window', 'artifact', 'primary', measure)
-    const second = cache.score('window', 'artifact', 'primary', measure)
+    const leader = new Promise<void>(resolve => { entered = resolve })
+    const measure = async () => { calls++; entered(); await gate; return scores }
+    const first = cache.score('window', reference, artifact, 'primary', measure)
+    await leader
+    const second = cache.score('window', reference, artifact, 'primary', measure)
     release()
     const [a, b] = await Promise.all([first, second])
     expect(calls).toBe(1)
@@ -252,13 +275,9 @@ it('coalesces in-flight exact score requests and does not retain failed measurem
     a.scores.vmafScores[0] = 0
     expect(b.scores).toEqual(scores)
     const fail = async () => { calls++; throw new Error('scoring failed') }
-    const failed = await Promise.allSettled([
-      cache.score('window', 'other', 'primary', fail),
-      cache.score('window', 'other', 'primary', fail),
-    ])
-    expect(failed.map(result => result.status)).toEqual(['rejected', 'rejected'])
+    await expect(cache.score('window', reference, other, 'primary', fail)).rejects.toThrow('scoring failed')
     expect(calls).toBe(2)
-    expect(await cache.score('window', 'other', 'primary', measure)).toEqual({ scores, reused: false })
+    expect(await cache.score('window', reference, other, 'primary', measure)).toEqual({ scores, reused: false })
     expect(calls).toBe(3)
   } finally {
     await cache.dispose()
@@ -298,30 +317,30 @@ it('retries a failed shared reference preparation but memoizes a proven non-matc
 it('shares both outputs of a combined scoring dispatch atomically', async () => {
   const directory = await mkdtemp(resolve(tmpdir(), 'optimstream-score-pair-'))
   const cache = createMeasurementReferenceCache(directory)
+  const reference = resolve(directory, 'reference'), artifact = resolve(directory, 'artifact'), other = resolve(directory, 'other')
   try {
+    await Promise.all([writeFile(reference, 'reference'), writeFile(artifact, 'sample'), writeFile(other, 'other sample')])
     const pair = { primary: { vmafScores: [95], cambiScores: [1] },
       structural: { vmafScores: [97], cambiScores: [2] } }
     let calls = 0
-    let release!: () => void
+    let release!: () => void, entered!: () => void
     const gate = new Promise<void>(resolve => { release = resolve })
-    const measure = async () => { calls++; await gate; return pair }
-    const first = cache.score('window', 'artifact', 'paired', measure)
-    const second = cache.score('window', 'artifact', 'paired', measure)
+    const leader = new Promise<void>(resolve => { entered = resolve })
+    const measure = async () => { calls++; entered(); await gate; return pair }
+    const first = cache.score('window', reference, artifact, 'paired', measure)
+    await leader
+    const second = cache.score('window', reference, artifact, 'paired', measure)
     release()
     const [a, b] = await Promise.all([first, second])
     expect(calls).toBe(1)
     expect(a).toEqual({ scores: pair, reused: false })
     expect(b).toEqual({ scores: pair, reused: true })
     a.scores.structural.vmafScores[0] = 0
-    expect((await cache.score('window', 'artifact', 'paired', measure)).scores).toEqual(pair)
+    expect((await cache.score('window', reference, artifact, 'paired', measure)).scores).toEqual(pair)
     const fail = async () => { calls++; throw new Error('structural validation failed') }
-    const failed = await Promise.allSettled([
-      cache.score('window', 'other', 'paired', fail),
-      cache.score('window', 'other', 'paired', fail),
-    ])
-    expect(failed.map(result => result.status)).toEqual(['rejected', 'rejected'])
+    await expect(cache.score('window', reference, other, 'paired', fail)).rejects.toThrow('structural validation failed')
     expect(calls).toBe(2)
-    expect(await cache.score('window', 'other', 'paired', measure)).toEqual({ scores: pair, reused: false })
+    expect(await cache.score('window', reference, other, 'paired', measure)).toEqual({ scores: pair, reused: false })
     expect(calls).toBe(3)
   } finally {
     await cache.dispose()
