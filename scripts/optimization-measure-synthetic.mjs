@@ -2235,14 +2235,17 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       muxEvidence:sourceSizeProjection?.muxEvidence??((packetAccounting||comparisonMux||contextPacketAccounting)?'packet-budget-unavailable-or-video-only':'legacy-stream-metadata'),
       encoderPolicy,targetCodec:modules.options.targetCodec,qualityProfile,videoRateCeiling:modules.options.videoRateCeiling})
     const referenceRun=Boolean(modules.options.fullFileReferenceCapture||modules.options.fullFileReference)
+    // Calibration artifacts are research/reference inputs. Ordinary discovery
+    // must remain title-local and continue through audited staging.
+    const calibrationResearchMode=referenceRun||modules.options.jointReference||modules.options.jointPanelCapture||
+      experimentalMeasurement||session||capture||reviewDirectory||modules.options.anchoredSearch
     const declaredReferenceSeedPolicy=modules.options.referenceSeedPolicy??modules.options.fullFileReference?.referenceSeedPolicy??'cold'
     if(referenceRun&&!['cold','cache'].includes(declaredReferenceSeedPolicy))throw new Error('Invalid reference seed policy')
     const freshReference=referenceRun&&declaredReferenceSeedPolicy==='cold'
     const calibrationFile=process.env.OPTIMSTREAM_FULL_FILE_CALIBRATION
     let configuredFullFileCalibration
-    if(!referenceRun&&!selection&&modules.options.solverKind==='anchored-replacement-experimental'&&
-      !modules.options.anchoredSearch&&!modules.options.jointPanelCapture&&!modules.options.jointReference&&
-      !experimentalMeasurement&&!session&&!capture&&sourceIdentity.kind==='filesystem-v1'){
+    if(calibrationResearchMode&&!selection&&modules.options.solverKind==='anchored-replacement-experimental'&&
+      sourceIdentity.kind==='filesystem-v1'){
       if(calibrationFile){
         if(!path.isAbsolute(calibrationFile))throw new Error('OPTIMSTREAM_FULL_FILE_CALIBRATION requires an absolute local path')
         const info=await lstat(calibrationFile)
@@ -2572,6 +2575,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     const finalistPanel = auditPlan?.independent && maximumOutputBytesPerSecond !== undefined
       ? createIndependentFinalistPanel(signal, candidate => measureFinalist(candidate, budget.validationSignal)) : undefined
     const audit = requiresIndependentValidation && Boolean(finalistPanel)
+    const anchoredSolver = modules.options.solverKind === 'anchored-replacement-experimental' && !capture
     const progressiveBlocks = modules.options.solverKind==='anchored-replacement-experimental'&&auditPlan?.independent
       ? auditPlan.windows.map((window,index)=>({index,windows:[window],positions:[auditPlan.positions[index]],
         preparation:{samples:[]},scope:scopeForWindows([window],'finalist-audit')})) : []
@@ -2579,13 +2583,15 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     // Ordinary qualification must use unrevealed audit blocks. Reuse remains
     // available to tuning evidence, while research/reference runs retain their
     // declared replay behavior.
-    const reusableAuditCache=measurementKey&&!anchoredSolver&&!session&&!isolatedJointEvidence&&!referenceRun&&!configuredFullFileCalibration&&!reviewDirectory
+    const reusableAuditCache=measurementKey&&!session&&!isolatedJointEvidence&&!referenceRun&&!configuredFullFileCalibration&&!reviewDirectory
     const qualificationReceipts=createProgressiveAuditReceiptCache(async(candidate,index,requestSignal)=>{
       let sample
       const result=await measureFinalist(candidate,requestSignal,{...progressiveBlocks[index],onScoredSample:row=>{sample=row}})
       return {candidate:result?.candidates[0],sample}
     },async(candidate,index)=>{
-      if(!reusableAuditCache)return undefined
+      // Anchored runs may reuse prior blocks for action valuation, but an
+      // ordinary qualification panel must reveal its own audit observations.
+      if(!reusableAuditCache||anchoredSolver)return undefined
       const previous=await modules.observationStore.readProgressiveAuditBlock(progressiveBlocks[index].scope,
         candidate,metricBasis,timingMode,commandFor(candidate))
       if(!previous||!recommendationQuality(previous.result.candidate,grainPolicy==='remove'?'primary-reference':'symmetric-filtered'))return undefined
@@ -3510,7 +3516,6 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       measuredActionBatches.push(receipt);trace?.('concurrent-measured-action-batch',receipt)
       return results.some(Boolean)
     }
-    const anchoredSolver = search.solverKind === 'anchored-replacement-experimental' && !capture
     const recommendationOptions = { sourceBytes:Number(input.size),durationSeconds:analysis.durationMs/1000,
       retainedBytesPerSecond,maximumVideoRate:maximumOutputBytesPerSecond,
       candidateKey:policy.candidateEncodingKey,comparable:policy.isComparableOptimStreamObservation,
@@ -3872,9 +3877,16 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
           : probeWallMsByCandidate.get(key)
         return {key,probeMs:time}
       })
+      const remainingAuditSeconds = anchoredSolver && progressiveBlocks.length
+        ? Math.max(...keys.map(key=>{
+          const row=byKey.get(key)
+          const state=qualificationReceipts.progress(row,progressiveBlocks.length,measurement.poolProgressiveAuditCandidate)
+          return progressiveBlocks.slice(state.nextBlock).reduce((sum,block)=>sum+block.windows.reduce((total,window)=>total+window.durationSeconds,0),0)
+        }),0)
+        : auditPlan?.windows.reduce((sum,window)=>sum+window.durationSeconds,0)??0
       const plan = planActionableFinalistReserve(roles,{completeProbeMs,coldPreparationMs,
         tuningWindowSeconds:searchWindows.reduce((sum,w)=>sum+w.durationSeconds,0),
-        auditWindowSeconds:auditPlan?.windows.reduce((sum,w)=>sum+w.durationSeconds,0)??0})
+        auditWindowSeconds:remainingAuditSeconds})
       const previousMs = budget.reserveMs
       // If the only actionable finalist has no measured price, spend the
       // actual remaining operational budget on its audit, not a fictional
@@ -4292,7 +4304,10 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     const qualifiedOutputPlan=anchoredSolver&&auditPlan?.independent?independentValidationPlan(measurement,analysis.durationMs,
       COMPLETED_OUTPUT_VALIDATION_POSITIONS,modules.config.transcoding.sampleDurationSeconds,
       [...tuningEvidence,...auditPlan.windows.map((w,i)=>({...w,label:'audit-'+i}))]):undefined
-    const cachedAuditExposure=usedCachedAuditPairs||qualificationReceipts.hasPersistedExposure()
+    // Cached paired audits can price acquisition without becoming qualification
+    // evidence. Only persisted finalist receipts exposed by this run affect
+    // independent-panel status.
+    const cachedAuditExposure=qualificationReceipts.hasPersistedExposure()
     const freshCompleteAudit=!cachedAuditExposure&&recommendationPanel?.status==='panel-observed'&&
       recommendationPanel.prefixes.at(-1)?.blocks===auditPlan?.windows.length
     let anchoredApproval=anchoredSolver?evaluateFullFileApproval(fullFileCalibration,fullFileEvaluation,
@@ -4801,7 +4816,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       ...(concurrentProbes ? { concurrentAcquisition: { policy:automaticPipeline?'stage-pipeline-adaptive-pair-v1':'distinct-device-adaptive-score-pair-v3', choices:concurrentChoices,batches:concurrentBatches,auditBatches,measuredActionBatches, statisticalCoverage:false } } : {}),
       ...(anchoredSolver ? { sourceBytes:Number(input.size),durationSeconds:analysis.durationMs/1000,recommendationPanel,
         ...((provisionalSet?.recommendations??recommendationPanel?.recommendations??[]).length?{}:{
-          recommendationUnavailableReason:recommendationPanel?.reason??anchoredApproval?.reason??
+          recommendationUnavailableReason:recommendationPanel?.reason??stagingApproval?.reason??anchoredApproval?.reason??
             (maximumOutputBytesPerSecond===undefined?'unknown-source-size-ceiling':'no-feasible-measured-recommendation')}),
         recommendationSet:provisionalSet?.set??recommendationPanel?.set,
         recommendations:(provisionalSet?.recommendations??recommendationPanel?.recommendations??[]).map(candidate=>{
@@ -4824,7 +4839,8 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
           gapWithNumericalError:fullFileEvaluation.gapWithNumericalError}}:{}),
         recommendationQualification:executionApproval?.status==='validated'&&selectionReceipts.length?executionApproval.qualification:
           provisionalSet?'relative-sample-recommendation':
-          recommendationPanel?.status==='panel-prefix-observed'?'research-prefix-adequate; full qualification pending':'calibrated-qualification-pending',
+          recommendationPanel?.status==='panel-prefix-observed'?'research-prefix-adequate; full qualification pending':
+          stagingApproval?.reason??'independent-audit-incomplete',
         fidelityLearning: fidelityLearning ?? { status: 'not-dispatched' }, fidelityHistory,qualificationHistory,modelRefinementHistory:modelRefinementHistory.map(({signature,...row})=>row),
         acquisitionEconomics:latestJointEconomics??{complete:false,reason:'not-evaluated'},
         newCoordinateEconomicStop:search.newCoordinateEconomicStop,

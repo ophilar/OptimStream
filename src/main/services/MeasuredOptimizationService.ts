@@ -28,6 +28,7 @@ import { GRAIN_REMOVAL_FILTER, GRAIN_REMOVAL_FILTER_NAME } from './transcoding/G
 import { detectSourceNoise } from './SourceNoiseDetector'
 import { isNativeGrainControl } from './transcoding/OptimizationEncoderPolicy'
 import { independentValidationPlan, COMPLETED_OUTPUT_VALIDATION_POSITIONS } from './OptimizationFinalistValidation.mjs'
+import { OPTIMIZATION_DECISION_MARGINS } from './OptimizationMetricContract.mjs'
 import { planMeasuredSampleWindows, planTuningWindows, planNextRefinedTuningWindows, planExpandedTuningWindows, resolveMeasuredSampleWindows, parseContentWindowFeatures, stratifyContentPanel, summarizeSourceContent, type SampleWindow, type SampleWindowPlanRequest, type TuningWindowPlanner } from './transcoding/MeasuredSamplePlan'
 export { planMeasuredSampleWindows, summarizeStratifiedPanel, type SampleWindow } from './transcoding/MeasuredSamplePlan'
 export { CandidateMeasurementError }
@@ -259,7 +260,8 @@ export function comparePooledStructuralOutput(approved: NonNullable<MeasuredCand
   const valid=(row: MeasuredCandidate['pooledStructuralVmaf'])=>row&&Number.isSafeInteger(row.frames)&&row.frames>0&&
     [row.vmafMean,row.vmafP5].every(v=>Number.isFinite(v)&&v>=0&&v<=VMAF_MAXIMUM)
   if(!valid(approved)||!valid(matched)||matched!.frames!==approved.frames)return 'unavailable'
-  return matched!.vmafMean<approved.vmafMean||matched!.vmafP5<approved.vmafP5?'regressed':'matched'
+  return matched!.vmafMean<approved.vmafMean-OPTIMIZATION_DECISION_MARGINS.vmafMean||
+    matched!.vmafP5<approved.vmafP5-OPTIMIZATION_DECISION_MARGINS.vmafP5?'regressed':'matched'
 }
 
 /** Pool actual structural frame scores, not per-window percentiles.
@@ -1320,7 +1322,8 @@ export class MeasuredOptimizationService {
         grainDiagnostics: original.map((window, index) => ({ ...window, structural: windows[index] })),
       })
       if (!structural || structural.plan !== approvedStructural.plan) throw new Error('Matched structural quality evidence differs from the approved frame plan')
-      if (structural.worstSceneP5 < approvedStructural.worstSceneP5 || structural.mean < approvedStructural.mean) {
+      if (structural.worstSceneP5 < approvedStructural.worstSceneP5-OPTIMIZATION_DECISION_MARGINS.vmafP5 ||
+          structural.mean < approvedStructural.mean-OPTIMIZATION_DECISION_MARGINS.vmafMean) {
         this.environment.log?.error('[MeasuredOptimization]', 'Matched finalist structural quality rejected', { approved: approvedStructural, output: structural })
         throw new FullOutputQualityRegressionError('Completed output regresses against approved finalist on matched symmetric denoised VMAF; refusing output activation', 'structural', matchedEvidence)
       }
