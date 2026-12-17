@@ -1751,6 +1751,32 @@ test('real low-resolution SDR measurement does not manufacture a calibrated qual
   } finally { rmSync(temp, { recursive: true, force: true }) }
 })
 
+test('real standalone discovery deadline returns an unqualified protocol report', {
+  skip: process.env.TOTALITY_FFMPEG_SMOKE !== '1' && 'set TOTALITY_FFMPEG_SMOKE=1 for the real FFmpeg smoke',
+}, () => {
+  const directory = mkdtempSync(path.join(os.tmpdir(), 'optimstream-discovery-deadline-'))
+  const sourcePath = path.join(directory, 'source.mkv')
+  try {
+    mkdirSync(path.join(directory, 'scratch'))
+    const generated = spawnSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i',
+      'testsrc2=size=320x240:rate=4,setparams=range=limited:color_primaries=bt709:color_trc=bt709:colorspace=bt709',
+      '-t', '60', '-c:v', 'ffv1', '-threads', '1', sourcePath], { encoding: 'utf8', timeout: 30_000 })
+    assert.equal(generated.status, 0, generated.stderr)
+    const result = runStandalone(['--request', '-'], {
+      input: JSON.stringify({ protocolVersion: 2, sourcePath, timeoutSeconds: 1 }),
+      env: { ...process.env, OPTIMSTREAM_DATA_DIR: directory, TOTALITY_OPTIMSTREAM_DATA_DIR: directory }, timeout: 90_000,
+    })
+    const envelope = JSON.parse(result.stdout)
+    assert.equal(result.status, 2, envelope.error?.message ?? result.error?.message)
+    assert.equal(envelope.report.searchCompleteness, 'incomplete')
+    assert.equal(envelope.report.recommendationQualification, 'independent-qualification-pending')
+    assert.equal(typeof envelope.report.recommendationUnavailableReason, 'string')
+    assert.deepEqual(envelope.report.recommendations, [])
+    assert.deepEqual(envelope.report.selectionReceipts ?? [], [])
+    assert.match(result.stderr, /search-stop: measurement-deadline/)
+  } finally { rmSync(directory, { recursive: true, force: true }) }
+})
+
 test('desktop and standalone use the same scope independently of client and solver', () => {
   const input = { sourceSha256: 'a'.repeat(64), measurementVersion: 27, capabilityFingerprint: 'gpu',
     measurementFingerprint: 'ffmpeg', windows: [{ startSeconds: 2, durationSeconds: 1 }], outputExtension: '.mkv',

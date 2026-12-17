@@ -4840,7 +4840,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         recommendationQualification:executionApproval?.status==='validated'&&selectionReceipts.length?executionApproval.qualification:
           provisionalSet?'relative-sample-recommendation':
           recommendationPanel?.status==='panel-prefix-observed'?'research-prefix-adequate; full qualification pending':
-          stagingApproval?.reason??'independent-audit-incomplete',
+          'independent-qualification-pending',
         fidelityLearning: fidelityLearning ?? { status: 'not-dispatched' }, fidelityHistory,qualificationHistory,modelRefinementHistory:modelRefinementHistory.map(({signature,...row})=>row),
         acquisitionEconomics:latestJointEconomics??{complete:false,reason:'not-evaluated'},
         newCoordinateEconomicStop:search.newCoordinateEconomicStop,

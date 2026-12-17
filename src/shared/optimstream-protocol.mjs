@@ -267,7 +267,8 @@ export function validateAnchoredDiscoveryReport(report,expectedSourceKey){
     fail('recommendation availability')
   const executable=['calibrated-full-file-recommendation','audited-staging-recommendation'].includes(report.recommendationQualification)
   if(!['calibrated-full-file-recommendation','audited-staging-recommendation','relative-sample-recommendation',
-    'research-prefix-adequate; full qualification pending','calibrated-qualification-pending'].includes(report.recommendationQualification)||
+    'research-prefix-adequate; full qualification pending','calibrated-qualification-pending',
+    'independent-qualification-pending'].includes(report.recommendationQualification)||
     executable!==(keys.size>0&&qualified.length===keys.size)||
     (!executable&&qualified.length)||qualified.some(row=>row.qualification!==report.recommendationQualification)||
     JSON.stringify(receipts)!==JSON.stringify(qualified))
