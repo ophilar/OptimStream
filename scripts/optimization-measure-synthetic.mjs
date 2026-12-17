@@ -788,6 +788,20 @@ export async function measureSyntheticCatalogue(policy, measurement, fixture = '
 
 const cleanMeasurementDirectory = cleanOptimStreamScratch
 
+/** Bind diagnostic scores to the same local file instances observed before
+ * assessment. This is not byte equality, copy identity, or publication proof. */
+export async function assessmentArtifactReceipt(reference, distorted, before, signal) {
+  const files = [reference, distorted]
+  const [sourceIdentity, encodedIdentity] = await Promise.all(files.map((file, i) =>
+    resolveOptimStreamSourceIdentity(file, { expectedStat: before[i], signal })))
+  const after = await Promise.all(files.map(file => lstat(file, { bigint: true })))
+  signal?.throwIfAborted()
+  if (before.some((previous, i) => !sameOptimStreamSourceStat(previous, after[i])))
+    throw new Error('Assessment input changed before recording diagnostic evidence')
+  return { artifactIdentityContract: 'filesystem-conditioned-assessment-v1', byteEqualityCertified: false,
+    sourceIdentity, encodedIdentity, sourceBytes: Number(sourceIdentity.bytes), encodedBytes: Number(encodedIdentity.bytes) }
+}
+
 export async function calibrateLocalVmaf(measurement, modules, reference, distorted, start, hdr = false, grain = false, outputGrainPolicy, hdrGrainRemoval = false) {
   for (const input of [reference, distorted]) {
     if (!path.isAbsolute(input) || /^[/\\]{2}/.test(input) || !supportedFileExtensions.has(path.extname(input).toLowerCase()) || !(await lstat(input)).isFile()) {
@@ -827,11 +841,7 @@ export async function calibrateLocalVmaf(measurement, modules, reference, distor
         sourcePath: reference, outputPath: distorted, outputDirectory: dir, durationMs: source.durationMs,
         qualityProfile: 'balanced', referenceFilter: modules.grain.grainReferenceFilter(grainOptions), signal,
       }, 1)
-      const finalIdentities = await Promise.all([reference, distorted].map(input => lstat(input, { bigint: true })))
-      if (identities.some((identity, index) => !sameOptimStreamSourceStat(identity, finalIdentities[index]))) throw new Error('Completed-output assessment input changed during measurement')
-      return { ...result, grainPolicy: outputGrainPolicy,
-        sourceIdentity: await resolveOptimStreamSourceIdentity(reference,{expectedStat:identities[0],signal}), encodedIdentity: await hashOptimStreamSourceIdentity(distorted, identities[1], signal),
-        sourceBytes: Number(identities[0].size), encodedBytes: Number(identities[1].size) }
+      return { ...result, grainPolicy: outputGrainPolicy, ...await assessmentArtifactReceipt(reference, distorted, identities, signal) }
     }
     if (grain) {
       let av1 = false, sourceDurationMs
@@ -855,10 +865,7 @@ export async function calibrateLocalVmaf(measurement, modules, reference, distor
         ? await service.assessGrainWindows(modules.ffmpeg, reference, distorted, dir, sourceDurationMs, signal, av1)
         : await service.compareGrainVmaf(modules.ffmpeg, reference, distorted, dir, start, signal, av1)
       const measurementFingerprint = await service.getMeasurementFingerprint(signal)
-      const finalIdentities = await Promise.all([reference, distorted].map(input => lstat(input, { bigint: true })))
-      if (identities.some((identity, index) => !sameOptimStreamSourceStat(identity, finalIdentities[index]))) throw new Error('Grain assessment input changed during measurement')
-      return { ...result, measurementFingerprint, sourceIdentity: await resolveOptimStreamSourceIdentity(reference,{expectedStat:identities[0],signal}), encodedIdentity: await hashOptimStreamSourceIdentity(distorted, identities[1], signal),
-        sourceBytes: Number(identities[0].size), encodedBytes: Number(identities[1].size) }
+      return { ...result, measurementFingerprint, ...await assessmentArtifactReceipt(reference, distorted, identities, signal) }
     }
     if (hdr) {
       for (const input of new Set([reference, distorted])) {
@@ -875,9 +882,7 @@ export async function calibrateLocalVmaf(measurement, modules, reference, distor
       }
       const result = await service.measureHdrVmaf(modules.ffmpeg, reference, distorted, dir, start, signal, hdrGrainRemoval)
       if (!hdrGrainRemoval) return result
-      const finalIdentities = await Promise.all([reference, distorted].map(input => lstat(input, { bigint: true })))
-      if (identities.some((identity, index) => !sameOptimStreamSourceStat(identity, finalIdentities[index]))) throw new Error('HDR grain assessment input changed during measurement')
-      return { ...result, sourceIdentity: await resolveOptimStreamSourceIdentity(reference,{expectedStat:identities[0],signal}), encodedIdentity: await hashOptimStreamSourceIdentity(distorted, identities[1], signal) }
+      return { ...result, ...await assessmentArtifactReceipt(reference, distorted, identities, signal) }
     }
     return await service.compareSdrVmafModels(modules.ffmpeg, reference, distorted, dir, start, signal)
   } finally {

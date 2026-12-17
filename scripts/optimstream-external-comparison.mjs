@@ -1,8 +1,5 @@
 import path from 'node:path'
-import { lstat } from 'node:fs/promises'
 import { z } from 'zod'
-import { hashOptimStreamSourceIdentity } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
-import { calibrateLocalVmaf } from './optimization-measure-synthetic.mjs'
 
 export const upstreamRevisions = Object.freeze({
   'ab-av1': '20e015021c8995047ae75017c5483b4b930af93d',
@@ -41,40 +38,9 @@ export function parseExternalComparison(input) {
   return result
 }
 
-async function verifyArtifact(artifact) {
-  if (!path.isAbsolute(artifact.path) || /^[/\\\\]{2}/.test(artifact.path) || !(await lstat(artifact.path)).isFile())
-    throw new Error('External comparison requires absolute local regular files')
-  const identity = await hashOptimStreamSourceIdentity(artifact.path)
-  if (identity.sha256 !== artifact.sha256) throw new Error('External artifact SHA-256 mismatch: ' + artifact.path)
-  return identity
-}
-
-/** Re-score independently produced outputs against the exact same reference,
- * using the existing completed-output evaluator serially. The external
- * supervisor owns process-tree lifetime and original wall-clock receipts.
- * Native report scores/times are never substituted for common measurements. */
-export async function compareExternalOutputs(measurement, modules, input) {
-  const data = parseExternalComparison(input)
-  const source = await verifyArtifact(data.source)
-  const results = []
-  for (const row of data.contenders) {
-    const executable = await verifyArtifact(row.executable)
-    const nativeReceipt = await verifyArtifact(row.nativeReceipt)
-    const encoded = await verifyArtifact(row.output)
-    const started = performance.now()
-    const assessment = await calibrateLocalVmaf(measurement, modules, data.source.path, row.output.path, 0, false, false, 'preserve')
-    if (assessment.sourceIdentity.sha256 !== source.sha256 || assessment.encodedIdentity.sha256 !== encoded.sha256)
-      throw new Error('External comparison input changed before common evaluation')
-    const commonAssessmentWallMs = performance.now() - started
-    await verifyArtifact(row.executable)
-    await verifyArtifact(row.nativeReceipt)
-    results.push({ tool: row.tool, declaredRevision: row.revision, executable, nativeReceipt, encoded,
-      reportedSearchWallMs: row.reportedSearchWallMs, reportedEncodeWallMs: row.reportedEncodeWallMs,
-      commonAssessmentWallMs, assessment })
-  }
-  await verifyArtifact(data.source)
-  return { evidenceKind: 'external-output-comparison', sourceIdentity: source,
-    executionMode: 'externally-supervised', scope: 'common sampled output assessment; upstream search contracts and timing are not normalized',
-    independentValidationPerformed: false, runtimePerformanceQualified: false, optimalityCertified: false,
-    results }
+/** A well-formed historical digest manifest is not a verified local artifact.
+ * The research route cannot substitute same-instance evidence for its contract. */
+export function compareExternalOutputs(input) {
+  parseExternalComparison(input)
+  throw new Error('External output comparison requires digest-authenticated artifacts; filesystem assessment receipts do not establish byte equality')
 }

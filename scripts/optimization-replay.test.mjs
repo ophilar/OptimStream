@@ -2,7 +2,7 @@ import { jointAuditContinuationScope, sampleProjectionCutoff, buildLocalSearchCa
 import { candidateDeviceKey, candidateFamilyKey, candidateEncodingKey, optimStreamMeasurementKey, optimStreamMeasurementScope, optimStreamCommandFingerprint, optimStreamObservationMatches, hashOptimStreamSourceIdentity, resolveOptimStreamSourceIdentity, optimStreamSourceKey, sameOptimStreamSourceStat } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
 import { summarizeSoftwareDecodeChecks, auditAcquisitionProgress, controlContrastAuditProgress, comparableQualityDiscoveryProbe, hasPositiveCompletedSavings, acquisitionCoordinateToken, searchDecisionProgress, continuationEconomicsProgress } from './optimization-measure-synthetic.mjs'
 import { auditRankedFinalists, independentComparisonPlan, independentValidationPlan, finalistValidationReserveMs, createOptimizationTimeBudget, estimateFinalistPanelMs, planActionableFinalistReserve, evaluateFinalistMeasurement, validateSelectionBindings, createIndependentFinalistPanel, selectIndependentPanelFinalist } from '../src/main/services/OptimizationFinalistValidation.mjs'
-import { optimStreamReportBinding, isTemporalContextPacketStudy, projectedVideoRateCeiling, projectRetainedPacketBudget, resolveTargetMuxPacketBudget, estimateIncrementalMuxOverhead, selectedOutputSizeRejection, matchedOutputQualityRejection } from './optimization-measure-synthetic.mjs'
+import { optimStreamReportBinding, isTemporalContextPacketStudy, projectedVideoRateCeiling, projectRetainedPacketBudget, resolveTargetMuxPacketBudget, estimateIncrementalMuxOverhead, selectedOutputSizeRejection, matchedOutputQualityRejection, assessmentArtifactReceipt } from './optimization-measure-synthetic.mjs'
 import { spawnSync } from 'node:child_process'
 import { requestErrorEnvelope } from '../src/shared/optimstream-protocol.mjs'
 import { nativeOptimStreamCacheDirectory, resolveOptimStreamStorage } from '../src/main/services/transcoding/OptimStreamDataDirectory.mjs'
@@ -82,8 +82,8 @@ test('folder catalogue reuse preserves the exact existing domain expansion', asy
   }, true, { software: true })
 })
 
-test('external benchmark requires distinct tools, pinned revisions and content identities', async () => {
-  const { parseExternalComparison, upstreamRevisions } = await import('./optimstream-external-comparison.mjs')
+test('external benchmark checks its manifest and refuses unauthenticated local artifacts', async () => {
+  const { compareExternalOutputs, parseExternalComparison, upstreamRevisions } = await import('./optimstream-external-comparison.mjs')
   const artifact = (name, hash) => ({ path: path.resolve(name), sha256: hash.repeat(64) })
   const source = artifact('source.mkv', 'a')
   const contender = (tool, hash) => ({ tool, revision: upstreamRevisions[tool], executable: artifact(tool, 'b'),
@@ -94,6 +94,30 @@ test('external benchmark requires distinct tools, pinned revisions and content i
   assert.throws(() => parseExternalComparison({ ...valid, contenders: [ab, ab] }), /distinct tools/)
   assert.throws(() => parseExternalComparison({ ...valid, contenders: [ab, { ...enc, revision: 'f'.repeat(40) }] }), /pinned comparison/)
   assert.throws(() => parseExternalComparison({ ...valid, contenders: [ab, { ...enc, output: source }] }), /source copy/)
+  assert.throws(() => compareExternalOutputs(valid), /requires digest-authenticated artifacts/)
+  const result = runResearch(['--compare-external-outputs', '-'], { input: JSON.stringify(valid) })
+  assert.equal(result.status, 1)
+  assert.match(result.stderr, /filesystem assessment receipts do not establish byte equality/)
+  assert.equal(result.stdout, '')
+})
+
+test('assessment artifact receipts use conditioned filesystem identity without claiming copy equality', async () => {
+  const directory = mkdtempSync(path.join(os.tmpdir(), 'optimstream-assessment-artifacts-'))
+  try {
+    const source = path.join(directory, 'reference'), output = path.join(directory, 'encoded'), copy = path.join(directory, 'copy')
+    writeFileSync(source, 'source'); writeFileSync(output, 'output'); writeFileSync(copy, 'output')
+    const before = [source, output].map(file => statSync(file, { bigint: true }))
+    const receipt = await assessmentArtifactReceipt(source, output, before)
+    assert.equal(receipt.artifactIdentityContract, 'filesystem-conditioned-assessment-v1')
+    assert.equal(receipt.byteEqualityCertified, false)
+    assert.equal(receipt.sourceIdentity.kind, 'filesystem-v1')
+    assert.equal(receipt.encodedIdentity.kind, 'filesystem-v1')
+    assert.equal(receipt.encodedIdentity.sha256, undefined)
+    assert.equal(receipt.encodedBytes, 6)
+    await assert.rejects(assessmentArtifactReceipt(source, copy, before), /changed before identity resolution/)
+    writeFileSync(output, 'changed output')
+    await assert.rejects(assessmentArtifactReceipt(source, output, before), /changed before identity resolution/)
+  } finally { rmSync(directory, { recursive: true, force: true }) }
 })
 
 test('content SHA-256 binds exact bytes across identical copies and rejects stale stat', async () => {

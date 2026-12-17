@@ -648,8 +648,7 @@ async function researchMain(args) {
   else if (args.length === 1 && args[0] === '--measure-mixed') result = await withPolicy((policy, measurement) => measureSyntheticCatalogue(policy, measurement, 'mixed'), true)
   else if (args.length === 1 && args[0] === '--benchmark-prefix') result = await withPolicy((policy, measurement) => benchmarkPrefixScoring(policy, measurement), true)
   else if (args.length === 2 && args[0] === '--compare-external-outputs') {
-    const manifest = await readEvidence(args[1])
-    result = await withPolicy((_, measurement, _encoderPolicy, modules) => compareExternalOutputs(measurement, modules, manifest), true, { software: true })
+    result = compareExternalOutputs(await readEvidence(args[1]))
   }
   else if (args[0] === '--assess-output' && (args.length === 3 || args.length === 4 && ['preserve', 'remove'].includes(args[3]))) {
     result = await withPolicy((_, measurement, _encoderPolicy, modules) =>

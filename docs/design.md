@@ -389,6 +389,8 @@ Totality owns library selection, playback requirements, stream preferences, revi
 
 A completed encode rejected on matched quality returns `no-verified-output` with its measured source/output bytes, elapsed stage times, rejection stage and available matched-window quality. `matched-quality-only` identifies the evidence coverage: absolute primary and, when observed, pooled denoised scores do not certify full decode, stream integrity, or publication. The same measurements persist as rejected evidence in the existing observation store when the run has a compatible receipt binding.
 
+Research output/grain assessments use versioned same-instance filesystem receipts for both measured inputs; they do not certify byte equality or publication. The legacy digest-authenticated external-comparison route refuses to run rather than treating these receipts as interchangeable with its content proofs.
+
 ### Supervised review and output verification
 
 Use the existing supervised transport: invoke `--request <request-file> --supervised` with stdin/stdout/stderr pipes, no shell. The caller keeps stdin open, cancels by closing it and waits for process exit. Current Totality bounds terminal receipts at 1 MiB, progress lines at 8 MiB and requests at 1 MiB (32 MiB for resume). Preserve these integration bounds until measurements justify changing them.
