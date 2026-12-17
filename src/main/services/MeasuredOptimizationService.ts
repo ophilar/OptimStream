@@ -14,6 +14,9 @@ export { OptimStreamTerminationError, MediaProcessExitError }
 import { LEGACY_VMAF_AUDIT, LEGACY_VMAF_MODEL, SDR_VMAF_V1_MODEL, HDR_VMAF_V1_MODEL, VMAF_SCORE_MAXIMUM, resolveOptimizationMetricBasis, assessOptimizationMetricBasis, OptimizationMetricEligibilityError, sameOptimizationMetricContract, type OptimizationMetricBasis } from './OptimizationMetricBasis'
 export { resolveOptimizationMetricBasis, type OptimizationMetricBasis } from './OptimizationMetricBasis'
 
+import { nativeOptimizationBitDepth, normalizeFfmpegPixelEvidence } from './utils/ffprobeMetadata'
+export { nativeOptimizationBitDepth } from './utils/ffprobeMetadata'
+
 import { samplePanelResponseFingerprint } from './transcoding/SamplePanelResponse'
 import { CandidateMeasurementError } from './transcoding/CandidateMeasurementError'
 import { buildMeasuredCandidateArgs, FfmpegMeasuredSampleEncoder, type MeasuredSampleEncoder } from './transcoding/MeasuredSampleEncoder'
@@ -493,7 +496,7 @@ function scorerForBasis(basis: OptimizationMetricBasis) {
   return { model: basis.model, ...(basis.model === SDR_VMAF_V1_MODEL ? { preprocessing: 'format=yuv420p10le' as const } : {}) }
 }
 
-function fullWindowScorer(basis: OptimizationMetricBasis, reference: SampleTimingEvidence) {
+export function fullWindowScorer(basis: OptimizationMetricBasis, reference: SampleTimingEvidence) {
   const needsUpscale = basis.domain === 'sdr' && basis.colorEvidence === 'inferred' && (reference.height ?? 1080) < 1080
   return { ...scorerForBasis(basis), ...(needsUpscale ? { scaling: 'scale=1920:1080:force_original_aspect_ratio=decrease:flags=lanczos,pad=1920:1080:(ow-iw)/2:(oh-ih)/2:color=black' } : {}) }
 }
@@ -513,9 +516,11 @@ export function verifySampleFrameAlignment(source: SampleTimingEvidence, output:
   const timestampTolerance = source.timestampPrecisionSeconds + output.timestampPrecisionSeconds
   const mismatchedTimestamp = output.timestamps.findIndex((timestamp, frame) => Math.abs(timestamp - source.timestamps[frame]) > timestampTolerance)
   if (mismatchedTimestamp !== -1) throw new Error(`Encoded sample frame timing differs from its source (frame ${mismatchedTimestamp}, ${output.timestamps[mismatchedTimestamp]} != ${source.timestamps[mismatchedTimestamp]}; tolerance ${timestampTolerance}s)`)
+  const sourceLayout = { ...source, ...normalizeFfmpegPixelEvidence(source.pixelFormat, source.colorRange) }
+  const outputLayout = { ...output, ...normalizeFfmpegPixelEvidence(output.pixelFormat, output.colorRange) }
   for (const property of ['width', 'height', 'pixelFormat', 'colorRange', 'colorSpace', 'colorTransfer', 'colorPrimaries'] as const) {
-    const expected = property === 'pixelFormat' ? normalizeSamplePixelFormat(source[property]) : source[property]
-    const actual = property === 'pixelFormat' ? normalizeSamplePixelFormat(output[property]) : output[property]
+    const expected = property === 'pixelFormat' ? normalizeSamplePixelFormat(sourceLayout[property]) : sourceLayout[property]
+    const actual = property === 'pixelFormat' ? normalizeSamplePixelFormat(outputLayout[property]) : outputLayout[property]
     const approved420DepthChange = property === 'pixelFormat' && allowBitDepthChange &&
       [expected, actual].every(format => format === 'yuv420p8' || format === 'yuv420p10')
     const requireEquality = expected !== undefined || requireExactColorTags && property.startsWith('color')
@@ -827,8 +832,7 @@ export class MeasuredOptimizationService {
       ...(frameChecksums.every((value): value is string => Boolean(value)) ? { frameChecksums } : {}),
       width: size ? Number(size[1]) : undefined,
       height: size ? Number(size[2]) : undefined,
-      pixelFormat: metadata('fmt'),
-      colorRange: metadata('color_range'),
+      ...normalizeFfmpegPixelEvidence(metadata('fmt'), metadata('color_range')),
       colorSpace: metadata('color_space'),
       colorPrimaries: metadata('color_primaries'),
       colorTransfer: metadata('color_trc'),
@@ -848,23 +852,29 @@ export class MeasuredOptimizationService {
       await onProgress?.('Reference clip equivalence unavailable; scoring original source: ' + reason)
       return false
     }
-    const pixelFormat = expected.pixelFormat
-    if (pixelFormat !== 'yuv420p' && pixelFormat !== 'yuv420p10le') return reject('unsupported native pixel format')
+    const { pixelFormat, colorRange } = normalizeFfmpegPixelEvidence(expected.pixelFormat, expected.colorRange)
+    if (!pixelFormat || !nativeOptimizationBitDepth(pixelFormat)) return reject('unsupported native pixel format')
+    // FFV1 accepts the canonical planar layout, not FFmpeg's yuvj spelling.
+    // Keep full-range sample values, and prove the decoded bytes below.
+    const layoutFilter = pixelFormat === 'yuv420p' && colorRange === 'pc'
+      ? 'scale=in_range=pc:out_range=pc,format=yuv420p' : undefined
     const trim = 'trim=duration=' + window.durationSeconds + ',setpts=PTS-STARTPTS'
     await this.processRunner.run(binary, buildMeasuredCandidateArgs([
       '-n', '-v', 'error', '-noauto_conversion_filters', '-i', '<input>', '-map', '0:v:0',
-      '-fps_mode', 'passthrough', '-c:v', 'ffv1', '-threads', '1', '-pix_fmt', pixelFormat, '<output>',
+      '-fps_mode', 'passthrough', '-c:v', 'ffv1', '-threads', '1', '-pix_fmt', pixelFormat,
+      ...(layoutFilter ? ['-vf', layoutFilter, '-color_range', 'pc'] : []), '<output>',
     ], source, file, window), signal)
     // The rawvideo framehash output and native showinfo observations can
     // come from one decode of the prepared clip. No pixel conversion is
     // permitted, and the original source hashes remain independent.
-    const hashes = async (input: string, startSeconds: number, inspect: boolean) => {
+    const hashes = async (input: string, startSeconds: number, prepared: boolean) => {
+      const inspect = prepared || Boolean(layoutFilter)
       const output = await this.processRunner.run(binary, [
         ...(inspect ? ['-hide_banner', '-nostats', '-v', 'info', '-xerror'] : ['-v', 'error']),
         '-ss', String(startSeconds), '-i', PathUtils.sanitizeAbsolutePath(input),
         '-noauto_conversion_filters', '-map', '0:v:0', '-vf', trim + (inspect ? ',showinfo' : ''), '-fps_mode', 'passthrough',
-        '-c:v', 'rawvideo', '-threads', '1', '-pix_fmt', pixelFormat, '-an', '-sn', '-dn',
-        '-f', 'framehash', '-hash', 'sha256', '-',
+        '-c:v', 'rawvideo', '-threads', '1', ...(prepared || !layoutFilter ? ['-pix_fmt', pixelFormat] : []),
+        '-an', '-sn', '-dn', '-f', 'framehash', '-hash', 'sha256', '-',
       ], signal)
       const rows = output.split(/\r?\n/).filter(line => inspect ? /^\s*0,/.test(line) : line.trim() && !line.startsWith('#'))
       const digests = rows.map(line => /^\s*0,\s*-?\d+,\s*-?\d+,\s*\d+,\s*\d+,\s*([0-9a-f]{64})\s*$/i.exec(line)?.[1])
@@ -886,7 +896,16 @@ export class MeasuredOptimizationService {
     } catch (error) {
       return reject(getErrorMessage(error))
     }
-    const { digests: original } = await hashes(source, window.startSeconds, false)
+    const originalEvidence = await hashes(source, window.startSeconds, false)
+    if (layoutFilter) {
+      try {
+        const actual = this.parseWindowInspection(originalEvidence.output, source)
+        verifySampleFrameAlignment(expected, actual, false, true)
+      } catch (error) {
+        return reject(getErrorMessage(error))
+      }
+    }
+    const { digests: original } = originalEvidence
     const { digests: prepared } = preparedEvidence
     if (!original || !prepared) return reject('incomplete native frame SHA-256 evidence')
     if (!original.every((digest, index) => digest === prepared[index])) return reject('native frame SHA-256 mismatch')
@@ -952,7 +971,7 @@ export class MeasuredOptimizationService {
     binary: string, file: string, window: SampleWindow, timing: SampleTimingEvidence,
     leftArgs: string[], rightArgs: string[], rightFilter?: string, signal?: AbortSignal,
   ) {
-    const bitDepth = timing.pixelFormat === 'yuv420p' ? 8 : timing.pixelFormat === 'yuv420p10le' ? 10 : undefined
+    const bitDepth = nativeOptimizationBitDepth(timing.pixelFormat)
     if (!bitDepth) throw new Error('Residual measurement requires native 8/10-bit 4:2:0')
     const prefix = `trim=duration=${window.durationSeconds},settb=AVTB,setpts=N,`
     const graph = `[0:v]${prefix}format=pix_fmts=${timing.pixelFormat}[a];[1:v]${prefix}${rightFilter ? rightFilter + ',' : ''}format=pix_fmts=${timing.pixelFormat}[b];[a][b]psnr=shortest=1:repeatlast=0,metadata=print:file=-:direct=1`
@@ -1422,7 +1441,7 @@ export class MeasuredOptimizationService {
         // Without a validated classifier, structural evidence is collected for
         // every eligible preserve-mode candidate rather than guessing at grain.
         const grainSource: GrainSourceEvidence = legacyAudit || !metricBasis || !['sdr','hdr10'].includes(metricBasis.domain) ||
-            !['yuv420p', 'yuv420p10le'].includes(source.pixelFormat ?? '')
+            !nativeOptimizationBitDepth(source.pixelFormat)
           ? { status: 'unavailable', reason: 'unsupported-metric' }
           : request.referenceFilter || request.referenceInputArgs?.length
             ? { status: 'unavailable', reason: 'unsupported-reference-transform' }

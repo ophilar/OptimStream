@@ -8,7 +8,7 @@ import { createOptimizationDeviceScheduler, runOptimizationProbeBatch } from '@m
 import { FfmpegMeasuredSampleEncoder } from '@main/services/transcoding/MeasuredSampleEncoder'
 import { FfmpegFrameMetricScorer } from '@main/services/transcoding/FrameMetricScorer'
 import { parseContentWindowFeatures, selectContentRepresentatives, stratifyContentPanel, summarizeStratifiedPanel, EqualGapTuningWindowPlanner, planMeasuredSampleWindows, planTuningWindows, resolveMeasuredSampleWindows } from '@main/services/transcoding/MeasuredSamplePlan'
-import { ChildProcessMeasurementRunner, createMeasurementReferenceCache, matchesMeasurementSourcePreparation, inspectGrainShowinfo, compareAv1DecodedGrain, FullOutputQualityRegressionError, MeasuredOptimizationService, assertLegacySdrQualityBasis, isSampledSavingsImpossible, buildMeasuredCandidateArgs, findReusableMeasuredSample, measuredSampleStem, poolSourceControlMetrics, runMeasuredSearchRounds, resolveOptimizationMetricBasis, verifyOptimStreamEncoderFrameProduction, verifyQsvQualityMode, verifySampleFrameAlignment, verifyReferenceBoundScoredOutput, type SampleTimingEvidence } from '@main/services/MeasuredOptimizationService'
+import { ChildProcessMeasurementRunner, fullWindowScorer, createMeasurementReferenceCache, matchesMeasurementSourcePreparation, inspectGrainShowinfo, compareAv1DecodedGrain, FullOutputQualityRegressionError, MeasuredOptimizationService, assertLegacySdrQualityBasis, isSampledSavingsImpossible, buildMeasuredCandidateArgs, findReusableMeasuredSample, measuredSampleStem, poolSourceControlMetrics, runMeasuredSearchRounds, resolveOptimizationMetricBasis, verifyOptimStreamEncoderFrameProduction, verifyQsvQualityMode, verifySampleFrameAlignment, verifyReferenceBoundScoredOutput, type SampleTimingEvidence } from '@main/services/MeasuredOptimizationService'
 
 it.skipIf(process.env.TOTALITY_FFMPEG_SMOKE !== '1')('runs real sample encoding and admission through the injectable encoder boundary', async () => {
   const directory = await mkdtemp(resolve(tmpdir(), 'optimstream-encoder-adapter-'))
@@ -128,6 +128,35 @@ it.skipIf(process.env.TOTALITY_FFMPEG_SMOKE !== '1')('reuses a native lossless r
     expect(stages.at(-1)).toContain('colorRange')
   } finally {
     await cache.dispose()
+    await rm(directory, { recursive: true, force: true })
+  }
+}, 60_000)
+
+it.skipIf(process.env.TOTALITY_FFMPEG_SMOKE !== '1')('preserves decoded full-range samples in a native FFV1 reference', async () => {
+  const directory = await mkdtemp(resolve(tmpdir(), 'optimstream-full-range-'))
+  try {
+    const runner = new ChildProcessMeasurementRunner()
+    const source = resolve(directory, 'full.mkv'), reference = resolve(directory, 'reference.mkv')
+    await runner.run('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=size=128x96:rate=24',
+      '-t', '2', '-vf', 'scale=in_range=tv:out_range=pc', '-pix_fmt', 'yuvj420p', '-color_range', 'pc',
+      '-c:v', 'libx264', '-threads', '1', source])
+    const service = new MeasuredOptimizationService({ getFFmpegPath: () => 'ffmpeg' }, runner)
+    const window = { startSeconds: .5, durationSeconds: 1 }
+    const sourceTiming = await service['inspectWindow']('ffmpeg', source, window)
+    expect(sourceTiming).toMatchObject({ colorRange: 'pc', pixelFormat: 'yuv420p' })
+    expect(await service.prepareVerifiedReferenceClip('ffmpeg', source, reference, window, sourceTiming)).toBe(true)
+    const result = await service['inspectWindow']('ffmpeg', reference, { startSeconds: 0, durationSeconds: 1 })
+    verifyReferenceBoundScoredOutput(sourceTiming, result, resolveOptimizationMetricBasis(sourceTiming))
+    expect(result.frameChecksums).toEqual(sourceTiming.frameChecksums)
+    const scorer = new FfmpegFrameMetricScorer(runner)
+    const metric = fullWindowScorer(resolveOptimizationMetricBasis(sourceTiming), sourceTiming)
+    const common = { binary: 'ffmpeg', distortedPath: source, distortedStartSeconds: window.startSeconds,
+      distortedInputArgs: [], referenceInputArgs: [], expectedFrames: sourceTiming.frames, metric }
+    const direct = await scorer.score({ ...common, referencePath: source, window, logPath: resolve(directory, 'direct.json') })
+    const prepared = await scorer.score({ ...common, referencePath: reference,
+      window: { ...window, startSeconds: 0 }, logPath: resolve(directory, 'prepared.json') })
+    expect(prepared).toEqual(direct)
+  } finally {
     await rm(directory, { recursive: true, force: true })
   }
 }, 60_000)
@@ -731,6 +760,19 @@ describe('SDR classification evidence', () => {
         domain: 'sdr', colorEvidence: 'inferred', qualityContract: 'uncalibrated',
       })
     }
+  })
+
+  it('uses FFmpeg full-range layout evidence without accepting limited or contradictory output', () => {
+    const source = { frames: 2, timestamps: [0, .5], timestampPrecisionSeconds: .001,
+      width: 640, height: 480, pixelFormat: 'yuvj420p', colorRange: 'pc' }
+    const canonical = { ...source, pixelFormat: 'yuv420p' }
+    const basis = resolveOptimizationMetricBasis(source)
+    expect(basis).toEqual(resolveOptimizationMetricBasis(canonical))
+    expect(basis.rangeEvidence).toBe('embedded')
+    expect(resolveOptimizationMetricBasis({ ...source, colorRange: undefined })).toEqual(basis)
+    expect(() => verifyReferenceBoundScoredOutput(source, canonical, basis)).not.toThrow()
+    expect(() => verifyReferenceBoundScoredOutput(source, { ...canonical, colorRange: 'tv' }, basis)).toThrow(/colorRange/)
+    expect(() => resolveOptimizationMetricBasis({ ...source, colorRange: 'tv' })).toThrow(/contradictory range/)
   })
 
   it('does not treat metadata-free 1080p SDR as perceptually calibrated', () => {

@@ -1,3 +1,4 @@
+import { nativeOptimizationBitDepth, normalizeFfmpegPixelEvidence } from './utils/ffprobeMetadata'
 import { LEGACY_VMAF_MODEL, SDR_VMAF_V1_MODEL, HDR_VMAF_V1_MODEL, VMAF_SCORE_MAXIMUM } from './OptimizationMetricContract.mjs'
 export { LEGACY_VMAF_MODEL, SDR_VMAF_V1_MODEL, HDR_VMAF_V1_MODEL, VMAF_SCORE_MAXIMUM, isOptimizationMetricBasis, sameOptimizationMetricContract } from './OptimizationMetricContract.mjs'
 
@@ -50,7 +51,9 @@ export class OptimizationMetricEligibilityError extends Error {
 }
 
 export function assessOptimizationMetricBasis(frame: MetricFrameEvidence): OptimizationMetricEligibility {
-  const { width, height, pixelFormat, colorTransfer, colorPrimaries, colorSpace, colorRange, unsupportedHdrMetadata } = frame
+  const { width, height, colorTransfer, colorPrimaries, colorSpace, unsupportedHdrMetadata } = frame
+  const { pixelFormat, colorRange } = normalizeFfmpegPixelEvidence(frame.pixelFormat, frame.colorRange)
+  const bitDepth = nativeOptimizationBitDepth(pixelFormat)
   const domain = unsupportedHdrMetadata ? 'dynamic-hdr' : colorTransfer === 'smpte2084' ? 'hdr10'
     : colorTransfer === 'arib-std-b67' ? 'hlg' : colorTransfer === 'bt709' ? 'sdr' : 'unknown'
   const unsupported = (code: OptimizationMetricIneligibility['code'], message: string): OptimizationMetricEligibility =>
@@ -64,7 +67,7 @@ export function assessOptimizationMetricBasis(frame: MetricFrameEvidence): Optim
   // as SDR, infer missing HDR tags, or admit dynamic metadata.
   if (colorTransfer === 'smpte2084' && colorPrimaries === 'bt2020' && colorSpace === 'bt2020nc' &&
       Number.isSafeInteger(width) && Number(width)>0 && Number.isSafeInteger(height) && Number(height)>0 &&
-      pixelFormat === 'yuv420p10le' && ['tv','pc'].includes(colorRange ?? '')) {
+      bitDepth === 10 && ['tv','pc'].includes(colorRange ?? '')) {
     return {status:'supported',metricBasis:{model:HDR_VMAF_V1_MODEL,domain:'hdr10',vmafMaximum:VMAF_SCORE_MAXIMUM,
       qualityContract:'uncalibrated',colorEvidence:'embedded',rangeEvidence:'embedded'}}
   }
@@ -77,7 +80,7 @@ export function assessOptimizationMetricBasis(frame: MetricFrameEvidence): Optim
   }
   const explicitSdr = colorTransfer === 'bt709' && colorPrimaries === 'bt709' && colorSpace === 'bt709'
   const metadataFree = [colorTransfer, colorPrimaries, colorSpace].every(tag => !tag || tag === 'unknown' || tag === 'unspecified') && pixelFormat === 'yuv420p'
-  if ((!explicitSdr && !metadataFree) || !/^yuv420p(?:10le)?$/.test(pixelFormat)) {
+  if ((!explicitSdr && !metadataFree) || !bitDepth) {
     return unsupported('unverified-colorimetry', 'SDR classification requires coherent BT.709 metadata or metadata-free 8/10-bit 4:2:0 evidence')
   }
   const colorEvidence = explicitSdr ? 'embedded' : 'inferred'

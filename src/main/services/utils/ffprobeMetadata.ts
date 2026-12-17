@@ -11,6 +11,21 @@ export interface FFprobeMetadata {
   side_data_list?: Array<{ side_data_type: string }>
 }
 
+// FFmpeg's deprecated AV_PIX_FMT_YUVJ420P is the same sample layout as
+// AV_PIX_FMT_YUV420P, with JPEG (full) range. This maps metadata, not pixels.
+// https://ffmpeg.org/doxygen/trunk/pixfmt_8h.html
+export function normalizeFfmpegPixelEvidence(pixelFormat?: string, colorRange?: string) {
+  if (pixelFormat !== 'yuvj420p') return { pixelFormat, colorRange }
+  if (colorRange && !['pc', 'unknown', 'unspecified'].includes(colorRange)) {
+    throw new Error('FFmpeg reported contradictory range for yuvj420p: ' + colorRange)
+  }
+  return { pixelFormat: 'yuv420p', colorRange: 'pc' }
+}
+
+export function nativeOptimizationBitDepth(pixelFormat?: string): 8 | 10 | undefined {
+  return pixelFormat === 'yuv420p' ? 8 : pixelFormat === 'yuv420p10le' ? 10 : undefined
+}
+
 export function parseFrameRate(frameRateStr?: string): number | undefined {
   if (!frameRateStr || frameRateStr === '0/0') return undefined
 
@@ -90,7 +105,7 @@ export function extractBitDepth(stream: FFprobeMetadata): number | undefined {
     return parseInt(stream.bits_per_raw_sample, 10)
   }
 
-  const pixFmt = stream.pix_fmt?.toLowerCase() || ''
+  const pixFmt = normalizeFfmpegPixelEvidence(stream.pix_fmt, stream.color_range).pixelFormat?.toLowerCase() || ''
   if (pixFmt.includes('12le') || pixFmt.includes('12be')) return 12
   if (pixFmt.includes('10le') || pixFmt.includes('10be') || pixFmt.includes('p010')) return 10
   if (pixFmt.includes('yuv420p') || pixFmt.includes('yuv422p') || pixFmt.includes('yuv444p')) return 8

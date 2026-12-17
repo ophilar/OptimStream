@@ -1581,10 +1581,12 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
   trace?.('preflight', { stage: 'source-metadata-complete', wallMs: Math.round(performance.now() - metadataStartedAt) })
   const videos = metadata.streams.filter(stream => stream.codec_type === 'video')
   const [video] = videos
-  if (videos.length !== 1 || video.disposition?.attached_pic || !['yuv420p', 'yuv420p10le'].includes(video.pix_fmt)) {
+  if (videos.length !== 1 || video.disposition?.attached_pic) {
     throw new Error('Standalone measurement requires one native 8-bit or 10-bit 4:2:0 video stream without attached artwork')
   }
   const analysis = modules.parser.parseFFprobeOutput(sourcePath, metadata)
+  const nativeBitDepth = measurement.nativeOptimizationBitDepth(analysis.video?.pixelFormat)
+  if (!nativeBitDepth) throw new Error('Standalone measurement requires a native 8-bit or 10-bit 4:2:0 video stream')
   const qualityProfile = modules.options.qualityProfile ?? 'balanced'
   const grainPolicy = modules.grain.grainPolicy(modules.options)
   const referenceFilter = modules.grain.grainReferenceFilter({ grainPolicy })
@@ -1593,7 +1595,6 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
   const legacyCapture = capture?.metric === 'legacy-audit'
   if (legacyCapture && grainPolicy === 'remove') throw new Error('Legacy capture cannot change the original grain reference')
   const metricMode = legacyCapture ? 'legacy-audit' : 'automatic'
-  const nativeBitDepth = video.pix_fmt === 'yuv420p' ? 8 : 10
   if (!Number.isFinite(analysis.durationMs) || analysis.durationMs < 2000 || !analysis.video?.frameRate ||
       analysis.video.bitDepth !== nativeBitDepth) {
     throw new Error('Standalone measurement requires at least two seconds, known frame rate, and verified native bit depth')
@@ -1610,7 +1611,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
   const sourceNoise = modules.options.noiseDiagnostics
     ? await modules.noise.detectSourceNoise(ffmpegRunner, modules.ffmpeg, sourcePath,
       { width: video.width, height: video.height, durationMs: analysis.durationMs,
-        pixelFormat: video.pix_fmt, index: video.index }, undefined, modules.options.libaomNoiseModel ? {
+        pixelFormat: analysis.video.pixelFormat, index: video.index }, undefined, modules.options.libaomNoiseModel ? {
         executable: modules.options.libaomNoiseModel, fps: video.avg_frame_rate,
       } : undefined)
     : undefined
@@ -1618,8 +1619,8 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
   if (!legacyCapture) {
     try {
       metricBasis = measurement.resolveOptimizationMetricBasis({
-        width: video.width, height: video.height, pixelFormat: video.pix_fmt, colorTransfer: video.color_transfer,
-        colorPrimaries: video.color_primaries, colorSpace: video.color_space, colorRange: video.color_range,
+        width: video.width, height: video.height, pixelFormat: analysis.video.pixelFormat, colorTransfer: video.color_transfer,
+        colorPrimaries: video.color_primaries, colorSpace: video.color_space, colorRange: analysis.video.colorRange,
       })
     } catch (error) {
       if (error?.name !== 'OptimizationMetricEligibilityError' || !error.reason?.code) throw error

@@ -95,6 +95,11 @@ export class TranscodeCommandFactory {
     if (args[args.length - 1] !== output) throw new Error('Transcode command did not identify its output')
     applyMeasuredEncoderControl(args, options.encoder, options.measuredEncoderControl)
     applyGrainPolicy(args, options, analysis.video)
+    // Preserve FFmpeg's explicit source range for unchanged color domains.
+    // Probe and final output verification still require matching decoded tags.
+    if (!remux && !options.targetConversion && analysis.video?.colorRange === 'pc') {
+      args.splice(args.length - 1, 0, '-color_range', 'pc')
+    }
     args[args.length - 1] = '<output>'
     const customArgs = options.customArgs?.trim()
     if (customArgs) {
