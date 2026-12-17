@@ -685,7 +685,15 @@ test('response-adaptive scout tests one improving neighborhood without calling t
 
 
 function runStandalone(args, options = {}) {
-  return spawnSync(process.execPath, [path.resolve(import.meta.dirname, 'optimization-replay.mjs'), ...args], {
+  return runCli('optimization-replay.mjs', args, options)
+}
+
+function runResearch(args, options = {}) {
+  return runCli('optimization-research.mjs', args, options)
+}
+
+function runCli(script, args, options) {
+  return spawnSync(process.execPath, [path.resolve(import.meta.dirname, script), ...args], {
     cwd: path.resolve(import.meta.dirname, '..'), encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, timeout: 45_000, killSignal: 'SIGKILL', ...options,
   })
 }
@@ -695,22 +703,34 @@ test('standalone CLI separates invalid input, successful replay, and incomplete 
   assert.equal(unknown.status, 1)
   assert.equal(unknown.stdout, '')
   assert.match(unknown.stderr, /--help/)
-  const malformed = runStandalone(['--evidence', '-'], { input: '{bad' })
+  const malformed = runResearch(['--evidence', '-'], { input: '{bad' })
   assert.equal(malformed.status, 1)
   assert.equal(malformed.stdout, '')
   assert.ok(malformed.stderr.trim())
-  const fixture = runStandalone(['--fixture-input'])
+  const fixture = runResearch(['--fixture-input'])
   assert.equal(fixture.status, 0)
-  const full = runStandalone(['--evidence', '-'], { input: fixture.stdout })
+  const full = runResearch(['--evidence', '-'], { input: fixture.stdout })
   assert.equal(full.status, 0)
   assert.equal(full.stderr, '')
   assert.equal(JSON.parse(full.stdout).runtimeMeasured, false)
   const evidence = JSON.parse(fixture.stdout)
   evidence.measurements = evidence.measurements.slice(0, 1)
-  const sparse = runStandalone(['--evidence', '-'], { input: JSON.stringify(evidence) })
+  const sparse = runResearch(['--evidence', '-'], { input: JSON.stringify(evidence) })
   assert.equal(sparse.status, 2)
   assert.equal(sparse.stderr, '')
   assert.equal(JSON.parse(sparse.stdout).baseline.decision, 'missing-replay-evidence')
+})
+
+test('public CLI exposes only protocol operations, not research switches', () => {
+  const help = runStandalone(['--help'])
+  assert.equal(help.status, 0, help.stderr)
+  assert.deepEqual([...new Set(help.stdout.match(/--[a-z-]+/g))].sort(), ['--help', '--request', '--supervised', '--version'])
+  for (const args of [['--fixture'], ['--capabilities'], ['--measure-file', 'example.mkv'], ['--verify-affinity']]) {
+    const result = runStandalone(args)
+    assert.equal(result.status, 1)
+    assert.equal(result.stdout, '')
+    assert.match(result.stderr, /--help/)
+  }
 })
 
 test('installed executable entry point works through a symlink', { skip: process.platform === 'win32' }, () => {
@@ -790,6 +810,8 @@ test('standalone discovery preserves live phase and terminal failure diagnostics
     assert.ok(events.slice(1, -1).some(row => row.phase === 'source-probe'))
     assert.equal(events.at(-1)?.phase, 'request-end')
     assert.equal(events.at(-1)?.exitCode, 1)
+    assert.equal(events.at(-1)?.lastPhase, 'source-probe')
+    assert.ok(events.every(row => !row.phase.startsWith('encode')))
     assert.equal(events.at(-1)?.errorKind, receipt.error.kind)
     assert.ok(events[0].pid > 0)
     assert.ok(events.every(row => row.operation === 'discover' && row.pid === events[0].pid))
@@ -811,7 +833,13 @@ test('supervised request cancels when its caller closes stdin', () => {
     const result = runStandalone(['--request', requestPath, '--supervised'], { input: '' })
     assert.equal(result.status, 1, result.stderr)
     assert.equal(requestErrorEnvelope.parse(JSON.parse(result.stdout)).error.kind, 'cancelled')
-    assert.match(result.stderr, /OptimStream caller disconnected/)
+    assert.match(JSON.parse(result.stdout).error.message, /OptimStream caller disconnected/)
+    const events = result.stderr.split('\n').filter(line => line.startsWith('{"event":"optimization-progress"')).map(JSON.parse)
+    assert.equal(events[0]?.phase, 'request-start')
+    assert.equal(events.at(-1)?.phase, 'request-end')
+    assert.equal(events.at(-1)?.errorKind, 'cancelled')
+    assert.ok(events.every(row => Number.isFinite(Date.parse(row.timestamp)) && row.elapsedMs >= 0))
+    assert.doesNotMatch(result.stderr, /source\.mkv/)
     assert.deepEqual(readFileSync(sourcePath), bytes)
   } finally { rmSync(directory, { recursive: true, force: true }) }
 })
@@ -831,14 +859,14 @@ test('retained review requests require source-bound explicit review constraints 
       const result = runStandalone(['--request', '-'], { input: JSON.stringify(bad) })
       assert.equal(result.status, 1, result.stderr)
       assert.equal(requestErrorEnvelope.parse(JSON.parse(result.stdout)).error.kind, 'invalid-request')
-      assert.match(result.stderr, /Review samples require/)
+      assert.match(JSON.parse(result.stdout).error.message, /Review samples require/)
     }
     // A valid-shaped request still has to match its local source identity before it
     // creates any retained artifacts or starts media probing.
     writeFileSync(sourcePath, 'source bytes')
     const stale = runStandalone(['--request', '-'], { input: JSON.stringify(request) })
     assert.equal(stale.status, 1, stale.stderr)
-    assert.match(stale.stderr, /Source filesystem identity mismatch/)
+    assert.match(JSON.parse(stale.stdout).error.message, /Source filesystem identity mismatch/)
     const receipt = requestErrorEnvelope.parse(JSON.parse(stale.stdout))
     assert.equal(receipt.operation, 'review')
     assert.equal(receipt.error.kind, 'request-failed')
@@ -870,8 +898,8 @@ test('verification requests fail closed on missing, overlapping or stale finalis
   assert.match(JSON.parse(stale.stdout).error.message, /measurement version/)
 })
 
-test('standalone help does not require a switch to explore encoder controls', () => {
-  const result = runStandalone(['--help'])
+test('research help does not require a switch to explore encoder controls', () => {
+  const result = runResearch(['--help'])
   assert.equal(result.status, 0, result.stderr)
   assert.doesNotMatch(result.stdout, /--(?:explore-controls|software|codec|solver)\b/)
   assert.match(result.stdout, /--noise-diagnostics/)
@@ -884,20 +912,20 @@ test('experiment manifests reject unknown components, unbounded search and outpu
   const input = path.join(temp, 'input.mkv'), manifest = path.join(temp, 'experiment.json')
   try {
     writeFileSync(manifest, JSON.stringify({ sampling: 'equal-gap', unexpected: true }))
-    const malformed = runStandalone(['--measure-file', input, '--experiment', manifest, '--timeout-seconds', '10'])
+    const malformed = runResearch(['--measure-file', input, '--experiment', manifest, '--timeout-seconds', '10'])
     assert.equal(malformed.status, 1)
     assert.match(malformed.stderr, /unexpected/)
     writeFileSync(manifest, JSON.stringify({ sampling: 'equal-gap' }))
-    const unbounded = runStandalone(['--measure-file', input, '--experiment', manifest])
+    const unbounded = runResearch(['--measure-file', input, '--experiment', manifest])
     assert.equal(unbounded.status, 1)
     assert.match(unbounded.stderr, /requires bounded measurement-only search/)
-    const publish = runStandalone(['--measure-file', input, '--experiment', manifest, '--timeout-seconds', '10',
+    const publish = runResearch(['--measure-file', input, '--experiment', manifest, '--timeout-seconds', '10',
       '--encode-to', path.join(temp, 'output.mkv')])
     assert.equal(publish.status, 1)
     assert.match(publish.stderr, /requires bounded measurement-only search/)
     assert.equal(existsSync(path.join(temp, 'output.mkv')), false)
     writeFileSync(manifest, JSON.stringify({ sampling: 'native', solverKind: 'lexicographic' }))
-    const conflict = runStandalone(['--measure-file', input, '--experiment', manifest, '--timeout-seconds', '10'])
+    const conflict = runResearch(['--measure-file', input, '--experiment', manifest, '--timeout-seconds', '10'])
     assert.equal(conflict.status, 1)
     assert.match(conflict.stderr, /solverKind/)
   } finally {
@@ -911,16 +939,16 @@ test('standalone rejects an unexpected filesystem identity before media probing'
   try {
     writeFileSync(input, 'abc124')
     const expected = '0'.repeat(64)
-    const result = runStandalone(['--measure-file', input, '--expected-source-key', expected, '--trace-search'])
+    const result = runResearch(['--measure-file', input, '--expected-source-key', expected, '--trace-search'])
     assert.equal(result.status, 1)
     assert.equal(result.stdout, '')
     assert.match(result.stderr, /Source filesystem identity mismatch/)
     assert.doesNotMatch(result.stderr, /"event":"search-start"/)
     assert.equal(readFileSync(input, 'utf8'), 'abc124')
-    const malformed = runStandalone(['--measure-file', input, '--expected-source-key', 'invalid'])
+    const malformed = runResearch(['--measure-file', input, '--expected-source-key', 'invalid'])
     assert.equal(malformed.status, 1)
     assert.match(malformed.stderr, /requires a filesystem identity key/)
-    const prohibited = runStandalone(['--measure-file', input, '--expected-source-sha256', expected])
+    const prohibited = runResearch(['--measure-file', input, '--expected-source-sha256', expected])
     assert.equal(prohibited.status, 1)
     assert.match(prohibited.stderr, /Unknown|Unsupported|invalid/i)
   } finally {
@@ -930,7 +958,7 @@ test('standalone rejects an unexpected filesystem identity before media probing'
 
 test('standalone adaptive search rejects caller-supplied encoding coordinates before media access', () => {
   for (const flags of [[], ['--encode-to', 'unused.mkv']]) {
-    const result = runStandalone(['--measure-file', 'nonexistent.mkv', '--first-probe', 'coordinate.json', ...flags])
+    const result = runResearch(['--measure-file', 'nonexistent.mkv', '--first-probe', 'coordinate.json', ...flags])
     assert.notEqual(result.status, 0)
     assert.match(result.stderr, /Unknown or repeated measurement option/)
   }
@@ -942,7 +970,7 @@ test('standalone --encode-to does not overwrite an existing path even before pro
   try {
     writeFileSync(input, 'only testing path admission')
     writeFileSync(output, 'keep this output intact')
-    const result = runStandalone(['--measure-file', input, '--encode-to', output])
+    const result = runResearch(['--measure-file', input, '--encode-to', output])
     assert.equal(result.status, 1)
     assert.equal(result.stdout, '')
     assert.match(result.stderr, /refusing to overwrite/)
@@ -960,7 +988,7 @@ test('standalone missing FFmpeg reports a dependency error and cleans up', () =>
   const temp = mkdtempSync(path.join(os.tmpdir(), 'totality-cli-test-'))
   try {
     const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(path|temp|tmp|tmpdir)$/i.test(key)))
-    const result = runStandalone(['--measure-synthetic'], { env: { ...env, PATH: '', TEMP: temp, TMP: temp, TMPDIR: temp } })
+    const result = runResearch(['--measure-synthetic'], { env: { ...env, PATH: '', TEMP: temp, TMP: temp, TMPDIR: temp } })
     assert.equal(result.status, 1)
     assert.equal(result.stdout, '')
     assert.match(result.stderr, /spawn ffmpeg ENOENT/i)
@@ -976,8 +1004,8 @@ test('real stand-alone FFmpeg switches fixture and removes generated artifacts',
   const temp = mkdtempSync(path.join(os.tmpdir(), 'totality-cli-test-'))
   try {
     const env = { ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(temp|tmp|tmpdir)$/i.test(key))), TEMP: temp, TMP: temp, TMPDIR: temp }
-    const simple = runStandalone(['--measure-synthetic'], { env })
-    const mixed = runStandalone(['--measure-mixed'], { env })
+    const simple = runResearch(['--measure-synthetic'], { env })
+    const mixed = runResearch(['--measure-mixed'], { env })
     assert.equal(simple.status, 0, simple.stderr)
     assert.equal(mixed.status, 0, mixed.stderr)
     const simpleResult = JSON.parse(simple.stdout)
@@ -1039,7 +1067,7 @@ test('public file CLI scans and samples its explicit input without writing media
     const env = { ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(temp|tmp|tmpdir|appdata|home|xdg_config_home)$/i.test(key))),
       ...isolatedHome(nested), TEMP: temp, TMP: temp, TMPDIR: temp, TOTALITY_USER_DATA_DIR: nested }
     const expected = await resolveOptimStreamSourceIdentity(fixture)
-    const file = runStandalone(['--measure-file', fixture, '--expected-source-key', expected.key, '--timeout-seconds', '10', '--trace-search'], { env, timeout })
+    const file = runResearch(['--measure-file', fixture, '--expected-source-key', expected.key, '--timeout-seconds', '10', '--trace-search'], { env, timeout })
     assert.ok([0, 2].includes(file.status), file.stderr)
     const measured = JSON.parse(file.stdout)
     assert.equal(measured.evidenceKind, 'local-file-sample')
@@ -1135,7 +1163,7 @@ test('public file CLI scans and samples its explicit input without writing media
     assert.ok(retained.measurements.length > 0)
     assert.ok(retained.measurements.every(candidate => candidate.samplePaths?.every(file => retainedPaths.has(file))))
     assert.deepEqual(readFileSync(fixture), original)
-    const folder = runStandalone(['--measure-folder', temp, '--timeout-seconds', '8'], { env, timeout })
+    const folder = runResearch(['--measure-folder', temp, '--timeout-seconds', '8'], { env, timeout })
     assert.equal(folder.status, 2, folder.stderr)
     assert.ok(!folder.stderr.includes('{"trace":"optimstream"'))
     const summary = JSON.parse(folder.stdout)
@@ -1148,7 +1176,7 @@ test('public file CLI scans and samples its explicit input without writing media
     ])
     // Durable observations are rooted in the canonical home, not the execution profile override.
     // A regular file blocking that root must fail before a new search.
-    const withoutCache = runStandalone(['--measure-file', fixture, '--timeout-seconds', '3'],
+    const withoutCache = runResearch(['--measure-file', fixture, '--timeout-seconds', '3'],
       { env: { ...env, ...isolatedHome(bad) }, timeout })
     assert.equal(withoutCache.status, 1)
     assert.match(withoutCache.stderr, /ENOTDIR|Could not read OptimStream observations/)
@@ -1528,7 +1556,7 @@ test('real grain diagnostic compares aligned independent noise and self-control 
     const env = { ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(temp|tmp|tmpdir)$/i.test(key))),
       TEMP: temp, TMP: temp, TMPDIR: temp }
     const measure = output => {
-      const result = runStandalone(['--assess-grain', reference, output, '0'], { env, timeout: 150_000 })
+      const result = runResearch(['--assess-grain', reference, output, '0'], { env, timeout: 150_000 })
       assert.equal(result.status, 0, result.stderr)
       const report = JSON.parse(result.stdout)
       assert.equal(report.evidenceKind, 'grain-vmaf-diagnostic')
@@ -1548,7 +1576,7 @@ test('real grain diagnostic compares aligned independent noise and self-control 
     assert.ok(control.scores[2].vmafMean >= 99)
     const noisy = measure(encoded)
     assert.equal(noisy.residualEnergy.synthesized, undefined)
-    const auto = runStandalone(['--assess-grain', reference, encoded, 'auto'], { env, timeout: 390_000 })
+    const auto = runResearch(['--assess-grain', reference, encoded, 'auto'], { env, timeout: 390_000 })
     assert.equal(auto.status, 0, auto.stderr)
     const panel = JSON.parse(auto.stdout)
     assert.equal(panel.evidenceKind, 'multi-scene-grain-vmaf-diagnostic')
@@ -1589,7 +1617,7 @@ test('real low-resolution SDR measurement does not manufacture a calibrated qual
     assert.equal(generated.status, 0, generated.stderr)
     const env = { ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(temp|tmp|tmpdir)$/i.test(key))),
       TEMP: temp, TMP: temp, TMPDIR: temp, TOTALITY_USER_DATA_DIR: path.join(temp, 'profile') }
-    const result = runStandalone(['--measure-file', source, '--timeout-seconds', '30'], { env, timeout: 90_000 })
+    const result = runResearch(['--measure-file', source, '--timeout-seconds', '30'], { env, timeout: 90_000 })
     assert.ok([0, 2].includes(result.status), result.stderr)
     const report = JSON.parse(result.stdout)
     assert.equal(report.scoringEvidence.qualityContract, 'uncalibrated')
@@ -1694,10 +1722,10 @@ test('export stage reports completion and rejects a result produced after cancel
 
 test('standalone export timeout options require output and positive bounded integers', () => {
   for (const flag of ['--encode-timeout-seconds', '--verification-timeout-seconds']) {
-    const noOutput = runStandalone(['--measure-file', path.resolve('fixture.mkv'), flag, '600'])
+    const noOutput = runResearch(['--measure-file', path.resolve('fixture.mkv'), flag, '600'])
     assert.notEqual(noOutput.status, 0)
     assert.match(noOutput.stderr, /Export timeouts require --encode-to/)
-    const invalid = runStandalone(['--measure-file', path.resolve('fixture.mkv'), '--encode-to', path.resolve('output.mkv'), flag, '0'])
+    const invalid = runResearch(['--measure-file', path.resolve('fixture.mkv'), '--encode-to', path.resolve('output.mkv'), flag, '0'])
     assert.notEqual(invalid.status, 0)
     assert.match(invalid.stderr, /requires an integer between 1 and 86400/)
   }
@@ -1710,7 +1738,7 @@ test('solver comparison requires a bounded isolated measurement-only operation',
     ['--compare-solvers', '--timeout-seconds', '10', '--grain-policy', 'remove'],
     ['--compare-solvers', '--timeout-seconds', '10', '--encode-to', path.resolve('output.mkv')],
   ]) {
-    const result = runStandalone(['--measure-file', source, ...args])
+    const result = runResearch(['--measure-file', source, ...args])
     assert.notEqual(result.status, 0)
     assert.match(result.stderr, /--compare-solvers requires bounded measurement-only search/)
   }
@@ -1719,7 +1747,7 @@ test('solver comparison requires a bounded isolated measurement-only operation',
 test('live searches reject overrides that restrict the comparison catalogue or solver registry', () => {
   for (const mode of [['--measure-file'], ['--measure-folder'], ['--measure-file', '--compare-solvers', '--timeout-seconds', '10']]) {
     for (const override of [['--software'], ['--codec', 'hevc'], ['--solver', 'lexicographic'], ['--refresh-capabilities']]) {
-      const result = runStandalone([mode[0], path.resolve('fixture.mkv'), ...mode.slice(1), ...override])
+      const result = runResearch([mode[0], path.resolve('fixture.mkv'), ...mode.slice(1), ...override])
       assert.equal(result.status, 1)
       assert.match(result.stderr, /Unknown or repeated measurement option/)
     }
@@ -1736,7 +1764,7 @@ test('real comparison shares the full native catalogue and isolates the sampling
       'testsrc2=size=320x240:rate=4,setparams=range=limited:color_primaries=bt709:color_trc=bt709:colorspace=bt709',
       '-t', '60', '-c:v', 'ffv1', '-threads', '1', source], { encoding: 'utf8', timeout: 30_000 })
     assert.equal(generated.status, 0, generated.stderr)
-    const result = runStandalone(['--measure-file', source, '--compare-solvers', '--timeout-seconds', '3'],
+    const result = runResearch(['--measure-file', source, '--compare-solvers', '--timeout-seconds', '3'],
       { env: { ...process.env, TOTALITY_USER_DATA_DIR: temp, TEMP: temp, TMP: temp, TMPDIR: temp }, timeout: 120_000 })
     assert.ok([0, 2].includes(result.status), result.error?.message ?? result.stderr)
     const comparison = JSON.parse(result.stdout)
@@ -1785,7 +1813,7 @@ test('public identity request uses the canonical resolver without media probing'
     const receipt = requestErrorEnvelope.parse(JSON.parse(stale.stdout))
     assert.equal(receipt.operation, 'identify-source')
     assert.equal(receipt.error.kind, 'request-failed')
-    assert.match(stale.stderr, /Source filesystem identity mismatch/)
+    assert.match(JSON.parse(stale.stdout).error.message, /Source filesystem identity mismatch/)
     assert.deepEqual(readdirSync(directory), ['not-a-video.bin'])
   } finally { rmSync(directory, { recursive: true, force: true }) }
 })
@@ -1798,15 +1826,15 @@ test('standalone anchored learning route rejects publication and incompatible ev
     ['--replay-seed-only'],
     ['--expected-source-key','a'.repeat(64)]
   ]){
-    const result=runStandalone(['--measure-file',input,'--anchored-search',...conflicting])
+    const result=runResearch(['--measure-file',input,'--anchored-search',...conflicting])
     assert.notEqual(result.status,0)
     assert.match(result.stderr,/--anchored-search requires standalone measurement-only search/)
   }
-  const legacy=runStandalone(['--measure-file',input,'--anchored-search'],{
+  const legacy=runResearch(['--measure-file',input,'--anchored-search'],{
     env:{...process.env,TOTALITY_OPTIMSTREAM_ADAPTIVE_QUALIFICATION:'1'}})
   assert.notEqual(legacy.status,0)
   assert.match(legacy.stderr,/--anchored-search requires standalone measurement-only search/)
-  assert.match(runStandalone(['--help']).stdout,/--anchored-search/)
+  assert.match(runResearch(['--help']).stdout,/--anchored-search/)
 })
 
 test('selected execution binds source, exact stored outcomes, tools and independent geometry',()=>{
@@ -2053,7 +2081,7 @@ test('joint audit continuation transfers across titles without merging exact bat
 
 test('local progress reports an early failure without adding stdout or logging source arguments',()=>{
   const source='PRIVATE_TEST_PATH_SENTINEL.mkv'
-  const run=spawnSync(process.execPath,[path.resolve(import.meta.dirname,'optimization-replay.mjs'),
+  const run=spawnSync(process.execPath,[path.resolve(import.meta.dirname,'optimization-research.mjs'),
     '--measure-file',source,'--anchored-search','--capture-context-evidence'],{encoding:'utf8',timeout:10000})
   assert.equal(run.status,1)
   assert.equal(run.stdout,'')

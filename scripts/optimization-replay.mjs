@@ -17,7 +17,7 @@ import { codec, protocolVersion, productionRequest, requestErrorEnvelope, valida
 import { resolveOptimStreamStorage } from '../src/main/services/transcoding/OptimStreamDataDirectory.mjs'
 
 const root = path.resolve(import.meta.dirname, '..')
-async function verifyRequestedOutput(policy, measurement, modules, request, signal) {
+async function verifyRequestedOutput(policy, measurement, modules, request, signal, onProgress) {
   const receipt = { protocolVersion, operation: 'verify-output' }
   try {
     signal?.throwIfAborted()
@@ -30,9 +30,7 @@ async function verifyRequestedOutput(policy, measurement, modules, request, sign
     const service = new measurement.MeasuredOptimizationService({ getFFmpegPath: () => modules.ffmpeg })
     const { protocolVersion: _version, operation: _operation, measurementVersion: _measurementVersion,
       ffmpegPath: _ffmpeg, ffprobePath: _ffprobe, ...verification } = request
-    const result = await service.verifyOutputQuality({ ...verification, signal,
-      onProgress: phase => process.stderr.write(JSON.stringify({ event: 'verification-progress', phase }) + '\n'),
-    })
+    const result = await service.verifyOutputQuality({ ...verification, signal, onProgress })
     signal?.throwIfAborted()
     const after = await Promise.all(paths.map(file => stat(file, { bigint: true })))
     if (before.some((file, index) => !sameOptimStreamSourceStat(file, after[index])))
@@ -446,7 +444,6 @@ async function discoverCapabilities(options) {
 }
 
 const localMeasureProgress = {
-  enabled: () => process.argv[2] === '--measure-file',
   write(event, fields={}) {
     process.stderr.write(JSON.stringify({diagnostic:'optimstream-cli',version:1,event,
       elapsedMs:Math.round(performance.now()),...fields})+'\n')
@@ -466,30 +463,41 @@ const localMeasureProgress = {
 
 async function main() {
   const args = process.argv.slice(2)
-  if (args.length === 1 && args[0] === '--verify-affinity') {
-    const { verifyOptimStreamWindowsAffinity } = await import('../src/main/services/transcoding/FfmpegCpuBudget.ts')
-    console.log('Verified inherited affinity: ' + await verifyOptimStreamWindowsAffinity() + ' logical CPUs')
-    return
-  }
   if (args.length === 1 && args[0] === '--version') {
     console.log(JSON.stringify({ name: 'OptimStream', protocolVersion }))
     return
   }
   if (args[0] === '--request' && (args.length === 2 || args.length === 3 && args[2] === '--supervised' && args[1] !== '-')) {
-    let request, supervisor, standaloneProgress
+    let request, supervisor, errorKind, lastPhase, started = false
+    const startedAt = performance.now()
+    const operation = () => request?.operation ?? (request?.reviewDirectory ? 'review'
+      : request?.outputPath ? 'encode' : request ? 'discover' : 'request')
+    const progress = (phase, evidence, event = 'optimization-progress') => {
+      // Failure detail in this sample phase may include the inspected path.
+      phase = phase.replace(/(Reference clip equivalence unavailable; scoring original source): .+$/s, '$1')
+      if (phase !== 'request-start' && phase !== 'request-end') lastPhase = phase
+      process.stderr.write(JSON.stringify({
+        event, operation: operation(), phase, pid: process.pid,
+        timestamp: new Date().toISOString(), elapsedMs: Math.round(performance.now() - startedAt), ...evidence,
+      }) + '\n')
+    }
+    const start = () => { if (!started) { started = true; progress('request-start') } }
     let kind = 'invalid-request'
     try {
       request = productionRequest.parse(await readEvidence(args[1], args[2] === '--supervised' ? 32 * 1024 * 1024 : undefined))
       kind = 'request-failed'
+      start()
       if (request.operation === 'capabilities') {
         if (args[2] === '--supervised') throw new Error('Capability requests do not use supervised media execution')
         const { refreshCapabilities, ffmpegPath, ffprobePath } = request
+        progress('encoder-capabilities')
         const report = await discoverCapabilities({ refreshCapabilities, ffmpegPath, ffprobePath })
         console.log(JSON.stringify({ protocolVersion, operation: 'capabilities', report }))
         return
       }
       if (request.operation === 'identify-source') {
         if (args[2] === '--supervised') throw new Error('Source identity requests do not use supervised media execution')
+        progress('source-identity')
         const sourceIdentity = await resolveOptimStreamSourceIdentity(request.sourcePath, { expectedSourceKey: request.expectedSourceKey })
         console.log(JSON.stringify({ protocolVersion, operation: 'identify-source', sourceIdentity }))
         return
@@ -514,11 +522,14 @@ async function main() {
       }
       try {
         if (request.operation === 'verify-output') {
+          progress('verify-output')
           const result = await withPolicy((policy, measurement, _, modules) =>
-            verifyRequestedOutput(policy, measurement, modules, request, supervisor?.signal),
+            verifyRequestedOutput(policy, measurement, modules, request, supervisor?.signal,
+              phase => progress(phase, undefined, 'verification-progress')),
             true, { ffmpegPath: request.ffmpegPath, ffprobePath: request.ffprobePath })
           console.log(JSON.stringify(result))
           process.exitCode = result.error ? 1 : 0
+          errorKind = result.error?.kind
           return
         }
         const { sourcePath, outputPath, protocolVersion: version, ...requestOptions } = request
@@ -532,17 +543,7 @@ async function main() {
           samplePositions:selection.samplePositions, sampleDurationSeconds:selection.sampleDurationSeconds,
           selectedExecution:selection,
         } : { ...requestOptions, solverKind: resolveProductionDiscoverySolver(request) }
-        if (!supervisor) {
-          const startedAt = performance.now()
-          const operation = selection ? 'encode-selection' : request.operation ?? 'discover'
-          standaloneProgress = (phase, outcome) => process.stderr.write(JSON.stringify({
-            event: 'optimization-progress', operation, phase, pid: process.pid,
-            timestamp: new Date().toISOString(), elapsedMs: Math.round(performance.now() - startedAt), ...outcome,
-          }) + '\n')
-          standaloneProgress('request-start')
-        }
-        const onProgress = request.reviewDirectory ? undefined : standaloneProgress ?? (phase =>
-          process.stderr.write(JSON.stringify({ event: 'optimization-progress', phase }) + '\n'))
+        const onProgress = request.reviewDirectory ? undefined : progress
         const reviewEvent = options.reviewDirectory ? async event => {
           supervisor?.signal.throwIfAborted()
           const sequence = ++reviewSequence
@@ -575,6 +576,7 @@ async function main() {
             kind, message: error instanceof Error ? error.message : String(error),
           } }))
           process.exitCode = 1
+          errorKind = kind
           return
         }
         if(!selection&&options.solverKind==='anchored-replacement-experimental')
@@ -594,7 +596,6 @@ async function main() {
           } }))
         } else console.log(JSON.stringify({ protocolVersion: version, ...(selection?{operation:'encode-selection'}:{}), report }))
         process.exitCode = optimizationResultExitCode(report)
-        standaloneProgress?.('request-end', { exitCode: process.exitCode })
       } finally {
         reviewAcknowledgements?.close()
         if (supervisor) {
@@ -605,23 +606,36 @@ async function main() {
       }
       return
     } catch (error) {
-      const operation = request?.operation ?? (request?.reviewDirectory ? 'review'
-        : request?.outputPath ? 'encode' : request ? 'discover' : 'request')
       const failure = error?.name === 'OptimStreamTerminationError' ? 'termination-unconfirmed'
         : supervisor?.signal.aborted ? 'cancelled' : kind
       const message = error instanceof Error ? error.message : String(error)
-      const receipt = requestErrorEnvelope.parse({ protocolVersion, operation, error: {
+      const receipt = requestErrorEnvelope.parse({ protocolVersion, operation: operation(), error: {
         kind: failure, message: message || failure,
       } })
       console.log(JSON.stringify(receipt))
-      console.error(receipt.error.message)
       process.exitCode = 1
-      standaloneProgress?.('request-end', { exitCode: process.exitCode, errorKind: failure })
+      errorKind = failure
+    } finally {
+      start()
+      progress('request-end', { exitCode: process.exitCode ?? 0, ...(errorKind ? { errorKind } : {}), ...(lastPhase ? { lastPhase } : {}) })
     }
     return
   }
   if (args.length === 1 && args[0] === '--help') {
-    console.log('Usage: node scripts/optimization-replay.mjs --version | --verify-affinity | --request <json-file|-> [--supervised] | --fixture | --fixture-input | --measure-synthetic | --measure-mixed | --benchmark-prefix | --calibrate-vmaf|--calibrate-vmaf-hdr <reference> <encoded> [start-seconds] | --assess-grain <reference> <encoded> [start-seconds|auto] | --assess-hdr-grain-removal <reference> <encoded> [start-seconds] | --assess-output <reference> <encoded> [preserve|remove] | --measure-file <absolute-path> [--expected-source-key HEX] [--timeout-seconds N] [--trace-search] [--replay-seed-only] [--experiment <manifest.json> | --full-file-reference-capture | --full-file-reference <report.json> [--reference-prior-sources <keys.json>] [--reference-seed-policy cold|cache] | --anchored-search [--capture-context-evidence [--resume-context-continuous] | --joint-panel-capture | --joint-reference <report.json> | --joint-calibration-shadow <receipt.json> | --joint-audit-stop <receipt.json> | --parallel-search]] [--compare-solvers [--matched-mux-order adaptive-first|anchored-first --comparison-seed cold|cache] [--comparison-checkpoint <new-absolute-jsonl>]] [--noise-diagnostics] [--libaom-noise-model <absolute-executable>] [--grain-policy preserve|remove] [--diagnose-qsv <manifest.json> | --benchmark-capture <plan.json> | --encode-to <new-absolute-output> [--encode-timeout-seconds N] [--verification-timeout-seconds N]] | --measure-folder <absolute-path> [--timeout-seconds N] [--trace-search] [--noise-diagnostics] [--libaom-noise-model <absolute-executable>] [--grain-policy preserve|remove] [--parallel-devices [--parallel-scoring]] [--file-limit N] [--throughput-capture <plan.json>] | --capabilities [--refresh-capabilities] | --benchmark-os-replay <json-file|-> | --replay-capture <report.json> <trace.jsonl> <budget.json> | --compare-external-outputs <manifest.json> | --replay-search <trace.jsonl> [--lookahead-refinement <options.json>] | --compare-search <trace.jsonl> <options.json> | --replay-stopping <report.json> <trace.jsonl> | --replay-joint-trajectory <json-file|-> | --assemble-joint-calibration <json-file|-> | --assemble-full-file-calibration <json-file|-> | --install-full-file-calibration <manifest.json|-> | --register-full-file-calibration-plan <manifest.json|-> | --replay-joint-decision <json-file|-> | --evidence <json-file|->')
+    console.log('Usage: optimstream --request <json-file|-> [--supervised] | --version | --help')
+    return
+  }
+  throw new Error('Unsupported OptimStream CLI arguments; use --help')
+}
+
+async function researchMain(args) {
+  if (args.length === 1 && args[0] === '--verify-affinity') {
+    const { verifyOptimStreamWindowsAffinity } = await import('../src/main/services/transcoding/FfmpegCpuBudget.ts')
+    console.log('Verified inherited affinity: ' + await verifyOptimStreamWindowsAffinity() + ' logical CPUs')
+    return
+  }
+  if (args.length === 1 && args[0] === '--help') {
+    console.log('Usage: node scripts/optimization-research.mjs --verify-affinity | --fixture | --fixture-input | --measure-synthetic | --measure-mixed | --benchmark-prefix | --calibrate-vmaf|--calibrate-vmaf-hdr <reference> <encoded> [start-seconds] | --assess-grain <reference> <encoded> [start-seconds|auto] | --assess-hdr-grain-removal <reference> <encoded> [start-seconds] | --assess-output <reference> <encoded> [preserve|remove] | --measure-file <absolute-path> [--expected-source-key HEX] [--timeout-seconds N] [--trace-search] [--replay-seed-only] [--experiment <manifest.json> | --full-file-reference-capture | --full-file-reference <report.json> [--reference-prior-sources <keys.json>] [--reference-seed-policy cold|cache] | --anchored-search [--capture-context-evidence [--resume-context-continuous] | --joint-panel-capture | --joint-reference <report.json> | --joint-calibration-shadow <receipt.json> | --joint-audit-stop <receipt.json> | --parallel-search]] [--compare-solvers [--matched-mux-order adaptive-first|anchored-first --comparison-seed cold|cache] [--comparison-checkpoint <new-absolute-jsonl>]] [--noise-diagnostics] [--libaom-noise-model <absolute-executable>] [--grain-policy preserve|remove] [--diagnose-qsv <manifest.json> | --benchmark-capture <plan.json> | --encode-to <new-absolute-output> [--encode-timeout-seconds N] [--verification-timeout-seconds N]] | --measure-folder <absolute-path> [--timeout-seconds N] [--trace-search] [--noise-diagnostics] [--libaom-noise-model <absolute-executable>] [--grain-policy preserve|remove] [--parallel-devices [--parallel-scoring]] [--file-limit N] [--throughput-capture <plan.json>] | --capabilities [--refresh-capabilities] | --benchmark-os-replay <json-file|-> | --replay-capture <report.json> <trace.jsonl> <budget.json> | --compare-external-outputs <manifest.json> | --replay-search <trace.jsonl> [--lookahead-refinement <options.json>] | --compare-search <trace.jsonl> <options.json> | --replay-stopping <report.json> <trace.jsonl> | --replay-joint-trajectory <json-file|-> | --assemble-joint-calibration <json-file|-> | --assemble-full-file-calibration <json-file|-> | --install-full-file-calibration <manifest.json|-> | --register-full-file-calibration-plan <manifest.json|-> | --replay-joint-decision <json-file|-> | --evidence <json-file|->')
     return
   }
   if (args.length === 1 && args[0] === '--fixture-input') {
@@ -807,7 +821,7 @@ async function main() {
     if (options.throughputCapture && options.capture.metric !== 'v1') throw new Error('Throughput capture requires v1 measurement')
     if (options.libaomNoiseModel) options.noiseDiagnostics = true
     if (options.capture && options.encodeTo) throw new Error('Benchmark capture is measurement-only and cannot use --encode-to')
-    if(localMeasureProgress.enabled()) options.trace ??= localMeasureProgress.sink()
+    options.trace ??= localMeasureProgress.sink()
     const measure = args[0] === '--measure-file' ? measureLocalVideo : measureLocalFolder
     result = await withPolicy((policy, measurement, _, modules) => options.compareSolvers
       ? compareLocalSolvers(policy, measurement, modules, args[1])
@@ -875,14 +889,22 @@ export function optimizationResultExitCode(result) {
     result.finalistValidation?.status === 'insufficient-validation' || result.encoding?.status === 'not-qualified' ? 2 : 0
 }
 
-if (process.argv[1] && pathToFileURL(realpathSync(process.argv[1])).href === import.meta.url) {
-  const progress=localMeasureProgress.enabled()
+export async function runOptimizationResearch(args = process.argv.slice(2)) {
+  const progress=args[0] === '--measure-file'
   if(progress)localMeasureProgress.write('start')
   try {
-    await main()
+    await researchMain(args)
     if(progress)localMeasureProgress.write('terminal',{status:process.exitCode===2?'incomplete':'completed',exitCode:process.exitCode??0})
   } catch (error) {
     if(progress)localMeasureProgress.write('terminal',{status:'failed',exitCode:1})
+    console.error(error instanceof Error ? error.message : error)
+    process.exitCode = 1
+  }
+}
+
+if (process.argv[1] && pathToFileURL(realpathSync(process.argv[1])).href === import.meta.url) {
+  try { await main() }
+  catch (error) {
     console.error(error instanceof Error ? error.message : error)
     process.exitCode = 1
   }
