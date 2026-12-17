@@ -1331,16 +1331,20 @@ export function createOptimStreamObservationStore(directory: string, options: Op
       const previous=db.prepare<[number,string],{payload:string}>('SELECT payload FROM full_file_calibration_trajectories WHERE plan_id=? AND source_key=?').get(planId,sourceKey)
       if(!previous){
         if(latest.state!=='collecting')throw new Error('Full-file calibration plan already closed')
-        // Also exclude filesystem copies of titles observed in earlier cohorts.
+        // Reject copied titles before committing an immutable trajectory.
+        // All objective projections must attest the same encoded source.
         const current=report as {jointReferenceTrajectory?:{titles?:{fullFileEvidence?:{contentSha256?:string}}[]}}
-        const content=current?.jointReferenceTrajectory?.titles?.[0]?.fullFileEvidence?.contentSha256
-        if(!content||!SHA256.test(content))throw new Error('Missing calibration trajectory content identity')
-        const duplicate=db.prepare<[string,number,string],{source_key:string}>(`
-          SELECT t.source_key FROM full_file_calibration_trajectories t JOIN full_file_calibration_plans p ON p.plan_id=t.plan_id
-          WHERE p.policy_scope=? AND t.plan_id<>? AND EXISTS(
+        const titles=current?.jointReferenceTrajectory?.titles
+        const content=titles?.[0]?.fullFileEvidence?.contentSha256
+        if(!content||!SHA256.test(content)||titles?.some(title=>title.fullFileEvidence?.contentSha256!==content))
+          throw new Error('Missing or conflicting calibration trajectory content identity')
+        const duplicate=db.prepare<[string,string,string],{plan_id:number}>(`
+          SELECT t.plan_id FROM full_file_calibration_trajectories t JOIN full_file_calibration_plans p ON p.plan_id=t.plan_id
+          WHERE p.policy_scope=? AND t.source_key<>? AND EXISTS(
             SELECT 1 FROM json_each(t.payload,'$.jointReferenceTrajectory.titles') j
-            WHERE json_extract(j.value,'$.fullFileEvidence.contentSha256')=?) LIMIT 1`).get(policyScope,planId,content)
-        if(duplicate)throw new Error('Calibration trajectory reuses previous cohort content')
+            WHERE json_extract(j.value,'$.fullFileEvidence.contentSha256')=?) LIMIT 1`).get(policyScope,sourceKey,content)
+        if(duplicate)throw new Error(duplicate.plan_id===planId?
+          'Calibration trajectory duplicates current cohort content':'Calibration trajectory reuses previous cohort content')
         db.prepare('INSERT INTO full_file_calibration_trajectories VALUES (?,?,?)').run(planId,sourceKey,JSON.stringify(report))
       }
       return db.prepare<[number],{payload:string}>('SELECT payload FROM full_file_calibration_trajectories WHERE plan_id=? ORDER BY source_key').all(planId).map(row=>JSON.parse(row.payload))

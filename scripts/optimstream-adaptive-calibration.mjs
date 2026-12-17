@@ -934,6 +934,12 @@ export function assembleFullFileCalibration({training,calibration,validation,axe
     calibrationFingerprint:qualification.fingerprint}
 }
 
+const validIndependentFullFileProof=proof=>validHash(proof?.contentSha256)&&proof.sourceIdentityKind===undefined&&
+  proof.target==='complete-encoded-file'&&proof.coverage==='all-aligned-frames'&&
+  proof.rateBasis==='actual-container-bytes'&&proof.effortBasis==='actual-full-encode-wall-time'&&
+  proof.catalogueComplete===true&&validHash(proof.referenceFingerprint)&&
+  Number.isSafeInteger(proof.coordinateCount)&&proof.coordinateCount>0
+
 /** Validate a full-file-targeted calibration assembled from separate
  * training, calibration and validation title trajectories. The caller owns
  * reference collection and title independence; no panel-only receipt is
@@ -953,11 +959,7 @@ export function prepareFullFileQualification(receipt,{scope,sourceKey}){
   for(const title of all){
     const proof=title.fullFileEvidence
     if(title.scope!==scope||title.complete!==true||!validHash(title.sourceSha256)||seen.has(title.sourceSha256)||
-      title.sourceSha256===sourceKey||!validHash(proof?.contentSha256)||contentSeen.has(proof.contentSha256)||
-      proof.target!=='complete-encoded-file'||proof.coverage!=='all-aligned-frames'||
-      proof.rateBasis!=='actual-container-bytes'||proof.effortBasis!=='actual-full-encode-wall-time'||
-      proof.catalogueComplete!==true||!validHash(proof.referenceFingerprint)||
-      !Number.isSafeInteger(proof.coordinateCount)||proof.coordinateCount<1||
+      title.sourceSha256===sourceKey||!validIndependentFullFileProof(proof)||contentSeen.has(proof.contentSha256)||
       !Number.isSafeInteger(title.epochs)||title.epochs<1||title.missingEpochs!==0||
       !Number.isSafeInteger(title.auditEpochs)||title.auditEpochs<1)
       throw new Error('Incomplete, overlapping or incompatible full-file reference trajectory')
@@ -1053,6 +1055,23 @@ export async function registerFullFileCalibrationPlan(input,store){
   return {status:'registered',planId,...plan}
 }
 
+/** Only an explicit offline reference operation can attest a title in a
+ * collecting, scope-compatible cohort. Filesystem keys assign roles; the
+ * separately checked content digest proves those roles are distinct. */
+export function offlineFullFileReferenceCohort(registration,{policyScope,sourceKey,seedPolicy,priorSources}){
+  const {plan,state}=registration??{}
+  if(state!=='collecting'||!plan||plan.policyScope!==policyScope||
+    !['training','calibration','validation'].some(role=>plan[role].includes(sourceKey)))return undefined
+  if(boundFullFileQualificationScope(policyScope,plan.priorEvidence,plan.seedPolicy)!==plan.scope||
+    seedPolicy!==undefined&&seedPolicy!==plan.seedPolicy||
+    priorSources!==undefined&&JSON.stringify(canonicalPriorSourceKeys(priorSources))!==JSON.stringify(plan.priorEvidence.sourceKeys))
+    throw new Error('Offline full-file reference conflicts with the frozen calibration plan')
+  // Prior filesystem keys do not independently identify alternate copies.
+  if(plan.priorEvidence.sourceKeys.length)
+    throw new Error('Offline reference independence from nonempty prior corpus is unverified')
+  return plan
+}
+
 /** The first complete trajectory per assigned title is immutable. A failed
  * complete holdout cannot be replaced by rerunning it. */
 export async function collectFullFileCalibrationTrajectory(report,store){
@@ -1075,6 +1094,8 @@ export async function collectFullFileCalibrationTrajectory(report,store){
     trajectory.sourceSha256!==key||trajectory.scope!==plan.scope||report.sourceIdentity.kind!=='filesystem-v1'||
     title?.length!==1||title[0].complete!==true||title[0].missingEpochs!==0)
     return {status:'incomplete-trajectory'}
+  if(!validIndependentFullFileProof(title[0].fullFileEvidence))
+    return {status:'research-only',reason:'independent-content-identity-unavailable'}
   const reports=await store.recordFullFileCalibrationTrajectory(policyScope,key,report,planId)
   const byKey=new Map(reports.map(row=>[row.sourceIdentity.key,row]))
   const missing=assigned.filter(key=>!byKey.has(key))

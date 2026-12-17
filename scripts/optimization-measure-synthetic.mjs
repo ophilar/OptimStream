@@ -171,7 +171,7 @@ function compactComparisonCheckpointReport(report, catalogue) {
   return compact
 }
 
-import { planColdTemporalContextPilot, observeMatchedContextCorpus, pairTemporalContextTrial, parseTemporalContextFrameHashes, sameTemporalContextFrames, fullFileCalibrationPolicyScope, boundFullFileQualificationScope, adaptiveCalibrationScope, adaptiveCatalogueDigest, prepareAdaptiveCalibration, calibrateJointDecisionResolution, evaluateLiveJointEpoch, createJointReferenceObserver, usesIsolatedJointEvidence, calibratedPanelEconomicHeadroom, calibratedFullFileEconomicHeadroom, evaluateFullFileApproval, evaluateAuditedStagingApproval, applyCalibratedCardinality, captureFullFileReference, createFullFileReferenceObserver, canonicalPriorSourceKeys, assertReferenceTrainingContext, evaluateResearchAuditStop, collectFullFileCalibrationTrajectory } from './optimstream-adaptive-calibration.mjs'
+import { planColdTemporalContextPilot, observeMatchedContextCorpus, pairTemporalContextTrial, parseTemporalContextFrameHashes, sameTemporalContextFrames, fullFileCalibrationPolicyScope, boundFullFileQualificationScope, adaptiveCalibrationScope, adaptiveCatalogueDigest, prepareAdaptiveCalibration, calibrateJointDecisionResolution, evaluateLiveJointEpoch, createJointReferenceObserver, usesIsolatedJointEvidence, calibratedPanelEconomicHeadroom, calibratedFullFileEconomicHeadroom, evaluateFullFileApproval, evaluateAuditedStagingApproval, applyCalibratedCardinality, captureFullFileReference, createFullFileReferenceObserver, canonicalPriorSourceKeys, assertReferenceTrainingContext, evaluateResearchAuditStop, collectFullFileCalibrationTrajectory, offlineFullFileReferenceCohort } from './optimstream-adaptive-calibration.mjs'
 
 const supportedFileExtensions = new Set(['.mkv', '.mp4', '.webm'])
 
@@ -1558,8 +1558,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     sharedAnchoredComparison: session?.requirePooledSeed })
   if (session && (session.sourcePath !== sourcePath || !sameOptimStreamSourceStat(session.input, input)))
     throw new Error('Source changed between solver arms')
-  if((modules.options.fullFileReference&&modules.options.fullFileReference.evidenceKind!=='full-file-local-reference-capture-v2')||
-      modules.options.jointReference||modules.options.jointCalibrationShadow||
+  if(modules.options.jointReference||modules.options.jointCalibrationShadow||
       process.env.TOTALITY_OPTIMSTREAM_ADAPTIVE_QUALIFICATION==='1'||process.env.TOTALITY_OPTIMSTREAM_ADAPTIVE_CALIBRATION)
     throw new Error('Live statistical qualification requires independent content identity; historical evidence is offline only')
   const sourceIdentity = await resolveOptimStreamSourceIdentity(sourcePath, {
@@ -2230,7 +2229,19 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       muxEvidence:sourceSizeProjection?.muxEvidence??((packetAccounting||comparisonMux||contextPacketAccounting)?'packet-budget-unavailable-or-video-only':'legacy-stream-metadata'),
       encoderPolicy,targetCodec:modules.options.targetCodec,qualityProfile,videoRateCeiling:modules.options.videoRateCeiling})
     const referenceRun=Boolean(modules.options.fullFileReferenceCapture||modules.options.fullFileReference)
-    const declaredReferenceSeedPolicy=modules.options.referenceSeedPolicy??modules.options.fullFileReference?.referenceSeedPolicy??'cold'
+    // The explicit research commands may attest an assigned cohort member.
+    // Ordinary source-only discovery never reads a whole-source digest here.
+    const referenceReport=modules.options.fullFileReference
+    const enrolledReferenceMode=modules.options.fullFileReferenceCapture||referenceReport?.evidenceKind==='full-file-reference-capture-v1'
+    const referenceCohort=enrolledReferenceMode&&modules.observationStore?offlineFullFileReferenceCohort(
+      await modules.observationStore.readFullFileCalibrationPlan(fullFilePolicyScope),{
+        policyScope:fullFilePolicyScope,sourceKey,
+        seedPolicy:modules.options.referenceSeedPolicy??referenceReport?.referenceSeedPolicy,
+        priorSources:modules.options.referencePriorSources??referenceReport?.referencePriorEvidence?.sourceKeys,
+      }):undefined
+    if(referenceReport&&referenceReport.evidenceKind!=='full-file-local-reference-capture-v2'&&!referenceCohort)
+      throw new Error('Content-bound full-file reference replay requires an assigned offline calibration cohort')
+    const declaredReferenceSeedPolicy=modules.options.referenceSeedPolicy??referenceReport?.referenceSeedPolicy??referenceCohort?.seedPolicy??'cold'
     if(referenceRun&&!['cold','cache'].includes(declaredReferenceSeedPolicy))throw new Error('Invalid reference seed policy')
     const freshReference=referenceRun&&declaredReferenceSeedPolicy==='cold'
     const calibrationFile=process.env.OPTIMSTREAM_FULL_FILE_CALIBRATION
@@ -2250,11 +2261,13 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       }
     }
     const trainingSources=referenceRun?canonicalPriorSourceKeys(modules.options.referencePriorSources??
-      modules.options.fullFileReference?.referencePriorEvidence?.sourceKeys??[]):
+      referenceReport?.referencePriorEvidence?.sourceKeys??referenceCohort?.priorEvidence.sourceKeys??[]):
       configuredFullFileCalibration?.priorEvidence?canonicalPriorSourceKeys(configuredFullFileCalibration.priorEvidence.sourceKeys):undefined
     if(referenceRun&&trainingSources.includes(sourceKey))throw new Error('Reference title belongs to training prior corpus')
     const referencePriorEvidence=trainingSources===undefined?undefined:{contract:'training-prior-corpus-v1',sourceKeys:trainingSources,
       fingerprint:await modules.observationStore.trainingPriorFingerprint(trainingSources)}
+    if(referenceCohort&&referencePriorEvidence.fingerprint!==referenceCohort.priorEvidence.fingerprint)
+      throw new Error('Offline reference calibration prior corpus changed')
     const reviewEvent = (event, details) => modules.options.reviewEvent({
       protocolVersion, event, sourceIdentity, measurementScope, measurementVersion: policy.MEASUREMENT_VERSION,
       searchVersion: policy.OPTIMIZATION_SEARCH_VERSION, directory: reviewDirectory, ...details,
@@ -2638,6 +2651,11 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     if(modules.options.fullFileReference)assertReferenceTrainingContext(modules.options.fullFileReference,referenceTrainingContext)
     const fullFileQualificationScope=boundFullFileQualificationScope(fullFilePolicyScope,referencePriorEvidence,referenceSeedPolicy)
     let fullFileCalibration,fullFileEvaluation
+    let offlineReferenceContent
+    if(referenceCohort){
+      progress?.('offline-reference-content-attestation')
+      offlineReferenceContent=(await hashOptimStreamSourceIdentity(sourcePath,input,parentSignal)).sha256
+    }
     if(modules.options.fullFileReferenceCapture){
       if(sourceIdentity.kind!=='filesystem-v1'||!nativeMetric||grainPolicy!=='preserve'||
         !auditPlan?.independent||!(maximumOutputBytesPerSecond>0)||retainedStreams.some(stream=>!['audio','subtitle'].includes(stream.codec_type)))
@@ -2661,7 +2679,8 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       // One private full encode at a time. Do not prune oversized reference
       // coordinates, since their signed savings are part of the truth domain.
       const reference=await captureFullFileReference({catalogue,sourceFrames,scope:fullFileQualificationScope,sourceKey,
-        sourceIdentityKind:sourceIdentity.kind,signal:referenceSignal,metricBasis,sameMetricContract:policy.sameOptimizationMetricContract,
+        ...(offlineReferenceContent?{contentSha256:offlineReferenceContent}:{sourceIdentityKind:sourceIdentity.kind}),
+        signal:referenceSignal,metricBasis,sameMetricContract:policy.sameOptimizationMetricContract,
         commandFingerprint:point=>optimStreamCommandFingerprint(commandFor(point)),
         readCoordinate:identity=>modules.observationStore.readFullFileReferenceCoordinate(identity),
         async recordCoordinate(identity,row){
@@ -2711,7 +2730,8 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
           }finally{if(!terminationUnconfirmed)await cleanMeasurementDirectory(scratch)}
         }})
       if(!await sourceUnchanged())throw new Error('Source changed during full-file reference capture')
-      return {evidenceKind:'full-file-local-reference-capture-v2',statisticalCoverage:false,sourceIdentity,fullFilePolicyScope,fullFileQualificationScope,...referenceTrainingContext,
+      return {evidenceKind:offlineReferenceContent?'full-file-reference-capture-v1':'full-file-local-reference-capture-v2',
+        statisticalCoverage:false,sourceIdentity,fullFilePolicyScope,fullFileQualificationScope,...referenceTrainingContext,
         reference,sourceBytes:Number(input.size),durationSeconds:analysis.durationMs/1000,
         retainedBytesPerSecond,maximumVideoRate:maximumOutputBytesPerSecond,measurementFingerprint,
         capabilityFingerprint:fingerprint,tuningWindows:searchWindows,auditWindows:auditPlan.windows,
@@ -2737,7 +2757,8 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       maximumVideoRate:maximumOutputBytesPerSecond,candidateKey:policy.candidateEncodingKey,
       comparable:policy.isComparableOptimStreamObservation,qualityBasis:'symmetric-filtered'}
     const referenceObserver=modules.options.fullFileReference?createFullFileReferenceObserver(modules.options.fullFileReference,{
-      scope:fullFileQualificationScope,sourceKey,catalogue,tuningWindows:searchWindows,auditWindows:auditPlan?.windows,
+      scope:fullFileQualificationScope,sourceKey,contentSha256:offlineReferenceContent,catalogue,
+      tuningWindows:searchWindows,auditWindows:auditPlan?.windows,
       options:referenceOptions,sameMetricContract:policy.sameOptimizationMetricContract,metricBasis,
       measurementFingerprint,capabilityFingerprint:fingerprint,
       commandFingerprint:point=>optimStreamCommandFingerprint(commandFor(point))}):
