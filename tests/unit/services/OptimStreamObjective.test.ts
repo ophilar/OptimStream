@@ -946,8 +946,13 @@ it('keeps joint-action pricing available after the new-coordinate catalogue is e
     probePricing:{total:0,priced:0}})
   expect(decision.recommendationPhase.remainingUtility).toBeCloseTo(1-.96*.9*.2)
   expect(decision.economicStop).toBeUndefined()
+  const budgeted = { ...options, timeBudget: { remainingMs: 10_000 } }
+  expect(await nextOptimStreamProbeAsync(undefined,[a],rows,new Set([candidateEncodingKey(a)]),budgeted)).toBeUndefined()
+  const budgetedDecision=onDecision.mock.lastCall![0]
+  expect(budgetedDecision.recommendationPhase?.remainingUtility).toBeCloseTo(decision.recommendationPhase.remainingUtility)
+  expect(budgetedDecision.economicStop).toBeUndefined()
   // Failed coordinates are not exhaustion or a covered zero-action domain.
-  expect(await nextOptimStreamProbeAsync(undefined,[a,b],rows,new Set([candidateEncodingKey(a),candidateEncodingKey(b)]),options)).toBeUndefined()
+  expect(await nextOptimStreamProbeAsync(undefined,[a,b],rows,new Set([candidateEncodingKey(a),candidateEncodingKey(b)]),budgeted)).toBeUndefined()
   const failed=onDecision.mock.lastCall![0]
   expect(failed.recommendationPhase?.coverage).not.toBe('model-covered')
   expect(failed.recommendationPhase?.remainingUtility).toBeUndefined()

@@ -1449,7 +1449,11 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
     const scale = scope && modelEconomics ? scope.sourceRate * modelEconomics.sourceDurationSeconds : undefined
     const fullProbeDomain = candidateKeys.size === forecastPoints.length &&
       forecastPoints.every(p => candidateKeys.has(candidateEncodingKey(p)))
-    const remainingUtility = covered && replacement && scope && fullProbeDomain && !budget
+    // A caller wall budget is not missing evidence. A completed unrestricted
+    // census may supply model headroom to the all-action coordinator; a
+    // partial census, the legacy direct stop and statistical coverage retain
+    // their own separate checks.
+    const remainingUtility = covered && replacement && scope && fullProbeDomain && (!budget || policy.jointActionAcquisition)
       ? Math.max(0, (1 - replacement.baseline) * cap / scope.sourceRate) : undefined
     const bound = covered && replacement && scope && valuation && scale !== undefined && Number.isFinite(scale) && scale > 0
       ? estimatedEconomicBound({
