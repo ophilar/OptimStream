@@ -1,3 +1,4 @@
+import { approvedAuditScope, approvedTuningScope } from '@main/services/OptimizationFinalistValidation.mjs'
 import Database from 'better-sqlite3'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
@@ -811,4 +812,30 @@ it('round-trips joint acquisition and audit transitions across store instances w
    expect(await b.readAuditRevealTransitions(key(14),other)).toEqual([serial])
    await expect(b.recordAuditRevealTransition(key(14),{...serial,costSeconds:2})).rejects.toThrow('Conflicting')
  }finally{await rm(directory,{recursive:true,force:true})}
+})
+
+it('preserves both approval observations when an ordinary tuning replicate changes the same response', async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), 'optimstream-approval-pin-'))
+  try {
+    const store = createOptimStreamObservationStore(directory)
+    const auditPanel = 'c'.repeat(64), binding = 'd'.repeat(64)
+    const auditScope=approvedAuditScope(auditPanel,binding,true)
+    const tuningScope=approvedTuningScope(identity,auditScope)
+    expect(auditScope).not.toBe(approvedAuditScope(auditPanel,binding))
+    expect(tuningScope).not.toBe(auditScope)
+    expect(tuningScope).not.toBe(identity)
+    const command = () => ['-c:v','hevc_nvenc']
+    const evidence = {probeWallMs:42,dispatchWallMs:50,timingMode:'isolated' as const}
+    const read = (scope:string) => store.readExact(scope,[candidate],candidate.metricBasis,'isolated',500,command,
+      new Set(),row=>row.sampleResponseFingerprint===candidate.sampleResponseFingerprint)
+    await store.upsertMeasured(identity,candidate,evidence,command)
+    await store.upsertMeasured(auditScope,{...candidate,encodingDurationMs:60},evidence,command)
+    const original=(await read(identity)).measurements[0]
+    expect((await read(tuningScope)).measurements).toHaveLength(0)
+    await store.upsert(tuningScope,original.observation)
+    await store.upsertMeasured(identity,{...candidate,encodingDurationMs:95},evidence,command)
+    expect((await read(identity)).measurements[0].candidate.encodingDurationMs).toBe(95)
+    expect((await read(tuningScope)).measurements[0].candidate.encodingDurationMs).toBe(40)
+    expect((await read(auditScope)).measurements[0].candidate.encodingDurationMs).toBe(60)
+  } finally { await rm(directory,{recursive:true,force:true}) }
 })

@@ -1,5 +1,5 @@
 import { measuredRecommendationSet, prepareJointQualityDiscovery, isFeasibleAnchoredRecommendation, provisionalRecommendationSet, summarizeRecommendationProjection, recommendationQuality, measuredFidelityPair, matchedFidelityFrameEvidence, estimateFidelityAction, estimateJointFidelityAction, fidelityTransferGeometry, fidelityPairSupport, historicalFidelityPairs, nominateConcurrentRefinement, buildMixedMeasuredActionPanel, summarizeMixedConcurrentDomain, summarizeProbeMeasuredConcurrentDomain, combineConcurrentActionDomains, summarizeConcurrentActionDomain, measuredAuditPair, nominateAuditReplacementPool, selectRecommendationAction, accumulatePairedDiscrepancy, completedOutputDiscrepancies, modelMatchedOutputErrors, stagedOutputScenarios, priceStagedOutputAction, evaluateOutputContinuation, linkedFidelityOutputEvidence, priceAuditCompletion, priceProbeAuditCompletion, priceRefinementAuditCompletion, refinementContinuationHistory, priceJointAuditReveal, priceJointAcquisitionCompletion, priceAdaptiveAuditReveal, shadowQualificationChoice, outputRevealUtility, estimateOutputOpportunityRate, recommendationVideoRate, recommendationEncodeEffort, evaluateJointActionEconomics, jointEconomicStopReceipt, jointSearchCompletion, preferredProbeAcquisition, createNestedFidelityProgression, estimateTitleMarginalUtilityRate, createMeasuredSubsetRefinement, measuredRecommendationPoints, compatibleRefinedKeys, summarizeMeasuredActionDomain } from '../src/main/services/OptimStreamRecommendationSet.mjs'
-import { independentComparisonPlan, independentValidationPlan, validateFrozenSamplingPlan, orderIndependentAuditPlan, isAbortFrom, createOptimizationTimeBudget, estimateFinalistPanelMs, planActionableFinalistReserve, approvedAuditScope, planProgressiveReserve, FINALIST_VALIDATION_POSITIONS, FINALIST_VALIDATION_WINDOW_SECONDS, COMPLETED_OUTPUT_VALIDATION_POSITIONS, createIndependentFinalistPanel, selectIndependentPanelFinalist, evaluateFinalistMeasurement, validateSelectionBindings, selectionApprovalBinding, qualifiedObservationBinding, chooseProgressiveAuditBatch, auditProgressiveRecommendationSet, captureMatchedCataloguePanels, createProgressiveAuditReceiptCache } from '../src/main/services/OptimizationFinalistValidation.mjs'
+import { independentComparisonPlan, independentValidationPlan, validateFrozenSamplingPlan, orderIndependentAuditPlan, isAbortFrom, createOptimizationTimeBudget, estimateFinalistPanelMs, planActionableFinalistReserve, approvedAuditScope, approvedTuningScope, planProgressiveReserve, FINALIST_VALIDATION_POSITIONS, FINALIST_VALIDATION_WINDOW_SECONDS, COMPLETED_OUTPUT_VALIDATION_POSITIONS, createIndependentFinalistPanel, selectIndependentPanelFinalist, evaluateFinalistMeasurement, validateSelectionBindings, selectionApprovalBinding, qualifiedObservationBinding, chooseProgressiveAuditBatch, auditProgressiveRecommendationSet, captureMatchedCataloguePanels, createProgressiveAuditReceiptCache } from '../src/main/services/OptimizationFinalistValidation.mjs'
 import { link, lstat, mkdir, mkdtemp, open, readFile, readdir, stat, statfs } from 'node:fs/promises'
 import { randomInt, randomUUID } from 'node:crypto'
 import { createOptimStreamScratch, cleanOptimStreamScratch } from '../src/main/services/transcoding/OptimStreamScratch.mjs'
@@ -2344,7 +2344,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       warmStarts = seed.warmStarts
       transferHistory = seed.transferHistory
       Object.assign(measurementCache, seed.cache)
-    } else if (measurementKey && !qualification && !calibratedPolicy && !isolatedJointEvidence) {
+    } else if (measurementKey && !selection && !qualification && !calibratedPolicy && !isolatedJointEvidence) {
       // Pathless exact receipts are valid search observations but cannot
       // substitute for a retained review artifact. Reuse their same-source
       // priors below, and remeasure coordinates that need actual samples.
@@ -2352,8 +2352,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       const exact = reviewDirectory || comparisonCold ? { measurements: [], sizeLowerBounds: [], insufficientEvidence: 0 }
         : freshReference?{measurements:[],sizeLowerBounds:[],insufficientEvidence:0}
         : await modules.observationStore.readExact(measurementKey, catalogue, metricBasis, evidenceTimingMode,
-          weightedSampling ? undefined : sampleCutoff(maximumOutputBytesPerSecond), commandFor, new Set(), row=>acceptsSeedEvidence(row)&&
-            (!selection||row.sampleResponseFingerprint===selection.tuningResponseFingerprint)).catch(error => {
+          weightedSampling ? undefined : sampleCutoff(maximumOutputBytesPerSecond), commandFor, new Set(), acceptsSeedEvidence).catch(error => {
           throw new Error('Could not read OptimStream observations: ' + error.message, { cause: error })
         })
       if (exact.insufficientEvidence) measurementCache.insufficientEvidence = exact.insufficientEvidence
@@ -2386,7 +2385,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       }
     }
     if(isolatedJointEvidence)trace?.('measurement-cache',{...measurementCache,readsSkipped:'isolated-joint-evidence'})
-    else if (measurementKey && !qualification && !calibratedPolicy) {
+    else if (measurementKey && !selection && !qualification && !calibratedPolicy) {
       trace?.('measurement-cache', { ...measurementCache, compatibleWarmStarts: warmStarts.length, transferObservations: transferHistory.length, reusedSizeRejections: sampledSavingsRejections.length })
       progress?.('measurement-cache', { exactReused: measurementCache.reused,
         exactWithoutCompatibleTiming: measurementCache.reusedWithoutCompatibleTiming,
@@ -2503,7 +2502,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     }
     const exactQualificationObservation=(candidate,tuning)=>optimStreamMeasurementKey(['qualified-observations-v1',
       ...[candidate,tuning].map(qualifiedObservationBinding)])
-    const selectionBinding=(candidate,tuning,profile=qualityProfile,approval)=>{
+    const selectionBinding=(candidate,tuning,profile=qualityProfile,approval,pinsTuning=Boolean(approval))=>{
       const {targetCodec}=modules.options
       const observation=approval?exactQualificationObservation(candidate,tuning):undefined
       return {version:1,qualification:approval?.qualification??'independently-measured-relative-recommendation',
@@ -2511,7 +2510,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
           qualificationObservationFingerprint:observation,
           ...(samplingPlanKey?{samplingPlanKey}:{}),
           ...(evidenceTimingMode!=='isolated'?{qualificationTimingMode:evidenceTimingMode}:{})}:{}),
-        sourceKey,measurementScope,auditScope:approvedAuditScope(auditMeasurementScope,observation),measurementVersion:policy.MEASUREMENT_VERSION,
+        sourceKey,measurementScope,auditScope:approvedAuditScope(auditMeasurementScope,observation,pinsTuning),measurementVersion:policy.MEASUREMENT_VERSION,
         searchVersion:policy.OPTIMIZATION_SEARCH_VERSION,capabilityFingerprint:fingerprint,measurementFingerprint,
         candidateKey:policy.candidateEncodingKey(candidate),commandFingerprint:optimStreamCommandFingerprint(commandFor(candidate)),
         tuningResponseFingerprint:tuning?.sampleResponseFingerprint,auditResponseFingerprint:candidate.sampleResponseFingerprint,
@@ -2522,14 +2521,34 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     if(selection){
       if(!nativeMetric||metricBasis?.domain==='hdr10'&&!anchoredSelection)
         throw new Error('Selected output verification is not qualified for the current scoring model')
-      if(!measurementKey||!auditMeasurementScope||!(maximumOutputBytesPerSecond>0)||measured.length!==1)
+      if(!measurementKey||!auditMeasurementScope||!(maximumOutputBytesPerSecond>0))
         throw new Error('Selected execution requires exact tuning and independent audit observations')
-      const cached=await modules.observationStore.readExact(approvedAuditScope(auditMeasurementScope,selection.qualificationObservationFingerprint),catalogue,metricBasis,evidenceTimingMode,
+      // Existing receipts are routed by their explicit audit-scope version,
+      // never by retrying a missing immutable observation in the working cache.
+      const oldAuditScope=approvedAuditScope(auditMeasurementScope,selection.qualificationObservationFingerprint)
+      const pinnedAuditScope=approvedAuditScope(auditMeasurementScope,selection.qualificationObservationFingerprint,true)
+      const pinsTuning=anchoredSelection&&selection.auditScope===pinnedAuditScope
+      if(selection.auditScope!==(pinsTuning?pinnedAuditScope:oldAuditScope))
+        throw new Error('Stale selection binding: auditScope')
+      const tuningScope=pinsTuning?approvedTuningScope(measurementScope,pinnedAuditScope):measurementScope
+      const tuningRead=await modules.observationStore.readExact(tuningScope,catalogue,metricBasis,evidenceTimingMode,
+        weightedSampling?undefined:sampleCutoff(maximumOutputBytesPerSecond),commandFor,new Set(),
+        row=>acceptsSeedEvidence(row)&&row.sampleResponseFingerprint===selection.tuningResponseFingerprint)
+      if(tuningRead.measurements.length!==1)throw new Error('Authoritative selected tuning observation is missing; renew qualification')
+      const {candidate:tuning,compatibleTiming,dispatchWallMs}=tuningRead.measurements[0]
+      measured.push(tuning)
+      attempted.add(policy.candidateEncodingKey(tuning))
+      if(dispatchWallMs!==undefined)probeWallMsByCandidate.set(policy.candidateEncodingKey(tuning),dispatchWallMs)
+      measurementCache.reused++
+      if(!compatibleTiming)measurementCache.reusedWithoutCompatibleTiming++
+      progress?.('measurement-cache', { exactReused: measurementCache.reused,
+        exactWithoutCompatibleTiming: measurementCache.reusedWithoutCompatibleTiming, sizeRejectionsReused: 0 })
+      const cached=await modules.observationStore.readExact(selection.auditScope,catalogue,metricBasis,evidenceTimingMode,
         maximumOutputBytesPerSecond,commandFor,new Set(),row=>row.sampleResponseFingerprint===selection.auditResponseFingerprint)
       selectedAudit=cached.measurements[0]?.candidate
       if(!selectedAudit)throw new Error('Authoritative selected audit observation is missing; renew qualification')
       validateSelectionBindings(selection,selectionBinding(selectedAudit,measured[0],qualityProfile,
-        anchoredSelection?{scope:selection.qualificationScope,qualification:selection.qualification,calibrationFingerprint:selection.calibrationFingerprint}:undefined))
+        anchoredSelection?{scope:selection.qualificationScope,qualification:selection.qualification,calibrationFingerprint:selection.calibrationFingerprint}:undefined,pinsTuning))
       if(anchoredSelection&&!await modules.observationStore.hasSelectionApproval(
         optimStreamMeasurementKey(selectionApprovalBinding(selection))))
         throw new Error('Selected anchored configuration has no authoritative local staging or calibrated approval')
@@ -4624,6 +4643,8 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
                 }
               }
               if(!await sourceUnchanged())throw new Error('Source changed before publication')
+              if(calibratedOutput&&!await modules.observationStore.readActiveFullFileCalibrationByFingerprint(calibratedOutput.fingerprint))
+                throw new measurement.CalibratedOutputQualityIncompleteError('Output calibration was replaced before publication')
               signal.throwIfAborted()
               await link(staged, output)
               encoding = { status: 'verified-output', encodeTimeoutMs, verificationTimeoutMs, stageTimesMs: stageTimes, output, outputBytes: Number(stagedStat.size), bytesSaved: Number(input.size - stagedStat.size),
@@ -4705,7 +4726,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
           progress.pooled?.sampleResponseFingerprint!==candidate.sampleResponseFingerprint||
           !isFeasibleAnchoredRecommendation(candidate,recommendationOptions))continue
         if(!await sourceUnchanged())throw new Error('Source changed before persisting qualified audit')
-        const scope=approvedAuditScope(auditMeasurementScope,exactQualificationObservation(candidate,tuning))
+        const scope=approvedAuditScope(auditMeasurementScope,exactQualificationObservation(candidate,tuning),true)
         const saved=await modules.observationStore.upsertMeasured(scope,candidate,
           {probeWallMs:progress.elapsedMs,timingMode},()=>commandFor(candidate))
         if(saved){
@@ -4714,9 +4735,16 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
           const tuningRead=await modules.observationStore.readExact(measurementScope,[candidate],metricBasis,timingMode,
             weightedSampling?undefined:sampleCutoff(maximumOutputBytesPerSecond),commandFor,new Set(),
             row=>acceptsSeedEvidence(row)&&row.sampleResponseFingerprint===tuning.sampleResponseFingerprint)
-          const storedAudit=auditRead.measurements[0]?.candidate,storedTuning=tuningRead.measurements[0]?.candidate
-          if(storedAudit&&storedTuning&&exactQualificationObservation(storedAudit,storedTuning)===exactQualificationObservation(candidate,tuning))
+          const storedAudit=auditRead.measurements[0]?.candidate,tuningEvidence=tuningRead.measurements[0]
+          const storedTuning=tuningEvidence?.candidate
+          if(storedAudit&&storedTuning&&
+            exactQualificationObservation(storedAudit,storedTuning)===exactQualificationObservation(candidate,tuning)){
+            // Snapshot the exact observed row, without adding a second
+            // training example to the same-source/historical prior indexes.
+            const {warmSource:unusedWarmSource,...tuningPin}=tuningEvidence.observation
+            await modules.observationStore.upsert(approvedTuningScope(measurementScope,scope),tuningPin)
             prepared.push(selectionBinding(storedAudit,storedTuning,qualityProfile,executionApproval))
+          }
         }
       }
       if(prepared.length===executionApproval.keys.length){

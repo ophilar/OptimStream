@@ -703,7 +703,7 @@ export function createOptimStreamObservationStore(directory: string, options: Op
     const insufficientEvidence = new Set<string>()
     const observations = (await read(identity)).toReversed()
     const sameMode = (row: OptimStreamObservation) => (row.timingMode ?? 'isolated') === timingMode
-    const measurements: Array<{ candidate: MeasuredCandidate; compatibleTiming: boolean; dispatchWallMs?: number }> = []
+    const measurements: Array<{ candidate: MeasuredCandidate; compatibleTiming: boolean; dispatchWallMs?: number; observation: OptimStreamObservation }> = []
     for (const row of [...observations.filter(sameMode), ...observations.filter(row => !sameMode(row))]) {
       const { candidate, commandFingerprint, dispatchWallMs } = row
       const key = candidateEncodingKey(candidate)
@@ -714,7 +714,7 @@ export function createOptimStreamObservationStore(directory: string, options: Op
       const compatibleTiming = sameMode(row)
       insufficientEvidence.delete(key)
       measurements.push({ candidate: { ...candidate, ...(compatibleTiming ? {} : { encodingDurationMs: undefined }), playbackBlockers: [] },
-        compatibleTiming, ...(compatibleTiming && isFinitePositive(dispatchWallMs) ? { dispatchWallMs } : {}) })
+        observation: row, compatibleTiming, ...(compatibleTiming && isFinitePositive(dispatchWallMs) ? { dispatchWallMs } : {}) })
       seen.add(key)
     }
     const sizeLowerBounds: OptimStreamSizeLowerBound[] = []

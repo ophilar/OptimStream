@@ -128,9 +128,13 @@ export function qualifiedObservationBinding(row){
 }
 
 // A new timing replicate must never replace the observation behind an approval.
-export function approvedAuditScope(panelScope,observationFingerprint){
+export function approvedAuditScope(panelScope,observationFingerprint,pinsTuning=false){
   return observationFingerprint===undefined?panelScope:
-    optimStreamMeasurementKey(['approved-audit-v1',panelScope,observationFingerprint])
+    optimStreamMeasurementKey([pinsTuning?'approved-audit-v2':'approved-audit-v1',panelScope,observationFingerprint])
+}
+
+export function approvedTuningScope(measurementScope,auditScope){
+  return optimStreamMeasurementKey(['approved-tuning-v1',measurementScope,auditScope])
 }
 
 export function selectionApprovalBinding(receipt){

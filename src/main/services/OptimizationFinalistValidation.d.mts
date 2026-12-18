@@ -94,3 +94,6 @@ export function auditProgressiveRecommendationSet(options: {
   status:string;reason?:string;observations:unknown[];prefixes:unknown[];
   recommendations:MeasuredCandidate[];qualification:string;statisticalCoverage:false
 }>
+
+export function approvedAuditScope(panelScope:string,observationFingerprint?:string,pinsTuning?:boolean):string
+export function approvedTuningScope(measurementScope:string,auditScope:string):string
