@@ -1,5 +1,9 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
 import { candidateEncodingKey } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
 import { evaluateSampleToFullQualityShadow, resolveFullFileReferencePilot } from './optimstream-adaptive-calibration.mjs'
 
@@ -73,4 +77,28 @@ test('shadow rejects a reused title, a wrong command, incomplete frames, and inc
   assert.throws(()=>check(shifted),/Missing comparable/)
   const incompatible=title(4);incompatible.discovery.selectionReceipts[0].measurementVersion++
   assert.throws(()=>check(incompatible),/Incompatible quality shadow/)
+})
+
+test('offline runner loads relative evidence paths and returns incomplete for a small cohort',()=>{
+  const directory=mkdtempSync(path.join(os.tmpdir(),'optimstream-shadow-contract-'))
+  try {
+    const groups=[[title(1),title(2)],[title(3)],[title(4)]]
+    const manifest={floors}
+    ;['training','calibration','validation'].forEach((role,i)=>{
+      manifest[role]=groups[i].map(({titleGroup,discovery,capture})=>{
+        const a=titleGroup+'-discovery.json',b=titleGroup+'-capture.json'
+        writeFileSync(path.join(directory,a),JSON.stringify({report:discovery}))
+        writeFileSync(path.join(directory,b),JSON.stringify(capture))
+        return {titleGroup,discovery:a,capture:b}
+      })
+    })
+    const input=path.join(directory,'cohort.json')
+    writeFileSync(input,JSON.stringify(manifest))
+    const result=spawnSync(process.execPath,['scripts/optimization-research.mjs','--evaluate-output-quality-shadow',input],
+      {encoding:'utf8',timeout:15_000})
+    assert.equal(result.status,2,result.stderr)
+    assert.equal(JSON.parse(result.stdout).status,'insufficient-independent-titles')
+  } finally {
+    rmSync(directory,{recursive:true,force:true})
+  }
 })

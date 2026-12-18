@@ -905,6 +905,7 @@ export function boundedConsumerQualityChoices(choices) {
 }
 
 export function optimizationResultExitCode(result) {
+  if(result.evidenceKind==='sample-to-full-quality-shadow-v1')return result.status==='shadow-evaluated'?0:2
   if(result.evidenceKind==='bounded-context-study')return result.partial?2:0
   if (result.evidenceKind === 'matched-recorded-search-comparison') return result.comparisonComplete ? 0 : 2
   if (typeof result.replayComplete === 'boolean') return result.replayComplete ? 0 : 2
