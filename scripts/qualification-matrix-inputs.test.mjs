@@ -6,6 +6,12 @@ import path from 'node:path'
 import test from 'node:test'
 import { assertMatrixSourcePin, loadMatrixSourcePins, matrixSelection, requireMatrixPath } from './qualification-matrix-inputs.mjs'
 
+function fixtureDirectory(t) {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'optimstream-matrix-test-'))
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }))
+  return directory
+}
+
 test('qualification paths and selection are required and reject traversal', () => {
   assert.throws(() => requireMatrixPath('ROOT', {}), /explicit absolute/)
   assert.throws(() => requireMatrixPath('ROOT', { ROOT: 'relative' }), /explicit absolute/)
@@ -16,10 +22,10 @@ test('qualification paths and selection are required and reject traversal', () =
   assert.throws(() => matrixSelection({ ...sane, OPTIMSTREAM_VERIFICATION_ORDINAL: '2.5' }), /positive receipt index/)
 })
 
-test('matrix pins reject changed sources and ambiguous path labels', () => {
-  using fixture = fs.mkdtempDisposableSync(path.join(os.tmpdir(), 'optimstream-matrix-test-'))
-  const source = path.join(fixture.path, 'source.mkv')
-  const input = path.join(fixture.path, 'pins.json')
+test('matrix pins reject changed sources and ambiguous path labels', t => {
+  const fixture = fixtureDirectory(t)
+  const source = path.join(fixture, 'source.mkv')
+  const input = path.join(fixture, 'pins.json')
   fs.writeFileSync(source, 'source')
   const stat = fs.statSync(source)
   const pin = { label: 'Pin-1', sourcePath: source, bytes: stat.size, modifiedMs: Math.floor(stat.mtimeMs) }
@@ -34,28 +40,28 @@ test('matrix pins reject changed sources and ambiguous path labels', () => {
   assert.throws(() => loadMatrixSourcePins(input), /unique safe labels/)
 })
 
-test('staging driver stops before touching output for an unqualified or existing attempt', () => {
-  using fixture = fs.mkdtempDisposableSync(path.join(os.tmpdir(), 'optimstream-matrix-test-'))
-  const source = path.join(fixture.path, 'source.mkv')
+test('staging driver stops before touching output for an unqualified or existing attempt', t => {
+  const fixture = fixtureDirectory(t)
+  const source = path.join(fixture, 'source.mkv')
   fs.writeFileSync(source, 'source')
   const stat = fs.statSync(source)
-  const input = path.join(fixture.path, 'pins.json')
+  const input = path.join(fixture, 'pins.json')
   fs.writeFileSync(input, JSON.stringify([{ label: 'Title', sourcePath: source, bytes: stat.size, modifiedMs: Math.floor(stat.mtimeMs) }]))
   const report = 'Title-current-warm.json'
-  const output = path.join(fixture.path, 'output')
-  const env = { ...process.env, OPTIMSTREAM_MATRIX_ROOT: fixture.path, OPTIMSTREAM_MATRIX_INPUTS: input,
+  const output = path.join(fixture, 'output')
+  const env = { ...process.env, OPTIMSTREAM_MATRIX_ROOT: fixture, OPTIMSTREAM_MATRIX_INPUTS: input,
     OPTIMSTREAM_VERIFICATION_REPORT: report, OPTIMSTREAM_VERIFICATION_ORDINAL: '1', OPTIMSTREAM_VERIFICATION_OUTPUT: output }
   const run = () => spawnSync(process.execPath, ['scripts/verify-matrix-outputs.mjs'], { env, encoding: 'utf8' })
-  fs.writeFileSync(path.join(fixture.path, report), JSON.stringify({ report: { recommendationQualification: 'relative-sample-recommendation' } }))
+  fs.writeFileSync(path.join(fixture, report), JSON.stringify({ report: { recommendationQualification: 'relative-sample-recommendation' } }))
   const refused = run()
   assert.notEqual(refused.status, 0)
   assert.match(refused.stderr, /lacks an independently qualified/)
   assert.equal(fs.existsSync(output), false)
   const qualification = 'audited-staging-recommendation'
-  fs.writeFileSync(path.join(fixture.path, report), JSON.stringify({ report: { recommendationQualification: qualification,
+  fs.writeFileSync(path.join(fixture, report), JSON.stringify({ report: { recommendationQualification: qualification,
     selectionReceipts: [{ qualification, sourceKey: 'source-key', qualificationObservationFingerprint: 'fingerprint' }],
     sourceIdentity: { key: 'source-key' } } }))
-  fs.mkdirSync(path.join(fixture.path, 'profiles', 'Title', 'current'), { recursive: true })
+  fs.mkdirSync(path.join(fixture, 'profiles', 'Title', 'current'), { recursive: true })
   fs.mkdirSync(output)
   fs.writeFileSync(path.join(output, 'progress.jsonl'), 'original evidence')
   const collision = run()
@@ -64,16 +70,16 @@ test('staging driver stops before touching output for an unqualified or existing
   assert.equal(fs.readFileSync(path.join(output, 'progress.jsonl'), 'utf8'), 'original evidence')
 })
 
-test('discovery cannot claim a matched matrix without a frozen source plan', () => {
-  using fixture = fs.mkdtempDisposableSync(path.join(os.tmpdir(), 'optimstream-matrix-test-'))
-  const source = path.join(fixture.path, 'source.mkv')
+test('discovery cannot claim a matched matrix without a frozen source plan', t => {
+  const fixture = fixtureDirectory(t)
+  const source = path.join(fixture, 'source.mkv')
   fs.writeFileSync(source, 'source')
   const stat = fs.statSync(source)
-  const input = path.join(fixture.path, 'pins.json')
+  const input = path.join(fixture, 'pins.json')
   fs.writeFileSync(input, JSON.stringify([{ label: 'Title', sourcePath: source, bytes: stat.size, modifiedMs: Math.floor(stat.mtimeMs) }]))
-  const output = path.join(fixture.path, 'matrix')
+  const output = path.join(fixture, 'matrix')
   const env = { ...process.env, OPTIMSTREAM_MATRIX_INPUTS: input,
-    OPTIMSTREAM_MATRIX_BASELINE: fixture.path, OPTIMSTREAM_MATRIX_OUTPUT: output }
+    OPTIMSTREAM_MATRIX_BASELINE: fixture, OPTIMSTREAM_MATRIX_OUTPUT: output }
   const result = spawnSync(process.execPath, ['scripts/run-qualification-matrix-current.mjs'], { env, encoding: 'utf8' })
   assert.notEqual(result.status, 0)
   assert.match(result.stderr, /missing authoritative frozen sampling plan/)
