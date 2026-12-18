@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { validateFrozenSamplingPlan, chooseProgressiveAuditBatch, createIndependentFinalistPanel, auditProgressiveRecommendationSet, captureMatchedCataloguePanels, createProgressiveAuditReceiptCache, orderIndependentAuditPlan, selectionApprovalBinding, qualifiedObservationBinding } from '../src/main/services/OptimizationFinalistValidation.mjs'
+import { approvedAuditScope, planProgressiveReserve, validateFrozenSamplingPlan, chooseProgressiveAuditBatch, createIndependentFinalistPanel, auditProgressiveRecommendationSet, captureMatchedCataloguePanels, createProgressiveAuditReceiptCache, orderIndependentAuditPlan, selectionApprovalBinding, qualifiedObservationBinding } from '../src/main/services/OptimizationFinalistValidation.mjs'
 import { candidateEncodingKey } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
 import { test } from 'node:test'
 import { planColdTemporalContextPilot, parseTemporalContextFrameHashes, sameTemporalContextFrames, pairTemporalContextTrial, summarizeMatchedContextEvidence, observeMatchedContextCorpus, fullFileCalibrationPolicyScope, boundFullFileQualificationScope, installFullFileCalibration, assignFullFileCalibrationCohort, registerFullFileCalibrationPlan, collectFullFileCalibrationTrajectory, calibratedPanelEconomicHeadroom, calibratedFullFileEconomicHeadroom, evaluateFullFileApproval, evaluateAuditedStagingApproval, resolveCalibratedCardinality, applyCalibratedCardinality, captureFullFileReference, createFullFileReferenceObserver, assembleFullFileCalibration, resolveFullFileCalibration, canonicalPriorSourceKeys, assertReferenceTrainingContext, evaluateResearchAuditStop, assembleJointReferenceCalibration, usesIsolatedJointEvidence, createJointReferenceObserver, evaluateLiveJointEpoch, evaluateJointDecisionEnvelope, calibrateJointDecisionResolution, replayJointDecision, replayJointCatalogueTrajectory } from './optimstream-adaptive-calibration.mjs'
@@ -1481,6 +1481,11 @@ test('qualification observation binding survives diagnostic compaction but detec
    grainDiagnostics:[{sampleIndex:0,source:{status:'measured',sourceRemoved:{frames:20},extra:'scratch'},structural:{frames:20,vmafMean:96,vmafP5:93}}]}
  const compact={...row,grainDiagnostics:[{...row.grainDiagnostics[0],source:{status:'measured',sourceRemoved:{frames:20}}}]}
  assert.deepEqual(qualifiedObservationBinding(row),qualifiedObservationBinding(compact))
+ const scope=candidate=>approvedAuditScope('panel',JSON.stringify(qualifiedObservationBinding(candidate)))
+ assert.equal(scope(row),scope(compact))
+ assert.notEqual(scope(row),scope({...compact,encodingDurationMs:21}))
+ assert.notEqual(scope(row),approvedAuditScope('another-panel',JSON.stringify(qualifiedObservationBinding(row))))
+ assert.equal(approvedAuditScope('panel',undefined),'panel')
  assert.ok(JSON.stringify(qualifiedObservationBinding(row))!==JSON.stringify(qualifiedObservationBinding({...compact,encodingDurationMs:21})))
  assert.ok(JSON.stringify(qualifiedObservationBinding(row))!==JSON.stringify(qualifiedObservationBinding({...compact,pooledStructuralVmaf:{...row.pooledStructuralVmaf,vmafP5:92}})))
 })
@@ -2853,4 +2858,18 @@ test('a comparable cold audit can learn when a priced quality probe cannot win',
  assert.equal(selectRecommendationAction({...options,opportunityRate:.3}),audit)
  assert.equal(selectRecommendationAction({...options,opportunityRate:.1}),probe)
  assert.equal(selectRecommendationAction({...options,remainingSeconds:1}),undefined)
+})
+
+test('progressive reserve charges remaining blocks and only measured overlap',()=>{
+  const a={key:'a',candidate:{gpuId:'a'},nextBlock:1}
+  const b={key:'b',candidate:{gpuId:'b'},nextBlock:0}
+  const windows=[{durationSeconds:1},{durationSeconds:2}]
+  const history=new Map()
+  const options={price:action=>action.window.durationSeconds,coldPreparationMs:123,history}
+  assert.deepEqual(planProgressiveReserve([a,a,b],windows,options),
+    {status:'eligible-finalists',nomineeCount:2,blocks:3,pairs:0,reserveMs:5123})
+  history.set('["a","b"]',[{elapsedMs:2500,predictedMaxMs:2000}])
+  assert.equal(planProgressiveReserve([a,b],windows,options).reserveMs,3623)
+  assert.equal(planProgressiveReserve([],windows,options).reserveMs,0)
+  assert.equal(planProgressiveReserve([a],windows,{...options,price:()=>undefined}).status,'unpriced-finalist')
 })

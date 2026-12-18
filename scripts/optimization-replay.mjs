@@ -542,6 +542,7 @@ async function main() {
           grainPolicy:selection.grainPolicy, outputContainer:selection.outputContainer, qualityProfile:selection.qualityProfile,
           samplePositions:selection.samplePositions, sampleDurationSeconds:selection.sampleDurationSeconds,
           selectedExecution:selection,
+          encodeTimeoutSeconds:request.encodeTimeoutSeconds, verificationTimeoutSeconds:request.verificationTimeoutSeconds,
         } : { ...requestOptions, solverKind: resolveProductionDiscoverySolver(request) }
         const onProgress = request.reviewDirectory ? undefined : progress
         const reviewEvent = options.reviewDirectory ? async event => {

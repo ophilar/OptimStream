@@ -1,5 +1,5 @@
 import { measuredRecommendationSet, isFeasibleAnchoredRecommendation, recommendationQuality, matchedRecommendationPanelEvidence, nominateAuditReplacementPool, estimateConcurrentBatchCost } from './OptimStreamRecommendationSet.mjs'
-import { candidateEncodingKey } from './transcoding/OptimStreamSourceIdentity.mjs'
+import { candidateEncodingKey, optimStreamMeasurementKey } from './transcoding/OptimStreamSourceIdentity.mjs'
 import { OPTIMIZATION_DECISION_MARGINS, sameOptimizationMetricContract, vmafIncludesCambi } from './OptimizationMetricContract.mjs'
 
 /** Held-out panel and budget are identical in both live entry points. */
@@ -125,6 +125,12 @@ export function qualifiedObservationBinding(row){
     row.encodingDurationMs,row.vmafMean,row.vmafP5,row.cambiMean,row.pooledStructuralVmaf,row.qualityWindows,
     row.grainDiagnostics?.map(w=>[w.sampleIndex,w.source.status,w.structural,w.source.sourceRemoved,w.source.signalledFrames]),
     ...(row.stratifiedPanelEvidence!==undefined?[row.stratifiedPanelEvidence]:[])]
+}
+
+// A new timing replicate must never replace the observation behind an approval.
+export function approvedAuditScope(panelScope,observationFingerprint){
+  return observationFingerprint===undefined?panelScope:
+    optimStreamMeasurementKey(['approved-audit-v1',panelScope,observationFingerprint])
 }
 
 export function selectionApprovalBinding(receipt){
@@ -552,6 +558,33 @@ export function chooseProgressiveAuditBatch(pending,{price,history,remainingSeco
     if(!best||gain>best.gain)best={other,gain,key,...estimate,predictedMaxMs:Math.max(a,b)*1000}
   }
   return best?[first,best.other]:[first]
+}
+
+// A block must close across the entire pool before the next one can start.
+// Charge serial cost for speculative overlap until a matching batch was timed.
+export function planProgressiveReserve(roles,windows,{price,history,pipelinedPairs,coldPreparationMs}){
+  const unique=[...new Map(roles.map(role=>[role.key,role])).values()]
+  const nomineeCount=unique.length
+  let elapsed=0,blocks=0,pairs=0
+  for(const [block,window] of windows.entries()){
+    let pending=unique.filter(role=>role.nextBlock<=block).map(role=>({...role,block,window}))
+    blocks+=pending.length
+    for(const action of pending){
+      action.seconds=price(action)
+      if(!Number.isFinite(action.seconds)||action.seconds<=0)return {status:'unpriced-finalist',nomineeCount}
+    }
+    while(pending.length){
+      const batch=history?chooseProgressiveAuditBatch(pending,{price:a=>a.seconds,history,pipelinedPairs}):[pending[0]]
+      const [a,b]=batch
+      const estimate=b&&estimateConcurrentBatchCost(a.seconds,b.seconds,
+        history.get(JSON.stringify(batch.map(x=>x.candidate.gpuId??null).sort()))??[])
+      if(estimate?.samples){elapsed+=estimate.costSeconds;pairs++}
+      else elapsed+=a.seconds+(b?.seconds??0)
+      pending=pending.filter(action=>!batch.includes(action))
+    }
+  }
+  return {status:blocks?'eligible-finalists':'no-eligible-finalist',nomineeCount,blocks,pairs,
+    reserveMs:blocks?Math.ceil(coldPreparationMs+elapsed*1000):0}
 }
 
 export async function auditProgressiveRecommendationSet({tuningCandidates,nominationCandidates=tuningCandidates,tuningSet,options,

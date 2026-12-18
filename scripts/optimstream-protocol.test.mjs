@@ -81,6 +81,11 @@ test('selected execution has a strict producer receipt and rejects incompatible 
     auditPlan:{independent:true,positions:[.5],windows:[{startSeconds:4,durationSeconds:1}],overlaps:[]},
     qualification:'independently-measured-relative-recommendation'}
   const request={...minimal,operation:'encode-selection',expectedSourceKey:h,outputPath:path.resolve('output.mkv'),selection}
+  const timed={...request,encodeTimeoutSeconds:900,verificationTimeoutSeconds:1200}
+  assert.deepEqual(productionRequest.parse(timed),timed)
+  for(const field of ['encodeTimeoutSeconds','verificationTimeoutSeconds'])
+    for(const invalid of [0,1.5,86401,'600'])
+      assert.equal(productionRequest.safeParse({...timed,[field]:invalid}).success,false)
   assert.deepEqual(productionRequest.parse(request),request)
   const calibrated={...selection,qualification:'calibrated-full-file-recommendation',qualificationScope:h,
     calibrationFingerprint:h,qualificationObservationFingerprint:h,samplingPlanKey:h,qualificationTimingMode:'parallel-source-adaptive-pipeline-v1'}

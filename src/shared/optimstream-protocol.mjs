@@ -137,6 +137,8 @@ export const encodeSelectionRequest = z.strictObject({
   protocolVersion: z.literal(protocolVersion), operation: z.literal('encode-selection'),
   sourcePath: absoluteLocalPath, outputPath: absoluteLocalPath, expectedSourceKey: digest,
   selection: selectionReceipt,
+  encodeTimeoutSeconds: z.number().int().min(1).max(86400).optional(),
+  verificationTimeoutSeconds: z.number().int().min(1).max(86400).optional(),
   ffmpegPath: z.union([absoluteLocalPath,z.literal('ffmpeg')]).optional(),
   ffprobePath: z.union([absoluteLocalPath,z.literal('ffprobe')]).optional(),
 }).superRefine((request,ctx)=>{

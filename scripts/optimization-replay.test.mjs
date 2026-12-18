@@ -1915,6 +1915,9 @@ test('real comparison shares the full native catalogue and isolates the sampling
     assert.equal(generated.status, 0, generated.stderr)
     // Preserve the complete hardware catalogue without the test runner's
     // capture-buffer limit. Status and parsed evidence are still checked.
+    const registered = await withPolicy((_, __, ___, modules) => modules.solver.optimizationSolverKinds, true, { software: true })
+    const armCount=registered.length+1+Number(registered.includes('anchored-replacement-experimental'))
+    mkdirSync(path.join(temp,'scratch'))
     const stdoutPath = path.join(temp, 'comparison.json'), stderrPath = path.join(temp, 'comparison.stderr.log')
     const stdout = openSync(stdoutPath, 'wx')
     let result
@@ -1922,8 +1925,10 @@ test('real comparison shares the full native catalogue and isolates the sampling
       const stderr = openSync(stderrPath, 'wx')
       try {
         result = runResearch(['--measure-file', source, '--compare-solvers', '--timeout-seconds', '3'],
-          { env: { ...process.env, TOTALITY_USER_DATA_DIR: temp, TEMP: temp, TMP: temp, TMPDIR: temp },
-            timeout: 120_000, stdio: ['ignore', stdout, stderr] })
+          { env: { ...process.env, TOTALITY_USER_DATA_DIR: temp, TEMP: temp, TMP: temp, TMPDIR: temp,
+              OPTIMSTREAM_DATA_DIR:temp,TOTALITY_OPTIMSTREAM_DATA_DIR:temp },
+            // Each arm performs native preflight and teardown outside its search clock.
+            timeout: armCount*30_000, stdio: ['ignore', stdout, stderr] })
       } finally { closeSync(stderr) }
     } finally { closeSync(stdout) }
     assert.ok([0, 2].includes(result.status), result.error?.message ?? readFileSync(stderrPath, 'utf8'))
@@ -1932,7 +1937,6 @@ test('real comparison shares the full native catalogue and isolates the sampling
     assert.equal(comparison.sourceHashReads, 0)
     assert.match(comparison.catalogueKey, /^[a-f0-9]{64}$/)
     const native = comparison.results.filter(row => row.sampling === 'native')
-    const registered = await withPolicy((_, __, ___, modules) => modules.solver.optimizationSolverKinds, true, { software: true })
     assert.deepEqual(native.map(row => row.solverKind), registered)
     assert.equal(new Set(native.map(row => row.report.measurementScope)).size, 1)
     assert.match(native[0].report.measurementCache.seedKey, /^[a-f0-9]{64}$/)
@@ -1952,6 +1956,8 @@ test('real comparison shares the full native catalogue and isolates the sampling
       assert.equal(report.encoderPolicy, 'automatic')
       assert.deepEqual(report.targetCodecs.toSorted(), ['av1', 'hevc'])
       assert.equal(report.catalogueCoverage.total, native[0].report.catalogueCoverage.total)
+      assert.match(report.catalogueCoverage.catalogueDigest,/^[a-f0-9]{64}$/)
+      assert.equal(report.catalogueCoverage.catalogueDigest,native[0].report.catalogueCoverage.catalogueDigest)
     }
   } finally { rmSync(temp, { recursive: true, force: true }) }
 })
