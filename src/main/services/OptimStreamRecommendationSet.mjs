@@ -1,4 +1,5 @@
 import { paretoEnvelope, uncoveredParetoBoxes, prepareParetoGain, normalCdf } from '@fluxcommon/optimization'
+import { OPTIMIZATION_DECISION_MARGINS } from './OptimizationMetricContract.mjs'
 
 const volume = point => point.reduce((product, axis) => product * axis, 1)
 const keyOrder = (a, b) => a.key < b.key ? -1 : a.key > b.key ? 1 : 0
@@ -1313,7 +1314,8 @@ export function stagedOutputScenarios(verified,rejected,{sourceKey,candidateKey,
       const bytes=projectedBytes*row.actualOutputBytes/predicted
       const mean=quality.mean+pair.deltaMean,p5=quality.p5+pair.deltaP5
       if(!positive(bytes)||![mean,p5].every(x=>Number.isFinite(x)&&x>=0&&x<=100))return
-      if(bytes<sourceBytes&&pair.deltaMean>=0&&pair.deltaP5>=0)
+      if(bytes<sourceBytes&&pair.deltaMean>=-OPTIMIZATION_DECISION_MARGINS.vmafMean&&
+        pair.deltaP5>=-OPTIMIZATION_DECISION_MARGINS.vmafP5)
         point={key:candidateKey,mean:mean/100,p5:p5/100,savings:1-bytes/sourceBytes,effort:encodingSeconds/durationSeconds}
     }else{
       if(row.outcome!=='rejected')return

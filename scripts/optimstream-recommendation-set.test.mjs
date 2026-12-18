@@ -2473,6 +2473,28 @@ test('staged output action pricing retains rejected and censored attempts withou
  assert.equal(stagedOutputScenarios([good],[bad],{...input,candidateKey:'y'}),undefined)
 })
 
+test('staged output economics use the verified quality margins without relabeling rejections',()=>{
+ const metricBasis={model:'test'},windows=[{startSeconds:0,durationSeconds:1,frames:24}]
+ const row=(sourceKey,outputMean,outputP5)=>{
+  const scores={frames:24,approvedMean:90,approvedP5:80,outputMean,outputP5}
+  return {sourceKey,identity:sourceKey,candidateKey:'x',lane:'l',commandFingerprint:'c',auditResponseFingerprint:'a',
+   durationSeconds:100,sourceBytes:1000,actualOutputBytes:400,auditVideoRate:4,retainedRate:1,
+   matchedAudit:{scope:'s',quality:{metricBasis,windows,primary:scores,pooledDenoised:scores},
+    stageTimesMs:{encoding:10000,'quality-verification':2000}}}
+ }
+ const input={sourceKey:'current',candidateKey:'x',lane:'l',metricBasis,windows,sameMetricContract:(a,b)=>a===b,
+  durationSeconds:100,sourceBytes:1000,projectedBytes:500,quality:{mean:90,p5:80}}
+ const inside=row('a',89.97,79.97),outsideMean=row('b',89.94,80),outsideP5=row('c',90,79.94)
+ const reject={sourceKey:'d',identity:'d',candidateKey:'x',lane:'l',commandFingerprint:'c',auditResponseFingerprint:'a',
+  durationSeconds:100,sourceBytes:1000,actualOutputBytes:400,auditScope:'s',stage:'primary',outcome:'rejected',
+  completeness:'matched-quality-only',quality:{metricBasis,windows,primary:{frames:24,approvedMean:90,approvedP5:80,outputMean:89.92,outputP5:80},
+   pooledDenoised:{frames:24,approvedMean:90,approvedP5:80,outputMean:89.97,outputP5:79.97}},
+  stageTimesMs:{encoding:10000,'quality-verification':2000}}
+ const model=stagedOutputScenarios([inside,outsideMean,outsideP5],[reject],input)
+ assert.deepEqual(model.scenarios.map(scenario=>scenario.point!==null),[true,false,false,false])
+ assert.equal(priceStagedOutputAction(model).estimatedAdmissibleFraction,.25)
+})
+
 test('common output continuation charges sample and expected terminal costs once and abstains on missing support',()=>{
  const axes=['mean','p5','savings']
  const p=(key,u,c)=>({key,status:'priced',axes,expectedTerminalUtility:u,estimatedAttemptCostSeconds:c})
