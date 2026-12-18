@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { approvedAuditScope, planProgressiveReserve, validateFrozenSamplingPlan, chooseProgressiveAuditBatch, createIndependentFinalistPanel, auditProgressiveRecommendationSet, captureMatchedCataloguePanels, createProgressiveAuditReceiptCache, orderIndependentAuditPlan, selectionApprovalBinding, qualifiedObservationBinding } from '../src/main/services/OptimizationFinalistValidation.mjs'
+import { approvedAuditScope, coldAuditBlockSeconds, planProgressiveReserve, validateFrozenSamplingPlan, chooseProgressiveAuditBatch, createIndependentFinalistPanel, auditProgressiveRecommendationSet, captureMatchedCataloguePanels, createProgressiveAuditReceiptCache, orderIndependentAuditPlan, selectionApprovalBinding, qualifiedObservationBinding } from '../src/main/services/OptimizationFinalistValidation.mjs'
 import { candidateEncodingKey } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
 import { test } from 'node:test'
 import { planColdTemporalContextPilot, parseTemporalContextFrameHashes, sameTemporalContextFrames, pairTemporalContextTrial, summarizeMatchedContextEvidence, observeMatchedContextCorpus, fullFileCalibrationPolicyScope, boundFullFileQualificationScope, installFullFileCalibration, assignFullFileCalibrationCohort, registerFullFileCalibrationPlan, collectFullFileCalibrationTrajectory, calibratedPanelEconomicHeadroom, calibratedFullFileEconomicHeadroom, evaluateFullFileApproval, evaluateAuditedStagingApproval, resolveCalibratedCardinality, applyCalibratedCardinality, captureFullFileReference, createFullFileReferenceObserver, assembleFullFileCalibration, resolveFullFileCalibration, canonicalPriorSourceKeys, assertReferenceTrainingContext, evaluateResearchAuditStop, assembleJointReferenceCalibration, usesIsolatedJointEvidence, createJointReferenceObserver, evaluateLiveJointEpoch, evaluateJointDecisionEnvelope, calibrateJointDecisionResolution, replayJointDecision, replayJointCatalogueTrajectory } from './optimstream-adaptive-calibration.mjs'
@@ -2910,6 +2910,18 @@ test('a comparable cold audit can learn when a priced quality probe cannot win',
  assert.equal(selectRecommendationAction({...options,opportunityRate:.3}),audit)
  assert.equal(selectRecommendationAction({...options,opportunityRate:.1}),probe)
  assert.equal(selectRecommendationAction({...options,remainingSeconds:1}),undefined)
+})
+
+test('cold audit reserve preserves a measured per-window overhead floor',()=>{
+ const tuning=[{durationSeconds:3},{durationSeconds:3},{durationSeconds:3}]
+ assert.equal(coldAuditBlockSeconds(12_000,tuning,1),4)
+ assert.equal(coldAuditBlockSeconds(12_000,tuning,6),8)
+ assert.equal(coldAuditBlockSeconds(undefined,tuning,1),undefined)
+ const roles=[{key:'candidate',candidate:{},nextBlock:2}]
+ const result=planProgressiveReserve(roles,Array.from({length:3},()=>({durationSeconds:1})),
+   {price:action=>coldAuditBlockSeconds(12_000,tuning,action.window.durationSeconds),coldPreparationMs:0})
+ assert.equal(result.blocks,1)
+ assert.equal(result.reserveMs,4_000)
 })
 
 test('progressive reserve charges remaining blocks and only measured overlap',()=>{

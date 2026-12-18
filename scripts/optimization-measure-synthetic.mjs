@@ -1,5 +1,5 @@
 import { measuredRecommendationSet, prepareJointQualityDiscovery, isFeasibleAnchoredRecommendation, provisionalRecommendationSet, summarizeRecommendationProjection, recommendationQuality, measuredFidelityPair, matchedFidelityFrameEvidence, estimateFidelityAction, estimateJointFidelityAction, fidelityTransferGeometry, fidelityPairSupport, historicalFidelityPairs, nominateConcurrentRefinement, buildMixedMeasuredActionPanel, summarizeMixedConcurrentDomain, summarizeProbeMeasuredConcurrentDomain, combineConcurrentActionDomains, summarizeConcurrentActionDomain, measuredAuditPair, nominateAuditReplacementPool, selectRecommendationAction, accumulatePairedDiscrepancy, completedOutputDiscrepancies, modelMatchedOutputErrors, stagedOutputScenarios, priceStagedOutputAction, evaluateOutputContinuation, linkedFidelityOutputEvidence, priceAuditCompletion, priceProbeAuditCompletion, priceRefinementAuditCompletion, refinementContinuationHistory, priceJointAuditReveal, priceJointAcquisitionCompletion, priceAdaptiveAuditReveal, shadowQualificationChoice, outputRevealUtility, estimateOutputOpportunityRate, recommendationVideoRate, recommendationEncodeEffort, evaluateJointActionEconomics, jointEconomicStopReceipt, jointSearchCompletion, preferredProbeAcquisition, createNestedFidelityProgression, estimateTitleMarginalUtilityRate, createMeasuredSubsetRefinement, measuredRecommendationPoints, compatibleRefinedKeys, summarizeMeasuredActionDomain } from '../src/main/services/OptimStreamRecommendationSet.mjs'
-import { independentComparisonPlan, independentValidationPlan, validateFrozenSamplingPlan, orderIndependentAuditPlan, isAbortFrom, createOptimizationTimeBudget, estimateFinalistPanelMs, planActionableFinalistReserve, approvedAuditScope, approvedTuningScope, planProgressiveReserve, FINALIST_VALIDATION_POSITIONS, FINALIST_VALIDATION_WINDOW_SECONDS, COMPLETED_OUTPUT_VALIDATION_POSITIONS, createIndependentFinalistPanel, selectIndependentPanelFinalist, evaluateFinalistMeasurement, validateSelectionBindings, selectionApprovalBinding, qualifiedObservationBinding, chooseProgressiveAuditBatch, auditProgressiveRecommendationSet, captureMatchedCataloguePanels, createProgressiveAuditReceiptCache } from '../src/main/services/OptimizationFinalistValidation.mjs'
+import { independentComparisonPlan, independentValidationPlan, validateFrozenSamplingPlan, orderIndependentAuditPlan, isAbortFrom, createOptimizationTimeBudget, estimateFinalistPanelMs, planActionableFinalistReserve, approvedAuditScope, approvedTuningScope, coldAuditBlockSeconds, planProgressiveReserve, FINALIST_VALIDATION_POSITIONS, FINALIST_VALIDATION_WINDOW_SECONDS, COMPLETED_OUTPUT_VALIDATION_POSITIONS, createIndependentFinalistPanel, selectIndependentPanelFinalist, evaluateFinalistMeasurement, validateSelectionBindings, selectionApprovalBinding, qualifiedObservationBinding, chooseProgressiveAuditBatch, auditProgressiveRecommendationSet, captureMatchedCataloguePanels, createProgressiveAuditReceiptCache } from '../src/main/services/OptimizationFinalistValidation.mjs'
 import { link, lstat, mkdir, mkdtemp, open, readFile, readdir, stat, statfs } from 'node:fs/promises'
 import { randomInt, randomUUID } from 'node:crypto'
 import { createOptimStreamScratch, cleanOptimStreamScratch } from '../src/main/services/transcoding/OptimStreamScratch.mjs'
@@ -3912,6 +3912,16 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       const rate=rates.length?rates[Math.floor(rates.length/2)]:(action.probeMs??probeWallMsByCandidate.get(key))/1000/action.candidate.sampledDurationSeconds
       return rate*action.window.durationSeconds
     }
+    const reserveAuditActionPrice = action => {
+      const compatible = qualificationReceipts.completedTimings().filter(row =>
+        policy.candidateDeviceKey(row.candidate) === policy.candidateDeviceKey(action.candidate) &&
+        row.candidate.encoder === action.candidate.encoder &&
+        row.candidate.measuredBitDepth === action.candidate.measuredBitDepth &&
+        row.candidate.sampledDurationSeconds >= action.window.durationSeconds)
+      if (compatible.length) return Math.max(...compatible.map(row => row.elapsedMs / 1000))
+      const probeMs = action.probeMs ?? probeWallMsByCandidate.get(policy.candidateEncodingKey(action.candidate))
+      return coldAuditBlockSeconds(probeMs, action.tuningWindows ?? searchWindows, action.window.durationSeconds)
+    }
     let lastFinalistReserve
     let acquisitionWallMs = 0
     let completedProbeWallMs = 0
@@ -3937,14 +3947,14 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         if(fallback) keys.push(policy.candidateEncodingKey(fallback))
       }
       const roles = [...new Set(keys)].map(key=>{
-        const time = anchoredSolver ? fidelityProgress.read(byKey.get(key),probeWallMsByCandidate.get(key)).wallMs
-          : probeWallMsByCandidate.get(key)
-        return {key,probeMs:time}
+        const baseMs = probeWallMsByCandidate.get(key)
+        const state = anchoredSolver ? fidelityProgress.read(byKey.get(key),baseMs) : undefined
+        return {key,probeMs:state?.wallMs ?? baseMs,tuningWindows:state?.windows}
       })
       const plan = anchoredSolver ? planProgressiveReserve(roles.map(role=>{
         const candidate=byKey.get(role.key)
         return {...role,candidate,nextBlock:auditProgressFor(candidate).nextBlock}
-      }),auditPlan?.windows??[],{price:auditActionPrice,coldPreparationMs,
+      }),auditPlan?.windows??[],{price:reserveAuditActionPrice,coldPreparationMs,
         history:concurrentProbes?auditBatchHistory:undefined,pipelinedPairs:automaticPipeline})
         : planActionableFinalistReserve(roles,{completeProbeMs,coldPreparationMs,
           tuningWindowSeconds:searchWindows.reduce((sum,w)=>sum+w.durationSeconds,0),

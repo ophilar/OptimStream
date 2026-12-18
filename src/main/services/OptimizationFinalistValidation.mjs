@@ -564,6 +564,17 @@ export function chooseProgressiveAuditBatch(pending,{price,history,remainingSeco
   return best?[first,best.other]:[first]
 }
 
+/** A cold audit block launches its own encode/scoring pipeline. Charge at
+ * least one measured tuning window's time until a compatible audit block
+ * supplies a direct timing; shorter media does not remove launch overhead. */
+export function coldAuditBlockSeconds(probeMs, tuningWindows, auditWindowSeconds) {
+  if (!Number.isFinite(probeMs) || probeMs <= 0 || !tuningWindows.length ||
+      tuningWindows.some(window => !Number.isFinite(window.durationSeconds) || window.durationSeconds <= 0) ||
+      !Number.isFinite(auditWindowSeconds) || auditWindowSeconds <= 0) return undefined
+  const tuningSeconds = tuningWindows.reduce((sum, window) => sum + window.durationSeconds, 0)
+  return probeMs / 1000 * Math.max(1 / tuningWindows.length, auditWindowSeconds / tuningSeconds)
+}
+
 // A block must close across the entire pool before the next one can start.
 // Charge serial cost for speculative overlap until a matching batch was timed.
 export function planProgressiveReserve(roles,windows,{price,history,pipelinedPairs,coldPreparationMs}){

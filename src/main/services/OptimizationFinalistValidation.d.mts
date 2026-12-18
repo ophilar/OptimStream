@@ -32,6 +32,7 @@ export const FINALIST_VALIDATION_WINDOW_SECONDS: number
 export const COMPLETED_OUTPUT_VALIDATION_POSITIONS: readonly number[]
 export function finalistValidationReserveMs(searchBudgetMs: number): number
 export function estimateFinalistPanelMs(options: { completeProbeMs: readonly number[]; coldPreparationMs: number; finalistCount: number; tuningWindowSeconds: number; auditWindowSeconds: number }): number | undefined
+export function coldAuditBlockSeconds(probeMs: number | undefined, tuningWindows: readonly { durationSeconds: number }[], auditWindowSeconds: number): number | undefined
 export function planActionableFinalistReserve(roles: readonly {key:string;probeMs?:number}[],
   options: { completeProbeMs: readonly number[]; coldPreparationMs: number; tuningWindowSeconds: number; auditWindowSeconds: number }):
   {status:'no-eligible-finalist'|'unpriced-finalist'|'eligible-finalists';nomineeCount:number;reserveMs?:number}
