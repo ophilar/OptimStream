@@ -663,6 +663,23 @@ it('activates one immutable calibration version per policy scope',async()=>{
  }finally{await rm(directory,{recursive:true,force:true})}
 })
 
+it('resolves exactly one active calibrated output binding from the existing registry',async()=>{
+ const directory=await mkdtemp(path.join(os.tmpdir(),'optimstream-output-quality-registry-'))
+ try{
+   const store=createOptimStreamObservationStore(directory)
+   const binding='e'.repeat(64), one='b'.repeat(64), two='c'.repeat(64), other='d'.repeat(64)
+   const receipt={outputQualityPolicy:{binding},diagnostic:'first'}
+   expect(await store.readActiveOutputQualityCalibration(binding)).toBeUndefined()
+   await store.activateFullFileCalibration(identity,one,receipt)
+   expect(await store.readActiveOutputQualityCalibration(binding)).toEqual(receipt)
+   expect(await store.readActiveFullFileCalibrationByFingerprint(one)).toEqual(receipt)
+   await expect(store.activateFullFileCalibration(other,two,{...receipt,diagnostic:'another scope'})).rejects.toThrow('already owns')
+   await store.activateFullFileCalibration(identity,two,{...receipt,diagnostic:'replacement'})
+   expect(await store.readActiveFullFileCalibrationByFingerprint(one)).toBeUndefined()
+   expect(await store.readActiveOutputQualityCalibration(binding)).toMatchObject({diagnostic:'replacement'})
+ }finally{await rm(directory,{recursive:true,force:true})}
+})
+
 it('versions calibration cohorts without replacing holdouts or activating stale plans',async()=>{
  const directory=await mkdtemp(path.join(os.tmpdir(),'optimstream-calibration-cohorts-'))
  try{

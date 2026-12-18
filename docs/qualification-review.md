@@ -59,6 +59,27 @@ filesystem key. A bounded pilot is neither whole-catalogue evidence nor a
 live calibration receipt. It cannot alter publication or activate a model.
 The research bands of <0.5, 0.5–2 and ≥2 VMAF points prioritize review only.
 
+The existing full-file campaign can also register an optional frozen
+`outputQualityPolicy` with contract `calibrated-output-quality-v1`, the
+discovery report’s `outputQualityBinding`, and four verification floors
+in primary mean/P5, then denoised mean/P5 order. This is an output
+acceptance policy, not a fixed floor on the recommendation frontier.
+Installation requires the campaign’s independent content provenance,
+complete held-out coverage, and a one-sided 95% lower confidence bound at
+least as high as the target. At a 95% target, this requires at least 59
+independent validation titles with no misses. The local filesystem-only
+pilot does not qualify for installation.
+
+When an exact-scope policy is installed, selected execution verifies all
+aligned frames against the quality the audited sample supports. Matched
+windows still establish frame and scoring alignment, but the fixed 0.05
+numeric comparison is not a second gate. A missing, incompatible or
+inconclusive measurement cannot authorize publication; actual size, stream
+and decode requirements remain in force. Without an active policy,
+ordinary audited execution retains its existing verification route.
+Reported encode seconds use exact completed-output evidence where it
+exists. A sample-encode rate is labeled separately and is not a full-file ETA.
+
 ### Matched discovery and output checks
 
 1. Freeze the four sources, tools, device configuration, scoring model, timing mode and 180-second search budget. Use one predeclared sampling plan per title. Before either arm, run the following once per fresh destination using the same source plan. The seed tool reads only the sampling plan. It requires a new destination with an existing parent.

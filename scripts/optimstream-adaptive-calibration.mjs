@@ -6,6 +6,73 @@ import { sameOptimizationMetricContract, SDR_VMAF_V1_MODEL } from '../src/main/s
 const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex')
 const validHash = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value)
 const positive = value => Number.isFinite(value) && value > 0
+const outputQualityAxes = ['primaryMean','primaryP5','denoisedMean','denoisedP5']
+const fourVmaf = row=>[row?.vmafMean,row?.vmafP5,row?.pooledStructuralVmaf?.vmafMean,row?.pooledStructuralVmaf?.vmafP5]
+const validFourVmaf = row=>Array.isArray(row)&&row.length===4&&row.every(x=>Number.isFinite(x)&&x>=0&&x<=100)
+export function calibratedOutputQualityBinding(context,metricBasis){
+  return digest(['calibrated-output-quality-policy-v1',context.measurementVersion,context.searchVersion,
+    context.qualificationTimingMode,context.capabilityFingerprint,context.measurementFingerprint,context.grainPolicy,context.qualityProfile,
+    context.outputContainer,context.samplePositions,context.sampleDurationSeconds,
+    metricBasis?.model,metricBasis?.domain,metricBasis?.qualityContract])
+}
+
+function fitOutputQualityEnvelope(train,held,alpha){
+  const scales=outputQualityAxes.map((_,i)=>{
+    const values=train.map(row=>row[i]).sort((a,b)=>a-b)
+    return (values[Math.floor((values.length-1)/2)]+values[Math.floor(values.length/2)])/2
+  })
+  if(!scales.every(positive))return {status:'unresolved-training-resolution'}
+  const {rank,residual}=independentTitleUpperQuantile(held.map(row=>Math.max(...row.map((v,i)=>v/scales[i]))),alpha)
+  if(residual===null)return {status:'insufficient-independent-titles',rank}
+  const widths=scales.map(scale=>scale*residual)
+  if(!validFourVmaf(widths))return {status:'quality-envelope-outside-score-domain'}
+  return {status:'available',rank,scales,widths}
+}
+
+/** The fixed gate may be replaced only by a policy registered with the
+ * independently qualified full-file corpus. Pilot-only scores cannot enter. */
+export function prepareCalibratedOutputQuality(training, calibration, validation, alpha, policy) {
+  if(!policy||policy.contract!=='calibrated-output-quality-v1'||!validHash(policy.binding)||!validFourVmaf(policy.floors)||
+    !Number.isFinite(alpha)||alpha<=0||alpha>=1)
+    throw new Error('Invalid frozen calibrated output quality policy')
+  const scores=titles=>titles.map(t=>{
+    if(t.outputQualityBinding!==policy.binding||!validFourVmaf(t.outputQualityOverstatement))
+      throw new Error('Missing complete primary and denoised full-file quality evidence')
+    return t.outputQualityOverstatement
+  })
+  const train=scores(training),held=scores(calibration),blind=scores(validation)
+  const fit=fitOutputQualityEnvelope(train,held,alpha)
+  if(fit.status!=='available')return fit
+  const {widths}=fit
+  const covered=blind.filter(row=>row.every((v,i)=>v<=widths[i])).length
+  // For all successes, exact one-sided 95% binomial lower confidence bound.
+  // Conservatively refuse any blind miss instead of tuning on the holdout.
+  const lower95=blind.length&&covered===blind.length? .05**(1/blind.length):0
+  if(lower95<1-alpha)return {status:'insufficient-blind-coverage',covered,validationTitles:blind.length,lower95}
+  return {status:'available',contract:policy.contract,axes:outputQualityAxes,floors:[...policy.floors],widths,alpha,lower95}
+}
+
+export async function resolveSelectedOutputQuality(selection, sourceKey, store, metricBasis){
+  const certified=selection?.qualification==='calibrated-full-file-recommendation'
+  if(!certified&&selection?.qualification!=='audited-staging-recommendation')return undefined
+  if(selection.sourceKey!==sourceKey||!validHash(selection.qualificationScope)||
+    certified&&!validHash(selection.calibrationFingerprint))
+    throw new Error('Invalid calibrated selection binding')
+  const binding=calibratedOutputQualityBinding(selection,metricBasis)
+  const receipt=certified?await store.readActiveFullFileCalibrationByFingerprint(selection.calibrationFingerprint):
+    await store.readActiveOutputQualityCalibration(binding)
+  if(!receipt){
+    if(certified)throw new Error('The selection’s full-file calibration is no longer active')
+    return undefined
+  }
+  if(await store.trainingPriorFingerprint(receipt.priorEvidence?.sourceKeys??[])!==receipt.priorEvidence?.fingerprint)
+    throw new Error('The selection’s frozen calibration prior is no longer compatible')
+  const resolved=prepareFullFileQualification(receipt,{scope:certified?selection.qualificationScope:receipt.calibration?.scope,sourceKey})
+  if(resolved.status!=='available'||certified&&resolved.fingerprint!==selection.calibrationFingerprint||
+    receipt.outputQualityPolicy!==undefined&&receipt.outputQualityPolicy.binding!==binding)
+    throw new Error('The selected full-file calibration evidence is incompatible')
+  return resolved.outputQuality?{...resolved.outputQuality,fingerprint:resolved.fingerprint}:undefined
+}
 
 
 /** Match complete, already-scored tuning centers for one transition. Exact
@@ -650,7 +717,7 @@ export function createJointReferenceObserver(report,{scope,sourceSha256,catalogu
   return createReferenceTrajectory({scope,sourceSha256,keys,truth,options,truthOptions:options,sameMetricContract})
 }
 
-function createReferenceTrajectory({scope,sourceSha256,keys,truth,options,truthOptions,sameMetricContract,fullFileEvidence}){
+function createReferenceTrajectory({scope,sourceSha256,keys,truth,options,truthOptions,sameMetricContract,fullFileEvidence,outputQualityBinding}){
   const domain=new Set(keys)
   const groups=new Map()
   let skipped=0
@@ -664,6 +731,7 @@ function createReferenceTrajectory({scope,sourceSha256,keys,truth,options,truthO
       const axes=set.axes,dims=axes.length,key=axes.join(',')
       const group=groups.get(key)??{axes,epochs:0,missingEpochs:0,auditEpochs:0,
         panel:Array(dims).fill(0),forecast:Array(dims).fill(0),audit:Array(dims).fill(0),
+        outputQuality:[0,0,0,0],outputQualityCount:0,
         utility:[0,0,0],counts:{panel:0,forecast:0,audit:0,utility:0}}
       groups.set(key,group);group.epochs++
       const projection={...options,includeEffort:dims===4,effortReference:set.effortReference}
@@ -681,6 +749,13 @@ function createReferenceTrajectory({scope,sourceSha256,keys,truth,options,truthO
         const kind=audited.has(k)?'audit':row?'panel':'forecast'
         maximum(group[kind],center.map((v,i)=>Math.abs(v-expected[i])))
         group.counts[kind]++
+        if(fullFileEvidence&&kind==='audit'){
+          const prediction=fourVmaf(row), actualQuality=fourVmaf(target)
+          if(validFourVmaf(prediction)&&validFourVmaf(actualQuality)){
+            maximum(group.outputQuality,prediction.map((v,i)=>Math.max(0,v-actualQuality[i])))
+            group.outputQualityCount++
+          }
+        }
       }
       // Compare utility on the matched revealed domain, with the same
       // frozen reference. The complete-domain panel residual is captured
@@ -710,6 +785,8 @@ function createReferenceTrajectory({scope,sourceSha256,keys,truth,options,truthO
           sourceSha256,scope,axes:g.axes,...(fullFileEvidence?{fullFileEvidence}:{}),complete:!interrupted&&auditCompleted===true&&g.missingEpochs===0&&
             g.auditEpochs>0&&Object.values(g.counts).every(n=>n>0),
           panelDifferences:[g.panel],residuals:[g.forecast],auditPrefixResiduals:[g.audit],utilityDifferences:[g.utility],
+          ...(fullFileEvidence&&outputQualityBinding&&g.outputQualityCount>0&&g.outputQualityCount===g.counts.audit?
+            {outputQualityBinding,outputQualityOverstatement:g.outputQuality}:{}),
           epochs:g.epochs,missingEpochs:g.missingEpochs,auditEpochs:g.auditEpochs,counts:g.counts
         })) }
     }
@@ -785,7 +862,7 @@ export function resolveFullFileReferencePilot(plan, sourceKey, catalogue) {
  * corpus owner; filesystem identity binds observations but cannot establish
  * independence across copies. Never return a live qualification receipt. */
 export function evaluateSampleToFullQualityShadow({training, calibration, validation, alpha=.05, floors}={}) {
-  const axes=['primaryMean','primaryP5','denoisedMean','denoisedP5']
+  const axes=outputQualityAxes
   const scoresValid=values=>values.every(x=>Number.isFinite(x)&&x>=0&&x<=100)
   if(!Array.isArray(training)||training.length<2||!Array.isArray(calibration)||!calibration.length||
     !Array.isArray(validation)||!validation.length||!positive(alpha)||alpha>=1||
@@ -848,16 +925,9 @@ export function evaluateSampleToFullQualityShadow({training, calibration, valida
   const result={evidenceKind,axes,alpha,liveQualification:false,publicationQualified:false,
     independence:'declared-title-group-research-only',counts:{training:fit.length,calibration:held.length,validation:blind.length}}
   const titleLoss=rows=>axes.map((_,i)=>Math.max(0,...rows.map(row=>row.predicted[i]-row.actual[i])))
-  const maxima=fit.map(titleLoss)
-  const scales=axes.map((_,i)=>{
-    const values=maxima.map(row=>row[i]).sort((a,b)=>a-b)
-    return (values[Math.floor((values.length-1)/2)]+values[Math.floor(values.length/2)])/2
-  })
-  if(!scales.every(positive))return {...result,status:'unresolved-training-resolution'}
-  const {rank,residual}=independentTitleUpperQuantile(held.map(rows=>Math.max(...titleLoss(rows)
-    .map((loss,i)=>loss/scales[i]))),alpha)
-  if(residual===null)return {...result,status:'insufficient-independent-titles',rank}
-  const widths=scales.map(scale=>scale*residual)
+  const envelope=fitOutputQualityEnvelope(fit.map(titleLoss),held.map(titleLoss),alpha)
+  if(envelope.status!=='available')return {...result,...envelope}
+  const {rank,scales,widths}=envelope
   let coveredTitles=0, signals={supported:0,inconclusive:0,belowFloor:0,falseAccept:0,falseBelowFloorFlags:0}
   for(const rows of blind){
     if(titleLoss(rows).every((loss,i)=>loss<=widths[i]))coveredTitles++
@@ -934,7 +1004,7 @@ export async function captureFullFileReference({catalogue,sourceFrames,scope,sou
  * Their actual container bytes and full-encode elapsed time are normalized
  * independently of the sample's retained-stream estimate. */
 export function createFullFileReferenceObserver(report,{scope,sourceKey,contentSha256,catalogue,tuningWindows,auditWindows,
-  options,sameMetricContract,metricBasis,commandFingerprint,measurementFingerprint,capabilityFingerprint}){
+  options,sameMetricContract,metricBasis,commandFingerprint,measurementFingerprint,capabilityFingerprint,outputQualityBinding}){
   const r=report?.reference,p=r?.fullFileEvidence,keys=catalogue.map(candidateEncodingKey)
   const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b)
   const local=report?.evidenceKind==='full-file-local-reference-capture-v2'
@@ -943,7 +1013,9 @@ export function createFullFileReferenceObserver(report,{scope,sourceKey,contentS
       p.statisticalCoverage===false&&report.statisticalCoverage===false&&report.publicationQualified===false&&
       validHash(measurementFingerprint)&&report.measurementFingerprint===measurementFingerprint&&
       validHash(capabilityFingerprint)&&report.capabilityFingerprint===capabilityFingerprint
-    : validHash(contentSha256)&&p?.contentSha256===contentSha256&&p?.sourceIdentityKind===undefined
+    : validHash(contentSha256)&&p?.contentSha256===contentSha256&&p?.sourceIdentityKind===undefined&&
+      validHash(measurementFingerprint)&&report.measurementFingerprint===measurementFingerprint&&
+      validHash(capabilityFingerprint)&&report.capabilityFingerprint===capabilityFingerprint
   if(!validHash(scope)||!validHash(sourceKey)||!identityMatches||report?.sourceIdentity?.kind!=='filesystem-v1'||
     report.sourceIdentity.key!==sourceKey||report.fullFileQualificationScope!==scope||
     r?.status!=='catalogue-full-files-observed'||r.scope!==scope||r.sourceKey!==sourceKey||
@@ -970,7 +1042,7 @@ export function createFullFileReferenceObserver(report,{scope,sourceKey,contentS
       encodingDurationMs:row.actualEncodeWallMs})
   }
   const truthOptions={...options,retainedBytesPerSecond:0,maximumVideoRate:options.sourceBytes/options.durationSeconds}
-  return createReferenceTrajectory({scope,sourceSha256:sourceKey,keys,truth,options,truthOptions,sameMetricContract,fullFileEvidence:p})
+  return createReferenceTrajectory({scope,sourceSha256:sourceKey,keys,truth,options,truthOptions,sameMetricContract,fullFileEvidence:p,outputQualityBinding})
 }
 
 /** One frozen historical-prior corpus is shared by all reference titles
@@ -1008,7 +1080,7 @@ export function boundFullFileQualificationScope(policyScope,priorEvidence,seedPo
   return digest(['full-file-qualification-v5-policy',policyScope,priorEvidence??'unrestricted-priors',seedPolicy])
 }
 
-export function assembleFullFileCalibration({training,calibration,validation,axes,alpha,numericalError}){
+export function assembleFullFileCalibration({training,calibration,validation,axes,alpha,numericalError,outputQualityPolicy}){
   if(!Array.isArray(training)||training.length<2||!Array.isArray(calibration)||!Array.isArray(validation)||!validation.length||
     !Array.isArray(axes)||!Number.isFinite(numericalError)||numericalError<0)
     throw new Error('Require separate full-file training, calibration, validation and numerical error evidence')
@@ -1042,7 +1114,8 @@ export function assembleFullFileCalibration({training,calibration,validation,axe
   input.scope=scope
   const receipt={evidenceKind:'full-file-joint-calibration-v1',target:'complete-encoded-file',
     identityContract:'local-filesystem-source-v1',numericalErrorEvidence:'supplied-bound',numericalError,
-    calibration:input,validation:validationTitles,priorEvidence,seedPolicy,...(policyScope!==undefined?{policyScope}:{})}
+    calibration:input,validation:validationTitles,priorEvidence,seedPolicy,...(policyScope!==undefined?{policyScope}:{}),
+    ...(outputQualityPolicy!==undefined?{outputQualityPolicy}:{})}
   // Use a synthetic *exclusion-check key*, never a data row or source
   // observation. This key is only needed to invoke the shared validator.
   const reserved=new Set([...input.training,...input.calibration,...validationTitles].map(t=>t.sourceSha256))
@@ -1100,11 +1173,15 @@ export function prepareFullFileQualification(receipt,{scope,sourceKey}){
     covered(title.panelDifferences,envelope.panelWidths)&&covered(title.residuals,envelope.widths)&&
     covered(title.auditPrefixResiduals,envelope.auditWidths)&&covered(title.utilityDifferences,Array(3).fill(envelope.utilityResolution))}))
   if(validation.some(row=>!row.covered))return {status:'insufficient-calibration',reason:'held-out-full-file-coverage-failed',validation}
+  const outputQuality=receipt.outputQualityPolicy===undefined?undefined:prepareCalibratedOutputQuality(
+    input.training,input.calibration,receipt.validation,input.alpha,receipt.outputQualityPolicy)
+  if(outputQuality&&outputQuality.status!=='available')return {status:'insufficient-calibration',reason:outputQuality.status,validation}
   return {status:'available',target:receipt.target,envelope,excludedSources:[...seen],
-    numericalError:receipt.numericalError,validation,
+    numericalError:receipt.numericalError,validation,...(outputQuality?{outputQuality}:{}),
     fingerprint:digest([receipt.evidenceKind,receipt.identityContract,input,receipt.validation,receipt.numericalError,
       ...(receipt.priorEvidence!==undefined?[receipt.priorEvidence,receipt.seedPolicy]:[]),
-      ...(receipt.policyScope!==undefined?[receipt.policyScope]:[])])}
+      ...(receipt.policyScope!==undefined?[receipt.policyScope]:[]),
+      ...(receipt.outputQualityPolicy!==undefined?[receipt.outputQualityPolicy]:[])])}
 }
 
 /** A configured calibration may be valid for another metric, container,
@@ -1155,13 +1232,15 @@ export async function registerFullFileCalibrationPlan(input,store){
       throw new Error('Choose a title roster or explicit role assignments, not both')
     input={...input,...assignFullFileCalibrationCohort(input)}
   }
-  const {policyScope,priorEvidence,seedPolicy,axes,alpha,numericalError,training,calibration,validation}=input??{}
+  const {policyScope,priorEvidence,seedPolicy,axes,alpha,numericalError,training,calibration,validation,outputQualityPolicy}=input??{}
   if(!validHash(policyScope)||!validReferencePriorEvidence(priorEvidence)||!['cold','cache'].includes(seedPolicy)||
     ![['mean','p5','savings'],['mean','p5','savings','encode-effort']].some(a=>JSON.stringify(a)===JSON.stringify(axes))||
     !positive(alpha)||alpha>=1||!Number.isFinite(numericalError)||numericalError<0||
     !Array.isArray(training)||training.length<2||!Array.isArray(calibration)||!calibration.length||
     Math.ceil((calibration.length+1)*(1-alpha))>calibration.length||
-    !Array.isArray(validation)||!validation.length)
+    !Array.isArray(validation)||!validation.length||
+    outputQualityPolicy!==undefined&&(outputQualityPolicy?.contract!=='calibrated-output-quality-v1'||!validHash(outputQualityPolicy?.binding)||
+      !validFourVmaf(outputQualityPolicy?.floors)||.05**(1/validation.length)<1-alpha))
     throw new Error('Invalid frozen full-file calibration plan')
   const keys=[...training,...calibration,...validation]
   if(keys.some(key=>!validHash(key)||priorEvidence.sourceKeys.includes(key))||new Set(keys).size!==keys.length)
@@ -1169,7 +1248,8 @@ export async function registerFullFileCalibrationPlan(input,store){
   if(await store.trainingPriorFingerprint(priorEvidence.sourceKeys)!==priorEvidence.fingerprint)
     throw new Error('Calibration plan prior corpus has changed')
   const plan={policyScope,scope:boundFullFileQualificationScope(policyScope,priorEvidence,seedPolicy),
-    priorEvidence,seedPolicy,axes,alpha,numericalError,training:[...training],calibration:[...calibration],validation:[...validation]}
+    priorEvidence,seedPolicy,axes,alpha,numericalError,training:[...training],calibration:[...calibration],validation:[...validation],
+    ...(outputQualityPolicy!==undefined?{outputQualityPolicy}:{})}
   const planId=await store.registerFullFileCalibrationPlan(policyScope,plan)
   return {status:'registered',planId,...plan}
 }
@@ -1203,6 +1283,7 @@ export async function collectFullFileCalibrationTrajectory(report,store){
   const missing=assigned.filter(key=>!byKey.has(key))
   if(missing.length)return {status:'collecting',remaining:missing.length,total:assigned.length}
   const receipt=assembleFullFileCalibration({axes:plan.axes,alpha:plan.alpha,numericalError:plan.numericalError,
+    outputQualityPolicy:plan.outputQualityPolicy,
     ...Object.fromEntries(groups.map(group=>[group,plan[group].map(key=>byKey.get(key))]))})
   if(receipt.qualificationStatus!=='available'){
     await store.rejectFullFileCalibrationPlan(policyScope,planId)

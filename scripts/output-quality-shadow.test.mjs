@@ -5,7 +5,8 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { candidateEncodingKey } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
-import { evaluateSampleToFullQualityShadow, resolveFullFileReferencePilot } from './optimstream-adaptive-calibration.mjs'
+import { evaluateSampleToFullQualityShadow, prepareCalibratedOutputQuality,
+  resolveFullFileReferencePilot, resolveSelectedOutputQuality } from './optimstream-adaptive-calibration.mjs'
 
 const h=i=>i.toString(16).padStart(64,'0')
 const point={encoder:'nvenc_av1',gpuId:'gpu',preset:'p5',quality:28,measuredBitDepth:8}
@@ -101,4 +102,25 @@ test('offline runner loads relative evidence paths and returns incomplete for a 
   } finally {
     rmSync(directory,{recursive:true,force:true})
   }
+})
+
+test('activation requires genuine evidence on all four axes and enough blind independent titles',()=>{
+  const policy={contract:'calibrated-output-quality-v1',binding:h(100),floors:[90,86,91,87]}
+  const fitted={outputQualityBinding:policy.binding,outputQualityOverstatement:[1,2,.5,1]}
+  const train=[fitted,fitted],calibration=Array(19).fill(fitted),blind=Array(59).fill(fitted)
+  const prepare=(validation=blind)=>prepareCalibratedOutputQuality(train,calibration,validation,.05,policy)
+  assert.deepEqual(prepare().widths,[1,2,.5,1])
+  assert.equal(prepare().status,'available')
+  assert.equal(prepare(blind.slice(1)).status,'insufficient-blind-coverage')
+  assert.equal(prepare([...blind.slice(1),{...fitted,outputQualityOverstatement:[1,2,.5,1.1]}]).status,
+    'insufficient-blind-coverage')
+  assert.throws(()=>prepare([...blind.slice(1),{...fitted,outputQualityBinding:h(101)}]),/Missing complete/)
+})
+
+test('no calibration keeps ordinary staging unchanged; a certified request cannot lose its active receipt',async()=>{
+  const sourceKey=h(10),selection={sourceKey,qualificationScope:h(11),qualification:'audited-staging-recommendation'}
+  const store={readActiveOutputQualityCalibration:async()=>undefined,readActiveFullFileCalibrationByFingerprint:async()=>undefined}
+  assert.equal(await resolveSelectedOutputQuality(selection,sourceKey,store,metricBasis),undefined)
+  await assert.rejects(()=>resolveSelectedOutputQuality({...selection,qualification:'calibrated-full-file-recommendation',
+    calibrationFingerprint:h(12)},sourceKey,store,metricBasis),/no longer active/)
 })

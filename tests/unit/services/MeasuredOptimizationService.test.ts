@@ -1132,6 +1132,39 @@ it('verifies actual output against the approved finalist on matched scenes witho
   await expect(contractFailure).rejects.toThrow('scoring contract mismatch')
 })
 
+it('replaces the fixed comparison only with calibrated, complete and adequate whole-file evidence', async () => {
+  const service = new MeasuredOptimizationService({ getFFmpegPath: () => 'ffmpeg' }, { run: async () => '' })
+  const basis = { model:'vmaf_v1.0.16_3d0h',domain:'sdr',vmafMaximum:100,qualityContract:'uncalibrated',
+    colorEvidence:'embedded',rangeEvidence:'embedded' } as const
+  const geometry = [{startSeconds:4.5,durationSeconds:1}]
+  const windows=geometry.map(w=>({...w,frames:24,vmafMean:90,vmafP5:85,cambiMean:1}))
+  const pooled={frames:24,vmafMean:94,vmafP5:90}
+  const measurement={encoder:'x265',preset:'medium',quality:22,outputBytes:100,sampledDurationSeconds:1,
+    vmafMean:90,vmafP5:85,cambiMean:1,metricBasis:basis,qualityWindows:windows,pooledStructuralVmaf:pooled}
+  const request={ sourcePath:'source.mkv',outputPath:'output.mkv',outputDirectory:'unused',durationMs:10000,
+    qualityProfile:'balanced' as const,approvedFinalist:{plan:{independent:true,overlaps:[],positions:[.5],windows:geometry},measurement} }
+  const matched={evidenceKind:'completed-output-assessment' as const,metricBasis:basis,referenceFilter:undefined,
+    vmafMean:89.8,vmafP5:85,cambiMean:1,sampleCount:1,frameCount:24,windows,pooledStructuralVmaf:pooled,
+    measurementFingerprint:'fixture',acceptanceEvaluated:false as const,publicationQualified:false as const,windowCoverage:'disjoint-samples' as const}
+  const whole={...matched,vmafMean:89.4,frameCount:240,pooledStructuralVmaf:{...pooled,frames:240}}
+  const policy={fingerprint:'a'.repeat(64),widths:[1,1,1,1],floors:[88,84,93,89],sourceFrames:240,outputFrames:240}
+  const assess=vi.spyOn(service,'assessOutputQuality').mockResolvedValue(matched)
+  await expect(service.verifyOutputQuality(request)).rejects.toThrow(/regresses against approved finalist/)
+  assess.mockReset().mockResolvedValueOnce(matched).mockResolvedValueOnce(whole)
+  await expect(service.verifyOutputQuality({...request,calibratedOutput:policy})).resolves.toMatchObject({
+    comparison:'calibrated-full-file-quality',calibratedComparison:{lowerBounds:[89,84,93,89],observed:[89.4,85,94,90]}
+  })
+  expect(assess.mock.calls[1][1]).toBe(10)
+  assess.mockReset().mockResolvedValueOnce(matched).mockResolvedValueOnce({...whole,vmafMean:88.99})
+  await expect(service.verifyOutputQuality({...request,calibratedOutput:policy})).rejects.toThrow(/below calibrated.*primaryMean/)
+  assess.mockReset().mockResolvedValueOnce(matched).mockResolvedValueOnce({...whole,frameCount:239})
+  await expect(service.verifyOutputQuality({...request,calibratedOutput:policy})).rejects.toThrow(/all aligned frames/)
+  assess.mockReset().mockResolvedValueOnce(matched)
+  await expect(service.verifyOutputQuality({...request,calibratedOutput:{...policy,floors:[89.1,84,93,89]}}))
+    .rejects.toThrow(/sample cannot support/)
+  expect(assess).toHaveBeenCalledTimes(1)
+})
+
 it('pools denoised frame scores rather than taking a percentile of window percentiles', async () => {
   const { poolMeasuredStructuralVmaf } = await import('@main/services/MeasuredOptimizationService')
   const sample = (sampleIndex: number, structuralVmafScores: number[]) =>

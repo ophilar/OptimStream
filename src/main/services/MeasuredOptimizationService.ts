@@ -223,6 +223,10 @@ export function measuredSampleStem(candidate: Pick<MeasuredCandidate, 'encoder' 
 export interface OutputQualityVerificationRequest {
   samplePositions?: readonly number[]
   approvedFinalist?: NonNullable<MeasuredCandidate['finalistValidation']>
+  /** Internal, scope-verified policy from the active full-file receipt.
+   * Not accepted from the public verification request. */
+  calibratedOutput?: { fingerprint: string; widths: readonly number[]; floors: readonly number[];
+    sourceFrames: number; outputFrames: number }
   sourcePath: string
   outputPath: string
   outputDirectory: string
@@ -333,8 +337,11 @@ export interface MatchedOutputAuditEvidence {
 }
 export class FullOutputQualityRegressionError extends Error {
   constructor(message: string, readonly stage: 'primary' | 'structural' | 'pooled',
-    readonly evidence?: MatchedOutputAuditEvidence) { super(message) }
+    readonly evidence?: MatchedOutputAuditEvidence, readonly fullFileQuality?: {
+      fingerprint:string; frames:number; lowerBounds:number[]; observed:number[]
+    }) { super(message) }
 }
+export class CalibratedOutputQualityIncompleteError extends Error {}
 
 export interface OutputQualityVerificationResult {
   vmafModel: OptimizationMetricBasis['model']
@@ -348,8 +355,9 @@ export interface OutputQualityVerificationResult {
   matchedFinalist?: { vmafMean: number; vmafP5: number; cambiMean: number; sampleCount: number; frameCount: number;
     pooledStructuralVmaf?: { frames: number; vmafMean: number; vmafP5: number } }
   matchedAuditEvidence?: MatchedOutputAuditEvidence
-  comparison?: 'no-observed-regression-on-matched-finalist-windows'
+  comparison?: 'no-observed-regression-on-matched-finalist-windows' | 'calibrated-full-file-quality'
   comparisonMargin?: { vmafMean: number; vmafP5: number; provenance: 'optimization-decision-contract' }
+  calibratedComparison?: { fingerprint: string; axes: readonly string[]; lowerBounds: number[]; observed: number[] }
 }
 
 export const VMAF_MODEL_VERSION = LEGACY_VMAF_MODEL
@@ -1286,6 +1294,40 @@ export class MeasuredOptimizationService {
     const pooledDetail = approvedPooled && matchedPooled && pooledStatus !== 'unavailable'
       ? `pooled denoised VMAF mean ${(matchedPooled.vmafMean - approvedPooled.vmafMean).toPrecision(4)}, P5 ${(matchedPooled.vmafP5 - approvedPooled.vmafP5).toPrecision(4)}`
       : approvedPooled ? 'comparable pooled denoised VMAF unavailable' : undefined
+    const calibrated = request.calibratedOutput
+    if (calibrated) {
+      const signedScore = (v: number) => Number.isFinite(v) && v >= 0 && v <= VMAF_MAXIMUM
+      if (!matchedEvidence?.pooledDenoised || !approvedPooled || !/^[a-f0-9]{64}$/.test(calibrated.fingerprint) ||
+          calibrated.widths.length !== 4 || calibrated.floors.length !== 4 ||
+          !calibrated.widths.every(signedScore) || !calibrated.floors.every(signedScore) ||
+          !Number.isSafeInteger(calibrated.sourceFrames) || calibrated.sourceFrames < 1 ||
+          calibrated.sourceFrames !== calibrated.outputFrames) {
+        throw new CalibratedOutputQualityIncompleteError('Calibrated output requires aligned primary and denoised quality and complete frame counts')
+      }
+      const axes = ['primaryMean', 'primaryP5', 'denoisedMean', 'denoisedP5']
+      const predicted = [approved.measurement.vmafMean, approved.measurement.vmafP5, approvedPooled.vmafMean, approvedPooled.vmafP5]
+      const lowerBounds = predicted.map((score, i) => Math.max(0, score - calibrated.widths[i]))
+      if (lowerBounds.some((score,i) => !signedScore(score) || score < calibrated.floors[i]))
+        throw new CalibratedOutputQualityIncompleteError('Approved sample cannot support the calibrated whole-file quality policy')
+      const whole = await this.assessOutputQuality({ ...request, samplePositions: [.5] }, request.durationMs / 1000, true)
+      const pooled = whole.pooledStructuralVmaf
+      if (!pooled || !sameOptimizationMetricContract(approved.measurement.metricBasis, whole.metricBasis) ||
+          whole.frameCount !== calibrated.sourceFrames || pooled.frames !== calibrated.sourceFrames)
+        throw new CalibratedOutputQualityIncompleteError('Calibrated output verification requires all aligned frames under the original score contract')
+      const observed = [whole.vmafMean, whole.vmafP5, pooled.vmafMean, pooled.vmafP5]
+      if(!observed.every(signedScore))
+        throw new CalibratedOutputQualityIncompleteError('Calibrated output verification returned invalid quality values')
+      const missed = axes.filter((_,i) => !signedScore(observed[i]) || observed[i] < lowerBounds[i])
+      if (missed.length)
+        throw new FullOutputQualityRegressionError(`Completed output fell below calibrated whole-file quality on ${missed.join(', ')}`, 'primary', matchedEvidence,
+          {fingerprint:calibrated.fingerprint,frames:whole.frameCount,lowerBounds,observed})
+      return {
+        vmafModel:whole.metricBasis.model,vmafMaximum:VMAF_MAXIMUM,vmafMean:whole.vmafMean,vmafP5:whole.vmafP5,
+        cambiMean:whole.cambiMean,sampleCount:whole.sampleCount,frameCount:whole.frameCount,
+        pooledStructuralVmaf:pooled,matchedAuditEvidence:matchedEvidence,
+        comparison:'calibrated-full-file-quality',calibratedComparison:{fingerprint:calibrated.fingerprint,axes,lowerBounds,observed}
+      }
+    }
     // The approved native VMAF v1 model already integrates CAMBI; keep the
     // standalone score in diagnostics, not as an additional output gate.
     const failures = [

@@ -172,6 +172,7 @@ function compactComparisonCheckpointReport(report, catalogue) {
 }
 
 import { planColdTemporalContextPilot, observeMatchedContextCorpus, pairTemporalContextTrial, parseTemporalContextFrameHashes, sameTemporalContextFrames, fullFileCalibrationPolicyScope, boundFullFileQualificationScope, adaptiveCalibrationScope, adaptiveCatalogueDigest, prepareAdaptiveCalibration, calibrateJointDecisionResolution, evaluateLiveJointEpoch, createJointReferenceObserver, usesIsolatedJointEvidence, calibratedPanelEconomicHeadroom, calibratedFullFileEconomicHeadroom, evaluateFullFileApproval, evaluateAuditedStagingApproval, applyCalibratedCardinality, captureFullFileReference, createFullFileReferenceObserver, canonicalPriorSourceKeys, assertReferenceTrainingContext, evaluateResearchAuditStop, collectFullFileCalibrationTrajectory } from './optimstream-adaptive-calibration.mjs'
+import { calibratedOutputQualityBinding, resolveSelectedOutputQuality } from './optimstream-adaptive-calibration.mjs'
 
 const supportedFileExtensions = new Set(['.mkv', '.mp4', '.webm'])
 
@@ -235,6 +236,14 @@ async function readProbeMetadata(measurement, binary, args, signal) {
   const { stdout, stderr } = await measurement.runOptimStreamMediaProcess(binary, args, signal)
   if (stderr.trim()) throw new Error(stderr.trim())
   return JSON.parse(stdout)
+}
+
+async function countCalibrationVideoFrames(measurement,binary,file,inputArgs,signal){
+  const info=await readProbeMetadata(measurement,binary,
+    ['-v','error',...inputArgs,'-count_frames','-select_streams','v:0','-show_streams','-of','json',file],signal)
+  const count=Number(info.streams?.[0]?.nb_read_frames)
+  if(!Number.isSafeInteger(count)||count<1)throw new Error('Full-frame count unavailable')
+  return count
 }
 
 /** Replay two policies against the same measured points. No outcome is
@@ -2212,6 +2221,11 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     const sampledSavingsRejections = []
     const timingMode = reviewDirectory ? 'desktop-review' : concurrentProbes ? automaticPipeline?'parallel-source-adaptive-pipeline-v1':'parallel-source-adaptive-score-v2' : modules.deviceScheduler ? modules.deviceScheduler.scoreCapacity === 2 ? 'parallel-stages-score2-v1' : 'parallel-stages-v1' : 'isolated'
     const evidenceTimingMode=selection?.qualificationTimingMode??timingMode
+    const outputQualityBinding=calibratedOutputQualityBinding({
+      measurementVersion:policy.MEASUREMENT_VERSION,searchVersion:policy.OPTIMIZATION_SEARCH_VERSION,
+      qualificationTimingMode:evidenceTimingMode,capabilityFingerprint:fingerprint,measurementFingerprint,grainPolicy,qualityProfile,
+      outputContainer:outputExtension.slice(1),samplePositions,sampleDurationSeconds
+    },metricBasis)
     const measurementCache = { status: 'disabled', reused: 0, reusedWithoutCompatibleTiming: 0, saved: 0 }
     let measurementKey, warmSource, sizeRejectionSource
     let warmStarts = []
@@ -2654,13 +2668,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         throw new Error('Full-file reference capture requires a supported native scoring model, known retention rates and an independent audit plan')
       const pilotSignal=pilot&&AbortSignal.timeout(pilot.timeoutSeconds*1000)
       const referenceSignal=pilotSignal?(parentSignal?AbortSignal.any([parentSignal,pilotSignal]):pilotSignal):parentSignal
-      const countFrames=async file=>{
-        const info=await readProbeMetadata(measurement,modules.ffprobe,
-          ['-v','error',...localInput,'-count_frames','-select_streams','v:0','-show_streams','-of','json',file],referenceSignal)
-        const count=Number(info.streams?.[0]?.nb_read_frames)
-        if(!Number.isSafeInteger(count)||count<1)throw new Error('Full-frame count unavailable')
-        return count
-      }
+      const countFrames=file=>countCalibrationVideoFrames(measurement,modules.ffprobe,file,localInput,referenceSignal)
       const sourceFrames=await countFrames(sourcePath)
       const completeAnalysis=async(file,metadataAnalysis)=>modules.packetScanner.applyPacketMetricsToAnalysis(metadataAnalysis,
         await modules.packetScanner.scanFFprobePacketMetrics(modules.ffprobe,file,{signal:referenceSignal,inputArgs:localInput}))
@@ -2752,8 +2760,11 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       comparable:policy.isComparableOptimStreamObservation,qualityBasis:'symmetric-filtered'}
     const referenceObserver=modules.options.fullFileReference?createFullFileReferenceObserver(modules.options.fullFileReference,{
       scope:fullFileQualificationScope,sourceKey,catalogue,tuningWindows:searchWindows,auditWindows:auditPlan?.windows,
+      // Reuse an independently established content identity only from the
+      // source- and tool-bound reference receipt; never hash the live source.
+      contentSha256:modules.options.fullFileReference.reference?.fullFileEvidence?.contentSha256,
       options:referenceOptions,sameMetricContract:policy.sameOptimizationMetricContract,metricBasis,
-      measurementFingerprint,capabilityFingerprint:fingerprint,
+      measurementFingerprint,capabilityFingerprint:fingerprint,outputQualityBinding,
       commandFingerprint:point=>optimStreamCommandFingerprint(commandFor(point))}):
       modules.options.jointReference?createJointReferenceObserver(modules.options.jointReference,{
       scope:jointDecisionScope,sourceSha256:sourceKey,catalogue,tuningWindows:searchWindows,auditWindows:auditPlan?.windows,
@@ -4475,7 +4486,9 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
             if (!outputFeedbackScope || !approved?.sampleResponseFingerprint || !await sourceUnchanged()) return
             signal.throwIfAborted()
             const commandFingerprint = optimStreamCommandFingerprint(commandFor(selected))
-            await modules.observationStore.recordRejectedOutputFeedback(outputFeedbackScope, {
+            const feedbackScope=details.fullFileQuality?optimStreamMeasurementKey([
+              'calibrated-output-feedback-v1',outputFeedbackScope,details.fullFileQuality.fingerprint]):outputFeedbackScope
+            await modules.observationStore.recordRejectedOutputFeedback(feedbackScope, {
               identity: optimStreamMeasurementKey(['rejected-output-v1', sourceKey, coordinate, commandFingerprint,
                 approved.sampleResponseFingerprint, outputAttempt]),
               method: 'selected-output-v1', outcome: 'rejected', sourceKey, candidateKey: coordinate,
@@ -4500,6 +4513,8 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
           trace?.('export-candidate-start', { coordinate })
           let sizeLimitBytes, selectedSizeEvidence, qualityRejection
           try {
+            const outputCalibration=anchoredSelection?
+              await resolveSelectedOutputQuality(selection,sourceKey,modules.observationStore,metricBasis):undefined
             const options = optionsFor(selected)
             const template = modules.command.TranscodeCommandFactory.buildMeasuredCandidateTemplate(options, analysis, outputExtension)
             await spend('encoding', () => exportStage('encoding', async () => {
@@ -4530,10 +4545,15 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
               if (!finalOutputPlan?.independent) throw new Error('Completed output requires independent verification windows')
               const validationPositions = finalOutputPlan.positions
               const heldOutWindows = finalOutputPlan.windows
+              const calibratedOutput=outputCalibration?await exportStage('calibrated-output-frame-count',async()=>({
+                ...outputCalibration,sourceFrames:await countCalibrationVideoFrames(measurement,modules.ffprobe,sourcePath,localInput,signal),
+                outputFrames:await countCalibrationVideoFrames(measurement,modules.ffprobe,staged,localInput,signal)
+              })):undefined
               const quality = await exportStage('quality-verification', () => service.verifyOutputQuality({
                 sourcePath: sourcePath, outputPath: staged, outputDirectory: encodeScratch,
                 durationMs: analysis.durationMs, samplePositions: validationPositions, qualityProfile, signal, referenceFilter,
                 approvedFinalist: auditPlan && currentValidation?.winner ? { plan: auditPlan, measurement: currentValidation.winner } : undefined,
+                calibratedOutput,
               })).catch(async error => {
                 if (error instanceof measurement.FullOutputQualityRegressionError) {
                   qualityRejection = matchedOutputQualityRejection(error, Number(input.size), Number(stagedStat.size), stageTimes)
@@ -4581,7 +4601,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
               const finalSource = await lstat(sourcePath, { bigint: true })
               if (!sameOptimStreamSourceStat(input, finalSource)) throw new Error('The input changed during encoding; verification was discarded')
               signal.throwIfAborted()
-              if(outputFeedbackScope&&currentValidation?.winner?.sampleResponseFingerprint){
+              if(outputFeedbackScope&&!calibratedOutput&&currentValidation?.winner?.sampleResponseFingerprint){
                 const approved=currentValidation.winner,basis=grainPolicy==='remove'?'primary-reference':'symmetric-filtered'
                 const auditQuality=recommendationQuality(approved,basis),outputQuality=recommendationQuality(quality,basis)
                 const auditVideoRate=recommendationVideoRate(approved),effort=recommendationEncodeEffort(approved)
@@ -4601,16 +4621,21 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
                     }}:{})})
                 }
               }
+              if(calibratedOutput&&!await modules.observationStore.readActiveFullFileCalibrationByFingerprint(calibratedOutput.fingerprint))
+                throw new measurement.CalibratedOutputQualityIncompleteError('Output calibration was replaced during verification')
               if(!await sourceUnchanged())throw new Error('Source changed before publication')
               signal.throwIfAborted()
               await link(staged, output)
               encoding = { status: 'verified-output', encodeTimeoutMs, verificationTimeoutMs, stageTimesMs: stageTimes, output, outputBytes: Number(stagedStat.size), bytesSaved: Number(input.size - stagedStat.size),
-                outputQuality: quality, outputQualityPlan: { heldOut: true, windows: heldOutWindows }, retainedAudio: analysis.audioTracks.length, retainedSubtitles: analysis.subtitleTracks.length }
+                outputQuality: quality, outputQualityPlan: calibratedOutput?
+                  {heldOut:false,coverage:'all-aligned-frames',frames:calibratedOutput.sourceFrames}:
+                  { heldOut: true, windows: heldOutWindows }, retainedAudio: analysis.audioTracks.length, retainedSubtitles: analysis.subtitleTracks.length }
             })
             break
           } catch (error) {
             terminationUnconfirmed = error instanceof measurement.OptimStreamTerminationError
-            if (isAbortFrom(error, signal) || error?.name === 'TimeoutError') {
+            if (isAbortFrom(error, signal) || error?.name === 'TimeoutError' ||
+                error instanceof measurement.CalibratedOutputQualityIncompleteError) {
               trace?.('export-candidate-incomplete', { coordinate, reason: error.message, stageTimes })
               encoding = { status: activeBudget === 'encoding' ? 'encoding-incomplete' : 'verification-incomplete',
                 reason: error.message, incompleteStage:activeStage, encodeTimeoutMs, verificationTimeoutMs, stageTimesMs: stageTimes,
@@ -4819,20 +4844,23 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
             (maximumOutputBytesPerSecond===undefined?'unknown-source-size-ceiling':'no-feasible-measured-recommendation')}),
         recommendationSet:provisionalSet?.set??recommendationPanel?.set,
         recommendations:(provisionalSet?.recommendations??recommendationPanel?.recommendations??[]).map(candidate=>{
-          const receipt=selectionReceipts.find(row=>row.candidateKey===policy.candidateEncodingKey(candidate))
-          return {...observableCandidate(candidate),candidateKey:policy.candidateEncodingKey(candidate),...summarizeRecommendationProjection(candidate,{...recommendationOptions,
+          const candidateKey=policy.candidateEncodingKey(candidate),ffmpegArgs=commandFor(candidate)
+          const receipt=selectionReceipts.find(row=>row.candidateKey===candidateKey)
+          return {...observableCandidate(candidate),candidateKey,...summarizeRecommendationProjection(candidate,{...recommendationOptions,
+              completedOutputTiming:admitOutputFeedback?{sourceKey,lane:policy.candidateDeviceKey(candidate),
+                commandFingerprint:optimStreamCommandFingerprint(ffmpegArgs),verified:verifiedOutputHistory,rejected:rejectedOutputHistory}:undefined,
               projectionBasis:sourceSizeProjection?.status==='observed-packet-budget'?
                 'sample video-only container rate plus measured retained payload; '+sourceSizeProjection.muxEvidence:undefined}),
             ...(sourceSizeProjection?.status==='observed-packet-budget'?{retainedPayloadBytes:sourceSizeProjection.retainedPayloadBytes,
               additionalMuxAllowanceBytes:sourceSizeProjection.additionalMuxAllowanceBytes,muxEvidence:sourceSizeProjection.muxEvidence}:{}),
-            outputContainer:outputExtension.slice(1),ffmpegArgs:commandFor(candidate),
+            outputContainer:outputExtension.slice(1),ffmpegArgs,
             qualification:receipt?.qualification??(provisionalSet?'relative-sample-recommendation':
               recommendationPanel?.status==='panel-prefix-observed'?'research-prefix-relative-recommendation':
               recommendationPanel?.adaptiveExposure?'adaptively-audited-relative-recommendation':'independently-measured-relative-recommendation'),
             ...(receipt?{selectionReceipt:receipt}:{}),
             ...(provisionalSet?{qualificationReason:provisionalSet.reason}:{})}
         }),
-        fullFilePolicyScope,fullFileQualificationScope,anchoredApproval,stagingApproval,
+        fullFilePolicyScope,fullFileQualificationScope,outputQualityBinding,anchoredApproval,stagingApproval,
         ...(fullFileEvaluation?{fullFileDecision:{status:fullFileEvaluation.status,reason:fullFileEvaluation.reason,
           feasibility:fullFileEvaluation.feasibility,feasibleSelectedKeys:fullFileEvaluation.feasibleSelectedKeys,
           gapWithNumericalError:fullFileEvaluation.gapWithNumericalError}}:{}),
@@ -4920,6 +4948,7 @@ export function matchedOutputQualityRejection(error, sourceBytes, actualOutputBy
   return {
     reason: error.message, stage: error.stage, sourceBytes, actualOutputBytes, stageTimesMs: { ...stageTimesMs },
     ...(error.evidence ? { completeness: 'matched-quality-only', quality: error.evidence } : {}),
+    ...(error.fullFileQuality?{fullFileQuality:error.fullFileQuality}:{}),
   }
 }
 

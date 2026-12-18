@@ -1181,7 +1181,8 @@ export function createOptimStreamObservationStore(directory: string, options: Op
   } & ({ stage: 'size'; completeness: 'completed-container-bytes'; actualOutputBytes: number } |
     { stage: 'size'; completeness: 'censored-container-bytes'; lowerBoundBytes: number } |
     { stage: 'primary' | 'structural' | 'pooled'; completeness: 'matched-quality-only'; actualOutputBytes: number;
-      quality: Omit<MatchedOutputAuditEvidence, 'windows'> & Partial<Pick<MatchedOutputAuditEvidence, 'windows'>> })) => {
+      quality: Omit<MatchedOutputAuditEvidence, 'windows'> & Partial<Pick<MatchedOutputAuditEvidence, 'windows'>>;
+      fullFileQuality?: { fingerprint:string; frames:number; lowerBounds:number[]; observed:number[] } })) => {
     for (const key of [scope, receipt.identity, receipt.sourceKey, receipt.commandFingerprint, receipt.auditResponseFingerprint]) assertIdentity(key)
     validateOutputTuningAnchor(receipt.tuningAnchor)
     const bytes = 'lowerBoundBytes' in receipt ? receipt.lowerBoundBytes : receipt.actualOutputBytes
@@ -1199,6 +1200,15 @@ export function createOptimStreamObservationStore(directory: string, options: Op
         if (!Number.isSafeInteger(score.frames) || score.frames <= 0 ||
             ![score.approvedMean, score.approvedP5, score.outputMean, score.outputP5].every(v => isFiniteNonnegative(v) && v <= VMAF_SCORE_MAXIMUM))
           throw new Error('Invalid matched quality evidence')
+      }
+      const full=receipt.fullFileQuality
+      if(full){
+        assertIdentity(full.fingerprint)
+        if(!Number.isSafeInteger(full.frames)||full.frames<1||
+          ![full.lowerBounds,full.observed].every(row=>Array.isArray(row)&&row.length===4&&
+            row.every(v=>isFiniteNonnegative(v)&&v<=VMAF_SCORE_MAXIMUM))||
+          !full.observed.some((v,i)=>v<full.lowerBounds[i]))
+          throw new Error('Invalid calibrated whole-file rejection evidence')
       }
     }
     const payload = JSON.stringify(receipt)
@@ -1266,12 +1276,37 @@ export function createOptimStreamObservationStore(directory: string, options: Op
       return row?JSON.parse(row.payload):undefined
     })
   }
+  const readActiveFullFileCalibrationByFingerprint = async (fingerprint: string): Promise<unknown | undefined> => {
+    assertIdentity(fingerprint)
+    return withDatabase(db=>{
+      const rows=db.prepare<[string],{payload:string}>(
+        'SELECT payload FROM full_file_calibrations WHERE fingerprint=? AND active=1 LIMIT 2').all(fingerprint)
+      if(rows.length>1)throw new Error('Ambiguous active full-file calibration fingerprint')
+      return rows.length?JSON.parse(rows[0].payload):undefined
+    })
+  }
+  const readActiveOutputQualityCalibration = async (binding:string): Promise<unknown | undefined> => {
+    assertIdentity(binding)
+    return withDatabase(db=>{
+      const rows=db.prepare<[string],{payload:string}>(`
+        SELECT payload FROM full_file_calibrations WHERE active=1
+          AND json_extract(payload,'$.outputQualityPolicy.binding')=? LIMIT 2`).all(binding)
+      if(rows.length>1)throw new Error('Ambiguous active calibrated output quality policy')
+      return rows.length?JSON.parse(rows[0].payload):undefined
+    })
+  }
   const activateFullFileCalibration = async (policyScope: string, fingerprint: string, receipt: unknown, expectedActiveFingerprint?: string | null, planId?: number): Promise<void> => {
     assertIdentity(policyScope)
     assertIdentity(fingerprint)
     if(!receipt||typeof receipt!=='object'||Array.isArray(receipt))throw new Error('Missing full-file calibration receipt')
+    const outputBinding=(receipt as {outputQualityPolicy?:{binding?:string}}).outputQualityPolicy?.binding
+    if(outputBinding!==undefined)assertIdentity(outputBinding)
     const payload=JSON.stringify(receipt)
     await withDatabase(db=>db.transaction(()=>{
+      if(outputBinding!==undefined&&db.prepare<[string,string],{fingerprint:string}>(`
+        SELECT fingerprint FROM full_file_calibrations WHERE active=1 AND policy_scope<>?
+          AND json_extract(payload,'$.outputQualityPolicy.binding')=? LIMIT 1`).get(policyScope,outputBinding))
+        throw new Error('Another calibration already owns this output-quality policy')
       if(planId!==undefined){
         const latest=latestCalibrationPlan(db,policyScope)
         if(latest?.plan_id!==planId||latest.state==='rejected'||latest.expected_active!==expectedActiveFingerprint)
@@ -1361,5 +1396,5 @@ export function createOptimStreamObservationStore(directory: string, options: Op
     }).immediate())
   }
 
-  return { recordFidelityTransition, readFidelityTransitions, recordAuditRevealTransition, readAuditRevealTransitions, recordJointAuditReveal, readJointAuditReveals, recordTuningProbeReveal, readTuningProbeReveals, readVerifiedOutputFeedback, recordVerifiedOutputFeedback, readRejectedOutputFeedback, recordRejectedOutputFeedback, registerFullFileCalibrationPlan, readFullFileCalibrationPlan, recordFullFileCalibrationTrajectory, rejectFullFileCalibrationPlan, readActiveFullFileCalibration, activateFullFileCalibration, readFullFileReferenceCoordinate, readContextPairByNomination, readMatchedContextShadowCorpus, recordFullFileReferenceCoordinate, readConcurrentBatchCosts, recordConcurrentBatchCost, trainingPriorFingerprint, readMuxProjection, recordMuxProjection, readSourcePacketMetrics, recordSourcePacketMetrics, readSamplingPlan, recordSamplingPlan, recordSelectionApprovals, hasSelectionApproval, read, readExact, readProgressiveAuditBlock, readProgressiveAuditBlocks, upsert, upsertMany, upsertMeasured, readWarmStarts, readSameSourceWarmStarts, readTransferObservations, upsertSizeRejection, readSizeRejections, archivedObservationCount, upsertMarginalUtilityTrajectory, readMarginalUtilityHistory }
+  return { recordFidelityTransition, readFidelityTransitions, recordAuditRevealTransition, readAuditRevealTransitions, recordJointAuditReveal, readJointAuditReveals, recordTuningProbeReveal, readTuningProbeReveals, readVerifiedOutputFeedback, recordVerifiedOutputFeedback, readRejectedOutputFeedback, recordRejectedOutputFeedback, registerFullFileCalibrationPlan, readFullFileCalibrationPlan, recordFullFileCalibrationTrajectory, rejectFullFileCalibrationPlan, readActiveFullFileCalibration, readActiveFullFileCalibrationByFingerprint, readActiveOutputQualityCalibration, activateFullFileCalibration, readFullFileReferenceCoordinate, readContextPairByNomination, readMatchedContextShadowCorpus, recordFullFileReferenceCoordinate, readConcurrentBatchCosts, recordConcurrentBatchCost, trainingPriorFingerprint, readMuxProjection, recordMuxProjection, readSourcePacketMetrics, recordSourcePacketMetrics, readSamplingPlan, recordSamplingPlan, recordSelectionApprovals, hasSelectionApproval, read, readExact, readProgressiveAuditBlock, readProgressiveAuditBlocks, upsert, upsertMany, upsertMeasured, readWarmStarts, readSameSourceWarmStarts, readTransferObservations, upsertSizeRejection, readSizeRejections, archivedObservationCount, upsertMarginalUtilityTrajectory, readMarginalUtilityHistory }
 }
