@@ -349,6 +349,7 @@ export interface OutputQualityVerificationResult {
     pooledStructuralVmaf?: { frames: number; vmafMean: number; vmafP5: number } }
   matchedAuditEvidence?: MatchedOutputAuditEvidence
   comparison?: 'no-observed-regression-on-matched-finalist-windows'
+  comparisonMargin?: { vmafMean: number; vmafP5: number; provenance: 'optimization-decision-contract' }
 }
 
 export const VMAF_MODEL_VERSION = LEGACY_VMAF_MODEL
@@ -1289,8 +1290,8 @@ export class MeasuredOptimizationService {
     // standalone score in diagnostics, not as an additional output gate.
     const failures = [
       ...(!metricContractMatches ? ['scoring contract mismatch'] : []),
-      ...(delta.vmafMean < 0 ? ['VMAF mean'] : []),
-      ...(delta.vmafP5 < 0 ? ['VMAF P5'] : []),
+      ...(delta.vmafMean < -OPTIMIZATION_DECISION_MARGINS.vmafMean ? ['VMAF mean'] : []),
+      ...(delta.vmafP5 < -OPTIMIZATION_DECISION_MARGINS.vmafP5 ? ['VMAF P5'] : []),
     ]
     if (failures.length) {
       const diagnostics = matched.windows.map(output => {
@@ -1351,7 +1352,9 @@ export class MeasuredOptimizationService {
         sampleCount: matched.sampleCount, frameCount: matched.frameCount,
         ...(matched.pooledStructuralVmaf?{pooledStructuralVmaf:matched.pooledStructuralVmaf}:{}) },
       ...(matchedEvidence?{matchedAuditEvidence:matchedEvidence}:{}),
-      comparison: 'no-observed-regression-on-matched-finalist-windows' }
+      comparison: 'no-observed-regression-on-matched-finalist-windows',
+      comparisonMargin: { vmafMean: OPTIMIZATION_DECISION_MARGINS.vmafMean,
+        vmafP5: OPTIMIZATION_DECISION_MARGINS.vmafP5, provenance: 'optimization-decision-contract' } }
   }
 
   async measure(request: MeasuredSampleRequest): Promise<MeasuredSampleResult> {
