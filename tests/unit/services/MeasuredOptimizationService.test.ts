@@ -1424,3 +1424,32 @@ it('preserves the ordinary media cap and error tail when native diagnostics stre
   expect(error.stderr).toHaveLength(64)
   expect(chunks).toBeGreaterThan(5 * 1024 * 1024)
 })
+
+it('pools every primary and structural score on a 172,800-frame output window', async () => {
+  const directory = await mkdtemp(resolve(tmpdir(), 'optimstream-long-output-'))
+  const frames=172_800, durationSeconds=7_200, lows=8_641
+  const video = { frames, timestamps: Array.from({length:frames},(_,i)=>i/24), timestampPrecisionSeconds:1/24,
+    durationSeconds,width:1920,height:1080,pixelFormat:'yuv420p',colorRange:'tv',colorSpace:'bt709',
+    colorTransfer:'bt709',colorPrimaries:'bt709' }
+  const service = new MeasuredOptimizationService({getFFmpegPath:()=> 'ffmpeg'},{run:async()=>''})
+  const internal=service as unknown as {
+    getFilterListing:()=>Promise<string>
+    inspectWindow:()=>Promise<typeof video>
+    measureFrameMetrics:()=>Promise<{vmafScores:number[];cambiScores:number[]}>
+  }
+  vi.spyOn(internal,'getFilterListing').mockResolvedValue(' ... libvmaf VV->V\n T.. vaguedenoiser V->V')
+  vi.spyOn(internal,'inspectWindow').mockResolvedValue(video)
+  const scores=vi.spyOn(internal,'measureFrameMetrics').mockResolvedValueOnce({
+    vmafScores:Array.from({length:frames},(_,i)=>i<lows?70:99),cambiScores:Array(frames).fill(2)
+  }).mockResolvedValueOnce({
+    vmafScores:Array.from({length:frames},(_,i)=>i<lows?75:97),cambiScores:Array(frames).fill(1)
+  })
+  vi.spyOn(service,'getMeasurementFingerprint').mockResolvedValue('fixture')
+  try {
+    const result=await service.assessOutputQuality({sourcePath:'source.mkv',outputPath:'encoded.mkv',
+      outputDirectory:directory,durationMs:durationSeconds*1000,samplePositions:[.5],qualityProfile:'balanced'},durationSeconds,true)
+    expect(result).toMatchObject({frameCount:frames,vmafMean:(70*lows+99*(frames-lows))/frames,vmafP5:70,cambiMean:2,
+      pooledStructuralVmaf:{frames,vmafMean:(75*lows+97*(frames-lows))/frames,vmafP5:75}})
+    expect(scores).toHaveBeenCalledTimes(2)
+  } finally { await rm(directory,{recursive:true,force:true}) }
+})

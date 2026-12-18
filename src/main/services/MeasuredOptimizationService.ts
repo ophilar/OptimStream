@@ -1263,8 +1263,9 @@ export class MeasuredOptimizationService {
           if (scores.vmafScores.length !== reference.frames || scores.cambiScores.length !== reference.frames) {
             throw new Error('Completed-output assessment requires one score per aligned frame')
           }
-          vmaf.push(...scores.vmafScores)
-          cambi.push(...scores.cambiScores)
+          // A full-length window can exceed JavaScript's call-argument limit.
+          for (const score of scores.vmafScores) vmaf.push(score)
+          for (const score of scores.cambiScores) cambi.push(score)
           evidence.push({ ...window, frames: reference.frames, ...summarizeFrameScores(scores.vmafScores, scores.cambiScores) })
         }
         if (structural) {
@@ -1273,7 +1274,7 @@ export class MeasuredOptimizationService {
             fullWindowScorer(current, reference), [], GRAIN_REMOVAL_FILTER)
           if(filtered.vmafScores.length!==reference.frames||filtered.cambiScores.length!==reference.frames)
             throw new Error('Structural output assessment requires one score per aligned frame')
-          structuralScores.push(...filtered.vmafScores)
+          for (const score of filtered.vmafScores) structuralScores.push(score)
           structuralWindows.push({ frames: reference.frames, ...summarizeFrameScores(filtered.vmafScores, filtered.cambiScores) })
         }
       }
