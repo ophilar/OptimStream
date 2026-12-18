@@ -865,9 +865,15 @@ async function researchMain(args) {
       const rows=z.array(pathEntry).min(1).parse(manifest[role])
       manifest[role]=[]
       for(const {titleGroup,discovery,capture} of rows){
-        manifest[role].push({titleGroup,
-          discovery:await readEvidence(path.resolve(directory,discovery),64*1024*1024),
-          capture:await readEvidence(path.resolve(directory,capture),64*1024*1024)})
+        const target=await readEvidence(path.resolve(directory,capture),64*1024*1024)
+        const document=await readEvidence(path.resolve(directory,discovery),64*1024*1024)
+        const report=document.report??document
+        const keys=new Set(target.reference?.rows?.map(candidateEncodingKey))
+        manifest[role].push({titleGroup,capture:target,discovery:{
+          sourceIdentity:report.sourceIdentity,
+          selectionReceipts:report.selectionReceipts?.filter(row=>keys.has(row.candidateKey)),
+          recommendations:report.recommendations?.filter(row=>keys.has(row.candidateKey)),
+        }})
       }
     }
     result=evaluateSampleToFullQualityShadow(manifest)

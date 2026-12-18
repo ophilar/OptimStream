@@ -770,7 +770,12 @@ export function resolveFullFileReferencePilot(plan, sourceKey, catalogue) {
       !candidateKeys.length || candidateKeys.length > 64 || new Set(candidateKeys).size !== candidateKeys.length ||
       !Number.isInteger(timeoutSeconds) || timeoutSeconds < 1 || timeoutSeconds > 86400)
     throw new Error('Invalid bounded full-file reference pilot')
-  const legal = new Map(catalogue.map(point=>[candidateEncodingKey(point),point]))
+  const wanted=new Set(candidateKeys), legal=new Map()
+  for(const point of catalogue){
+    const key=candidateEncodingKey(point)
+    if(wanted.has(key))legal.set(key,point)
+    if(legal.size===wanted.size)break
+  }
   const points = candidateKeys.map(key=>legal.get(key))
   if(points.some(point=>!point))throw new Error('Reference pilot contains a coordinate outside the capability catalogue')
   return { points, timeoutSeconds }
