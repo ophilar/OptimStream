@@ -360,7 +360,7 @@ export function createOptimizationEngine(deadline: number | (() => number), solv
           for (;;) {
           latestDecision = undefined
           const proposed = await engine.nextRound(signal, {
-            catalogue: calibrated || options.feasibilityPolicy?.economics ? catalogue : activeOptimStreamSearchCatalogue(catalogue, measurements, nativeBitDepth, attempted,
+            catalogue: calibrated ? catalogue : activeOptimStreamSearchCatalogue(catalogue, measurements, nativeBitDepth, attempted,
               admission.firstProbe ? warmStarts?.filter(seed => seed.sameSource).map(seed => seed.candidateKey) : undefined),
             measurements, attempted, profile, maximumOutputBytesPerSecond,
             probeOptions: {
