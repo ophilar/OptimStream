@@ -4486,9 +4486,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
             if (!outputFeedbackScope || !approved?.sampleResponseFingerprint || !await sourceUnchanged()) return
             signal.throwIfAborted()
             const commandFingerprint = optimStreamCommandFingerprint(commandFor(selected))
-            const feedbackScope=details.fullFileQuality?optimStreamMeasurementKey([
-              'calibrated-output-feedback-v1',outputFeedbackScope,details.fullFileQuality.fingerprint]):outputFeedbackScope
-            await modules.observationStore.recordRejectedOutputFeedback(feedbackScope, {
+            await modules.observationStore.recordRejectedOutputFeedback(outputFeedbackScope, {
               identity: optimStreamMeasurementKey(['rejected-output-v1', sourceKey, coordinate, commandFingerprint,
                 approved.sampleResponseFingerprint, outputAttempt]),
               method: 'selected-output-v1', outcome: 'rejected', sourceKey, candidateKey: coordinate,
@@ -4601,7 +4599,9 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
               const finalSource = await lstat(sourcePath, { bigint: true })
               if (!sameOptimStreamSourceStat(input, finalSource)) throw new Error('The input changed during encoding; verification was discarded')
               signal.throwIfAborted()
-              if(outputFeedbackScope&&!calibratedOutput&&currentValidation?.winner?.sampleResponseFingerprint){
+              if(calibratedOutput&&!await modules.observationStore.readActiveFullFileCalibrationByFingerprint(calibratedOutput.fingerprint))
+                throw new measurement.CalibratedOutputQualityIncompleteError('Output calibration was replaced during verification')
+              if(outputFeedbackScope&&currentValidation?.winner?.sampleResponseFingerprint){
                 const approved=currentValidation.winner,basis=grainPolicy==='remove'?'primary-reference':'symmetric-filtered'
                 const auditQuality=recommendationQuality(approved,basis),outputQuality=recommendationQuality(quality,basis)
                 const auditVideoRate=recommendationVideoRate(approved),effort=recommendationEncodeEffort(approved)
@@ -4612,6 +4612,8 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
                     identity:optimStreamMeasurementKey(['verified-output-v1',sourceKey,coordinate,commandFingerprint,approved.sampleResponseFingerprint]),
                     sourceKey,candidateKey:coordinate,lane:policy.candidateDeviceKey(selected),auditResponseFingerprint:approved.sampleResponseFingerprint,commandFingerprint,
                     ...(tuningAnchor?{tuningAnchor}:{}),
+                    ...(quality.calibratedComparison?{fullFileQuality:{fingerprint:quality.calibratedComparison.fingerprint,
+                      frames:quality.frameCount,lowerBounds:quality.calibratedComparison.lowerBounds,observed:quality.calibratedComparison.observed}}:{}),
                     sourceBytes:Number(input.size),actualOutputBytes:Number(stagedStat.size),durationSeconds:analysis.durationMs/1000,
                     retainedRate:retainedBytesPerSecond,auditVideoRate,auditMean:auditQuality.mean,auditP5:auditQuality.p5,
                     outputMean:outputQuality.mean,outputP5:outputQuality.p5,
@@ -4621,8 +4623,6 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
                     }}:{})})
                 }
               }
-              if(calibratedOutput&&!await modules.observationStore.readActiveFullFileCalibrationByFingerprint(calibratedOutput.fingerprint))
-                throw new measurement.CalibratedOutputQualityIncompleteError('Output calibration was replaced during verification')
               if(!await sourceUnchanged())throw new Error('Source changed before publication')
               signal.throwIfAborted()
               await link(staged, output)

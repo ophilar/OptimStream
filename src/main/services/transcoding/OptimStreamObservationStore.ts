@@ -12,7 +12,7 @@ import type { FileAnalysisResult } from '../MediaFileAnalyzer'
 import { samplePanelResponseFingerprint } from './SamplePanelResponse'
 import { parseMeasuredEncoderControl } from './OptimizationEncoderPolicy'
 import { hasValidMeasuredCandidateMetrics, isOptimizationMetricBasis, sameOptimizationMetricContract, type OptimizationMetricBasis, VMAF_SCORE_MAXIMUM } from '../OptimizationMetricBasis'
-import { optimStreamCommandFingerprint, optimStreamObservationMatches } from './OptimStreamSourceIdentity.mjs'
+import { optimStreamCommandFingerprint, optimStreamMeasurementKey, optimStreamObservationMatches } from './OptimStreamSourceIdentity.mjs'
 import { isSourceContentDescriptor, type SourceContentDescriptor } from './MeasuredSamplePlan'
 
 /** The durable observation deliberately has no source/sample path.  Paths are
@@ -1136,15 +1136,29 @@ export function createOptimStreamObservationStore(directory: string, options: Op
         isFinitePositive(w.durationSeconds) && Number.isSafeInteger(w.frames) && w.frames > 0) &&
       quality.windows.reduce((sum,w)=>sum+w.frames,0) === quality.primary.frames
   }
-  const readRejectedOutputFeedback=async(scope:string):Promise<unknown[]>=>{
+  type FullFileQuality = { fingerprint: string; frames: number; lowerBounds: readonly number[]; observed: readonly number[] }
+  const scopedOutputFeedback = (scope: string, fingerprint?: string) => {
     assertIdentity(scope)
+    if (fingerprint === undefined) return scope
+    assertIdentity(fingerprint)
+    return optimStreamMeasurementKey(['calibrated-output-feedback-v1',scope,fingerprint])
+  }
+  const validateFullFileQuality = (quality: FullFileQuality, rejected: boolean) => {
+    if (!Number.isSafeInteger(quality.frames) || quality.frames < 1 ||
+        ![quality.lowerBounds,quality.observed].every(row=>Array.isArray(row)&&row.length===4&&
+          row.every(v=>isFiniteNonnegative(v)&&v<=VMAF_SCORE_MAXIMUM)) ||
+        quality.observed.some((v,i)=>v<quality.lowerBounds[i]) !== rejected)
+      throw new Error('Invalid calibrated whole-file outcome evidence')
+  }
+  const readRejectedOutputFeedback=async(scope:string,fingerprint?:string):Promise<unknown[]>=>{
+    scope=scopedOutputFeedback(scope,fingerprint)
     return withDatabase(db=>db.prepare<[string],{payload:string}>('SELECT payload FROM rejected_output_feedback WHERE scope=? ORDER BY identity').all(scope).map(row=>JSON.parse(row.payload)))
   }
 
   // Ordinary verified outputs are empirical feedback, never hidden
   // catalogue truth or additional exact sample observations.
-  const readVerifiedOutputFeedback=async(scope:string):Promise<unknown[]>=>{
-    assertIdentity(scope)
+  const readVerifiedOutputFeedback=async(scope:string,fingerprint?:string):Promise<unknown[]>=>{
+    scope=scopedOutputFeedback(scope,fingerprint)
     return withDatabase(db=>db.prepare<[string],{payload:string}>('SELECT payload FROM verified_output_feedback WHERE scope=? ORDER BY identity').all(scope).map(row=>JSON.parse(row.payload)))
   }
   const recordVerifiedOutputFeedback=async(scope:string,receipt:{
@@ -1153,8 +1167,11 @@ export function createOptimStreamObservationStore(directory: string, options: Op
     auditMean:number;auditP5:number;outputMean:number;outputP5:number;auditEffort?:number;actualEncodeWallMs:number
     tuningAnchor?: OutputTuningAnchor;
     matchedAudit?: { scope: string; quality: MatchedOutputAuditEvidence; stageTimesMs: Record<string,number> }
+    fullFileQuality?: FullFileQuality
   })=>{
-    for(const key of [scope,receipt.identity,receipt.sourceKey,receipt.auditResponseFingerprint,receipt.commandFingerprint])assertIdentity(key)
+    scope=scopedOutputFeedback(scope,receipt.fullFileQuality?.fingerprint)
+    if(receipt.fullFileQuality) validateFullFileQuality(receipt.fullFileQuality,false)
+    for(const key of [receipt.identity,receipt.sourceKey,receipt.auditResponseFingerprint,receipt.commandFingerprint])assertIdentity(key)
     validateOutputTuningAnchor(receipt.tuningAnchor)
     if(receipt.matchedAudit){
       assertIdentity(receipt.matchedAudit.scope)
@@ -1182,8 +1199,11 @@ export function createOptimStreamObservationStore(directory: string, options: Op
     { stage: 'size'; completeness: 'censored-container-bytes'; lowerBoundBytes: number } |
     { stage: 'primary' | 'structural' | 'pooled'; completeness: 'matched-quality-only'; actualOutputBytes: number;
       quality: Omit<MatchedOutputAuditEvidence, 'windows'> & Partial<Pick<MatchedOutputAuditEvidence, 'windows'>>;
-      fullFileQuality?: { fingerprint:string; frames:number; lowerBounds:number[]; observed:number[] } })) => {
-    for (const key of [scope, receipt.identity, receipt.sourceKey, receipt.commandFingerprint, receipt.auditResponseFingerprint]) assertIdentity(key)
+      fullFileQuality?: FullFileQuality })) => {
+    const full='fullFileQuality' in receipt?receipt.fullFileQuality:undefined
+    scope=scopedOutputFeedback(scope,full?.fingerprint)
+    if(full) validateFullFileQuality(full,true)
+    for (const key of [receipt.identity, receipt.sourceKey, receipt.commandFingerprint, receipt.auditResponseFingerprint]) assertIdentity(key)
     validateOutputTuningAnchor(receipt.tuningAnchor)
     const bytes = 'lowerBoundBytes' in receipt ? receipt.lowerBoundBytes : receipt.actualOutputBytes
     if (!receipt.candidateKey || !receipt.reason || receipt.method !== 'selected-output-v1' || receipt.outcome !== 'rejected' ||
@@ -1200,15 +1220,6 @@ export function createOptimStreamObservationStore(directory: string, options: Op
         if (!Number.isSafeInteger(score.frames) || score.frames <= 0 ||
             ![score.approvedMean, score.approvedP5, score.outputMean, score.outputP5].every(v => isFiniteNonnegative(v) && v <= VMAF_SCORE_MAXIMUM))
           throw new Error('Invalid matched quality evidence')
-      }
-      const full=receipt.fullFileQuality
-      if(full){
-        assertIdentity(full.fingerprint)
-        if(!Number.isSafeInteger(full.frames)||full.frames<1||
-          ![full.lowerBounds,full.observed].every(row=>Array.isArray(row)&&row.length===4&&
-            row.every(v=>isFiniteNonnegative(v)&&v<=VMAF_SCORE_MAXIMUM))||
-          !full.observed.some((v,i)=>v<full.lowerBounds[i]))
-          throw new Error('Invalid calibrated whole-file rejection evidence')
       }
     }
     const payload = JSON.stringify(receipt)

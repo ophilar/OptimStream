@@ -765,7 +765,20 @@ it('keeps immutable rejected output receipts separate from positive feedback', a
       stageTimesMs:{encoding:12},quality:{...quality,primary:{...primary,outputMean:94,outputP5:91},
         pooledDenoised:{...primary,outputMean:94,outputP5:91}}}}
     await store.recordVerifiedOutputFeedback(identity,verified)
-    await expect(store.readVerifiedOutputFeedback(identity)).resolves.toEqual([success,verified])
+    const fingerprint='1'.repeat(64)
+    const fullFileQuality={fingerprint,frames:240,lowerBounds:[91,87,92,88],observed:[92,89,94,90]}
+    const fullPass={...verified,fullFileQuality}
+    await store.recordVerifiedOutputFeedback(identity,fullPass)
+    const fullFail={...matched,fullFileQuality:{...fullFileQuality,observed:[90,89,94,90]}}
+    await store.recordRejectedOutputFeedback(identity,fullFail)
+    const reopened=createOptimStreamObservationStore(directory)
+    await expect(reopened.readVerifiedOutputFeedback(identity,fingerprint)).resolves.toEqual([fullPass])
+    await expect(reopened.readRejectedOutputFeedback(identity,fingerprint)).resolves.toEqual([fullFail])
+    await expect(reopened.readVerifiedOutputFeedback(identity,'2'.repeat(64))).resolves.toEqual([])
+    await expect(reopened.readVerifiedOutputFeedback(identity)).resolves.toEqual([success,verified])
+    await expect(reopened.readRejectedOutputFeedback(identity)).resolves.not.toContainEqual(fullFail)
+    await expect(store.recordVerifiedOutputFeedback(identity,{...fullPass,fullFileQuality:fullFail.fullFileQuality})).rejects.toThrow(/outcome/)
+    await expect(store.recordRejectedOutputFeedback(identity,{...fullFail,fullFileQuality})).rejects.toThrow(/outcome/)
   } finally { await rm(directory, { recursive: true, force: true }) }
 })
 
