@@ -1582,14 +1582,44 @@ test('cardinality-aware recommendation projections match the selected whole-file
   assert.equal(result.estimatedOutputBytes,900)
   assert.equal(result.estimatedSavingsBytes,100)
   assert.equal(result.estimatedSavingsPercent,10)
-  assert.equal(result.estimatedEncodingSeconds,1)
+  assert.equal(result.estimatedEncodingSeconds,undefined)
+  assert.equal(result.estimatedEncodingSecondsUnavailableReason,'compatible-completed-output-timing-unavailable')
+  assert.equal(result.sampleEncodingWallSecondsPerMediaSecond,.1)
   assert.deepEqual(result.recommendationQuality,{mean:99,p5:98,basis:'primary-reference'})
-  assert.equal(summarizeRecommendationProjection({...row,encodingDurationMs:undefined},options).estimatedEncodingSecondsUnavailableReason,
-    'sample-encoding-duration-unavailable')
+  assert.equal(summarizeRecommendationProjection({...row,encodingDurationMs:undefined},options).sampleEncodingWallSecondsPerMediaSecond,undefined)
   // Continuous savings less than half a byte would round to the source size.
   const rounded={...row,outputBytes:8999,sampledDurationSeconds:100}
   assert.equal(measuredRecommendationPoints([rounded],options).length,0)
   assert.throws(()=>summarizeRecommendationProjection(rounded,options),/feasible comparable projection/)
+})
+
+test('whole-file ETA uses only matching completed attempts, never a short-window rate or censored encode',()=>{
+ const row={encoder:'x265',preset:'medium',quality:24,vmafMean:99,vmafP5:98,outputBytes:80,
+  sampledDurationSeconds:3,encodingDurationMs:2250}
+ const options={sourceBytes:100000,durationSeconds:1000,retainedBytesPerSecond:10,maximumVideoRate:90,
+  candidateKey:candidateEncodingKey,comparable:()=>true}
+ const exact={sourceKey:'source',candidateKey:candidateEncodingKey(row),lane:'device',commandFingerprint:'command',
+  sourceBytes:100000,durationSeconds:1000,actualOutputBytes:41000}
+ const verified={...exact,identity:'verified',actualEncodeWallMs:100000}
+ const rejected={...exact,identity:'quality-only',outcome:'rejected',stage:'primary',completeness:'matched-quality-only',
+  stageTimesMs:{encoding:120000,'quality-verification':900000}}
+ const estimate=summarizeRecommendationProjection(row,{...options,completedOutputTiming:{...exact,
+  verified:[verified,verified,{...verified,identity:'other-source',sourceKey:'other'},
+   {...verified,identity:'other-command',commandFingerprint:'other'},
+   {...verified,identity:'other-lane',lane:'other'},{...verified,identity:'other-candidate',candidateKey:'other'},
+   {...verified,identity:'other-duration',durationSeconds:1001},{...verified,identity:'other-source-bytes',sourceBytes:100001},
+   {...verified,identity:'invalid',actualEncodeWallMs:0}],
+  rejected:[rejected,{...rejected,identity:'censored',stage:'size',completeness:'censored-container-bytes'},
+   {...rejected,identity:'incomplete',completeness:'encoding-incomplete'}]}})
+ assert.equal(estimate.estimatedEncodingSeconds,110)
+ assert.equal(estimate.estimatedEncodingSecondsUnavailableReason,undefined)
+ assert.equal(estimate.sampleEncodingWallSecondsPerMediaSecond,.75)
+ assert.deepEqual(estimate.encodingTimeEvidence,{kind:'compatible-completed-output-encode-wall-time',
+  attempts:2,verifiedAttempts:1,minimumSeconds:100,maximumSeconds:120,statisticalCoverage:false})
+ const conflict=summarizeRecommendationProjection(row,{...options,completedOutputTiming:{...exact,
+  verified:[verified,{...verified,actualEncodeWallMs:160000}]}})
+ assert.equal(conflict.estimatedEncodingSeconds,undefined)
+ assert.equal(conflict.estimatedEncodingSecondsUnavailableReason,'compatible-completed-output-timing-unavailable')
 })
 
 

@@ -41,6 +41,23 @@ type RecommendationProjection = { stratifiedPanelEvidence?: StratifiedPanelProje
 export function recommendationVideoRate(row: RecommendationProjection & {outputBytes: number; sampledDurationSeconds: number}): number
 export function recommendationEncodeEffort(row: RecommendationProjection & {encodingDurationMs?: number; sampledDurationSeconds: number}): number
 export function recommendationQuality(row: RecommendationProjection & { vmafMean: number; vmafP5: number; pooledStructuralVmaf?: { frames: number; vmafMean: number; vmafP5: number } }, basis?: RecommendationQualityBasis): { mean: number; p5: number } | undefined
+export function summarizeRecommendationProjection<T extends RecommendationProjection & {
+  outputBytes: number; sampledDurationSeconds: number; encodingDurationMs?: number;
+  vmafMean: number; vmafP5: number; pooledStructuralVmaf?: {frames:number; vmafMean:number; vmafP5:number}
+}>(row: T, options: {
+  sourceBytes: number; durationSeconds: number; retainedBytesPerSecond: number; maximumVideoRate: number;
+  candidateKey: (row:T)=>string; comparable: (row:T)=>boolean; qualityBasis?: RecommendationQualityBasis; projectionBasis?: string;
+  completedOutputTiming?: {sourceKey:string; commandFingerprint:string; lane:string; verified?:readonly unknown[]; rejected?:readonly unknown[]}
+}): {
+  estimatedOutputBytes: number; estimatedSavingsBytes: number; estimatedSavingsPercent: number;
+  sampleEncodingWallSecondsPerMediaSecond?: number; projectionBasis:string;
+  recommendationQuality: {mean:number; p5:number; basis:RecommendationQualityBasis}
+} & ({ estimatedEncodingSeconds:number; encodingTimeEvidence:{
+  kind:'compatible-completed-output-encode-wall-time'; attempts:number; verifiedAttempts:number;
+  minimumSeconds:number; maximumSeconds:number; statisticalCoverage:false
+}; estimatedEncodingSecondsUnavailableReason?:never } |
+{ estimatedEncodingSeconds?:never; encodingTimeEvidence?:never;
+  estimatedEncodingSecondsUnavailableReason:'compatible-completed-output-timing-unavailable' })
 export function measuredRecommendationSet<T>(measurements: readonly T[], options: {
   sourceBytes: number; durationSeconds: number; retainedBytesPerSecond?: number; maximumVideoRate?: number;
   candidateKey: (row: T) => string; comparable: (row: T) => boolean; effortReference?: number; includeEffort?: boolean; qualityBasis?: RecommendationQualityBasis

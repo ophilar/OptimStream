@@ -251,9 +251,44 @@ export function provisionalRecommendationSet(measurements, tuningSet, panel, opt
   return { set, recommendations, reason: panel?.reason ?? 'independent-panel-unavailable' }
 }
 
-/** Project the same weighted evidence used by cardinality-aware selection.
- * The rounded whole-file size must still demonstrate strictly positive savings.
- * Final container overhead is not separately measured by this projection. */
+/** Exact-command completed output timing from the caller's existing
+ * compatible feedback scope. Never extrapolate short-window startup or
+ * treat censored work as throughput. Quality rejection still contains a
+ * completed encode, but supplies no additional publication authority. */
+function completedEncodeTiming(binding, candidateKey, sourceBytes, durationSeconds) {
+  if (!binding || ![binding.sourceKey,binding.commandFingerprint,binding.lane,candidateKey]
+    .every(key=>typeof key==='string'&&key.length)) return undefined
+  const positive = value => Number.isFinite(value)&&value>0
+  const attempts = new Map(), conflicts = new Set()
+  const add = (row, wallMs, outcome) => {
+    if (!row || typeof row.identity!=='string'||!row.identity ||
+      row.sourceKey!==binding.sourceKey||row.candidateKey!==candidateKey||
+      row.commandFingerprint!==binding.commandFingerprint||row.lane!==binding.lane||
+      row.sourceBytes!==sourceBytes||row.durationSeconds!==durationSeconds||
+      !positive(row.actualOutputBytes)||row.actualOutputBytes>=sourceBytes||!positive(wallMs)) return
+    const seconds=wallMs/1000
+    const prior=attempts.get(row.identity)
+    if(prior&&(prior.seconds!==seconds||prior.outcome!==outcome))conflicts.add(row.identity)
+    else attempts.set(row.identity,{seconds,outcome})
+  }
+  for(const row of binding.verified??[])add(row,row?.actualEncodeWallMs,'verified')
+  for(const row of binding.rejected??[]){
+    if(row?.outcome==='rejected'&&row.completeness==='matched-quality-only'&&
+      ['primary','structural','pooled'].includes(row.stage))
+      add(row,row.stageTimesMs?.encoding,'quality-rejected')
+  }
+  const observed=[...attempts].flatMap(([id,attempt])=>conflicts.has(id)?[]:[attempt])
+  if(!observed.length)return undefined
+  const seconds=observed.map(attempt=>attempt.seconds)
+  return { estimatedEncodingSeconds:median(seconds), encodingTimeEvidence:{
+    kind:'compatible-completed-output-encode-wall-time', attempts:observed.length,
+    verifiedAttempts:observed.filter(attempt=>attempt.outcome==='verified').length,
+    minimumSeconds:Math.min(...seconds),maximumSeconds:Math.max(...seconds),statisticalCoverage:false,
+  }}
+}
+
+/** Project weighted quality and container size from the selection evidence.
+ * Keep short-window encode effort distinct from a whole-file ETA. */
 export function summarizeRecommendationProjection(row, options) {
   const point = measuredRecommendationPoints([row], options)?.[0]
   if (!point) throw new Error('Recommendation lacks feasible comparable projection')
@@ -261,9 +296,10 @@ export function summarizeRecommendationProjection(row, options) {
   const estimatedSavingsBytes = options.sourceBytes - estimatedOutputBytes
   const effort = recommendationEncodeEffort(row)
   const quality = recommendationQuality(row, options.qualityBasis)
+  const timing = completedEncodeTiming(options.completedOutputTiming,point.key,options.sourceBytes,options.durationSeconds)
   return { estimatedOutputBytes, estimatedSavingsBytes, estimatedSavingsPercent: 100 * estimatedSavingsBytes / options.sourceBytes,
-    ...(Number.isFinite(effort) && effort > 0 ? { estimatedEncodingSeconds: effort * options.durationSeconds }
-      : { estimatedEncodingSecondsUnavailableReason: 'sample-encoding-duration-unavailable' }),
+    ...(timing ?? { estimatedEncodingSecondsUnavailableReason:'compatible-completed-output-timing-unavailable' }),
+    ...(Number.isFinite(effort)&&effort>0?{sampleEncodingWallSecondsPerMediaSecond:effort}:{}),
     recommendationQuality: { ...quality, basis: options.qualityBasis ?? 'primary-reference' },
     projectionBasis: options.projectionBasis ?? 'sample video rate plus retained stream metadata; final mux not measured' }
 }
