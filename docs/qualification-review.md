@@ -28,6 +28,39 @@ All eight output records were checked. Five verification deadlines occurred afte
 
 ## Qualification procedure
 
+### Offline sample-to-full quality pilot
+
+Before outcomes are visible, freeze one content group per title (different
+copies or cuts of the same title stay in one group), its cohort, the selected
+coordinates, the viewing/measurement policy and the quality floors. Collect
+an ordinary discovery report with independent audit receipts. Then run
+`node scripts/optimization-research.mjs --measure-file <source> --full-file-reference-capture <pilot.json>`.
+The private pilot file contains `sourceKey`, `candidateKeys` from those receipts,
+and a positive integer `timeoutSeconds` for the reference capture. The runner
+uses the existing full-reference encoder and checkpoint store and processes
+one coordinate at a time, even if a reference gets larger or scores worse.
+It verifies frame coverage and streams and publishes no media.
+
+Run `node scripts/optimization-research.mjs --evaluate-output-quality-shadow <cohort.json>`.
+The cohort manifest has `training`, `calibration`, and untouched `validation`
+arrays of `{ titleGroup, discovery, capture }`. The last two fields are report
+paths relative to the manifest. Specify `floors` for `primaryMean`, `primaryP5`,
+`denoisedMean`, and `denoisedP5`, and optionally `alpha` (default 0.05).
+Each axis uses the same model and aggregation in both measurements. The
+shadow fits scales only on training titles and calibrates the maximum
+one-sided quality overstatement across the axes and measured settings for
+each title. It reports joint coverage on untouched titles, a one-sided
+Wilson lower bound and decisions relative to the predeclared floors.
+
+A 95% split-conformal bound needs at least 19 calibration titles before
+validation, and a pilot with few validation titles does not demonstrate
+95% coverage. Content grouping here is declared, not certified by the
+filesystem key. A bounded pilot is neither whole-catalogue evidence nor a
+live calibration receipt. It cannot alter publication or activate a model.
+The research bands of <0.5, 0.5–2 and ≥2 VMAF points prioritize review only.
+
+### Matched discovery and output checks
+
 1. Freeze the four sources, tools, device configuration, scoring model, timing mode and 180-second search budget. Use one predeclared sampling plan per title. Before either arm, run the following once per fresh destination using the same source plan. The seed tool reads only the sampling plan. It requires a new destination with an existing parent.
 
    ```powershell

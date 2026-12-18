@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import { boundJointRecommendationGap, matchedRecommendationPanelEvidence, measuredRecommendationSet, recommendationQuality, recommendationVideoRate, recommendationEncodeEffort } from '../src/main/services/OptimStreamRecommendationSet.mjs'
 import { candidateEncodingKey } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
+import { sameOptimizationMetricContract, SDR_VMAF_V1_MODEL } from '../src/main/services/OptimizationMetricContract.mjs'
 
 const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex')
 const validHash = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value)
@@ -762,6 +763,119 @@ export function assembleJointReferenceCalibration({training,calibration,axes,alp
 
 /** Collect a complete frozen coordinate domain, including oversized encodes.
  * A failed or unaligned coordinate cannot become an invented numeric target. */
+export function resolveFullFileReferencePilot(plan, sourceKey, catalogue) {
+  if (plan === true) return undefined
+  const { sourceKey: expected, candidateKeys, timeoutSeconds } = plan ?? {}
+  if (!validHash(sourceKey) || expected !== sourceKey || !Array.isArray(candidateKeys) ||
+      !candidateKeys.length || candidateKeys.length > 64 || new Set(candidateKeys).size !== candidateKeys.length ||
+      !Number.isInteger(timeoutSeconds) || timeoutSeconds < 1 || timeoutSeconds > 86400)
+    throw new Error('Invalid bounded full-file reference pilot')
+  const legal = new Map(catalogue.map(point=>[candidateEncodingKey(point),point]))
+  const points = candidateKeys.map(key=>legal.get(key))
+  if(points.some(point=>!point))throw new Error('Reference pilot contains a coordinate outside the capability catalogue')
+  return { points, timeoutSeconds }
+}
+
+/** Offline sample-to-full quality audit. Title groups are declared by the
+ * corpus owner; filesystem identity binds observations but cannot establish
+ * independence across copies. Never return a live qualification receipt. */
+export function evaluateSampleToFullQualityShadow({training, calibration, validation, alpha=.05, floors}={}) {
+  const axes=['primaryMean','primaryP5','denoisedMean','denoisedP5']
+  const scoresValid=values=>values.every(x=>Number.isFinite(x)&&x>=0&&x<=100)
+  if(!Array.isArray(training)||training.length<2||!Array.isArray(calibration)||!calibration.length||
+    !Array.isArray(validation)||!validation.length||!positive(alpha)||alpha>=1||
+    !floors||!scoresValid(axes.map(axis=>floors[axis])))
+    throw new Error('Require frozen quality floors and separate training, calibration and validation titles')
+  const usedTitles=new Set(), usedSources=new Set()
+  let contract
+  const extract=({titleGroup, discovery, capture})=>{
+    const report=discovery?.report??discovery, reference=capture?.reference, sourceKey=report?.sourceIdentity?.key
+    if (typeof titleGroup!=='string'||!titleGroup.trim()||usedTitles.has(titleGroup)||!validHash(sourceKey)||
+      usedSources.has(sourceKey)||report.sourceIdentity.kind!=='filesystem-v1'||capture.sourceIdentity?.key!==sourceKey||
+      reference?.sourceKey!==sourceKey||capture.evidenceKind!=='bounded-full-file-reference-pilot-v1'||
+      reference.fullFileEvidence?.coverage!=='all-aligned-frames'||reference.fullFileEvidence.catalogueComplete!==false||
+      !Number.isSafeInteger(reference.sourceFrames)||reference.sourceFrames<1||
+      !Array.isArray(reference.rows)||!reference.rows.length||reference.fullFileEvidence.coordinateCount!==reference.rows.length||
+      !validHash(capture.capabilityFingerprint)||!validHash(capture.measurementFingerprint))
+      throw new Error('Invalid or overlapping bounded quality shadow title')
+    usedTitles.add(titleGroup);usedSources.add(sourceKey)
+    const keys=new Set()
+    return reference.rows.map(output=>{
+      const key=candidateEncodingKey(output)
+      if(keys.has(key))throw new Error('Duplicate whole-file coordinate')
+      keys.add(key)
+      const receipts=report.selectionReceipts?.filter(row=>row.candidateKey===key&&
+        row.commandFingerprint===output.commandFingerprint&&row.sourceKey===sourceKey&&
+        row.capabilityFingerprint===capture.capabilityFingerprint&&row.measurementFingerprint===capture.measurementFingerprint)
+      const receipt=receipts?.length===1?receipts[0]:undefined
+      const sample=receipt&&report.recommendations?.find(row=>row.candidateKey===key&&
+        row.sampleResponseFingerprint===receipt.auditResponseFingerprint)
+      const sampleDenoised=sample?.pooledStructuralVmaf, fullDenoised=output.pooledStructuralVmaf
+      const predicted=[sample?.vmafMean,sample?.vmafP5,sampleDenoised?.vmafMean,sampleDenoised?.vmafP5]
+      const actual=[output.vmafMean,output.vmafP5,fullDenoised?.vmafMean,fullDenoised?.vmafP5]
+      const windows=receipt?.auditPlan?.windows, sampleWindows=sample?.qualityWindows
+      const aligned=Array.isArray(windows)&&windows.length>0&&Array.isArray(sampleWindows)&&
+        sampleWindows.length===windows.length&&windows.every((w,i)=>w.startSeconds===sampleWindows[i].startSeconds&&
+          w.durationSeconds===sampleWindows[i].durationSeconds&&Number.isSafeInteger(sampleWindows[i].frames)&&sampleWindows[i].frames>0)&&
+        sampleWindows.reduce((n,w)=>n+w.frames,0)===sampleDenoised?.frames
+      if (!receipt||!['audited-staging-recommendation','calibrated-full-file-recommendation'].includes(receipt.qualification)||
+        !receipt.auditPlan?.independent||!aligned||receipt.grainPolicy!=='preserve'||
+        !Number.isSafeInteger(receipt.measurementVersion)||!receipt.qualificationTimingMode||
+        !positive(receipt.sampleDurationSeconds)||!Array.isArray(receipt.samplePositions)||!receipt.samplePositions.length||
+        fullDenoised?.frames!==reference.sourceFrames||
+        output.frameCount!==reference.sourceFrames||output.outputFrameCount!==reference.sourceFrames||
+        output.streamsVerified!==true||!Number.isSafeInteger(output.actualOutputBytes)||output.actualOutputBytes<1||
+        !positive(output.actualEncodeWallMs)||output.metricBasis?.model!==SDR_VMAF_V1_MODEL||
+        !sameOptimizationMetricContract(sample?.metricBasis,output.metricBasis)||!scoresValid(predicted)||!scoresValid(actual))
+        throw new Error('Missing comparable approved sample and complete full-file quality')
+      // Individual plan keys can include source identity. Freeze the
+      // declared window policy instead of demanding the same title key.
+      const policy=JSON.stringify([receipt.measurementVersion,receipt.qualificationTimingMode,receipt.samplePositions,
+        receipt.sampleDurationSeconds,receipt.capabilityFingerprint,receipt.grainPolicy,receipt.qualityProfile,
+        receipt.outputContainer,output.metricBasis.model,output.metricBasis.qualityContract])
+      if(contract!==undefined&&contract!==policy)throw new Error('Incompatible quality shadow measurement policy')
+      contract=policy
+      return {predicted, actual}
+    })
+  }
+  const fit=training.map(extract), held=calibration.map(extract), blind=validation.map(extract)
+  const evidenceKind='sample-to-full-quality-shadow-v1'
+  const result={evidenceKind,axes,alpha,liveQualification:false,publicationQualified:false,
+    independence:'declared-title-group-research-only',counts:{training:fit.length,calibration:held.length,validation:blind.length}}
+  const titleLoss=rows=>axes.map((_,i)=>Math.max(0,...rows.map(row=>row.predicted[i]-row.actual[i])))
+  const maxima=fit.map(titleLoss)
+  const scales=axes.map((_,i)=>{
+    const values=maxima.map(row=>row[i]).sort((a,b)=>a-b)
+    return (values[Math.floor((values.length-1)/2)]+values[Math.floor(values.length/2)])/2
+  })
+  if(!scales.every(positive))return {...result,status:'unresolved-training-resolution'}
+  const {rank,residual}=independentTitleUpperQuantile(held.map(rows=>Math.max(...titleLoss(rows)
+    .map((loss,i)=>loss/scales[i]))),alpha)
+  if(residual===null)return {...result,status:'insufficient-independent-titles',rank}
+  const widths=scales.map(scale=>scale*residual)
+  let coveredTitles=0, signals={supported:0,inconclusive:0,belowFloor:0,falseAccept:0,falseBelowFloorFlags:0}
+  for(const rows of blind){
+    if(titleLoss(rows).every((loss,i)=>loss<=widths[i]))coveredTitles++
+    for(const {predicted, actual} of rows){
+      const supports=axes.every((axis,i)=>predicted[i]-widths[i]>=floors[axis])
+      const actuallyFeasible=axes.every((axis,i)=>actual[i]>=floors[axis])
+      const belowFloor=axes.some((axis,i)=>predicted[i]<floors[axis])
+      if(supports) {
+        signals.supported++
+        if(!actuallyFeasible)signals.falseAccept++
+      } else if(belowFloor) {
+        // Diagnostic only: a one-sided lower bound cannot prove rejection.
+        signals.belowFloor++
+        if(actuallyFeasible)signals.falseBelowFloorFlags++
+      } else signals.inconclusive++
+    }
+  }
+  const n=blind.length, observed=coveredTitles/n, z=1.6448536269514722
+  const lower95=(observed+z*z/(2*n)-z*Math.sqrt((observed*(1-observed)+z*z/(4*n))/n))/(1+z*z/n)
+  return {...result,status:'shadow-evaluated',rank,scales,widths,floors,signals,
+    heldOutCoverage:{coveredTitles,titleCount:n,observed,lower95:Math.max(0,lower95),interval:'one-sided-wilson'}}
+}
+
 export async function captureFullFileReference({catalogue,sourceFrames,scope,sourceKey,contentSha256,sourceIdentityKind,measure,signal,readCoordinate,recordCoordinate,commandFingerprint,sameMetricContract,metricBasis}){
   const local=sourceIdentityKind==='filesystem-v1'
   if(!validHash(scope)||!validHash(sourceKey)||(local?contentSha256!==undefined:!validHash(contentSha256))||

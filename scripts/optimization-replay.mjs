@@ -678,7 +678,12 @@ async function researchMain(args) {
       else if(args[0]==='--measure-file'&&args[index]==='--resume-context-continuous'&&!options.resumeContextContinuous)
         options.resumeContextContinuous=true
       else if (args[0] === '--measure-file' && args[index] === '--full-file-reference-capture' && !options.fullFileReferenceCapture) {
-        options.fullFileReferenceCapture=true
+        options.fullFileReferenceCapture = args[index+1] && !args[index+1].startsWith('--')
+          ? z.strictObject({ sourceKey: z.string().regex(/^[a-f0-9]{64}$/),
+            candidateKeys: z.array(z.string().min(1)).min(1).max(64),
+            timeoutSeconds: z.number().int().min(1).max(86400),
+          }).parse(await readEvidence(args[++index]))
+          : true
         options.solverKind='anchored-replacement-experimental'
       }
       else if (args[0] === '--measure-file' && args[index] === '--full-file-reference' && !options.fullFileReference && args[index+1]) {
@@ -851,6 +856,22 @@ async function researchMain(args) {
     result=await withPolicy(policy=>replayJointCatalogueTrajectory(report,{nextProbe:(catalogue,rows,attempted,options)=>policy.nextOptimStreamProbeAsync(undefined,catalogue,rows,attempted,options),comparable:policy.isComparableOptimStreamObservation}))
   }
   else if (args.length === 2 && args[0] === '--assemble-joint-calibration') result=assembleJointReferenceCalibration(await readEvidence(args[1],64*1024*1024))
+  else if (args.length === 2 && args[0] === '--evaluate-output-quality-shadow') {
+    const { evaluateSampleToFullQualityShadow } = await import('./optimstream-adaptive-calibration.mjs')
+    const manifest=await readEvidence(args[1])
+    const directory=args[1]==='-'?process.cwd():path.dirname(path.resolve(args[1]))
+    const pathEntry=z.strictObject({titleGroup:z.string().min(1),discovery:z.string().min(1),capture:z.string().min(1)})
+    for(const role of ['training','calibration','validation']){
+      const rows=z.array(pathEntry).min(1).parse(manifest[role])
+      manifest[role]=[]
+      for(const {titleGroup,discovery,capture} of rows){
+        manifest[role].push({titleGroup,
+          discovery:await readEvidence(path.resolve(directory,discovery),64*1024*1024),
+          capture:await readEvidence(path.resolve(directory,capture),64*1024*1024)})
+      }
+    }
+    result=evaluateSampleToFullQualityShadow(manifest)
+  }
   else if (args.length === 2 && args[0] === '--assemble-full-file-calibration') result=assembleFullFileCalibration(await readEvidence(args[1],64*1024*1024))
   else if (args.length === 2 && args[0] === '--register-full-file-calibration-plan') {
     const plan=await readEvidence(args[1],64*1024*1024)

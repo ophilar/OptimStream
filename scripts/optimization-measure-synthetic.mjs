@@ -2647,10 +2647,13 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     const fullFileQualificationScope=boundFullFileQualificationScope(fullFilePolicyScope,referencePriorEvidence,referenceSeedPolicy)
     let fullFileCalibration,fullFileEvaluation
     if(modules.options.fullFileReferenceCapture){
+      const { resolveFullFileReferencePilot } = await import('./optimstream-adaptive-calibration.mjs')
+      const pilot=resolveFullFileReferencePilot(modules.options.fullFileReferenceCapture,sourceKey,catalogue)
       if(sourceIdentity.kind!=='filesystem-v1'||!nativeMetric||grainPolicy!=='preserve'||
         !auditPlan?.independent||!(maximumOutputBytesPerSecond>0)||retainedStreams.some(stream=>!['audio','subtitle'].includes(stream.codec_type)))
         throw new Error('Full-file reference capture requires a supported native scoring model, known retention rates and an independent audit plan')
-      const referenceSignal=parentSignal
+      const pilotSignal=pilot&&AbortSignal.timeout(pilot.timeoutSeconds*1000)
+      const referenceSignal=pilotSignal?(parentSignal?AbortSignal.any([parentSignal,pilotSignal]):pilotSignal):parentSignal
       const countFrames=async file=>{
         const info=await readProbeMetadata(measurement,modules.ffprobe,
           ['-v','error',...localInput,'-count_frames','-select_streams','v:0','-show_streams','-of','json',file],referenceSignal)
@@ -2668,7 +2671,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         .map(stream=>[stream.codec_type,Object.keys(stream.disposition??{}).filter(flag=>stream.disposition[flag]===1).sort()])
       // One private full encode at a time. Do not prune oversized reference
       // coordinates, since their signed savings are part of the truth domain.
-      const reference=await captureFullFileReference({catalogue,sourceFrames,scope:fullFileQualificationScope,sourceKey,
+      const reference=await captureFullFileReference({catalogue:pilot?.points??catalogue,sourceFrames,scope:fullFileQualificationScope,sourceKey,
         sourceIdentityKind:sourceIdentity.kind,signal:referenceSignal,metricBasis,sameMetricContract:policy.sameOptimizationMetricContract,
         commandFingerprint:point=>optimStreamCommandFingerprint(commandFor(point)),
         readCoordinate:identity=>modules.observationStore.readFullFileReferenceCoordinate(identity),
@@ -2719,8 +2722,11 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
           }finally{if(!terminationUnconfirmed)await cleanMeasurementDirectory(scratch)}
         }})
       if(!await sourceUnchanged())throw new Error('Source changed during full-file reference capture')
-      return {evidenceKind:'full-file-local-reference-capture-v2',statisticalCoverage:false,sourceIdentity,fullFilePolicyScope,fullFileQualificationScope,...referenceTrainingContext,
-        reference,sourceBytes:Number(input.size),durationSeconds:analysis.durationMs/1000,
+      return {evidenceKind:pilot?'bounded-full-file-reference-pilot-v1':'full-file-local-reference-capture-v2',
+        statisticalCoverage:false,sourceIdentity,fullFilePolicyScope,fullFileQualificationScope,...referenceTrainingContext,
+        reference:pilot?{...reference,status:'selected-full-files-observed',
+          fullFileEvidence:{...reference.fullFileEvidence,catalogueComplete:false}}:reference,
+        sourceBytes:Number(input.size),durationSeconds:analysis.durationMs/1000,
         retainedBytesPerSecond,maximumVideoRate:maximumOutputBytesPerSecond,measurementFingerprint,
         capabilityFingerprint:fingerprint,tuningWindows:searchWindows,auditWindows:auditPlan.windows,
         publicationQualified:false}
