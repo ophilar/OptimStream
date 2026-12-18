@@ -3,12 +3,12 @@ import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { GRAIN_REMOVAL_FILTER } from '@main/services/transcoding/GrainPolicy'
 import { resolve } from 'node:path'
-import { OptimStreamTerminationError } from '@main/services/transcoding/OptimStreamMediaProcess'
+import { MediaProcessExitError, OptimStreamTerminationError, runOptimStreamMediaProcess } from '@main/services/transcoding/OptimStreamMediaProcess'
 import { createOptimizationDeviceScheduler, runOptimizationProbeBatch } from '@main/services/OptimizationEngine'
 import { FfmpegMeasuredSampleEncoder } from '@main/services/transcoding/MeasuredSampleEncoder'
 import { FfmpegFrameMetricScorer } from '@main/services/transcoding/FrameMetricScorer'
 import { parseContentWindowFeatures, selectContentRepresentatives, stratifyContentPanel, summarizeStratifiedPanel, EqualGapTuningWindowPlanner, planMeasuredSampleWindows, planTuningWindows, resolveMeasuredSampleWindows } from '@main/services/transcoding/MeasuredSamplePlan'
-import { ChildProcessMeasurementRunner, fullWindowScorer, createMeasurementReferenceCache, matchesMeasurementSourcePreparation, inspectGrainShowinfo, compareAv1DecodedGrain, FullOutputQualityRegressionError, MeasuredOptimizationService, assertLegacySdrQualityBasis, isSampledSavingsImpossible, buildMeasuredCandidateArgs, findReusableMeasuredSample, measuredSampleStem, poolSourceControlMetrics, runMeasuredSearchRounds, resolveOptimizationMetricBasis, verifyOptimStreamEncoderFrameProduction, verifyQsvQualityMode, verifySampleFrameAlignment, verifyReferenceBoundScoredOutput, type SampleTimingEvidence } from '@main/services/MeasuredOptimizationService'
+import { ChildProcessMeasurementRunner, fullWindowScorer, createMeasurementReferenceCache, matchesMeasurementSourcePreparation, createShowinfoInspection, inspectGrainShowinfo, compareAv1DecodedGrain, FullOutputQualityRegressionError, MeasuredOptimizationService, assertLegacySdrQualityBasis, isSampledSavingsImpossible, buildMeasuredCandidateArgs, findReusableMeasuredSample, measuredSampleStem, poolSourceControlMetrics, runMeasuredSearchRounds, resolveOptimizationMetricBasis, verifyOptimStreamEncoderFrameProduction, verifyQsvQualityMode, verifySampleFrameAlignment, verifyReferenceBoundScoredOutput, type SampleTimingEvidence } from '@main/services/MeasuredOptimizationService'
 
 it.skipIf(process.env.TOTALITY_FFMPEG_SMOKE !== '1')('runs real sample encoding and admission through the injectable encoder boundary', async () => {
   const directory = await mkdtemp(resolve(tmpdir(), 'optimstream-encoder-adapter-'))
@@ -1392,4 +1392,35 @@ it('pooled progressive evidence has an order-bound response identity and distinc
   expect(pooled?.sampleResponseFingerprint).not.toBe(poolProgressiveAuditCandidate([b,a])?.sampleResponseFingerprint)
   expect(pooled?.grainDiagnostics?.map(row=>row.sampleIndex)).toEqual([0,1])
   expect(a.candidate.grainDiagnostics[0].sampleIndex).toBe(0)
+})
+
+it('streams >4 MiB of frame diagnostics without changing timestamp, color, checksum and grain evidence', () => {
+  const inspection = createShowinfoInspection('test',true)
+  const prefix = '[Parsed_showinfo_0] '
+  inspection.consume(prefix+'config in time_base: 1/24, frame_rate: 24/1\n')
+  for(let n=0;n<1_152;n++){
+    const row = prefix+`n: ${n} pts: ${n} pts_time: ${n/24} duration_time: ${1/24} fmt:yuv420p s:256x144 checksum:1234abcd\r\n` +
+      prefix+'color_range:tv color_space:bt709 color_primaries:bt709 color_trc:bt709\r\n' +
+      prefix+'side data - User Data Unregistered '+ 'a'.repeat(5_000)+'\r\n'
+    inspection.consume(Buffer.from(row.slice(0,70)))
+    inspection.consume(Buffer.from(row.slice(70)))
+  }
+  inspection.consume(prefix+'side data - film grain parameters: type av1')
+  expect(inspection.finish()).toMatchObject({frames:1152,durationSeconds:48,timestampPrecisionSeconds:1/24,
+    width:256,height:144,pixelFormat:'yuv420p',colorRange:'tv',colorSpace:'bt709',
+    signalledGrainFrames:1,grainObservation:{observedAv1GrainSideDataRecords:1,frameChecksums:Array(1152).fill('1234ABCD')}})
+  const oversized=createShowinfoInspection('test')
+  expect(()=>{oversized.consume('a'.repeat(100*1024));oversized.consume('a'.repeat(40*1024))}).toThrow(/diagnostic line exceeded/)
+})
+
+it('preserves the ordinary media cap and error tail when native diagnostics stream', async () => {
+  const child = ['-e', "process.stderr.write('z'.repeat(5 * 1024 * 1024) + ' final diagnostic', () => { process.exitCode = 23 })"]
+  await expect(runOptimStreamMediaProcess(process.execPath,child)).rejects.toThrow(/exceeded 4 MiB/)
+  let chunks = 0
+  const error = await runOptimStreamMediaProcess(process.execPath,child,undefined,undefined,
+    {onStderr:chunk=>{chunks+=chunk.length},stderrTailBytes:64}).catch(error=>error)
+  expect(error).toBeInstanceOf(MediaProcessExitError)
+  expect(error).toMatchObject({code:23,stderr:expect.stringMatching(/final diagnostic$/)})
+  expect(error.stderr).toHaveLength(64)
+  expect(chunks).toBeGreaterThan(5 * 1024 * 1024)
 })

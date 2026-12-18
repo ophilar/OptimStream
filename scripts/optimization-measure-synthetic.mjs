@@ -685,7 +685,7 @@ export async function measureSyntheticCatalogue(policy, measurement, fixture = '
   const signal = AbortSignal.timeout(30_000)
   let phase = 'fixture generation'
   const worker = new measurement.ChildProcessMeasurementRunner()
-  const run = (binary, args, abortSignal = signal, cwd) => worker.run(binary, args, abortSignal, cwd)
+  const run = (binary, args, abortSignal = signal, cwd, onDiagnosticChunk) => worker.run(binary, args, abortSignal, cwd, onDiagnosticChunk)
   try {
     const inputPath = path.join(directory, 'synthetic.mkv')
     const generator = mixed ? 'two seconds static color bars, two seconds moving testsrc2 with seeded noise, 320x180 12fps FFV1' : 'four-second testsrc2 320x180 12fps FFV1'
@@ -714,8 +714,8 @@ export async function measureSyntheticCatalogue(policy, measurement, fixture = '
       '-x265-params', 'pools=1:frame-threads=1:log-level=error', '<output>',
     ] }))
     const service = new measurement.MeasuredOptimizationService({ getFFmpegPath: () => 'ffmpeg' }, {
-      run(binary, args, abortSignal, cwd) {
-        return run(binary, ['-filter_threads', '1', '-filter_complex_threads', '1', ...args], abortSignal, cwd)
+      run(binary, args, abortSignal, cwd, onDiagnosticChunk) {
+        return run(binary, ['-filter_threads', '1', '-filter_complex_threads', '1', ...args], abortSignal, cwd, onDiagnosticChunk)
       },
     })
     const windows = []
@@ -823,9 +823,9 @@ export async function calibrateLocalVmaf(measurement, modules, reference, distor
   try {
     const worker = new measurement.ChildProcessMeasurementRunner()
     const service = new measurement.MeasuredOptimizationService({ getFFmpegPath: () => modules.ffmpeg }, {
-      run(binary, args, signal, cwd) {
+      run(binary, args, signal, cwd, onDiagnosticChunk) {
         return worker.run(binary, ['-filter_threads', '1', '-filter_complex_threads', '1', ...args.flatMap(arg =>
-          arg === '-i' ? ['-protocol_whitelist', 'file', '-format_whitelist', 'matroska,webm,mov,mp4,m4a,3gp,3g2,mj2', '-threads', '1', arg] : [arg])], signal, cwd)
+          arg === '-i' ? ['-protocol_whitelist', 'file', '-format_whitelist', 'matroska,webm,mov,mp4,m4a,3gp,3g2,mj2', '-threads', '1', arg] : [arg])], signal, cwd, onDiagnosticChunk)
       },
     })
     const signal = AbortSignal.timeout(grain && start === 'auto' ? 360_000 : outputGrainPolicy || hdrGrainRemoval || grain ? 120_000 : 20_000)
@@ -1774,13 +1774,13 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       await mkdir(path.join(reviewDirectory, 'audit'))
     }
     const runner = {
-      run(binary, args, requestSignal, cwd) {
+      run(binary, args, requestSignal, cwd, onDiagnosticChunk) {
         const scopedArgs = args.flatMap(arg => arg === '-i' ? [...localInput, arg] : [arg])
         // Only fixed captures retain the isolated single-thread experimental
         // configuration. Normal CLI and desktop use the same native CPU budget.
         const executionArgs = capture ? ['-filter_threads', '1', '-filter_complex_threads', '1',
           ...measurement.withSingleThreadX265Pool(scopedArgs.map((arg, index) => scopedArgs[index - 1] === '-threads' ? '1' : arg))] : scopedArgs
-        return ffmpegRunner.run(binary, executionArgs, requestSignal ?? signal, cwd)
+        return ffmpegRunner.run(binary, executionArgs, requestSignal ?? signal, cwd, onDiagnosticChunk)
       },
     }
     // Forward the existing measurement authority's diagnostics to the local trace.

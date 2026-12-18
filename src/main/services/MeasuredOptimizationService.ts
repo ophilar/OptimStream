@@ -34,16 +34,17 @@ export { planMeasuredSampleWindows, summarizeStratifiedPanel, type SampleWindow 
 export { CandidateMeasurementError }
 
 export interface MeasurementProcessRunner {
-  run(binary: string, args: string[], signal?: AbortSignal, cwd?: string): Promise<string>
+  run(binary: string, args: string[], signal?: AbortSignal, cwd?: string, onDiagnosticChunk?: (chunk: Buffer) => void): Promise<string>
 }
 
 export class ChildProcessMeasurementRunner implements MeasurementProcessRunner {
-  async run(binary: string, args: string[], signal?: AbortSignal, cwd?: string): Promise<string> {
+  async run(binary: string, args: string[], signal?: AbortSignal, cwd?: string, onDiagnosticChunk?: (chunk: Buffer) => void): Promise<string> {
     signal?.throwIfAborted()
     await ensureOptimStreamWindowsAffinity()
     signal?.throwIfAborted()
     const { stdout, stderr } = await runOptimStreamMediaProcess(
       PathUtils.resolveExecutablePath(binary), withOptimStreamCpuBudget(args), signal, cwd,
+      onDiagnosticChunk ? { onStderr: onDiagnosticChunk, stderrTailBytes: 64 * 1024 } : undefined,
     )
     return stdout + stderr
   }
@@ -373,6 +374,85 @@ function planDisjointAssessmentWindows(durationMs: number, positions: readonly n
   }
   return { windows: plan.independent ? plan.windows : [{ startSeconds: 0, durationSeconds: durationMs / 1000 }],
     windowCoverage: plan.independent ? 'disjoint-samples' as const : 'full-short-clip' as const }
+}
+
+/** Reduce native showinfo stderr to exact evidence without buffering all logs.
+ * In particular, FFmpeg may print kilobytes of irrelevant SEI per frame. */
+export function createShowinfoInspection(filePath: string, grainDiagnostic = false) {
+  const timestamps: number[] = [], frameChecksums: string[] = []
+  const tag = (line: string, name: string) => line.match(new RegExp('\\b' + name + ':\\s*([^\\s]+)'))?.[1]
+  const frameFields = ['fmt', 's'] as const
+  const colorFields = ['color_range', 'color_space', 'color_primaries', 'color_trc'] as const
+  const tags = (line: string, fields: readonly string[]) => fields.map(field => tag(line, field))
+  let partial = '', firstFrame: string | undefined, firstColor: string | undefined
+  let frameTags: (string | undefined)[] | undefined, colorTags: (string | undefined)[] | undefined
+  let timeBase: RegExpMatchArray | null = null
+  let lastDuration = 0, colourGrainRecords = 0, unsupportedHdrMetadata = false
+  let missingChecksum = false
+  const consumeLine = (line: string) => {
+    timeBase ??= line.match(/config in time_base:\s*(\d+)\/(\d+)/)
+    unsupportedHdrMetadata ||= /side data[^\r\n]*(?:dolby vision|dovi|hdr10\+|smpte.?2094)/i.test(line)
+    if (!/showinfo/i.test(line)) return
+    if (/side data\s*-\s*film grain parameters:\s*type av1\b/i.test(line)) colourGrainRecords++
+    if (/n:\s*\d+\s+pts:/.test(line)) {
+      const timestamp = Number(tag(line, 'pts_time'))
+      if (!Number.isFinite(timestamp) || timestamps.length && timestamp <= timestamps[timestamps.length - 1])
+        throw new Error(`Direct-source sample has incomplete or non-monotonic frame timestamps: ${filePath}`)
+      timestamps.push(timestamp)
+      lastDuration = Number(tag(line, 'duration_time'))
+      const checksum = line.match(/\bchecksum:([0-9a-f]{8})\b/i)?.[1]?.toUpperCase()
+      if (checksum) frameChecksums.push(checksum)
+      else missingChecksum = true
+      const current = tags(line, frameFields)
+      if (frameTags && current.some((value, index) => value !== frameTags![index]))
+        throw new Error('Sample decoded geometry or pixel format changes within one measurement window: ' + filePath)
+      if (!frameTags) { firstFrame = line; frameTags = current }
+    }
+    if (/color_range:/.test(line)) {
+      const current = tags(line, colorFields)
+      if (colorTags && current.some((value, index) => value !== colorTags![index]))
+        throw new Error('Sample decoded colorimetry changes within one measurement window: ' + filePath)
+      if (!colorTags) { firstColor = line; colorTags = current }
+    }
+  }
+  const maxLine = 128 * 1024
+  const append = (part: string) => {
+    if (partial.length + part.length > maxLine) throw new Error('Media frame inspection diagnostic line exceeded 128 KiB')
+    partial += part
+  }
+  return {
+    consume(chunk: Buffer | string) {
+      const input = chunk.toString()
+      let start = 0
+      for (let next = input.indexOf('\n'); next !== -1; next = input.indexOf('\n',start)) {
+        append(input.slice(start,next)); consumeLine(partial); partial = ''; start = next + 1
+      }
+      append(input.slice(start))
+    },
+    finish(): SampleTimingEvidence & { durationSeconds: number; grainObservation?: { frameChecksums: string[]; observedAv1GrainSideDataRecords: number } } {
+      if (partial) { consumeLine(partial); partial = '' }
+      if (timestamps.length < 2 || !firstFrame) throw new Error(`Direct-source sample has incomplete or non-monotonic frame timestamps: ${filePath}`)
+      if (!timeBase) throw new Error('Direct-source sample is missing its native frame time base: ' + filePath)
+      const [numerator,denominator] = timeBase.slice(1).map(Number)
+      if (!(numerator > 0 && denominator > 0)) throw new Error('Direct-source sample has an invalid frame time base: ' + filePath)
+      const [first, penultimate, last] = [timestamps[0],timestamps[timestamps.length-2],timestamps[timestamps.length-1]]
+      const duration = Number.isFinite(lastDuration) && lastDuration > 0 ? lastDuration : last - penultimate
+      const size = firstFrame.match(/\bs:\s*(\d+)x(\d+)/)
+      const metadata = (key:string) => {
+        const value=tag(firstFrame+' '+(firstColor??''),key)
+        return value&&value!=='unknown'?value:undefined
+      }
+      if (grainDiagnostic&&missingChecksum) throw new Error('Grain diagnostic requires native decoded-frame checksums')
+      if (grainDiagnostic&&colourGrainRecords>timestamps.length) throw new Error('Grain diagnostic returned ambiguous frame side data')
+      return {frames:timestamps.length,durationSeconds:last-first+duration,
+        timestamps:timestamps.map(value=>value-first),timestampPrecisionSeconds:numerator/denominator,
+        ...(!missingChecksum?{frameChecksums}:{}),width:size?Number(size[1]):undefined,height:size?Number(size[2]):undefined,
+        ...normalizeFfmpegPixelEvidence(metadata('fmt'),metadata('color_range')),
+        colorSpace:metadata('color_space'),colorPrimaries:metadata('color_primaries'),colorTransfer:metadata('color_trc'),unsupportedHdrMetadata,
+        ...(colourGrainRecords>0&&colourGrainRecords<=timestamps.length?{signalledGrainFrames:colourGrainRecords}:{}),
+        ...(grainDiagnostic?{grainObservation:{frameChecksums,observedAv1GrainSideDataRecords:colourGrainRecords}}:{})}
+    },
+  }
 }
 
 /** Native showinfo evidence only: an absent printed record does not establish
@@ -817,6 +897,8 @@ export class MeasuredOptimizationService {
     }
     // The untrimmed branch forces decoding through EOF, even when the
     // inspection branch has finished its bounded window.
+    const assessment = createShowinfoInspection(filePath, grainDiagnostic)
+    let streamed = false
     const output = await this.processRunner.run(binary, strictFullDecode ? [
       '-hide_banner', '-nostats', '-v', 'info', '-xerror', '-threads', '1', '-i', PathUtils.sanitizeAbsolutePath(filePath),
       '-filter_complex', `[0:v:0]split=2[full][window];[window]${filter}[inspect]`,
@@ -827,55 +909,15 @@ export class MeasuredOptimizationService {
       '-ss', String(window.startSeconds), '-i', PathUtils.sanitizeAbsolutePath(filePath),
       '-map', '0:v:0', '-vf', filter, '-fps_mode', 'passthrough',
       '-t', String(window.durationSeconds), '-an', '-sn', '-dn', '-f', 'null', '-',
-    ], signal)
-    return this.parseWindowInspection(output, filePath, grainDiagnostic)
+    ], signal, undefined, chunk => { streamed = true; assessment.consume(chunk) })
+    if (!streamed) assessment.consume(output)
+    return assessment.finish()
   }
 
-  private parseWindowInspection(output: string, filePath: string, grainDiagnostic = false):
-    SampleTimingEvidence & { durationSeconds: number; grainObservation?: { frameChecksums: string[]; observedAv1GrainSideDataRecords: number } } {
-    const lines = output.split(/\r?\n/).filter(line => /showinfo/.test(line) && /n:\s*\d+\s+pts:/.test(line))
-    const timestamps = lines.map(line => Number(line.match(/\bpts_time:\s*([^\s]+)/)?.[1]))
-    if (timestamps.length < 2 || timestamps.some((timestamp, index) => !Number.isFinite(timestamp) || index > 0 && timestamp <= timestamps[index - 1])) {
-      throw new Error(`Direct-source sample has incomplete or non-monotonic frame timestamps: ${filePath}`)
-    }
-    const [timeBaseNumerator, timeBaseDenominator] = output.match(/config in time_base:\s*(\d+)\/(\d+)/)!.slice(1).map(Number)
-    const first = lines[0]
-    const frameChecksums = lines.map(line => line.match(/\bchecksum:([0-9a-f]{8})\b/i)?.[1]?.toUpperCase())
-    const colorLines = output.split(/\r?\n/).filter(line => /showinfo/.test(line) && /color_range:/.test(line))
-    const tag = (line: string, name: string) => line.match(new RegExp('\\b' + name + ':\\s*([^\\s]+)'))?.[1]
-    const unstable = (observations: string[], names: string[]) =>
-      observations.some(line => names.some(name => tag(line, name) !== tag(observations[0], name)))
-    if (unstable(lines, ['fmt', 's'])) throw new Error('Sample decoded geometry or pixel format changes within one measurement window: ' + filePath)
-    if (unstable(colorLines, ['color_range', 'color_space', 'color_primaries', 'color_trc'])) {
-      throw new Error('Sample decoded colorimetry changes within one measurement window: ' + filePath)
-    }
-    const colourGrainRecords = signalledAv1GrainFrames(output)
-    const color = colorLines[0] ?? ''
-    const size = first.match(/\bs:\s*(\d+)x(\d+)/)
-    const lastDuration = Number(lines[lines.length - 1].match(/\bduration_time:\s*([^\s]+)/)?.[1])
-    const frameDuration = Number.isFinite(lastDuration) && lastDuration > 0
-      ? lastDuration
-      : timestamps[timestamps.length - 1] - timestamps[timestamps.length - 2]
-    const metadata = (key: string): string | undefined => {
-      const value = (first + ' ' + color).match(new RegExp(`\\b${key}:\\s*([^\\s]+)`))?.[1]
-      return value && value !== 'unknown' ? value : undefined
-    }
-    return {
-      frames: timestamps.length,
-      durationSeconds: timestamps[timestamps.length - 1] - timestamps[0] + frameDuration,
-      timestamps: timestamps.map(value => value - timestamps[0]),
-      timestampPrecisionSeconds: timeBaseNumerator / timeBaseDenominator,
-      ...(frameChecksums.every((value): value is string => Boolean(value)) ? { frameChecksums } : {}),
-      width: size ? Number(size[1]) : undefined,
-      height: size ? Number(size[2]) : undefined,
-      ...normalizeFfmpegPixelEvidence(metadata('fmt'), metadata('color_range')),
-      colorSpace: metadata('color_space'),
-      colorPrimaries: metadata('color_primaries'),
-      colorTransfer: metadata('color_trc'),
-      unsupportedHdrMetadata: /side data[^\r\n]*(?:dolby vision|dovi|hdr10\+|smpte.?2094)/i.test(output),
-      ...(colourGrainRecords > 0 && colourGrainRecords <= lines.length ? { signalledGrainFrames: colourGrainRecords } : {}),
-      ...(grainDiagnostic ? { grainObservation: inspectGrainShowinfo(output, lines) } : {}),
-    }
+  private parseWindowInspection(output: string, filePath: string, grainDiagnostic = false) {
+    const assessment = createShowinfoInspection(filePath, grainDiagnostic)
+    assessment.consume(output)
+    return assessment.finish()
   }
 
   /** A lossless clip is a scoring input only. Verify the native pixel sequence

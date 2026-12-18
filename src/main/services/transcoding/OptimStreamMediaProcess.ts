@@ -34,6 +34,7 @@ export function isMediaDecodeFailure(error: unknown): error is MediaProcessExitE
 
 type MediaProcessMonitoring = {
   onStdout?: (chunk: Buffer, heartbeat: () => void) => void
+  onStderr?: (chunk: Buffer) => void
   inactivityTimeoutMs?: number
   stderrTailBytes?: number
   /** External tools that spawn ordinary children need a dedicated Unix process group. */
@@ -43,10 +44,13 @@ type MediaProcessMonitoring = {
 /** Run a media child without a shell. For opted-in Unix groups, require both leader close and group disappearance. */
 export function runOptimStreamMediaProcess(binary: string, args: readonly string[], signal?: AbortSignal, cwd?: string, monitoring: MediaProcessMonitoring = {}): Promise<{ stdout: string; stderr: string }> {
   if (terminationFailure) throw terminationFailure
-  const { inactivityTimeoutMs, onStdout, stderrTailBytes, processGroup } = monitoring
+  const { inactivityTimeoutMs, onStdout, onStderr, stderrTailBytes, processGroup } = monitoring
   if (processGroup && process.platform === 'win32') throw new Error('External process-group supervision requires Unix; Windows Job Object qualification is pending')
   if (inactivityTimeoutMs !== undefined && (!onStdout || !Number.isSafeInteger(inactivityTimeoutMs) || inactivityTimeoutMs <= 0)) {
     throw new Error('An FFmpeg progress watchdog requires a positive interval and a progress reader')
+  }
+  if (onStderr && !(Number.isSafeInteger(stderrTailBytes) && stderrTailBytes! > 0 && stderrTailBytes! <= MAX_DIAGNOSTIC_BYTES)) {
+    throw new Error('Streamed media diagnostics require a bounded error tail')
   }
   const deadline = inactivityTimeoutMs === undefined ? AbortSignal.timeout(PROCESS_TIME_LIMIT_MS) : undefined
   const lifetime = signal && deadline ? AbortSignal.any([signal, deadline]) : signal ?? deadline
@@ -125,7 +129,10 @@ export function runOptimStreamMediaProcess(binary: string, args: readonly string
       catch (error) { stop(error) }
     } : collect(stdout))
     child.stderr.on('data', stderrTailBytes === undefined ? collect(stderr) : (chunk: Buffer) => {
-      if (!failure) stderrTail = Buffer.concat([stderrTail, chunk]).subarray(-stderrTailBytes)
+      if (failure) return
+      stderrTail = Buffer.concat([stderrTail, chunk]).subarray(-stderrTailBytes)
+      try { onStderr?.(chunk) }
+      catch (error) { stop(error) }
     })
     child.once('error', error => {
       // On failed spawn there is no live process. After kill, keep waiting for close.
