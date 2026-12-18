@@ -32,11 +32,11 @@ export function projectedVideoRateCeiling(sourceBytes, durationMs, retainedBytes
  * mux allowance, not a deterministic bound on a different output muxer.
  * Video-only sample artifacts already include their own mux overhead; the
  * additional source residual is deliberately a conservative point proxy. */
-export function projectRetainedPacketBudget({sourceBytes,durationMs,videoIndex,retainedIndexes,streamBytes,incompleteStreamIndexes=[],sameContainer}) {
+export function projectRetainedPacketBudget({sourceBytes,durationMs,videoIndex,retainedIndexes,fixedRetainedBytes=0,streamBytes,incompleteStreamIndexes=[],sameContainer}) {
   if(!Number.isSafeInteger(sourceBytes)||sourceBytes<=0||!Number.isFinite(durationMs)||durationMs<=0||
     !Number.isSafeInteger(videoIndex)||videoIndex<0||!Array.isArray(retainedIndexes)||
     retainedIndexes.some(i=>!Number.isSafeInteger(i)||i<0||i===videoIndex)||
-    new Set(retainedIndexes).size!==retainedIndexes.length||!streamBytes||typeof streamBytes!=='object'||
+    new Set(retainedIndexes).size!==retainedIndexes.length||!Number.isSafeInteger(fixedRetainedBytes)||fixedRetainedBytes<0||!streamBytes||typeof streamBytes!=='object'||
     !Array.isArray(incompleteStreamIndexes))throw new Error('Invalid retained packet budget')
   const indexes=new Set([videoIndex,...retainedIndexes])
   if(incompleteStreamIndexes.some(i=>indexes.has(i)))return {status:'insufficient-packet-bytes'}
@@ -47,7 +47,7 @@ export function projectRetainedPacketBudget({sourceBytes,durationMs,videoIndex,r
   if(!Number.isSafeInteger(videoBytes)||videoBytes<=0)return {status:'missing-video-packet-bytes'}
   // A successful scan to EOF can contain an empty subtitle track. Its
   // absence is zero payload only when no size-incomplete packet was seen.
-  const retainedPayloadBytes=retainedIndexes.reduce((sum,i)=>sum+(streamBytes[i]??0),0)
+  const retainedPayloadBytes=retainedIndexes.reduce((sum,i)=>sum+(streamBytes[i]??0),fixedRetainedBytes)
   const payloadBytes=videoBytes+retainedPayloadBytes
   if(!Number.isSafeInteger(payloadBytes)||retainedPayloadBytes>=sourceBytes)return {status:'incompatible-container-byte-accounting'}
   // Demuxed bytes can exceed physical source size (e.g. Matroska track
@@ -57,13 +57,43 @@ export function projectRetainedPacketBudget({sourceBytes,durationMs,videoIndex,r
     retainedPayloadBytes,sourcePacketBytes:payloadBytes,sourceContainerBytes:sourceBytes,
     muxEvidence:'target-mux-overhead-unmeasured',statisticalCoverage:false}
   const sourceContainerResidualBytes=sourceBytes-payloadBytes
-  const additionalMuxAllowanceBytes=sameContainer&&retainedIndexes.length?sourceContainerResidualBytes:undefined
+  const additionalMuxAllowanceBytes=sameContainer&&(retainedIndexes.length||fixedRetainedBytes)?sourceContainerResidualBytes:undefined
   const effectiveRetainedBytesPerSecond=(retainedPayloadBytes+(additionalMuxAllowanceBytes??0))*1000/durationMs
   return {status:'observed-packet-budget',retainedPayloadBytes,sourceContainerResidualBytes,
     ...(additionalMuxAllowanceBytes!==undefined?{additionalMuxAllowanceBytes}:{}),
     effectiveRetainedBytesPerSecond,retainedRateEvidence:'complete-source-packet-scan',
-    muxEvidence:!retainedIndexes.length?'video-only-sample-container':sameContainer?'source-container-residual-allowance':'target-mux-overhead-unmeasured',
+    muxEvidence:!retainedIndexes.length&&!fixedRetainedBytes?'video-only-sample-container':sameContainer?'source-container-residual-allowance':'target-mux-overhead-unmeasured',
     statisticalCoverage:false}
+}
+
+/** The canonical FFmpeg plan copies timed audio/subtitles and Matroska
+ * attachments. Attachment data lives in stream extradata, not packets. */
+export function retainedStreamAccounting(streams,outputExtension) {
+  const timed=[],attachments=[]
+  for(const stream of streams){
+    if(stream.codec_type==='video')continue
+    if(['audio','subtitle'].includes(stream.codec_type))timed.push(stream.index)
+    else if(stream.codec_type==='attachment'&&outputExtension==='.mkv')attachments.push(stream)
+    else throw new Error('Unsupported retained stream for target container: '+(stream.codec_type??'unknown'))
+  }
+  let fixedBytes=0
+  for(const stream of attachments){
+    if(!Number.isSafeInteger(stream.extradata_size)||stream.extradata_size<=0)
+      throw new Error('Retained attachment byte count is unavailable')
+    fixedBytes+=stream.extradata_size
+  }
+  if(!Number.isSafeInteger(fixedBytes))throw new Error('Invalid retained attachment byte count')
+  return {timed,fixedBytes}
+}
+
+export function retainedAttachmentSignature(streams) {
+  return streams.filter(stream=>stream.codec_type==='attachment').map(stream=>{
+    if(!/^SHA256:[a-f0-9]{64}$/i.test(stream.extradata_hash??''))
+      throw new Error('Retained attachment payload hash is unavailable')
+    return [stream.codec_name,stream.extradata_size,stream.extradata_hash,
+      stream.tags?.filename,stream.tags?.mimetype,stream.tags?.title,
+      Object.keys(stream.disposition??{}).filter(flag=>stream.disposition[flag]===1).sort()]
+  })
 }
 
 /** A retained payload count is diagnostic until the target mux is measured. */
@@ -1588,7 +1618,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
   const localInput = ['-protocol_whitelist', 'file', '-format_whitelist', formats]
   const ffmpegRunner = new measurement.ChildProcessMeasurementRunner()
   const probe = file => readProbeMetadata(measurement, modules.ffprobe,
-    ['-v', 'error', ...localInput, '-show_format', '-show_streams', '-of', 'json', file], signal)
+    ['-v', 'error', ...localInput, '-show_format', '-show_streams', '-show_data_hash', 'sha256', '-of', 'json', file], signal)
   const metadataStartedAt = performance.now()
   const metadata = session?.metadata ?? await probe(sourcePath)
   if (session) session.metadata = metadata
@@ -1598,6 +1628,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
   if (videos.length !== 1 || video.disposition?.attached_pic) {
     throw new Error('Standalone measurement requires one native 8-bit or 10-bit 4:2:0 video stream without attached artwork')
   }
+  const retainedPlan = retainedStreamAccounting(metadata.streams,outputExtension)
   const analysis = modules.parser.parseFFprobeOutput(sourcePath, metadata)
   const nativeBitDepth = measurement.nativeOptimizationBitDepth(analysis.video?.pixelFormat)
   if (!nativeBitDepth) throw new Error('Standalone measurement requires a native 8-bit or 10-bit 4:2:0 video stream')
@@ -1726,12 +1757,10 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
   }
   const controlPreflight = []
   const retainedStreams = metadata.streams.filter(stream => stream.codec_type !== 'video')
-  if (output && retainedStreams.some(stream => !['audio', 'subtitle'].includes(stream.codec_type))) {
-    throw new Error('CLI encode supports retaining audio and subtitle streams only; other streams require app review')
-  }
-  const knownRetainedRates = retainedStreams.every(stream => Number(stream.bit_rate) > 0 && Number.isFinite(Number(stream.bit_rate)))
+  const timedStreams = retainedStreams.filter(stream => retainedPlan.timed.includes(stream.index))
+  const knownRetainedRates = timedStreams.every(stream => Number(stream.bit_rate) > 0 && Number.isFinite(Number(stream.bit_rate)))
   let retainedBytesPerSecond = knownRetainedRates
-    ? retainedStreams.reduce((sum, stream) => sum + Number(stream.bit_rate) / 8, 0) : undefined
+    ? timedStreams.reduce((sum, stream) => sum + Number(stream.bit_rate) / 8, retainedPlan.fixedBytes * 1000 / analysis.durationMs) : undefined
   let retainedRateEvidence = knownRetainedRates ? 'stream-metadata' : 'unmeasured'
   // Legacy capture and comparisons retain their original projection policy.
   // Local discovery can resolve missing retained stream rates from
@@ -1807,10 +1836,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       // the caller's operational budget/cancellation rather than a stale
       // preflight timeout for subsequent source-only sampling work.
       signal=searchBudgetMs===undefined?(parentSignal??new AbortController().signal):within(AbortSignal.timeout(searchBudgetMs))
-      if(retainedStreams.some(row=>!['audio','subtitle'].includes(row.codec_type))){
-        retainedBytesPerSecond=undefined
-        retainedRateEvidence='unsupported-retained-stream-plan'
-      }else if(retainedStreams.length){
+      if(retainedStreams.length){
         const key=optimStreamMeasurementKey(['source-packet-accounting-v1',authoritativeSourceKey,measurementFingerprint,modules.ffprobe,
           analysis.durationMs,metadata.streams.map(row=>[row.index,row.codec_type])])
         const started=performance.now()
@@ -1827,7 +1853,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         if(comparisonMux) session.packet ??= freezeComparisonEvidence(comparisonKey, sourcePacketMetrics)
         if(contextPacketAccounting)contextPacketReceipt={key,fingerprint:freezeComparisonEvidence(key,sourcePacketMetrics).digest,reused}
         sourceSizeProjection=projectRetainedPacketBudget({sourceBytes:Number(input.size),durationMs:analysis.durationMs,
-          videoIndex:video.index,retainedIndexes:retainedStreams.map(row=>row.index),
+          videoIndex:video.index,retainedIndexes:retainedPlan.timed,fixedRetainedBytes:retainedPlan.fixedBytes,
           ...sourcePacketMetrics,sameContainer:path.extname(sourcePath).toLowerCase()===outputExtension})
         if(sourceSizeProjection.status==='observed-packet-budget'){
           retainedBytesPerSecond=sourceSizeProjection.effectiveRetainedBytesPerSecond
@@ -2683,7 +2709,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       const { resolveFullFileReferencePilot } = await import('./optimstream-adaptive-calibration.mjs')
       const pilot=resolveFullFileReferencePilot(modules.options.fullFileReferenceCapture,sourceKey,catalogue)
       if(sourceIdentity.kind!=='filesystem-v1'||!nativeMetric||grainPolicy!=='preserve'||
-        !auditPlan?.independent||!(maximumOutputBytesPerSecond>0)||retainedStreams.some(stream=>!['audio','subtitle'].includes(stream.codec_type)))
+        !auditPlan?.independent||!(maximumOutputBytesPerSecond>0))
         throw new Error('Full-file reference capture requires a supported native scoring model, known retention rates and an independent audit plan')
       const pilotSignal=pilot&&AbortSignal.timeout(pilot.timeoutSeconds*1000)
       const referenceSignal=pilotSignal?(parentSignal?AbortSignal.any([parentSignal,pilotSignal]):pilotSignal):parentSignal
@@ -2693,7 +2719,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         await modules.packetScanner.scanFFprobePacketMetrics(modules.ffprobe,file,{signal:referenceSignal,inputArgs:localInput}))
       const timingAnalysis=sourcePacketMetrics?modules.packetScanner.applyPacketMetricsToAnalysis(analysis,sourcePacketMetrics):await completeAnalysis(sourcePath,analysis)
       const copyHash=file=>runner.run(modules.ffmpeg,['-v','error','-i',file,'-map','0:a?','-map','0:s?','-c','copy','-f','streamhash','-hash','sha256','-'],referenceSignal)
-      const sourceCopyHash=retainedStreams.length?(await copyHash(sourcePath)).trim():undefined
+      const sourceCopyHash=timedStreams.length?(await copyHash(sourcePath)).trim():undefined
       const dispositionSignature=streams=>streams.filter(stream=>['audio','subtitle'].includes(stream.codec_type))
         .map(stream=>[stream.codec_type,Object.keys(stream.disposition??{}).filter(flag=>stream.disposition[flag]===1).sort()])
       // One private full encode at a time. Do not prune oversized reference
@@ -2728,13 +2754,15 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
             if(!policy.sameOptimizationMetricContract(metricBasis,quality.metricBasis))
               throw new Error('Full-file reference metric contract changed')
             const stagedMetadata=await readProbeMetadata(measurement,modules.ffprobe,
-              ['-v','error',...localInput,'-show_format','-show_streams','-of','json',staged],referenceSignal)
+              ['-v','error',...localInput,'-show_format','-show_streams','-show_data_hash','sha256','-of','json',staged],referenceSignal)
             const outputAnalysis=await completeAnalysis(staged,modules.parser.parseFFprobeOutput(staged,stagedMetadata))
             await modules.verify.verifyCompletedOutputStreams({sourceAnalysis:analysis,timingAnalysis,outputAnalysis,options,
               params:{encoder:point.encoder,expectedAudioCount:analysis.audioTracks.length,
                 expectedSubtitleCount:analysis.subtitleTracks.length,sourceHdrFormat:analysis.video?.hdrFormat},
               runner,binary:modules.ffmpeg,outputPath:staged,signal:referenceSignal})
-            if(retainedStreams.length&&(JSON.stringify(dispositionSignature(metadata.streams))!==JSON.stringify(dispositionSignature(stagedMetadata.streams))||
+            if(JSON.stringify(retainedAttachmentSignature(metadata.streams))!==JSON.stringify(retainedAttachmentSignature(stagedMetadata.streams)))
+              throw new Error('Retained attachment evidence differs in full-file reference')
+            if(timedStreams.length&&(JSON.stringify(dispositionSignature(metadata.streams))!==JSON.stringify(dispositionSignature(stagedMetadata.streams))||
               sourceCopyHash!==(await copyHash(staged)).trim()))throw new Error('Retained stream evidence differs in full-file reference')
             if(!await sourceUnchanged())throw new Error('Source changed during full-file reference')
             const row={...point,metricBasis:quality.metricBasis,actualOutputBytes,actualEncodeWallMs,
@@ -4336,7 +4364,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         auditComplete:freshCompleteAudit,
         outputPlanIndependent:qualifiedOutputPlan?.independent===true}):undefined
     if(anchoredApproval?.status==='validated'&&(!nativeMetric||!measurementKey||
-      modules.options.videoRateCeiling!==undefined||retainedStreams.some(s=>!['audio','subtitle'].includes(s.codec_type))))
+      modules.options.videoRateCeiling!==undefined))
       anchoredApproval={status:'insufficient-validation',reason:'unsupported-selected-execution-contract',liveQualification:false}
     if(anchoredApproval?.status==='validated')
       recommendationPanel=applyCalibratedCardinality(recommendationPanel,anchoredApproval,policy.candidateEncodingKey)
@@ -4346,7 +4374,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         auditComplete:freshCompleteAudit,
         outputPlanIndependent:qualifiedOutputPlan?.independent===true,
         eligible:Boolean(nativeMetric&&measurementKey&&sourceIdentity.kind==='filesystem-v1'&&modules.options.videoRateCeiling===undefined&&
-          retainedStreams.every(s=>['audio','subtitle'].includes(s.codec_type))&&recommendationPanel?.recommendations.every(row=>isFeasibleAnchoredRecommendation(row,recommendationOptions)))})
+          recommendationPanel?.recommendations.every(row=>isFeasibleAnchoredRecommendation(row,recommendationOptions)))})
       :undefined
     let executionApproval=anchoredApproval?.status==='validated'?anchoredApproval:stagingApproval
     if(recommendationPanel&&(qualificationHistory.length||cachedAuditExposure)){
@@ -4597,7 +4625,10 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
                   expectedSubtitleCount: analysis.subtitleTracks.length, sourceHdrFormat: analysis.video?.hdrFormat },
                 runner, binary: modules.ffmpeg, outputPath: staged, signal,
               }))
-              if (retainedStreams.length) {
+              if (JSON.stringify(retainedAttachmentSignature(metadata.streams)) !== JSON.stringify(retainedAttachmentSignature(stagedMetadata.streams))) {
+                throw new Error('Retained attachment payload or metadata changed')
+              }
+              if (timedStreams.length) {
                 const dispositionSignature = streams => streams
                   .filter(stream => stream.codec_type === 'audio' || stream.codec_type === 'subtitle')
                   .map(stream => [stream.codec_type, Object.keys(stream.disposition ?? {}).filter(flag => stream.disposition[flag] === 1).sort()])

@@ -2,7 +2,7 @@ import { jointAuditContinuationScope, sampleProjectionCutoff, buildLocalSearchCa
 import { candidateDeviceKey, candidateFamilyKey, candidateEncodingKey, optimStreamMeasurementKey, optimStreamMeasurementScope, optimStreamCommandFingerprint, optimStreamObservationMatches, hashOptimStreamSourceIdentity, resolveOptimStreamSourceIdentity, optimStreamSourceKey, sameOptimStreamSourceStat } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
 import { summarizeSoftwareDecodeChecks, auditAcquisitionProgress, controlContrastAuditProgress, comparableQualityDiscoveryProbe, hasPositiveCompletedSavings, acquisitionCoordinateToken, searchDecisionProgress, continuationEconomicsProgress } from './optimization-measure-synthetic.mjs'
 import { auditRankedFinalists, independentComparisonPlan, independentValidationPlan, finalistValidationReserveMs, createOptimizationTimeBudget, estimateFinalistPanelMs, planActionableFinalistReserve, evaluateFinalistMeasurement, validateSelectionBindings, createIndependentFinalistPanel, selectIndependentPanelFinalist } from '../src/main/services/OptimizationFinalistValidation.mjs'
-import { optimStreamReportBinding, isTemporalContextPacketStudy, projectedVideoRateCeiling, projectRetainedPacketBudget, resolveTargetMuxPacketBudget, estimateIncrementalMuxOverhead, selectedOutputSizeRejection, matchedOutputQualityRejection, assessmentArtifactReceipt } from './optimization-measure-synthetic.mjs'
+import { optimStreamReportBinding, isTemporalContextPacketStudy, projectedVideoRateCeiling, projectRetainedPacketBudget, retainedStreamAccounting, retainedAttachmentSignature, resolveTargetMuxPacketBudget, estimateIncrementalMuxOverhead, selectedOutputSizeRejection, matchedOutputQualityRejection, assessmentArtifactReceipt } from './optimization-measure-synthetic.mjs'
 import { spawnSync } from 'node:child_process'
 import { requestErrorEnvelope } from '../src/shared/optimstream-protocol.mjs'
 import { nativeOptimStreamCacheDirectory, resolveOptimStreamStorage } from '../src/main/services/transcoding/OptimStreamDataDirectory.mjs'
@@ -1725,6 +1725,64 @@ test('offline candidate identity retains the persisted live tuple format', () =>
   assert.deepEqual(JSON.parse(candidateFamilyKey(controlled)),
     ['nvenc_h265', 'gpu:0', 'p5', 'nvenc-hevc-constqp', 10, 'lookahead-off'])
   assert.notEqual(candidateEncodingKey(controlled), candidateEncodingKey({ ...controlled, measuredBitDepth: 8 }))
+})
+
+test('retained stream policy accounts for fixed bytes once and refuses unsupported mapping', () => {
+  const streams = [{ codec_type: 'video', index: 0 }, { codec_type: 'audio', index: 1 },
+    { codec_type: 'attachment', index: 2, extradata_size: 100 }]
+  const plan = retainedStreamAccounting(streams, '.mkv')
+  assert.deepEqual(plan, { timed: [1], fixedBytes: 100 })
+  const input = { sourceBytes: 1000, durationMs: 10000, videoIndex: 0, retainedIndexes: plan.timed,
+    fixedRetainedBytes: plan.fixedBytes, streamBytes: { 0: 700, 1: 150 } }
+  const same = projectRetainedPacketBudget({ ...input, sameContainer: true })
+  assert.equal(same.retainedPayloadBytes, 250)
+  assert.equal(same.sourceContainerResidualBytes, 50)
+  assert.equal(same.effectiveRetainedBytesPerSecond, 30)
+  const other = projectRetainedPacketBudget({ ...input, sameContainer: false })
+  assert.equal(other.muxEvidence, 'target-mux-overhead-unmeasured')
+  assert.equal(resolveTargetMuxPacketBudget(other, { additionalMuxAllowanceBytes: 10 }, input.durationMs).effectiveRetainedBytesPerSecond, 26)
+  assert.throws(() => retainedStreamAccounting(streams, '.mp4'), /Unsupported retained stream.*attachment/)
+  assert.throws(() => retainedStreamAccounting([{ codec_type: 'data' }], '.mkv'), /Unsupported retained stream.*data/)
+  assert.throws(() => retainedStreamAccounting([{ codec_type: 'attachment' }], '.mkv'), /byte count is unavailable/)
+  assert.throws(() => retainedAttachmentSignature(streams), /payload hash is unavailable/)
+})
+
+test('real Matroska attachment survives the canonical full-file encoder mapping', {
+  skip: process.env.TOTALITY_FFMPEG_SMOKE !== '1' && 'set TOTALITY_FFMPEG_SMOKE=1 for the real FFmpeg smoke',
+}, async () => {
+  const temp = mkdtempSync(path.join(os.tmpdir(), 'optimstream-attachment-'))
+  const source = path.join(temp, 'source.mkv')
+  const target = path.join(temp, 'encoded.mkv')
+  const attachment = path.join(temp, 'notes.txt')
+  const run = (binary, args) => {
+    const result = spawnSync(binary, args, { encoding: 'utf8', timeout: 30_000 })
+    assert.equal(result.status, 0, result.stderr || result.error?.message)
+    return result.stdout
+  }
+  const probe = file => JSON.parse(run('ffprobe',
+    ['-v', 'error', '-show_streams', '-show_format', '-show_data_hash', 'sha256', '-of', 'json', file]))
+  try {
+    writeFileSync(attachment, 'fixed bytes, not a per-window rate')
+    run('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i',
+      'testsrc2=size=64x64:rate=4', '-t', '3', '-c:v', 'ffv1', '-threads', '1', '-attach', attachment,
+      '-metadata:s:t:0', 'mimetype=text/plain', source])
+    const metadata = probe(source)
+    const fixed = retainedStreamAccounting(metadata.streams, '.mkv')
+    assert.equal(fixed.fixedBytes, statSync(attachment).size)
+    await withPolicy(async (_, __, ___, modules) => {
+      const analysis = modules.parser.parseFFprobeOutput(source, metadata)
+      const options = { encoder: 'x265', targetCodec: 'hevc', preset: 'ultrafast', crf: 28 }
+      const template = modules.command.TranscodeCommandFactory.buildMeasuredCandidateTemplate(options, analysis, '.mkv')
+      run('ffmpeg', template.map(arg => arg === '<input>' ? source : arg === '<output>' ? target : arg))
+      const packetMetrics = await modules.packetScanner.scanFFprobePacketMetrics('ffprobe', source)
+      const budget = projectRetainedPacketBudget({ ...packetMetrics, sourceBytes: statSync(source).size,
+        durationMs: analysis.durationMs, videoIndex: analysis.video.index, retainedIndexes: fixed.timed,
+        fixedRetainedBytes: fixed.fixedBytes, sameContainer: true })
+      assert.equal(budget.status, 'observed-packet-budget')
+      assert.equal(budget.retainedPayloadBytes, fixed.fixedBytes)
+      assert.deepEqual(retainedAttachmentSignature(probe(target).streams), retainedAttachmentSignature(metadata.streams))
+    }, false, { software: true })
+  } finally { rmSync(temp, { recursive: true, force: true }) }
 })
 
 test('real low-resolution SDR measurement does not manufacture a calibrated quality contract', {
