@@ -4263,7 +4263,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     progress?.('search-stop: ' + searchStop)
     trace?.('search-stop', { reason: searchStop, searchElapsedMs: tuningElapsedMs, finalistValidationReserveMs: budget.reserveMs, attempted: attempted.size, resolved: resolvedCount,
       measured: measured.length, probeFailures, catalogueSize: catalogue.length, stopping, economicStop: search.economicStop,
-      unsupportedCount: search.unsupportedKeys.size })
+      unsupportedCount: search.unsupportedKeys.size, activeCatalogueSizes: search.activeCatalogueSizes })
     const economics = { sourceDurationSeconds: analysis.durationMs / 1000, sourceSizeBytes: Number(input.size),
       searchWallSeconds: tuningElapsedMs / 1000, verificationSeconds: budget.reserveMs / 1000,
       bytesPerComputeSecond: policy.configuredOptimStreamComputeValue() }

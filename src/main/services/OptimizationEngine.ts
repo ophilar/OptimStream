@@ -215,8 +215,10 @@ export function createOptimizationEngine(deadline: number | (() => number), solv
   const dispatchDeferred = new Set<string>()
   const unsupportedKeys = new Set<string>()
   const unresolvedReasons = new Map<string, string>()
+  const activeCatalogueSizes = new Set<number>()
   const engine = {
     get unsupportedKeys(): ReadonlySet<string> { return unsupportedKeys },
+    get activeCatalogueSizes(): readonly number[] { return [...activeCatalogueSizes].sort((a, b) => a - b) },
     solverKind: solver.kind,
     get noProbeFits() { return noProbeFits },
     get noSafeProbe() { return noSafeProbe },
@@ -248,6 +250,7 @@ export function createOptimizationEngine(deadline: number | (() => number), solv
       signal: AbortSignal | undefined,
       context: OptimizationSolverContext,
     ): Promise<CandidateEncodingParameters[]> {
+      activeCatalogueSizes.add(context.catalogue.length)
       if (noProbeFits) return []
       dispatchEstimateMs = undefined
       lastPrediction = undefined
