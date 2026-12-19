@@ -185,4 +185,17 @@ Both reported measurement-deadline, not convergence. The revised first staged re
 
 Phase-event intervals account for 396.85 s scoring and 97.24 s sample encoding in the control, versus 427.11 s scoring and 78.60 s encoding in the revised run. These are approximate wall-time allocations, not CPU utilization or GPU profiling. The aborted revised attempt (separate evidence) hit the former host cutoff after 288.562 s at 2.89 GiB available RAM, despite 827.10 MiB job peak; no discovery result was issued. That cutoff was removed for the revised retry.
 
-Lower Decks policy 80 cold discovery completed in 423.093 s supervised (360.029 s solver), with 13 saved tuning and 14 audit observations. It used 100.522 s of a 100.698 s audit reserve, finished 2/3 blocks, and issued zero approvals. Job commit peaked at 1551.51 MiB. The first tuning result was NVENC AV1 P5 CQ10 10-bit, denoised VMAF 99.63/97.45, CAMBI 0.35 and 5.45% projected savings; it was not qualified for a full encode. The failed initial scratch setup was corrected in this run. Warm discovery was still in progress as of 23:32 Israel; actual bytes, full decode, streams and independent output quality remain pending on this build.
+Lower Decks policy 80 cold discovery completed in 423.093 s supervised (360.029 s solver), with 13 saved tuning and 14 audit observations. It used 100.522 s of a 100.698 s audit reserve, finished 2/3 blocks, and issued zero approvals. Job commit peaked at 1551.51 MiB. The first tuning result was NVENC AV1 P5 CQ10 10-bit, denoised VMAF 99.63/97.45, CAMBI 0.35 and 5.45% projected savings; it was not qualified for a full encode. The failed initial scratch setup was corrected in this run.
+
+
+### Lower Decks warm and full-output attempts
+
+On policy 80 / a082936, warm discovery finished all three independent audit blocks and issued three staging approvals. It reused 13 tuning and 6 audit observations, reported 526.097 s solver time (529.516 s supervised), and used 104.093 s of a 118.226 s audit reserve. It still reported a measurement deadline, not convergence.
+
+| Approved selection | Build at launch | Full container bytes (source: 8,242,409,491) | Savings | Primary mean / P5 delta | Denoised mean / P5 delta | Attempt wall s | Result |
+|---|---|---:|---:|---|---|---:|---|
+| NVENC HEVC P5 CQ1 10-bit, quarter-res multipass + AQ4 | a082936 | 2,879,434,863 | 65.07% | -0.2563 / +0.02715 | -0.2776 / -0.01569 | 214.719 | Matched primary mean rejection |
+| NVENC AV1 P5 CQ22.5 10-bit, lookahead off | a082936 | 2,073,943,985 | 74.84% | -0.1132 / +0.05876 | +0.009541 / +0.2127 | 220.788 | Matched primary mean rejection |
+| NVENC HEVC P5 CQ1 10-bit, lookahead off + AQ4 | ee93844 | 2,843,674,363 | 65.50% | -0.09278 / -0.4563 | -0.04328 / -0.5190 | 294.890 | Matched primary mean and P5 rejection |
+
+Deltas compare the fully encoded output against its own approved finalist on the same 72 frames; they are not deltas against the original. The third attempt used the same policy-80 approval after the catalogue-diagnostics commit, not a new discovery. All three attempts stopped at matched primary quality with no verified output; full decode, retained-stream acceptance and independent-output quality were not reached. All three rejected staging files were absent after completion. Keep the original and hold release. For follow-up, investigate matched sample-to-full mean shifts without weakening the acceptance rule on these same results; candidate 2 is a useful paired case because both denoised measures improved while the primary mean fell.
