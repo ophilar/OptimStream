@@ -42,11 +42,15 @@ export interface FrameMetricScorer {
 }
 
 export class FfmpegFrameMetricScorer implements FrameMetricScorer {
-  readonly requiredFilters = ['libvmaf'] as const
-  constructor(private readonly runner: MeasurementProcessRunner) {}
+  readonly requiredFilters: readonly string[]
+  constructor(private readonly runner: MeasurementProcessRunner,
+    private readonly filterName: 'libvmaf' | 'vmafx' = 'libvmaf',
+    private readonly backend?: 'cuda' | 'sycl' | 'hip' | 'metal' | 'cpu') {
+    this.requiredFilters = [filterName]
+  }
 
   fingerprint(binary: string, signal?: AbortSignal): Promise<string> {
-    return this.runner.run(binary, ['-hide_banner', '-h', 'filter=libvmaf'], signal)
+    return this.runner.run(binary, ['-hide_banner', '-h', `filter=${this.filterName}`], signal)
   }
 
   async score(request: FrameMetricRequest) {
@@ -84,15 +88,19 @@ export class FfmpegFrameMetricScorer implements FrameMetricScorer {
       const limit = frameLimit === undefined ? '' : 'trim=end_frame=' + frameLimit + ','
       const normalize = metric.preprocessing ? metric.preprocessing + ',' : ''
       const scaling = metric.scaling ? metric.scaling + ',' : ''
-      const threads = metric.threads ? ':n_threads=' + metric.threads : ''
-      const cambiFeature = metric.model === HDR_VMAF_V1_MODEL ? '' : ':feature=name=cambi'
       const branch = (input: string, filter: string | undefined, output: string) =>
         input + prefix + (filter ? filter + ',' : '') + scaling + normalize + limit + 'settb=AVTB,setpts=N[' + output + ']'
       const d = shared ? 'd' + i : 'd', r = shared ? 'r' + i : 'r'
+      const model = this.filterName === 'vmafx'
+        ? `model=version=${metric.model}\\:name=vmaf${this.backend ? `:backend=${this.backend}` : ''}`
+        : `model=version=${metric.model}`
+      const feature = metric.model === HDR_VMAF_V1_MODEL ? '' :
+        (this.filterName === 'vmafx' ? ':feature=cambi' : ':feature=name=cambi')
+      const workerOptions = metric.threads ? (this.filterName === 'vmafx' ? ':threads=' + metric.threads : ':n_threads=' + metric.threads) : ''
       return [branch(shared ? '[di' + i + ']' : '[0:v]', distortedFilter, d),
         branch(shared ? '[ri' + i + ']' : '[1:v]', referenceFilter, r),
-        '[' + d + '][' + r + ']libvmaf=model=version=' + metric.model + threads + ':shortest=1:repeatlast=0' +
-          cambiFeature + ":log_fmt=json:log_path='" + escapedPath + "'" + (shared ? '[score' + i + ']' : '')].join(';')
+        '[' + d + '][' + r + ']' + this.filterName + '=' + model + workerOptions + ':shortest=1:repeatlast=0' +
+          feature + ":log_fmt=json:log_path='" + escapedPath + "'" + (shared ? '[score' + i + ']' : '')].join(';')
     })
     const graph = [...splits, ...graphs].join(';')
     const maps = shared ? requests.flatMap((_, i) => ['-map', '[score' + i + ']']) : []
@@ -131,5 +139,13 @@ export class FfmpegFrameMetricScorer implements FrameMetricScorer {
       }
       return { vmafScores: log.frames.map(frame => frame.metrics.vmaf), cambiScores: log.frames.map(frame => frame.metrics[banding]) }
     }))
+  }
+}
+
+/** VMAFx scorer with an explicitly selected backend. It fails when the
+ * requested filter or backend is unavailable and never falls back silently. */
+export class VmafxFrameMetricScorer extends FfmpegFrameMetricScorer {
+  constructor(runner: MeasurementProcessRunner, backend: 'cuda' | 'sycl' | 'hip' | 'metal' | 'cpu') {
+    super(runner, 'vmafx', backend)
   }
 }

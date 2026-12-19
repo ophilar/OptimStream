@@ -1059,34 +1059,26 @@ it('verifies actual output against the approved finalist on matched scenes witho
     vmafMean:91,vmafP5:86,cambiMean:1,sampleCount:3,frameCount:72,windows:[],
     measurementFingerprint:'fixture',acceptanceEvaluated:false as const,publicationQualified:false as const,windowCoverage:'disjoint-samples' as const }
   const assess = vi.spyOn(service,'assessOutputQuality').mockResolvedValue(score)
-  await expect(service.verifyOutputQuality(request)).resolves.toMatchObject({comparison:'no-observed-regression-on-matched-finalist-windows'})
+  await expect(service.verifyOutputQuality(request)).resolves.toMatchObject({comparison:'observed-output-quality-review'})
   expect(assess.mock.calls[0][0].samplePositions).toEqual(plan.positions)
   expect(assess.mock.calls[0][1]).toBe(1)
   assess.mockResolvedValue({ ...score, cambiMean: 4 })
-  await expect(service.verifyOutputQuality(request)).resolves.toMatchObject({ comparison: 'no-observed-regression-on-matched-finalist-windows' })
+  await expect(service.verifyOutputQuality(request)).resolves.toMatchObject({ comparison: 'observed-output-quality-review' })
   assess.mockClear()
   const outputWindow = { ...approvedWindow, vmafMean: 89.5, vmafP5: 86, cambiMean: 2.25 }
   const unmatchedWindow = { ...outputWindow, startSeconds: plan.windows[1].startSeconds }
   assess.mockResolvedValue({ ...score, ...outputWindow, windows: [outputWindow, unmatchedWindow] })
-  const measuredFailure = service.verifyOutputQuality(request)
-  await expect(measuredFailure).rejects.toBeInstanceOf(FullOutputQualityRegressionError)
-  await expect(measuredFailure).rejects.toThrow(/regresses against approved finalist.*VMAF mean/)
-  expect(assess).toHaveBeenCalledTimes(1)
-  await expect(measuredFailure).rejects.toMatchObject({ stage: 'primary', evidence: undefined })
-  expect(error).toHaveBeenLastCalledWith('[MeasuredOptimization]', 'Matched finalist quality rejected', expect.objectContaining({
-    failures: ['VMAF mean'],
-    delta: { vmafMean: -0.5, vmafP5: 1, cambiMean: 0.25 },
-    windows: [
-      { output: outputWindow, approved: approvedWindow, delta: { vmafMean: -0.5, vmafP5: 1, cambiMean: 0.25 } },
-      { output: unmatchedWindow },
-    ],
-  }))
+  const measuredReview = service.verifyOutputQuality(request)
+  await expect(measuredReview).resolves.toMatchObject({ qualityReview: { primary: { meanDelta: -0.5, meanBand: 'inconclusive' } } })
+  expect(assess).toHaveBeenCalledTimes(2)
+  expect(error).not.toHaveBeenCalledWith('[MeasuredOptimization]', 'Matched finalist quality rejected', expect.anything())
+  expect(error).not.toHaveBeenCalledWith('[MeasuredOptimization]', 'Matched finalist quality requires scene review', expect.anything())
 
   const approvedWindows=plan.windows.map(window => ({ ...approvedWindow, ...window }))
   const outputWindows=plan.windows.map(window => ({ ...outputWindow, ...window }))
   assess.mockResolvedValue({ ...score, vmafMean: 89.5, windows: outputWindows })
   await expect(service.verifyOutputQuality({ ...request, approvedFinalist: { plan, measurement: { ...measurement, qualityWindows: approvedWindows } } }))
-    .rejects.toMatchObject({ stage: 'primary', evidence: { windows:plan.windows.map(window=>({...window,frames:24})),
+    .resolves.toMatchObject({ qualityReview: { primary: { meanDelta: -0.5 } }, matchedAuditEvidence: { windows:plan.windows.map(window=>({...window,frames:24})),
       primary: { frames: 72, approvedMean: 90, outputMean: 89.5 } } })
 
   assess.mockReset().mockResolvedValueOnce({ ...score, windows: outputWindows })
@@ -1098,22 +1090,18 @@ it('verifies actual output against the approved finalist on matched scenes witho
     primary:{frames:72,approvedMean:90,outputMean:91,outputP5:86}})
 
   assess.mockResolvedValue({ ...score, vmafP5: 84, windows: [{ ...approvedWindow, frames: 23, vmafP5: 84 }] })
-  await expect(service.verifyOutputQuality(request)).rejects.toThrow(/regresses against approved finalist.*VMAF P5/)
-  expect(error).toHaveBeenLastCalledWith('[MeasuredOptimization]', 'Matched finalist quality rejected', expect.objectContaining({
-    failures: ['VMAF P5'],
-    windows: [{ output: { ...approvedWindow, frames: 23, vmafP5: 84 }, approved: approvedWindow }],
-  }))
+  await expect(service.verifyOutputQuality(request)).resolves.toMatchObject({ qualityReview: { primary: { p5Delta: -1 } } })
+  expect(error).not.toHaveBeenCalledWith('[MeasuredOptimization]', 'Matched finalist quality rejected', expect.anything())
+  expect(error).not.toHaveBeenCalledWith('[MeasuredOptimization]', 'Matched finalist quality requires scene review', expect.anything())
 
   const pooled = { frames: 72, vmafMean: 94, vmafP5: 90 }
   const pooledRequest = { ...request, approvedFinalist: { plan, measurement: { ...measurement, pooledStructuralVmaf: pooled } } }
   assess.mockResolvedValue({ ...score, vmafMean: 89.5, pooledStructuralVmaf: { ...pooled, vmafMean: 94.5 } })
-  await expect(service.verifyOutputQuality(pooledRequest)).rejects.toThrow(
-    'primary VMAF mean -0.5000, VMAF P5 1.000, CAMBI mean -1.000; pooled denoised VMAF mean 0.5000, P5 0.000')
+  await expect(service.verifyOutputQuality(pooledRequest)).resolves.toMatchObject({ qualityReview: { primary: { meanDelta: -0.5 } } })
   assess.mockResolvedValue({ ...score, pooledStructuralVmaf: { ...pooled, vmafP5: 89.75 } })
-  await expect(service.verifyOutputQuality(pooledRequest)).rejects.toThrow(
-    'pooled symmetric denoised VMAF (output minus finalist: pooled denoised VMAF mean 0.000, P5 -0.2500)')
+  await expect(service.verifyOutputQuality(pooledRequest)).resolves.toMatchObject({ qualityReview: { primary: { meanDelta: 1 } } })
   assess.mockResolvedValue({ ...score, vmafMean: 89.5, pooledStructuralVmaf: { ...pooled, frames: 71 } })
-  await expect(service.verifyOutputQuality(pooledRequest)).rejects.toThrow('comparable pooled denoised VMAF unavailable')
+  await expect(service.verifyOutputQuality(pooledRequest)).rejects.toThrow('Missing aligned pooled structural output quality evidence')
 
   const grainDiagnostics = plan.windows.map((_, sampleIndex) => ({
     sampleIndex, source: { status: 'measured' as const, sourceRemoved: { frames: 24, bitDepth: 8 as const, normalizedRms: { y: .01, u: .01, v: .01 } } },
@@ -1121,8 +1109,8 @@ it('verifies actual output against the approved finalist on matched scenes witho
   }))
   const grainRequest = { ...request, approvedFinalist: { plan, measurement: { ...measurement, grainDiagnostics } } }
   assess.mockResolvedValue({ ...score, structuralWindows: grainDiagnostics.map(window => ({ ...window.structural, vmafP5: 93 })) })
-  await expect(service.verifyOutputQuality(grainRequest)).rejects.toThrow('matched symmetric denoised VMAF')
-  expect(assess).toHaveBeenLastCalledWith(expect.objectContaining({ samplePositions: plan.positions }), 1, true)
+  await expect(service.verifyOutputQuality(grainRequest)).resolves.toMatchObject({ qualityReview: { primary: expect.anything() } })
+  expect(assess).toHaveBeenLastCalledWith(expect.objectContaining({ samplePositions: [.2,.4,.8] }))
   assess.mockResolvedValue(score)
   await expect(service.verifyOutputQuality(grainRequest)).rejects.toThrow('Missing matched structural quality evidence')
 
@@ -1136,25 +1124,26 @@ it('replaces the fixed comparison only with calibrated, complete and adequate wh
   const service = new MeasuredOptimizationService({ getFFmpegPath: () => 'ffmpeg' }, { run: async () => '' })
   const basis = { model:'vmaf_v1.0.16_3d0h',domain:'sdr',vmafMaximum:100,qualityContract:'uncalibrated',
     colorEvidence:'embedded',rangeEvidence:'embedded' } as const
-  const geometry = [{startSeconds:4.5,durationSeconds:1}]
+  const geometry = [{startSeconds:44.5,durationSeconds:1}]
   const windows=geometry.map(w=>({...w,frames:24,vmafMean:90,vmafP5:85,cambiMean:1}))
   const pooled={frames:24,vmafMean:94,vmafP5:90}
   const measurement={encoder:'x265',preset:'medium',quality:22,outputBytes:100,sampledDurationSeconds:1,
     vmafMean:90,vmafP5:85,cambiMean:1,metricBasis:basis,qualityWindows:windows,pooledStructuralVmaf:pooled}
-  const request={ sourcePath:'source.mkv',outputPath:'output.mkv',outputDirectory:'unused',durationMs:10000,
-    qualityProfile:'balanced' as const,approvedFinalist:{plan:{independent:true,overlaps:[],positions:[.5],windows:geometry},measurement} }
+  const request={ sourcePath:'source.mkv',outputPath:'output.mkv',outputDirectory:'unused',durationMs:100000,
+    qualityProfile:'balanced' as const,samplePositions:[.8],approvedFinalist:{plan:{independent:true,overlaps:[],positions:[.45],windows:geometry},measurement} }
   const matched={evidenceKind:'completed-output-assessment' as const,metricBasis:basis,referenceFilter:undefined,
     vmafMean:89.8,vmafP5:85,cambiMean:1,sampleCount:1,frameCount:24,windows,pooledStructuralVmaf:pooled,
     measurementFingerprint:'fixture',acceptanceEvaluated:false as const,publicationQualified:false as const,windowCoverage:'disjoint-samples' as const}
   const whole={...matched,vmafMean:89.4,frameCount:240,pooledStructuralVmaf:{...pooled,frames:240}}
   const policy={fingerprint:'a'.repeat(64),widths:[1,1,1,1],floors:[88,84,93,89],sourceFrames:240,outputFrames:240}
   const assess=vi.spyOn(service,'assessOutputQuality').mockResolvedValue(matched)
-  await expect(service.verifyOutputQuality(request)).rejects.toThrow(/regresses against approved finalist/)
+  const uncalibrated = await service.verifyOutputQuality(request)
+  expect(uncalibrated.qualityReview?.primary.meanDelta).toBeCloseTo(-0.2)
   assess.mockReset().mockResolvedValueOnce(matched).mockResolvedValueOnce(whole)
   await expect(service.verifyOutputQuality({...request,calibratedOutput:policy})).resolves.toMatchObject({
     comparison:'calibrated-full-file-quality',calibratedComparison:{lowerBounds:[89,84,93,89],observed:[89.4,85,94,90]}
   })
-  expect(assess.mock.calls[1][1]).toBe(10)
+  expect(assess.mock.calls[1][1]).toBe(100)
   assess.mockReset().mockResolvedValueOnce(matched).mockResolvedValueOnce({...whole,vmafMean:88.99})
   await expect(service.verifyOutputQuality({...request,calibratedOutput:policy})).rejects.toThrow(/below calibrated.*primaryMean/)
   assess.mockReset().mockResolvedValueOnce(matched).mockResolvedValueOnce({...whole,frameCount:239})

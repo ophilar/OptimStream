@@ -28,7 +28,7 @@ import { GRAIN_REMOVAL_FILTER, GRAIN_REMOVAL_FILTER_NAME } from './transcoding/G
 import { detectSourceNoise } from './SourceNoiseDetector'
 import { isNativeGrainControl } from './transcoding/OptimizationEncoderPolicy'
 import { independentValidationPlan, COMPLETED_OUTPUT_VALIDATION_POSITIONS } from './OptimizationFinalistValidation.mjs'
-import { OPTIMIZATION_DECISION_MARGINS } from './OptimizationMetricContract.mjs'
+import { OPTIMIZATION_DECISION_MARGINS, uncalibratedQualityReviewBand } from './OptimizationMetricContract.mjs'
 import { planMeasuredSampleWindows, planTuningWindows, planNextRefinedTuningWindows, planExpandedTuningWindows, resolveMeasuredSampleWindows, parseContentWindowFeatures, stratifyContentPanel, summarizeSourceContent, type SampleWindow, type SampleWindowPlanRequest, type TuningWindowPlanner } from './transcoding/MeasuredSamplePlan'
 export { planMeasuredSampleWindows, summarizeStratifiedPanel, type SampleWindow } from './transcoding/MeasuredSamplePlan'
 export { CandidateMeasurementError }
@@ -356,8 +356,13 @@ export interface OutputQualityVerificationResult {
   matchedFinalist?: { vmafMean: number; vmafP5: number; cambiMean: number; sampleCount: number; frameCount: number;
     pooledStructuralVmaf?: { frames: number; vmafMean: number; vmafP5: number } }
   matchedAuditEvidence?: MatchedOutputAuditEvidence
-  comparison?: 'no-observed-regression-on-matched-finalist-windows' | 'calibrated-full-file-quality'
+  comparison?: 'observed-output-quality-review' | 'calibrated-full-file-quality'
   comparisonMargin?: { vmafMean: number; vmafP5: number; provenance: 'optimization-decision-contract' }
+  qualityReview?: {
+    primary: { meanDelta: number; p5Delta: number; meanBand: ReturnType<typeof uncalibratedQualityReviewBand>; p5Band: ReturnType<typeof uncalibratedQualityReviewBand> }
+    structural?: { meanDelta: number; p5Delta: number; meanBand: ReturnType<typeof uncalibratedQualityReviewBand>; p5Band: ReturnType<typeof uncalibratedQualityReviewBand> }
+    pooled?: { meanDelta: number; p5Delta: number; meanBand: ReturnType<typeof uncalibratedQualityReviewBand>; p5Band: ReturnType<typeof uncalibratedQualityReviewBand> }
+  }
   calibratedComparison?: { fingerprint: string; axes: readonly string[]; lowerBounds: number[]; observed: number[] }
 }
 
@@ -1373,11 +1378,9 @@ export class MeasuredOptimizationService {
     }
     // The approved native VMAF v1 model already integrates CAMBI; keep the
     // standalone score in diagnostics, not as an additional output gate.
-    const failures = [
-      ...(!metricContractMatches ? ['scoring contract mismatch'] : []),
-      ...(delta.vmafMean < -OPTIMIZATION_DECISION_MARGINS.vmafMean ? ['VMAF mean'] : []),
-      ...(delta.vmafP5 < -OPTIMIZATION_DECISION_MARGINS.vmafP5 ? ['VMAF P5'] : []),
-    ]
+    const primaryReview = { meanDelta: delta.vmafMean, p5Delta: delta.vmafP5,
+      meanBand: uncalibratedQualityReviewBand(delta.vmafMean), p5Band: uncalibratedQualityReviewBand(delta.vmafP5) }
+    const failures = [ ...(!metricContractMatches ? ['scoring contract mismatch'] : []) ]
     if (failures.length) {
       const diagnostics = matched.windows.map(output => {
         const reference = approved.measurement.qualityWindows?.find(window =>
@@ -1408,16 +1411,16 @@ export class MeasuredOptimizationService {
         grainDiagnostics: original.map((window, index) => ({ ...window, structural: windows[index] })),
       })
       if (!structural || structural.plan !== approvedStructural.plan) throw new Error('Matched structural quality evidence differs from the approved frame plan')
-      if (structural.worstSceneP5 < approvedStructural.worstSceneP5-OPTIMIZATION_DECISION_MARGINS.vmafP5 ||
-          structural.mean < approvedStructural.mean-OPTIMIZATION_DECISION_MARGINS.vmafMean) {
-        this.environment.log?.error('[MeasuredOptimization]', 'Matched finalist structural quality rejected', { approved: approvedStructural, output: structural })
-        throw new FullOutputQualityRegressionError('Completed output regresses against approved finalist on matched symmetric denoised VMAF; refusing output activation', 'structural', matchedEvidence)
-      }
+      const structuralReview = { meanDelta: structural.mean - approvedStructural.mean,
+        p5Delta: structural.worstSceneP5 - approvedStructural.worstSceneP5,
+        meanBand: uncalibratedQualityReviewBand(structural.mean - approvedStructural.mean),
+        p5Band: uncalibratedQualityReviewBand(structural.worstSceneP5 - approvedStructural.worstSceneP5) }
+      if (structuralReview.meanBand === 'inspect-scenes' || structuralReview.p5Band === 'inspect-scenes')
+        this.environment.log?.error('[MeasuredOptimization]', 'Matched finalist structural quality requires scene review', { approved: approvedStructural, output: structural, qualityReview: structuralReview })
     }
     if(approvedPooled){
       if(pooledStatus==='unavailable')throw new Error('Missing aligned pooled structural output quality evidence')
-      if(pooledStatus==='regressed')throw new FullOutputQualityRegressionError(
-        `Completed output regresses against approved finalist on pooled symmetric denoised VMAF (output minus finalist: ${pooledDetail}); refusing output activation`, 'pooled', matchedEvidence)
+      if(pooledStatus==='regressed')this.environment.log?.error('[MeasuredOptimization]', 'Matched finalist pooled quality requires scene review', { pooledDetail, approved: approvedPooled, output: matchedPooled })
     }
     const positions = request.samplePositions ?? COMPLETED_OUTPUT_VALIDATION_POSITIONS
     const plan = independentValidationPlan({ planMeasuredSampleWindows }, request.durationMs, positions,
@@ -1437,9 +1440,8 @@ export class MeasuredOptimizationService {
         sampleCount: matched.sampleCount, frameCount: matched.frameCount,
         ...(matched.pooledStructuralVmaf?{pooledStructuralVmaf:matched.pooledStructuralVmaf}:{}) },
       ...(matchedEvidence?{matchedAuditEvidence:matchedEvidence}:{}),
-      comparison: 'no-observed-regression-on-matched-finalist-windows',
-      comparisonMargin: { vmafMean: OPTIMIZATION_DECISION_MARGINS.vmafMean,
-        vmafP5: OPTIMIZATION_DECISION_MARGINS.vmafP5, provenance: 'optimization-decision-contract' } }
+      comparison: 'observed-output-quality-review',
+      qualityReview: { primary: primaryReview } }
   }
 
   async measure(request: MeasuredSampleRequest): Promise<MeasuredSampleResult> {

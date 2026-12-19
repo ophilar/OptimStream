@@ -126,6 +126,14 @@ export async function withPolicy(run, measure = false, localFile = null, replayE
         ? { tuningWindowPlanner: new (await vite.ssrLoadModule('/src/main/services/transcoding/MeasuredSamplePlan.ts')).EqualGapTuningWindowPlanner() }
         : {}
       : undefined
+    const vmafxBackend = process.env.OPTIMSTREAM_VMAFX_BACKEND
+    if (vmafxBackend && !['cuda', 'sycl', 'hip', 'metal', 'cpu'].includes(vmafxBackend))
+      throw new Error('OPTIMSTREAM_VMAFX_BACKEND must be cuda, sycl, hip, metal or cpu')
+    const effectiveMeasurementExperiment = vmafxBackend
+      ? { ...(measurementExperiment ?? {}),
+          frameMetricScorer: new (await vite.ssrLoadModule('/src/main/services/transcoding/FrameMetricScorer.ts')).VmafxFrameMetricScorer(
+            new (await vite.ssrLoadModule('/src/main/services/MeasuredOptimizationService.ts')).ChildProcessMeasurementRunner(), vmafxBackend) }
+      : measurementExperiment
     const solver = await vite.ssrLoadModule('/src/main/services/OptimizationSolver.ts')
     return await run(await vite.ssrLoadModule('/src/main/services/MeasuredOptimizationPolicy.ts'), measure
       ? await vite.ssrLoadModule('/src/main/services/MeasuredOptimizationService.ts') : undefined,
@@ -144,7 +152,7 @@ export async function withPolicy(run, measure = false, localFile = null, replayE
         registry: await vite.ssrLoadModule('/src/main/services/TranscodingCapabilities.ts'),
         config: (await vite.ssrLoadModule('/src/main/config/index.ts')).APP_CONFIG,
         options: localFile, ffmpeg, ffprobe, capabilities, capabilityQueries: () => capabilityQueries,
-        measurementExperiment,
+        measurementExperiment: effectiveMeasurementExperiment,
         equalGapPlanner: localFile.compareSolvers ? new (await vite.ssrLoadModule('/src/main/services/transcoding/MeasuredSamplePlan.ts')).EqualGapTuningWindowPlanner() : undefined,
         toolSource: localFile.ffmpegPath ? 'explicit' : 'path', capabilityDiagnostics,
         observationStore: evidence.createCanonicalOptimStreamObservationStore(storage),

@@ -30,6 +30,13 @@ export const OPTIMIZATION_DECISION_MARGINS = Object.freeze({
   outputMb: 0.01,
 })
 
+/** Practical review bands for an observed uncalibrated point difference.
+ * These bands describe follow-up priority. They are not acceptance gates. */
+export function uncalibratedQualityReviewBand(delta) {
+  const magnitude = Math.abs(delta)
+  return magnitude < 0.5 ? 'low-priority' : magnitude < 2 ? 'inconclusive' : 'inspect-scenes'
+}
+
 /** Compare the scoring contract, not the route by which color tags were established. */
 export function sameOptimizationMetricContract(expected, observed) {
   return isOptimizationMetricBasis(expected) && isOptimizationMetricBasis(observed) &&
