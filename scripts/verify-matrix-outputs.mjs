@@ -32,7 +32,7 @@ const progress = path.join(outputRoot, 'progress.jsonl')
 const emit = value => fs.appendFileSync(progress, JSON.stringify({ at: new Date().toISOString(), ...value }) + '\n')
 fs.mkdirSync(path.join(profile, 'scratch'), { recursive: true })
 const request = { protocolVersion: 2, operation: 'encode-selection', sourcePath: pin.sourcePath, outputPath,
-  expectedSourceKey: selection.sourceKey, selection, encodeTimeoutSeconds: 1800, verificationTimeoutSeconds: 900 }
+  expectedSourceKey: selection.sourceKey, selection, encodeTimeoutSeconds: 1800, verificationTimeoutSeconds: 1800 }
 emit({ event: 'started', title, pass, ordinal })
 const stdout = fs.openSync(resultPath, 'wx'), stderr = fs.openSync(stderrPath, 'wx')
 const started = Date.now()

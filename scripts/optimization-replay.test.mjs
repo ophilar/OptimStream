@@ -1,6 +1,6 @@
 import { jointAuditContinuationScope, sampleProjectionCutoff, buildLocalSearchCatalogue, resolveBenchmarkCapturePoints, packReplayCatalogue, unpackReplayCatalogue, summarizeSolverDomains, withComparisonCheckpoint, compactComparisonReport, matchedMuxArms, canPersistComparisonTuning, readFrozenComparisonEvidence, freezeComparisonEvidence } from './optimization-measure-synthetic.mjs'
 import { candidateDeviceKey, candidateFamilyKey, candidateEncodingKey, optimStreamMeasurementKey, optimStreamMeasurementScope, optimStreamCommandFingerprint, optimStreamObservationMatches, hashOptimStreamSourceIdentity, resolveOptimStreamSourceIdentity, optimStreamSourceKey, sameOptimStreamSourceStat } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
-import { summarizeSoftwareDecodeChecks, auditAcquisitionProgress, controlContrastAuditProgress, comparableQualityDiscoveryProbe, hasPositiveCompletedSavings, acquisitionCoordinateToken, searchDecisionProgress, continuationEconomicsProgress } from './optimization-measure-synthetic.mjs'
+import { summarizeSoftwareDecodeChecks, auditAcquisitionProgress, controlContrastAuditProgress, comparableQualityDiscoveryProbe, hasPositiveCompletedSavings, acquisitionCoordinateToken, searchDecisionProgress, continuationEconomicsProgress, preflightOptimStreamOutputDelivery } from './optimization-measure-synthetic.mjs'
 import { auditRankedFinalists, independentComparisonPlan, independentValidationPlan, finalistValidationReserveMs, createOptimizationTimeBudget, estimateFinalistPanelMs, planActionableFinalistReserve, evaluateFinalistMeasurement, validateSelectionBindings, createIndependentFinalistPanel, selectIndependentPanelFinalist } from '../src/main/services/OptimizationFinalistValidation.mjs'
 import { optimStreamReportBinding, isTemporalContextPacketStudy, projectedVideoRateCeiling, projectRetainedPacketBudget, retainedStreamAccounting, retainedAttachmentSignature, resolveTargetMuxPacketBudget, estimateIncrementalMuxOverhead, selectedOutputSizeRejection, matchedOutputQualityRejection, assessmentArtifactReceipt } from './optimization-measure-synthetic.mjs'
 import { spawnSync } from 'node:child_process'
@@ -914,6 +914,36 @@ test('continuation diagnostics separate missing valuations, blocked domains and 
   assert.equal(estimated.optimisticRemainingUtility, .02)
   assert.equal(estimated.minimumContinuationCostUtility, .03)
   assert.equal(estimated.utilityUnits, 'normalized-recommendation-set-utility')
+})
+
+test('continuation diagnostics distinguish reserved audits from missing evidence without disclosing coordinates', () => {
+  const result = continuationEconomicsProgress({ domains: [undefined, undefined, {
+    complete: false, pending: 4, priced: 0, unresolved: [
+      { key: 'private-first', reason: 'reserved-for-independent-validation' },
+      { key: 'private-second', reason: 'reserved-for-independent-validation' },
+      { key: 'private-third', reason: 'missing-compatible-audit-price' },
+      { key: 'private-fourth', reason: 'private-unrecognized-reason' },
+    ],
+  }] })
+  assert.deepEqual(result.domains[2].unpricedReasons, {
+    'reserved-for-independent-validation': 2, 'missing-compatible-audit-price': 1, other: 1,
+  })
+  assert.doesNotMatch(JSON.stringify(result), /private/)
+})
+
+test('output delivery preflight exercises a tiny hardlink and leaves no files, including on permission denial', async () => {
+  const directory = mkdtempSync(path.join(os.tmpdir(), 'optimstream-output-delivery-'))
+  try {
+    const untouched = path.join(directory, 'existing.mkv')
+    writeFileSync(untouched, 'keep')
+    try { await preflightOptimStreamOutputDelivery(directory) }
+    catch (error) {
+      assert.match(error.message, /atomic hardlink unavailable \(\w+\); no encode was started/)
+      assert.equal(error.cause?.syscall, 'link')
+    }
+    assert.deepEqual(readdirSync(directory), ['existing.mkv'])
+    assert.equal(readFileSync(untouched, 'utf8'), 'keep')
+  } finally { rmSync(directory, { recursive: true, force: true }) }
 })
 
 test('standalone discovery preserves live phase and terminal failure diagnostics on stderr', () => {

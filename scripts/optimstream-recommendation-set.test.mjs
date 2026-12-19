@@ -661,6 +661,9 @@ test('freezes utility-selected replacement alternatives before audit',()=>{
  const pool=nominateAuditReplacementPool(rows,tuning,opts)
  assert.deepEqual(pool.keys,['a','b'])
  assert.equal(pool.omitted,1)
+ assert.equal(pool.omittedKeys,undefined)
+ assert.deepEqual(nominateAuditReplacementPool(rows,tuning,opts,{includeOmittedKeys:true}),
+   {...pool,omittedKeys:['c']})
  assert.equal(pool.statisticalCoverage,false)
  assert.equal(nominateAuditReplacementPool(rows.slice(1),tuning,opts),undefined)
 })
@@ -2936,4 +2939,17 @@ test('progressive reserve charges remaining blocks and only measured overlap',()
   assert.equal(planProgressiveReserve([a,b],windows,options).reserveMs,3623)
   assert.equal(planProgressiveReserve([],windows,options).reserveMs,0)
   assert.equal(planProgressiveReserve([a],windows,{...options,price:()=>undefined}).status,'unpriced-finalist')
+})
+
+test('progressive reserve includes a late replacement catch-up without pricing speculative overlap',()=>{
+  const roles=Array.from({length:6},(_,key)=>({key,candidate:{gpuId:'a'},nextBlock:0}))
+  const replacement={key:6,candidate:{gpuId:'b'},nextBlock:0}
+  const windows=Array.from({length:3},()=>({durationSeconds:1}))
+  const options={price:action=>action.key===6?5:7,coldPreparationMs:1_000,history:new Map()}
+  assert.equal(planProgressiveReserve(roles,windows,options).reserveMs,127_000)
+  const plan=planProgressiveReserve(roles,windows,{...options,replacements:[replacement,replacement,roles[0]]})
+  assert.deepEqual(plan,{status:'eligible-finalists',nomineeCount:6,blocks:21,pairs:0,
+    replacementCount:1,replacementBlocks:3,reserveMs:142_000})
+  assert.equal(planProgressiveReserve(roles,windows,{...options,replacements:[replacement],
+    price:action=>action.key===6?undefined:7}).status,'unpriced-finalist')
 })

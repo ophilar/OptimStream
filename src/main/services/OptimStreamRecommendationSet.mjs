@@ -344,7 +344,7 @@ export function matchedRecommendationPanelEvidence(tuning, audit, options) {
 
 /** Freeze measured counterfactual replacements before revealing audit evidence.
  * This is a restricted measured-domain nomination, not a coverage certificate. */
-export function nominateAuditReplacementPool(measurements, tuningSet, options) {
+export function nominateAuditReplacementPool(measurements, tuningSet, options, { includeOmittedKeys = false } = {}) {
   const projection={...options,effortReference:tuningSet.effortReference,includeEffort:tuningSet.axes.includes('encode-effort')}
   const points=measuredRecommendationPoints(measurements,projection)
   if(!points||!tuningSet.keys.every(key=>points.some(row=>row.key===key)))return undefined
@@ -355,7 +355,8 @@ export function nominateAuditReplacementPool(measurements, tuningSet, options) {
     for(const key of alternative.keys)keys.add(key)
   }
   return {keys:[...keys],initialKeys:[...tuningSet.keys],measuredDomainSize:points.length,
-    omitted:points.length-keys.size,evidence:'frozen-single-exclusion-counterfactuals',statisticalCoverage:false}
+    omitted:points.length-keys.size,evidence:'frozen-single-exclusion-counterfactuals',statisticalCoverage:false,
+    ...(includeOmittedKeys?{omittedKeys:points.filter(point=>!keys.has(point.key)).map(point=>point.key)}:{})}
 }
 
 /** Joint quality discovery on the feasible measured frontier. Mean and P5

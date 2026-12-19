@@ -1,6 +1,6 @@
 import { measuredRecommendationSet, prepareJointQualityDiscovery, isFeasibleAnchoredRecommendation, provisionalRecommendationSet, summarizeRecommendationProjection, recommendationQuality, measuredFidelityPair, matchedFidelityFrameEvidence, estimateFidelityAction, estimateJointFidelityAction, fidelityTransferGeometry, fidelityPairSupport, historicalFidelityPairs, nominateConcurrentRefinement, buildMixedMeasuredActionPanel, summarizeMixedConcurrentDomain, summarizeProbeMeasuredConcurrentDomain, combineConcurrentActionDomains, summarizeConcurrentActionDomain, measuredAuditPair, nominateAuditReplacementPool, selectRecommendationAction, accumulatePairedDiscrepancy, completedOutputDiscrepancies, modelMatchedOutputErrors, stagedOutputScenarios, priceStagedOutputAction, evaluateOutputContinuation, linkedFidelityOutputEvidence, priceAuditCompletion, priceProbeAuditCompletion, priceRefinementAuditCompletion, refinementContinuationHistory, priceJointAuditReveal, priceJointAcquisitionCompletion, priceAdaptiveAuditReveal, shadowQualificationChoice, outputRevealUtility, estimateOutputOpportunityRate, recommendationVideoRate, recommendationEncodeEffort, evaluateJointActionEconomics, jointEconomicStopReceipt, jointSearchCompletion, preferredProbeAcquisition, createNestedFidelityProgression, estimateTitleMarginalUtilityRate, createMeasuredSubsetRefinement, measuredRecommendationPoints, compatibleRefinedKeys, summarizeMeasuredActionDomain } from '../src/main/services/OptimStreamRecommendationSet.mjs'
 import { independentComparisonPlan, independentValidationPlan, validateFrozenSamplingPlan, orderIndependentAuditPlan, isAbortFrom, createOptimizationTimeBudget, estimateFinalistPanelMs, planActionableFinalistReserve, approvedAuditScope, approvedTuningScope, coldAuditBlockSeconds, planProgressiveReserve, FINALIST_VALIDATION_POSITIONS, FINALIST_VALIDATION_WINDOW_SECONDS, COMPLETED_OUTPUT_VALIDATION_POSITIONS, createIndependentFinalistPanel, selectIndependentPanelFinalist, evaluateFinalistMeasurement, validateSelectionBindings, selectionApprovalBinding, qualifiedObservationBinding, chooseProgressiveAuditBatch, auditProgressiveRecommendationSet, captureMatchedCataloguePanels, createProgressiveAuditReceiptCache } from '../src/main/services/OptimizationFinalistValidation.mjs'
-import { link, lstat, mkdir, mkdtemp, open, readFile, readdir, stat, statfs } from 'node:fs/promises'
+import { link, lstat, mkdir, mkdtemp, open, readFile, readdir, rmdir, stat, statfs, unlink } from 'node:fs/promises'
 import { randomInt, randomUUID } from 'node:crypto'
 import { createOptimStreamScratch, cleanOptimStreamScratch } from '../src/main/services/transcoding/OptimStreamScratch.mjs'
 import path from 'node:path'
@@ -942,6 +942,33 @@ export function summarizeSoftwareDecodeChecks(checks) {
 }
 
 /** Trace each export stage separately, without permitting publication after cancellation. */
+/** Exercise the actual atomic no-overwrite delivery operation before an encode.
+ * Do not substitute a copy that exposes an incompletely written destination. */
+export async function preflightOptimStreamOutputDelivery(outputDirectory) {
+  const scratch = await mkdtemp(path.join(outputDirectory, '.totality-delivery-'))
+  const source = path.join(scratch, 'probe')
+  const destination = scratch + '.link'
+  let sourceCreated = false, linked = false
+  try {
+    const handle = await open(source, 'wx')
+    sourceCreated = true
+    try { await handle.writeFile('probe') } finally { await handle.close() }
+    try {
+      await link(source, destination)
+      linked = true
+    } catch (cause) {
+      const code = cause?.code ?? 'unknown'
+      throw Object.assign(new Error(`Output delivery preflight failed: atomic hardlink unavailable (${code}); no encode was started`, { cause }), { code })
+    }
+  } finally {
+    try { if (linked) await unlink(destination) }
+    finally {
+      try { if (sourceCreated) await unlink(source) }
+      finally { await rmdir(scratch) }
+    }
+  }
+}
+
 export async function runLocalExportStage(stage, signal, trace, work) {
   const startedAt = performance.now()
   trace?.('export-stage-start', { stage })
@@ -1507,12 +1534,20 @@ export function searchDecisionProgress(decision, { catalogue, attempted, measure
 
 export function continuationEconomicsProgress({ economics, domains, controlContrast, qualityDiscovery, projectionMatches,
   axes, effortReference, remainingUtility, opportunityRate, valuation }) {
+  const knownUnpricedReasons = new Set(['failed-refinement', 'missing-compatible-refinement-price',
+    'reserved-for-independent-validation', 'incomplete-audit-receipt', 'missing-compatible-audit-price'])
   const domain = (name, i) => {
     const state = domains[i]
     const pending = finiteProgressValue(state?.pending), priced = finiteProgressValue(state?.priced)
+    const unpricedReasons = {}
+    for (const item of Array.isArray(state?.unresolved) ? state.unresolved : []) {
+      const reason = knownUnpricedReasons.has(item?.reason) ? item.reason : 'other'
+      unpricedReasons[reason] = (unpricedReasons[reason] ?? 0) + 1
+    }
     return { kind: name, complete: state?.complete === true, pending, priced,
       unpriced: pending !== null && priced !== null ? pending - priced : null,
-      minimumCostSeconds: finiteProgressValue(state?.minimumCostSeconds) }
+      minimumCostSeconds: finiteProgressValue(state?.minimumCostSeconds),
+      ...(Object.keys(unpricedReasons).length ? { unpricedReasons } : {}) }
   }
   const coverage = ['probe', 'fidelity', 'qualification', 'concurrent', 'model-refinement'].map(domain)
   return {
@@ -3930,13 +3965,23 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       const rows = anchoredSolver ? fidelityProgress.project(measured) : measured
       const byKey = new Map(rows.map(row=>[policy.candidateEncodingKey(row),row]))
       let keys = []
+      let replacementKeys = []
       if (audit && anchoredSolver) {
         const tuningSet = buildTuningRecommendationSet(rows)
-        const auditPool = tuningSet ? nominateAuditReplacementPool(rows, tuningSet, recommendationOptions) : undefined
+        const auditPool = tuningSet ? nominateAuditReplacementPool(rows, tuningSet, recommendationOptions,
+          {includeOmittedKeys:stagingDiscovery}) : undefined
         keys = (auditPool?.keys ?? tuningSet?.keys ?? []).filter(key=>{
         const state=qualificationReceipts.progress(byKey.get(key),progressiveBlocks.length,measurement.poolProgressiveAuditCandidate)
         return !state.complete&&!state.rejected
         })
+        if (auditPool?.omittedKeys?.length) {
+          // Use the same measured feasible domain and frozen projection as the
+          // actual audit replacement selector, not an extra ranking or gate.
+          replacementKeys = auditPool.omittedKeys.filter(key=>{
+              const state=auditProgressFor(byKey.get(key))
+              return !state.complete&&!state.rejected
+            })
+        }
       }
       if (audit && !anchoredSolver) {
         const economics = { sourceDurationSeconds:analysis.durationMs/1000,sourceSizeBytes:Number(input.size),
@@ -3946,15 +3991,16 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         const fallback = policy.rankAlternativeMeasuredFinalists(rows,maximumOutputBytesPerSecond,qualityProfile,economics)[0]
         if(fallback) keys.push(policy.candidateEncodingKey(fallback))
       }
-      const roles = [...new Set(keys)].map(key=>{
+      const reserveRole = key=>{
         const baseMs = probeWallMsByCandidate.get(key)
-        const state = anchoredSolver ? fidelityProgress.read(byKey.get(key),baseMs) : undefined
-        return {key,probeMs:state?.wallMs ?? baseMs,tuningWindows:state?.windows}
-      })
-      const plan = anchoredSolver ? planProgressiveReserve(roles.map(role=>{
-        const candidate=byKey.get(role.key)
-        return {...role,candidate,nextBlock:auditProgressFor(candidate).nextBlock}
-      }),auditPlan?.windows??[],{price:reserveAuditActionPrice,coldPreparationMs,
+        const candidate = byKey.get(key)
+        const state = anchoredSolver ? fidelityProgress.read(candidate,baseMs) : undefined
+        return {key,probeMs:state?.wallMs ?? baseMs,tuningWindows:state?.windows,
+          ...(anchoredSolver?{candidate,nextBlock:auditProgressFor(candidate).nextBlock}:{})}
+      }
+      const roles = [...new Set(keys)].map(reserveRole)
+      const plan = anchoredSolver ? planProgressiveReserve(roles,auditPlan?.windows??[],{price:reserveAuditActionPrice,coldPreparationMs,
+        replacements:replacementKeys.map(reserveRole),
         history:concurrentProbes?auditBatchHistory:undefined,pipelinedPairs:automaticPipeline})
         : planActionableFinalistReserve(roles,{completeProbeMs,coldPreparationMs,
           tuningWindowSeconds:searchWindows.reduce((sum,w)=>sum+w.durationSeconds,0),
@@ -4492,6 +4538,9 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         }
         trace?.('export-capability-recheck-end', { wallMs: Math.round(performance.now() - capabilityRecheckStarted) })
         const outputDirectory = path.dirname(output)
+        parentSignal?.throwIfAborted()
+        progress?.('output-delivery-preflight')
+        await preflightOptimStreamOutputDelivery(outputDirectory)
         const space = await statfs(outputDirectory, { bigint: true })
         if (space.bavail * space.bsize < input.size) throw new Error('Not enough free space to stage a verified output')
         const encodeTimeoutMs = (modules.options.encodeTimeoutSeconds ?? 600) * 1000

@@ -577,9 +577,11 @@ export function coldAuditBlockSeconds(probeMs, tuningWindows, auditWindowSeconds
 
 // A block must close across the entire pool before the next one can start.
 // Charge serial cost for speculative overlap until a matching batch was timed.
-export function planProgressiveReserve(roles,windows,{price,history,pipelinedPairs,coldPreparationMs}){
+export function planProgressiveReserve(roles,windows,{price,history,pipelinedPairs,coldPreparationMs,replacements=[]}){
   const unique=[...new Map(roles.map(role=>[role.key,role])).values()]
   const nomineeCount=unique.length
+  const nominated=new Set(unique.map(role=>role.key))
+  const recourse=[...new Map(replacements.filter(role=>!nominated.has(role.key)).map(role=>[role.key,role])).values()]
   let elapsed=0,blocks=0,pairs=0
   for(const [block,window] of windows.entries()){
     let pending=unique.filter(role=>role.nextBlock<=block).map(role=>({...role,block,window}))
@@ -598,7 +600,21 @@ export function planProgressiveReserve(roles,windows,{price,history,pipelinedPai
       pending=pending.filter(action=>!batch.includes(action))
     }
   }
+  // Audit feedback may admit a replacement at the final prefix. Reserve
+  // its entire catch-up before tuning can consume that time. Unlike a frozen
+  // prefix batch, the order of those replacements is not known, so do not
+  // assume overlap. Reserve work only; this does not nominate or score them.
+  let replacementBlocks=0
+  for(const role of recourse) for(const [block,window] of windows.entries()){
+    if(role.nextBlock>block)continue
+    const seconds=price({...role,block,window})
+    if(!Number.isFinite(seconds)||seconds<=0)return {status:'unpriced-finalist',nomineeCount,replacementCount:recourse.length}
+    replacementBlocks++
+    elapsed+=seconds
+  }
+  blocks+=replacementBlocks
   return {status:blocks?'eligible-finalists':'no-eligible-finalist',nomineeCount,blocks,pairs,
+    ...(recourse.length?{replacementCount:recourse.length,replacementBlocks}:{}),
     reserveMs:blocks?Math.ceil(coldPreparationMs+elapsed*1000):0}
 }
 
