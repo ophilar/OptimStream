@@ -131,7 +131,17 @@ export class FfmpegFrameMetricScorer implements FrameMetricScorer {
       }
     }
     return Promise.all(requests.map(async ({ metric }, i) => {
-      const log = JSON.parse(await fs.readFile(absoluteLogPaths[i], 'utf8')) as { pooled_metrics: Record<string, { mean: number }>; frames: Array<{ metrics: Record<string, number> }> }
+      const log = JSON.parse(await fs.readFile(absoluteLogPaths[i], 'utf8')) as {
+        pooled_metrics: Record<string, { mean: number }>
+        frames: Array<{ metrics: Record<string, number> }>
+        backend_used?: string
+        feature_backends?: Array<{ backend?: string }>
+      }
+      if (this.filterName === 'vmafx' && this.backend &&
+          (log.backend_used !== this.backend || !log.feature_backends?.length ||
+           log.feature_backends.some(feature => feature.backend !== this.backend))) {
+        throw new Error(`VMAFx backend receipt did not prove exclusive ${this.backend} execution`)
+      }
       const bandingKeys = metric.model === HDR_VMAF_V1_MODEL ? Object.keys(log.pooled_metrics).filter(name => /^cambi(?:_|$)/.test(name)) : ['cambi']
       const [banding] = bandingKeys
       if (bandingKeys.length !== 1 || !Number.isFinite(log.pooled_metrics.vmaf?.mean) || !Number.isFinite(log.pooled_metrics[banding]?.mean)) {
