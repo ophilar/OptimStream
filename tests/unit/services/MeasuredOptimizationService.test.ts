@@ -6,7 +6,8 @@ import { resolve } from 'node:path'
 import { MediaProcessExitError, OptimStreamTerminationError, runOptimStreamMediaProcess } from '@main/services/transcoding/OptimStreamMediaProcess'
 import { createOptimizationDeviceScheduler, runOptimizationProbeBatch } from '@main/services/OptimizationEngine'
 import { FfmpegMeasuredSampleEncoder } from '@main/services/transcoding/MeasuredSampleEncoder'
-import { FfmpegFrameMetricScorer } from '@main/services/transcoding/FrameMetricScorer'
+import { FfmpegFrameMetricScorer, VmafxFrameMetricScorer } from '@main/services/transcoding/FrameMetricScorer'
+import { SDR_VMAF_V1_MODEL } from '@main/services/OptimizationMetricBasis'
 import { parseContentWindowFeatures, selectContentRepresentatives, stratifyContentPanel, summarizeStratifiedPanel, EqualGapTuningWindowPlanner, planMeasuredSampleWindows, planTuningWindows, resolveMeasuredSampleWindows } from '@main/services/transcoding/MeasuredSamplePlan'
 import { ChildProcessMeasurementRunner, fullWindowScorer, createMeasurementReferenceCache, matchesMeasurementSourcePreparation, createShowinfoInspection, inspectGrainShowinfo, compareAv1DecodedGrain, FullOutputQualityRegressionError, MeasuredOptimizationService, assertLegacySdrQualityBasis, isSampledSavingsImpossible, buildMeasuredCandidateArgs, findReusableMeasuredSample, measuredSampleStem, poolSourceControlMetrics, runMeasuredSearchRounds, resolveOptimizationMetricBasis, verifyOptimStreamEncoderFrameProduction, verifyQsvQualityMode, verifySampleFrameAlignment, verifyReferenceBoundScoredOutput, type SampleTimingEvidence } from '@main/services/MeasuredOptimizationService'
 
@@ -60,6 +61,33 @@ it.skipIf(process.env.TOTALITY_FFMPEG_SMOKE !== '1')('keeps the metric contract 
     await rm(directory, { recursive: true, force: true })
   }
 }, 60_000)
+
+it.skipIf(!process.env.OPTIMSTREAM_VMAFX_FFMPEG || !process.env.OPTIMSTREAM_VMAFX_GOLDEN)('scores the native VMAFx golden pair with strict CPU and CUDA receipts', async () => {
+  const directory = await mkdtemp(resolve(tmpdir(), 'optimstream-vmafx-golden-'))
+  try {
+    const input = process.env.OPTIMSTREAM_VMAFX_GOLDEN!
+    const rawArgs = ['-f', 'rawvideo', '-pixel_format', 'yuv420p', '-video_size', '576x324', '-framerate', '24']
+    const request = {
+      binary: 'not-the-configured-scorer',
+      distortedPath: resolve(input, 'src01_hrc01_576x324.yuv'), referencePath: resolve(input, 'src01_hrc00_576x324.yuv'),
+      expectedFrames: 48, window: { startSeconds: 0, durationSeconds: 2 },
+      distortedInputArgs: rawArgs, referenceInputArgs: rawArgs,
+      metric: { model: SDR_VMAF_V1_MODEL, threads: 1 as const },
+    }
+    const runner = new ChildProcessMeasurementRunner()
+    const scorerPath = process.env.OPTIMSTREAM_VMAFX_FFMPEG!
+    const cpuScorer = new VmafxFrameMetricScorer(runner, 'cpu', scorerPath)
+    const cudaScorer = new VmafxFrameMetricScorer(runner, 'cuda', scorerPath)
+    expect(await cpuScorer.fingerprint(request.binary)).not.toBe(await cudaScorer.fingerprint(request.binary))
+    const cpu = await cpuScorer.score({ ...request, logPath: resolve(directory, 'cpu.json') })
+    const cuda = await cudaScorer.score({ ...request, logPath: resolve(directory, 'cuda.json') })
+    expect(cpu.vmafScores).toHaveLength(48)
+    expect(cpu.cambiScores).toHaveLength(48)
+    expect(cuda).toEqual(cpu)
+  } finally {
+    await rm(directory, { recursive: true, force: true })
+  }
+}, 30_000)
 
 it.skipIf(process.env.TOTALITY_FFMPEG_SMOKE !== '1')('matches independent primary and structural frame scores when decoding both inputs once', async () => {
   const directory = await mkdtemp(resolve(tmpdir(), 'optimstream-shared-score-'))

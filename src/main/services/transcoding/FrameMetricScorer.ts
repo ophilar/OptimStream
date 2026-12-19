@@ -45,12 +45,32 @@ export class FfmpegFrameMetricScorer implements FrameMetricScorer {
   readonly requiredFilters: readonly string[]
   constructor(private readonly runner: MeasurementProcessRunner,
     private readonly filterName: 'libvmaf' | 'vmafx' = 'libvmaf',
-    private readonly backend?: 'cuda' | 'sycl' | 'hip' | 'metal' | 'cpu') {
-    this.requiredFilters = [filterName]
+    private readonly backend?: 'cuda' | 'sycl' | 'hip' | 'metal' | 'cpu',
+    private readonly scorerBinary?: string) {
+    this.requiredFilters = scorerBinary ? [] : [filterName]
   }
 
-  fingerprint(binary: string, signal?: AbortSignal): Promise<string> {
-    return this.runner.run(binary, ['-hide_banner', '-h', `filter=${this.filterName}`], signal)
+  async fingerprint(binary: string, signal?: AbortSignal): Promise<string> {
+    const executable = this.scorerBinary ?? binary
+    const help = await this.runner.run(executable, ['-hide_banner', '-h', `filter=${this.filterName}`], signal)
+    if (!this.backend) return help
+    // FFmpeg's help exits zero even when the requested filter does not exist.
+    if (!/^Filter vmafx\b/m.test(help)) throw new Error('Selected FFmpeg does not provide the VMAFx filter')
+    const version = await this.runner.run(executable, ['-version'], signal)
+    if (!/^ffmpeg version\b/m.test(version)) throw new Error('Cannot identify the selected VMAFx FFmpeg build')
+    const diskIdentity = async (file: string) => {
+      const info = await fs.stat(file, { bigint: true })
+      return { file, bytes: String(info.size), modifiedNs: String(info.mtimeNs) }
+    }
+    const identity = this.scorerBinary ? await diskIdentity(executable) : undefined
+    // The private Windows bundle ships the VMAFx engine alongside FFmpeg.
+    const engine = identity && process.platform === 'win32'
+      ? await diskIdentity(path.join(path.dirname(executable), 'vmafx-1.dll')).catch(error => {
+          if (error?.code !== 'ENOENT') throw error
+          return undefined
+        })
+      : undefined
+    return JSON.stringify({ backend: this.backend, version, help, identity, engine })
   }
 
   async score(request: FrameMetricRequest) {
@@ -92,7 +112,7 @@ export class FfmpegFrameMetricScorer implements FrameMetricScorer {
         input + prefix + (filter ? filter + ',' : '') + scaling + normalize + limit + 'settb=AVTB,setpts=N[' + output + ']'
       const d = shared ? 'd' + i : 'd', r = shared ? 'r' + i : 'r'
       const model = this.filterName === 'vmafx'
-        ? `model=version=${metric.model}\\:name=vmaf${this.backend ? `:backend=${this.backend}` : ''}`
+        ? `model='version=${metric.model}\\:name=vmaf'${this.backend ? `:backend=${this.backend}` : ''}`
         : `model=version=${metric.model}`
       const feature = metric.model === HDR_VMAF_V1_MODEL ? '' :
         (this.filterName === 'vmafx' ? ':feature=cambi' : ':feature=name=cambi')
@@ -107,7 +127,7 @@ export class FfmpegFrameMetricScorer implements FrameMetricScorer {
     let terminationUnconfirmed = false
     try {
       if (process.platform === 'win32' && metricLogPaths.some(file => file.length >= 260)) throw new Error('FFmpeg metric log requires a shorter Windows temporary directory')
-      await this.runner.run(binary, [
+      await this.runner.run(this.scorerBinary ?? binary, [
         '-v', 'error', ...distortedInputArgs,
         ...(distortedStartSeconds === undefined ? [] : ['-ss', String(distortedStartSeconds)]),
         '-i', PathUtils.sanitizeAbsolutePath(distortedPath),
@@ -135,11 +155,11 @@ export class FfmpegFrameMetricScorer implements FrameMetricScorer {
         pooled_metrics: Record<string, { mean: number }>
         frames: Array<{ metrics: Record<string, number> }>
         backend_used?: string
-        feature_backends?: Array<{ backend?: string }>
+        feature_backends?: Array<{ extractor?: string; backend?: string }>
       }
       if (this.filterName === 'vmafx' && this.backend &&
-          (log.backend_used !== this.backend || !log.feature_backends?.length ||
-           log.feature_backends.some(feature => feature.backend !== this.backend))) {
+          (log.backend_used !== this.backend || !Array.isArray(log.feature_backends) || !log.feature_backends.length ||
+           log.feature_backends.some(feature => !feature?.extractor || feature.backend !== this.backend))) {
         throw new Error(`VMAFx backend receipt did not prove exclusive ${this.backend} execution`)
       }
       const bandingKeys = metric.model === HDR_VMAF_V1_MODEL ? Object.keys(log.pooled_metrics).filter(name => /^cambi(?:_|$)/.test(name)) : ['cambi']
@@ -147,6 +167,7 @@ export class FfmpegFrameMetricScorer implements FrameMetricScorer {
       if (bandingKeys.length !== 1 || !Number.isFinite(log.pooled_metrics.vmaf?.mean) || !Number.isFinite(log.pooled_metrics[banding]?.mean)) {
         throw new Error('VMAF/CAMBI measurements are incomplete')
       }
+      if (!Array.isArray(log.frames)) throw new Error('VMAF frame receipt is malformed')
       return { vmafScores: log.frames.map(frame => frame.metrics.vmaf), cambiScores: log.frames.map(frame => frame.metrics[banding]) }
     }))
   }
@@ -155,7 +176,7 @@ export class FfmpegFrameMetricScorer implements FrameMetricScorer {
 /** VMAFx scorer with an explicitly selected backend. It fails when the
  * requested filter or backend is unavailable and never falls back silently. */
 export class VmafxFrameMetricScorer extends FfmpegFrameMetricScorer {
-  constructor(runner: MeasurementProcessRunner, backend: 'cuda' | 'sycl' | 'hip' | 'metal' | 'cpu') {
-    super(runner, 'vmafx', backend)
+  constructor(runner: MeasurementProcessRunner, backend: 'cuda' | 'sycl' | 'hip' | 'metal' | 'cpu', scorerBinary?: string) {
+    super(runner, 'vmafx', backend, scorerBinary)
   }
 }

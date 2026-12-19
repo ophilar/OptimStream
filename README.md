@@ -28,6 +28,31 @@ To discover capabilities using a specific tool pair, send `{"protocolVersion":2,
 
 Normally the engine automatically resolves its cache. For an explicit migration binding, set `OPTIMSTREAM_DATA_DIR` to the existing absolute canonical observation directory. `TOTALITY_OPTIMSTREAM_DATA_DIR` remains a compatibility alias; conflicting bindings are rejected. With one existing observation store, OptimStream binds that directory directly; multiple distinct stores require explicit reconciliation. Keep the same authoritative directory during migration. The mathematical specification is in [docs/optimstream-mathematical-model.html](docs/optimstream-mathematical-model.html).
 
+### Optional CUDA scoring (Windows SDR)
+
+The default scorer stays on the ordinary FFmpeg CPU backend. For an opt-in run,
+set the backend and an absolute path to the separate VMAFx-enabled FFmpeg:
+
+```powershell
+$env:OPTIMSTREAM_VMAFX_BACKEND = 'cuda'
+$env:OPTIMSTREAM_VMAFX_FFMPEG = 'C:\path\to\private-vmafx-bundle\ffmpeg.exe'
+optimstream --request request.json
+```
+
+Keep the bundle's matching VMAFx DLL beside its FFmpeg; do not install it onto
+PATH or replace the regular FFmpeg/FFprobe. The ordinary tools still handle
+probing, encoding and stream checks. The bundled scorer has an embedded
+VMAF v1 model and supports the documented SDR input codecs only. Unsupported
+inputs, a missing filter, incomplete scores or CPU fallback in any CUDA
+extractor fail the scoring request. Backend and scorer identity are separated
+from default CPU measurement evidence. For an already staged output, use the
+existing protocol-2 `verify-output` request and approved finalist evidence;
+it scores and returns the existing quality decision without encoding again.
+The opt-in also supports measurement-only discovery; selected execution remains
+on the default path. Use a fresh CLI environment without these variables for
+ordinary CPU operation.
+See the local bundle's build manifest for pinned revisions and constraints.
+
 ## Anchored design research
 
 Research, replay, measurement and affinity diagnostics are checkout tools, not installed CLI options. Run `node scripts/optimization-research.mjs --help` for their existing commands. Ordinary discovery does not require a research flag.

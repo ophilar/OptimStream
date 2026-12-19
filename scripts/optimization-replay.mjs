@@ -27,7 +27,9 @@ async function verifyRequestedOutput(policy, measurement, modules, request, sign
     const before = await Promise.all(paths.map(file => stat(file, { bigint: true })))
     if (before.some(file => !file.isFile()) || before[0].dev === before[1].dev && before[0].ino === before[1].ino)
       throw new Error('Verification requires distinct regular source and staged output files')
-    const service = new measurement.MeasuredOptimizationService({ getFFmpegPath: () => modules.ffmpeg })
+    const service = new measurement.MeasuredOptimizationService({ getFFmpegPath: () => modules.ffmpeg },
+      undefined, modules.measurementExperiment)
+    if (modules.scoringBackend) await service.getMeasurementFingerprint(signal)
     const { protocolVersion: _version, operation: _operation, measurementVersion: _measurementVersion,
       ffmpegPath: _ffmpeg, ffprobePath: _ffprobe, ...verification } = request
     const result = await service.verifyOutputQuality({ ...verification, signal, onProgress })
@@ -35,7 +37,7 @@ async function verifyRequestedOutput(policy, measurement, modules, request, sign
     const after = await Promise.all(paths.map(file => stat(file, { bigint: true })))
     if (before.some((file, index) => !sameOptimStreamSourceStat(file, after[index])))
       throw new Error('Source or staged output changed during quality verification')
-    return { ...receipt, report: result }
+    return { ...receipt, report: modules.scoringBackend ? { ...result, scoringBackend: modules.scoringBackend } : result }
   } catch (error) {
     const kind = error instanceof measurement.OptimStreamTerminationError ? 'termination-unconfirmed'
       : signal?.aborted ? 'cancelled'
@@ -129,10 +131,16 @@ export async function withPolicy(run, measure = false, localFile = null, replayE
     const vmafxBackend = process.env.OPTIMSTREAM_VMAFX_BACKEND
     if (vmafxBackend && !['cuda', 'sycl', 'hip', 'metal', 'cpu'].includes(vmafxBackend))
       throw new Error('OPTIMSTREAM_VMAFX_BACKEND must be cuda, sycl, hip, metal or cpu')
+    const configuredScorer = process.env.OPTIMSTREAM_VMAFX_FFMPEG
+    if (configuredScorer && (!vmafxBackend || !path.isAbsolute(configuredScorer)))
+      throw new Error('OPTIMSTREAM_VMAFX_FFMPEG requires an absolute path and OPTIMSTREAM_VMAFX_BACKEND')
+    const scorerBinary = configuredScorer ? realpathSync(configuredScorer) : undefined
+    if (scorerBinary && !(await stat(scorerBinary)).isFile())
+      throw new Error('OPTIMSTREAM_VMAFX_FFMPEG must point to a regular executable file')
     const effectiveMeasurementExperiment = vmafxBackend
       ? { ...(measurementExperiment ?? {}),
           frameMetricScorer: new (await vite.ssrLoadModule('/src/main/services/transcoding/FrameMetricScorer.ts')).VmafxFrameMetricScorer(
-            new (await vite.ssrLoadModule('/src/main/services/MeasuredOptimizationService.ts')).ChildProcessMeasurementRunner(), vmafxBackend) }
+            new (await vite.ssrLoadModule('/src/main/services/MeasuredOptimizationService.ts')).ChildProcessMeasurementRunner(), vmafxBackend, scorerBinary) }
       : measurementExperiment
     const solver = await vite.ssrLoadModule('/src/main/services/OptimizationSolver.ts')
     return await run(await vite.ssrLoadModule('/src/main/services/MeasuredOptimizationPolicy.ts'), measure
@@ -152,7 +160,7 @@ export async function withPolicy(run, measure = false, localFile = null, replayE
         registry: await vite.ssrLoadModule('/src/main/services/TranscodingCapabilities.ts'),
         config: (await vite.ssrLoadModule('/src/main/config/index.ts')).APP_CONFIG,
         options: localFile, ffmpeg, ffprobe, capabilities, capabilityQueries: () => capabilityQueries,
-        measurementExperiment: effectiveMeasurementExperiment,
+        measurementExperiment: effectiveMeasurementExperiment, scoringBackend: vmafxBackend,
         equalGapPlanner: localFile.compareSolvers ? new (await vite.ssrLoadModule('/src/main/services/transcoding/MeasuredSamplePlan.ts')).EqualGapTuningWindowPlanner() : undefined,
         toolSource: localFile.ffmpegPath ? 'explicit' : 'path', capabilityDiagnostics,
         observationStore: evidence.createCanonicalOptimStreamObservationStore(storage),
