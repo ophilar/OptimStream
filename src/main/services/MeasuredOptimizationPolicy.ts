@@ -442,7 +442,14 @@ export function countResolvedOptimizationCoordinates(
   unsupportedKeys?: ReadonlySet<string>,
 ): number {
   const resolved = resolvedOptimizationCoordinateKeys(measurements, provenSavingsRejections, unsupportedKeys)
-  return new Set(catalogue.map(candidateEncodingKey).filter(key => resolved.has(key))).size
+  let count = 0
+  // The resolved set is a fresh union, so consume intersections once without
+  // constructing full-catalogue key arrays or a second deduplication set.
+  for (const point of catalogue) {
+    if (resolved.size === 0) break
+    if (resolved.delete(candidateEncodingKey(point))) count++
+  }
+  return count
 }
 
 const candidateDepthLaneKey = (point: CandidateEncodingParameters) => JSON.stringify([candidateDeviceKey(point), point.measuredBitDepth])

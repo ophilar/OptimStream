@@ -863,6 +863,13 @@ it('counts only unique resolved coordinates within the active catalogue', () => 
   const stale = { ...complete, quality: 99 }
   expect(countResolvedOptimizationCoordinates(catalogue, [complete, complete, incomplete, playbackRejected, stale], [catalogue[3], catalogue[3], stale])).toBe(3)
   expect(countResolvedOptimizationCoordinates(catalogue, [])).toBe(0)
+  const unsupported = new Set([candidateEncodingKey(catalogue[4])])
+  expect(countResolvedOptimizationCoordinates([catalogue[4], ...catalogue, catalogue[0]], [complete], [], unsupported)).toBe(2)
+  expect(unsupported).toEqual(new Set([candidateEncodingKey(catalogue[4])]))
+  // An exact resolved prefix need not materialize keys for any unvisited suffix.
+  const inaccessible = { ...catalogue[5], get quality(): number { throw new Error('unnecessary catalogue key') } }
+  expect(countResolvedOptimizationCoordinates([catalogue[0], inaccessible], [complete])).toBe(1)
+  expect(countResolvedOptimizationCoordinates([inaccessible], [])).toBe(0)
 })
 
 it('allows distinct physical GPU lanes to overlap, serializes equal ids and runs software exclusively', async () => {
