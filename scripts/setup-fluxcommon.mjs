@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process'
 import { existsSync, mkdirSync } from 'node:fs'
 import path from 'node:path'
 
-const revision = 'e9b5f2a2d8c1b3808a55e832aeff6d41b3d67c4e'
+const revision = 'a984a65d4bc6076c0f9ad945284a5bec4355b722'
 const vendor = path.resolve(import.meta.dirname, '../vendor')
 const destination = path.join(vendor, 'fluxcommon')
 if (!existsSync(destination)) {
