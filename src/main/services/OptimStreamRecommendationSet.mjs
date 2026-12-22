@@ -1,5 +1,6 @@
 import { paretoEnvelope, uncoveredParetoBoxes, prepareParetoGain, normalCdf, estimateJointOutcomeCovariance,
-  covarianceToCorrelation, evaluateJointGaussianPayoff, paretoHypervolume, marginalHypervolume as marginal } from '@fluxcommon/optimization'
+  covarianceToCorrelation, evaluateJointGaussianPayoff, paretoHypervolume, marginalHypervolume as marginal,
+  prepareMarginalHypervolume } from '@fluxcommon/optimization'
 import { meaningfulSavingsDifference, meaningfulEncodeTimeDifference, meaningfulQualityDifference,
   minimumMeaningfulSavingsBytes, minimumMeaningfulEncodeSeconds, materiallyImprovesOutcome } from './OptimizationOutcomeResolution.mjs'
 
@@ -12,7 +13,7 @@ const keyOrder = (a, b) => a.key < b.key ? -1 : a.key > b.key ? 1 : 0
  * speed preference. Equal or incomplete timings use an explicit 3-axis projection.
  * This is not independent qualification or a statistical convergence certificate. */
 export function selectAnchoredRecommendationSet(points, options = {}) {
-  return selectMeasuredRecommendationSet(points, options, true)
+  return selectMeasuredRecommendationSet(points, options)
 }
 
 // Posterior payoff needs only the attained utility, not the diagnostic upper
@@ -28,7 +29,16 @@ function validateMeasuredRecommendationPoints(points) {
   }
 }
 
-function selectMeasuredRecommendationSet(points, { effortReference, preferredKeysByCardinality }, includeBounds) {
+function projectMeasuredRecommendationPoint(point, reference) {
+  const values = [point.mean, point.p5, point.savings,
+    ...(reference === undefined ? [] : [Math.max(0, 1 - point.effort / reference)])]
+  return { ...point, values, singleton: volume(values) }
+}
+const singletonOrder = (a, b) => b.singleton - a.singleton || keyOrder(a, b)
+const qualityOrder = (a, b) => b.p5 - a.p5 || b.mean - a.mean || singletonOrder(a, b)
+const gainOrder = (a, b) => b.gain - a.gain || keyOrder(a.row, b.row)
+
+function selectMeasuredRecommendationSet(points, { effortReference, preferredKeysByCardinality }) {
   validateMeasuredRecommendationPoints(points)
   if (effortReference !== undefined && !(Number.isFinite(effortReference) && effortReference > 0))
     throw new Error('Invalid frozen effort reference')
@@ -43,37 +53,46 @@ function selectMeasuredRecommendationSet(points, { effortReference, preferredKey
     : undefined
   if (reference !== undefined && !Number.isFinite(reference)) throw new Error('Unrepresentable effort reference')
   const axes = ['mean', 'p5', 'savings', ...(reference === undefined ? [] : ['encode-effort'])]
-  const dimensions = axes.length
-  const rows = points.map(point => ({ ...point, values: [point.mean, point.p5, point.savings,
-    ...(reference === undefined ? [] : [Math.max(0, 1 - point.effort / reference)])] }))
+  const rows = points.map(point => projectMeasuredRecommendationPoint(point, reference))
   // Pareto envelope identifies joint quality anchors, including all ties at
   // the same quality pair. Stable configuration keys break equal gains.
   const qualityPairs = new Set(paretoEnvelope(rows.map(row => ({ x: row.mean, y: row.p5 })))
     .map(row => JSON.stringify([row.x, row.y])))
   const anchors = rows.filter(row => qualityPairs.has(JSON.stringify([row.mean, row.p5])))
-  const singletonOrder = (a, b) => volume(b.values) - volume(a.values) || keyOrder(a, b)
   // The first retained point is the quality reference for every tier. Pick it
   // lexicographically on the two authoritative quality axes before applying
   // savings or effort. The remaining slots still use anchored hypervolume.
-  const qualityOrder = (a, b) => b.p5 - a.p5 || b.mean - a.mean || singletonOrder(a, b)
   const seed = anchors.sort(qualityOrder)[0]
+  return selectProjectedRecommendationSet(rows, { axes, reference, seed, anchors, preferredKeysByCardinality }, true)
+}
+
+/** One greedy selector for public diagnostics and a prepared posterior draw.
+ * A cached prefix is reusable only while the actual selected rows are
+ * identical to the baseline prefix; then existing candidates' marginal
+ * gains are unchanged and only the new candidate needs evaluation. */
+function selectProjectedRecommendationSet(rows, { axes, reference, seed, anchors, preferredKeysByCardinality }, includeBounds, prepared) {
+  const dimensions = axes.length
   if (!seed) return includeBounds ? { axes, effortReference: reference, keys: [], qualityAnchorKeys: [],
     bounds: [], evidence: 'measured-domain-only', optimalityCertified: false } : 0
   // A linear number of candidate gain evaluations per slot, even when
   // many anchors exist. The singleton bound covers every omitted anchor.
   const ranked = includeBounds ? [...rows].sort(singletonOrder) : undefined
   const selected = [seed], selectedKeys = new Set([seed.key])
-  let utility = volume(seed.values)
+  let utility = seed.singleton
   const bounds = []
   for (let k = 1; k <= 3; k++) {
     if (!includeBounds && k === 3) return utility
-    const boxes = uncoveredParetoBoxes(selected.map(row => row.values), dimensions)
+    const step = prepared?.steps[k - 1]
+    const reuse = step && step.selected.length === selected.length &&
+      selected.every((row, i) => row === step.selected[i])
+    const boxes = reuse ? step.boxes : uncoveredParetoBoxes(selected.map(row => row.values), dimensions)
     const gains = includeBounds ? [] : undefined
-    let best
-    const gainOrder = (a, b) => b.gain - a.gain || keyOrder(a.row, b.row)
-    for (const row of rows) {
-      if (selectedKeys.has(row.key)) continue
-      const entry = { row, gain: marginal(row.values, boxes) }
+    let best = reuse ? step.best : undefined
+    const pending = (reuse ? [prepared.candidate] : rows).filter(row => !selectedKeys.has(row.key))
+    const evaluate = reuse ? step.evaluate : prepareMarginalHypervolume(boxes, dimensions)
+    const batch = evaluate(pending.map(row => row.values))
+    for (let i = 0; i < pending.length; i++) {
+      const entry = { row: pending[i], gain: batch[i] }
       if (gains) gains.push(entry)
       else if (!best || gainOrder(entry, best) < 0) best = entry
     }
@@ -89,8 +108,8 @@ function selectMeasuredRecommendationSet(points, { effortReference, preferredKey
       // singleton anchor term before adding the remaining k-1 volumes.
       const top = ranked.slice(0, k)
       const singletonBound = anchors.reduce((bound,anchor) => Math.max(bound,
-        volume(anchor.values) + top.filter(row => row !== anchor).slice(0, k - 1)
-          .reduce((sum, row) => sum + volume(row.values), 0)), 0)
+        anchor.singleton + top.filter(row => row !== anchor).slice(0, k - 1)
+          .reduce((sum, row) => sum + row.singleton, 0)), 0)
       const upper = Math.max(utility, Math.min(1, residualBound, singletonBound))
       bounds.push({ k, keys: selected.map(row => row.key), lower: utility,
         upper, gap: upper - utility })
@@ -98,7 +117,7 @@ function selectMeasuredRecommendationSet(points, { effortReference, preferredKey
     if (k < 3 && best?.gain > 0) {
       const { row, gain } = best
       selected.push(row); selectedKeys.add(row.key); utility = Math.min(1, utility + gain)
-    }
+    } else if (!includeBounds) return utility
   }
   // A numerical refinement may supply better measured-domain subsets.
   // Validate each against the same coordinates, frozen axes and anchor.
@@ -469,6 +488,36 @@ export function estimateJointOutcomeCorrelation(points) {
   return covarianceToCorrelation(fit.covariance)
 }
 
+/** The baseline already validated all measured points and fixed the axes.
+ * Lexicographic quality maximization always chooses a quality-Pareto anchor:
+ * any strictly dominating point would have won that same ordering. Thus
+ * adding a candidate can change the seed only if that candidate beats the
+ * original seed. The unchanged greedy prefix geometries need no rebuilding. */
+function prepareMeasuredRecommendationUtility(points, baseline) {
+  const { axes, effortReference: reference } = baseline
+  const rows = points.map(point => projectMeasuredRecommendationPoint(point, reference))
+  const byKey = new Map(rows.map(row => [row.key, row]))
+  const originalSeed = byKey.get(baseline.bounds[0].keys[0])
+  const steps = baseline.bounds.slice(0, 2).map((bound, i) => {
+    const selected = bound.keys.map(key => byKey.get(key))
+    const boxes = uncoveredParetoBoxes(selected.map(row => row.values), axes.length)
+    const next = baseline.bounds[i + 1].keys[bound.keys.length]
+    const row = next === undefined ? undefined : byKey.get(next)
+    return { selected, boxes, evaluate: prepareMarginalHypervolume(boxes, axes.length),
+      best: row ? { row, gain: marginal(row.values, boxes) } : undefined }
+  })
+  return point => {
+    const candidate = projectMeasuredRecommendationPoint(point, reference)
+    const seed = qualityOrder(candidate, originalSeed) < 0 ? candidate : originalSeed
+    rows.push(candidate)
+    try {
+      return selectProjectedRecommendationSet(rows, { axes, reference, seed }, false, { steps, candidate })
+    } finally {
+      rows.pop()
+    }
+  }
+}
+
 function prepareJointOutcomeScoring(baselinePoints, dimensions, { objective, effortReference, outcomeResolution, sourceBytes, sourceDurationSeconds }) {
   // The dimension is part of the acquisition geometry, not something to
   // infer again after adding a posterior draw without an effort coordinate.
@@ -484,6 +533,7 @@ function prepareJointOutcomeScoring(baselinePoints, dimensions, { objective, eff
   const baseline=discovery?undefined:selectAnchoredRecommendationSet(points,{effortReference})
   if (!discovery&&!baseline.keys.length) return undefined
   const baselineUtility=discovery?discovery.baseline:baseline.bounds.at(-1)?.lower??0
+  const replacementUtility=discovery?undefined:prepareMeasuredRecommendationUtility(points,baseline)
   const physical=point=>({mean:point.mean*100,p5:point.p5*100,outputBytes:(1-point.savings)*sourceBytes,
     effortSeconds:point.effort===undefined?undefined:point.effort*sourceDurationSeconds})
   const selectedPhysical=outcomeResolution?(discovery?discovery.frontier.map(row=>({mean:row.x*100,p5:row.y*100})):
@@ -502,8 +552,8 @@ function prepareJointOutcomeScoring(baselinePoints, dimensions, { objective, eff
       // Quality discovery maximizes only the two quality coordinates. Size
       // is a strict feasibility constraint; it is not a quality reward.
       const gain=discovery?discovery.expectedGain({mean,sd:0},{mean:p5,sd:0},{mean:-1,sd:0}):
-        Math.max(0,selectMeasuredRecommendationSet([...points,point],{effortReference},false)-baselineUtility)
-      const materialPoint=discovery?{mean:mean*100,p5:p5*100}:physical(point)
+        Math.max(0,replacementUtility(point)-baselineUtility)
+      const materialPoint=outcomeResolution?(discovery?{mean:mean*100,p5:p5*100}:physical(point)):undefined
       const meaningful=outcomeResolution ? (selectedPhysical.length?selectedPhysical.some(incumbent=>
         materiallyImprovesOutcome(materialPoint,incumbent,outcomeResolution)===true):undefined) : true
       return {feasible:true,gain,meaningful}

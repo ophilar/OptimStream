@@ -13,6 +13,54 @@ const sample = [p('quality', .99, .98, .1, 2), p('compact', .9, .89, .8, 1),
   p('fast', .96, .95, .4, .2), p('other-anchor', .98, .99, .09, 1.8),
   p('dominated', .8, .8, .1, 3)]
 
+
+test('prepared posterior replacement exactly matches a complete selector on every draw', () => {
+  const bases = [
+    [p('a', .9, .9, .15, .2)],
+    [p('z', .97, .96, .2, .7), p('a', .9, .8, .8, .5)],
+    sample,
+    [p('z', .95, .95, .5, .5), p('a', .95, .95, .5, .5),
+      p('low', .9, .9, .2, 1), p('tiny', 1e-11, 1e-12, 1e-10, 1)],
+  ]
+  const cases = [
+    { mean: .96, p5: .97, savings: .4, effort: .6, sd: 0 },
+    { mean: .8, p5: .8, savings: .01, effort: 2.1, sd: 0 },
+    { mean: .95, p5: .95, savings: .5, effort: .5, sd: 0 },
+    { mean: .9, p5: .89, savings: .5, effort: .7, sd: .07 },
+    { mean: 1e-11, p5: 1e-12, savings: 1e-10, effort: 1e-10, sd: 1e-12 },
+  ]
+  for (const points of bases) for (const dimensions of [3, 4]) {
+    const baselinePoints = dimensions === 3 ? points.map(({ effort, ...row }) => row) : points
+    const effortReference = dimensions === 4 ? 3.5 : undefined
+    const baseline = selectAnchoredRecommendationSet(baselinePoints, { effortReference }).bounds.at(-1).lower
+    for (const c of cases) for (const dependence of ['independent', 'rank-deficient', 'near-singular']) {
+      const correlation = Array.from({length:dimensions}, (_, i) => Array.from({length:dimensions}, (_, j) =>
+        i===j ? 1 : dependence==='independent' ? 0 : dependence==='rank-deficient' ? 1 : 1-1e-10))
+      const channels = [{ mean:c.mean, sd:c.sd }, { mean:c.p5, sd:c.sd },
+        { mean:Math.log1p(-c.savings), sd:c.sd },
+        ...(dimensions===4?[{mean:Math.log1p(c.effort),sd:c.sd}]:[])]
+      const candidateKey = '0-candidate'
+      const integration = { channels, correlation, integrationMethod:'monte-carlo', sampleCount:257, randomSeed:'prepared-parity' }
+      const actual = evaluateJointPosteriorHypervolumePayoff({
+        baselinePoints, candidateKey, effortReference, ...integration,
+      })
+      const expected = evaluateJointGaussianPayoff({ ...integration, payoff:([mean,p5,logRate,logEffort])=>{
+        const savings=-Math.expm1(logRate)
+        const effort=dimensions===4 ? Math.expm1(logEffort) : undefined
+        if (![mean,p5].every(v=>Number.isFinite(v)&&v>=0&&v<=1) ||
+          !Number.isFinite(savings)||savings<=0||savings>1||
+          dimensions===4&&!(Number.isFinite(effort)&&effort>0&&effort<=effortReference))return undefined
+        const candidate={key:candidateKey,mean,p5,savings,...(dimensions===4?{effort}:{})}
+        const utility=selectAnchoredRecommendationSet([...baselinePoints,candidate],{effortReference}).bounds.at(-1).lower
+        return {gain:Math.max(0,utility-baseline)}
+      } })
+      assert.equal(actual?.baselineAnchoredHypervolume,baseline)
+      for(const key of ['expectedRawGain','feasibleProbability','scenarios','monteCarloStandardError'])
+        assert.deepEqual(actual?.[key],expected?.[key], JSON.stringify({dimensions,dependence,c,key}))
+    }
+  }
+})
+
 test('quality-discovery posterior and replay reward only quality on the feasible domain', () => {
   const baselinePoints=[p('base',.96,.94,.15)]
   const channels=[{mean:.96,sd:0},{mean:.94,sd:0},{mean:Math.log(.1),sd:0}]
