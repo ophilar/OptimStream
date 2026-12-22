@@ -2842,3 +2842,27 @@ test('accepted native-engine dispatch links its frozen forecast to complete fres
     assert.equal(trace[1].forecastPair.status, 'matched-fresh-tuning')
   }, false, null, true)
 })
+
+test('chronological replay reuses only unchanged covariance factors with identical forecasts', async () => {
+  const { evaluateChronologicalForecast } = await import('./optimstream-forecast-replay.mjs')
+  const { createOptimStreamPosteriorCache } = await import('../src/main/services/OptimStreamObjective.ts')
+  const rows = [18, 20, 22, 24, 26, 28].map((quality, i) => ({
+    point: {encoder: 'x265', preset: 'medium', quality, vmafP5: 98-i, vmafMean: 99-i,
+      outputBytes: 90-i*8, sampledDurationSeconds: 1, encodingDurationMs: 600-i*50},
+    probeMs: 1200-i*100,
+  }))
+  const train = rows.slice(0,3), targets = rows.slice(3), catalogue = rows.map(row=>row.point)
+  const cache = createOptimStreamPosteriorCache()
+  let entries = 0
+  const update = cache.full.update.bind(cache.full)
+  cache.full.update = function* (points) {
+    for (const step of update(points)) { entries++; yield step }
+  }
+  const warm = targets.map(target=>evaluateChronologicalForecast(train,[target],catalogue,100,cache))
+  assert.equal(entries, 6) // 3x3 triangular covariance factor, built once.
+  const cold = targets.map(target=>evaluateChronologicalForecast(train,[target],catalogue,100))
+  assert.deepEqual(warm,cold)
+  const aggregate = evaluateChronologicalForecast(train,targets,catalogue,100)
+  assert.equal(aggregate.unavailable,0)
+  assert.equal(Object.values(aggregate.meanAbsoluteError).reduce((n,row)=>n+row.count,0),3)
+})

@@ -53,11 +53,11 @@ export function readForecastEvidence(report, events) {
     qualityAcceptanceEvaluated: report.qualityAcceptance?.evaluated === true }
 }
 
-function evaluate(train, test, catalogue, cap) {
+export function evaluateChronologicalForecast(train, test, catalogue, cap, posteriorCache = createOptimStreamPosteriorCache()) {
   const metrics = {}
   let unavailable = 0, feasibilityMisses = 0, falseFeasible = 0
   for (const { point, probeMs } of test) {
-    const forecast = solveOptimStreamProbe(catalogue, [point], [], train, cap, undefined, false)?.prediction
+    const forecast = solveOptimStreamProbe(catalogue, [point], [], train, cap, undefined, false, posteriorCache)?.prediction
     if (!forecast) { unavailable++; continue }
     const actualRate = point.outputBytes / point.sampledDurationSeconds
     if ((forecast.outputBytesPerSecond < cap) !== (actualRate < cap)) {
@@ -86,10 +86,12 @@ function validateTitleCaptures(captures) {
     row.report.measurementFingerprint, row.report.hardwareSnapshotFingerprint,
     row.report.grainPolicy, row.report.samplePlan?.sampleDurationSeconds])
   const catalogueKeys = row => JSON.stringify(row.report.benchmarkCapture?.map(candidateEncodingKey).sort())
+  const baselineContract = contract(baseline), baselineCatalogue = catalogueKeys(baseline)
+  const baselineKeySet = new Set(baseline.report.benchmarkCapture?.map(candidateEncodingKey))
   if (!baseline.start?.model || !baseline.report.measurementFingerprint || !baseline.report.hardwareSnapshotFingerprint ||
       !baseline.report.benchmarkCapture?.length || baseline.report.benchmarkCaptureMetric !== 'v1' ||
       captures.some(row => row.sourceBinding !== 'exact' || row.report.benchmarkCaptureMetric !== 'v1' ||
-        contract(row) !== contract(baseline) || catalogueKeys(row) !== catalogueKeys(baseline))) {
+        contract(row) !== baselineContract || catalogueKeys(row) !== baselineCatalogue)) {
     throw new Error('Require exactly bound v1 captures on one measurement/hardware/policy contract and pinned coordinate set')
   }
   const identities = new Set(), content = new Set()
@@ -114,7 +116,7 @@ function validateTitleCaptures(captures) {
       throw new Error('Title capture windows must be disjoint: ' + title)
     }
     if (scenes.some(row => row.rows.length < 2 || row.rows.some(({ point }) =>
-        !row.report.benchmarkCapture.some(candidate => candidateEncodingKey(candidate) === candidateEncodingKey(point))))) {
+        !baselineKeySet.has(candidateEncodingKey(point))))) {
       throw new Error('Each scene needs at least two complete observations from its pinned coordinate set: ' + title)
     }
   }
@@ -305,7 +307,7 @@ async function main(args) {
   if (rows.length < 4 || rows.length > 256) throw new Error('Replay requires 4–256 complete observations')
   const middle = Math.floor(rows.length / 2)
   return { scope: 'chronological; recorded coordinates only', sourceBinding,
-    ...evaluate(rows.slice(0, middle), rows.slice(middle), rows.map(row => row.point), cap) }
+    ...evaluateChronologicalForecast(rows.slice(0, middle), rows.slice(middle), rows.map(row => row.point), cap) }
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
