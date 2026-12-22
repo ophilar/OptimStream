@@ -7,6 +7,19 @@ import { calibrateAdaptiveForecastBound } from './optimstream-adaptive-calibrati
 
 import { candidateEncodingKey, optimStreamSourceKey } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
 
+/** Size feasibility is strictly positive sampled savings, not quality
+ * acceptance, whole-file qualification, or proof about unmeasured settings. */
+function observedSizeFeasibility(rows, cap) {
+  const counts = { positiveSavings: 0, equalSize: 0, oversized: 0 }
+  for (const { point } of rows) {
+    const rate = point.outputBytes / point.sampledDurationSeconds
+    if (rate < cap) counts.positiveSavings++
+    else if (rate === cap) counts.equalSize++
+    else counts.oversized++
+  }
+  return counts
+}
+
 export function readForecastEvidence(report, events) {
   if (report.executionMode === 'throughput-capture' || report.executionMode === 'parallel-device-search') {
     throw new Error('Throughput evidence cannot train isolated solver forecasts')
@@ -17,9 +30,13 @@ export function readForecastEvidence(report, events) {
   if (starts.length > 1) throw new Error('Forecast replay requires one search trace')
   const sourceBinding = optimStreamReportBinding(report, starts[0])
   if (sourceBinding === 'mismatch') throw new Error('Forecast replay source identity or measurement scope does not match the report')
-  const rows = events
-    .filter(row => row.event === 'probe-result' && row.phase === 'tuning' &&
-      row.scores?.length === 1 && Number.isFinite(row.probeWallMs) && row.probeWallMs > 0)
+  const scored = events.filter(row => row.event === 'probe-result' && row.phase === 'tuning' && row.scores?.length === 1)
+  for (const event of scored) {
+    if (!event.point || candidateEncodingKey(event.point) !== candidateEncodingKey(event.scores[0]))
+      throw new Error('Forecast capture trace coordinate differs from scored receipt')
+  }
+  const rows = scored
+    .filter(row => Number.isFinite(row.probeWallMs) && row.probeWallMs > 0)
     .map(row => ({ point: row.scores[0], probeMs: row.probeWallMs }))
     .filter(({ point }) => !point.incompleteMeasurement && !point.qualityRejectedReason && !point.playbackBlockers?.length &&
       Number.isFinite(point.vmafP5) && point.vmafP5 >= 0 && point.vmafP5 <= 100 &&
@@ -27,7 +44,13 @@ export function readForecastEvidence(report, events) {
       Number.isFinite(point.sampledDurationSeconds) && point.sampledDurationSeconds > 0 &&
       Number.isFinite(point.encodingDurationMs) && point.encodingDurationMs > 0)
   if (new Set(rows.map(({ point }) => candidateEncodingKey(point))).size !== rows.length) throw new Error('Duplicate tuning coordinate in one capture')
-  return { cap, sourceBinding, rows, report, start: starts[0] }
+  return { cap, sourceBinding, rows, report, start: starts[0],
+    observedSizeFeasibility: observedSizeFeasibility(rows, cap),
+    excludedEvidence: { scoredReceipts: scored.length, unusable: scored.length - rows.length,
+      incomplete: scored.filter(event => event.scores[0].incompleteMeasurement).length,
+      qualityRejected: scored.filter(event => event.scores[0].qualityRejectedReason).length,
+      playbackRejected: scored.filter(event => event.scores[0].playbackBlockers?.length).length },
+    qualityAcceptanceEvaluated: report.qualityAcceptance?.evaluated === true }
 }
 
 function evaluate(train, test, catalogue, cap) {
@@ -37,9 +60,9 @@ function evaluate(train, test, catalogue, cap) {
     const forecast = solveOptimStreamProbe(catalogue, [point], [], train, cap, undefined, false)?.prediction
     if (!forecast) { unavailable++; continue }
     const actualRate = point.outputBytes / point.sampledDurationSeconds
-    if ((forecast.outputBytesPerSecond <= cap) !== (actualRate <= cap)) {
+    if ((forecast.outputBytesPerSecond < cap) !== (actualRate < cap)) {
       feasibilityMisses++
-      if (forecast.outputBytesPerSecond <= cap) falseFeasible++
+      if (forecast.outputBytesPerSecond < cap) falseFeasible++
     }
     const summary = metrics[forecast.support] ??= { count: 0, p5: 0, bytesPerSecond: 0, probeWallMs: 0 }
     summary.count++
@@ -50,7 +73,7 @@ function evaluate(train, test, catalogue, cap) {
   for (const summary of Object.values(metrics)) {
     for (const field of ['p5', 'bytesPerSecond', 'probeWallMs']) summary[field] /= summary.count
   }
-  return { train: train.length, test: test.length, unavailable, feasibilityMisses, falseFeasible, meanAbsoluteError: metrics }
+  return { train: train.length, test: test.length, unavailable, feasibilityMisses, falseFeasible, observedSizeFeasibility: observedSizeFeasibility(test, cap), meanAbsoluteError: metrics }
 }
 
 function validateTitleCaptures(captures) {
@@ -108,7 +131,8 @@ function evaluateTitleFold(other, title, scenes) {
     })))
     return { startSeconds: scene.start.windows[0].startSeconds,
       ...evaluate(train, scene.rows, scene.report.benchmarkCapture, scene.cap),
-      pinnedCoordinates: scene.report.benchmarkCapture.length }
+      pinnedCoordinates: scene.report.benchmarkCapture.length, excludedEvidence: scene.excludedEvidence,
+      qualityAcceptanceEvaluated: scene.qualityAcceptanceEvaluated }
   }) }
 }
 

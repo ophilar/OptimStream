@@ -1866,7 +1866,7 @@ test('held-out forecast replay separates titles and rejects overlapping scene ev
       samplePlan: { sampleDurationSeconds: 1 } }
     const events = [{ event: 'search-start', sourceIdentity, contentSha256, measurementScope,
       model: 'vmaf-v1', windows: [{ startSeconds }] },
-      ...points.map(point => ({ event: 'probe-result', phase: 'tuning', probeWallMs: 1000,
+      ...points.map(point => ({ event: 'probe-result', phase: 'tuning', point, probeWallMs: 1000,
         scores: [{ ...point, vmafP5: 95, outputBytes: 80, sampledDurationSeconds: 1, encodingDurationMs: 500 }] }))]
     return { title, ...readForecastEvidence(report, events) }
   }
@@ -1877,6 +1877,14 @@ test('held-out forecast replay separates titles and rejects overlapping scene ev
   assert.equal(result.folds[0].scenes[0].train, 8)
   assert.equal(result.folds[0].scenes[0].test, 2)
   assert.equal(result.folds[0].scenes[0].falseFeasible, 0)
+  const equalSize = structuredClone(captures)
+  for (const scene of equalSize.filter(row => row.title === 'a')) {
+    scene.rows[0].point.outputBytes = scene.cap * scene.rows[0].point.sampledDurationSeconds
+    scene.rows[1].point.outputBytes = 2 * scene.cap * scene.rows[1].point.sampledDurationSeconds
+  }
+  const equalResult = evaluateHeldOutTitles(equalSize).folds[0].scenes[0]
+  assert.deepEqual(equalResult.observedSizeFeasibility, {positiveSavings:0,equalSize:1,oversized:1})
+  assert.equal(equalResult.falseFeasible,2)
   assert.throws(() => evaluateHeldOutTitles([captures[0], captures[0], ...captures.slice(2)]), /disjoint/)
   const filesystemCaptures = structuredClone(captures)
   for (const scene of filesystemCaptures) {
@@ -1911,6 +1919,20 @@ test('held-out forecast replay separates titles and rejects overlapping scene ev
   assert.equal(finite.upperResidualP5, 0)
   assert.equal(finite.productionStoppingAuthorized, false)
   assert.throws(() => calibratePinnedForecastBound(captures, ['a', 'a'], .05), /fixed training/)
+})
+
+test('forecast evidence separates size infeasibility from missing and rejected scores', async () => {
+  const { readForecastEvidence } = await import('./optimstream-forecast-replay.mjs')
+  const points = [20,21,22,23,24].map(quality => ({encoder:'x265',preset:'medium',quality}))
+  const report = {maximumOutputBytesPerSecond:100,qualityAcceptance:{evaluated:false}}
+  const rows = points.map((point,i)=>({event:'probe-result',phase:'tuning',point,probeWallMs:100,
+    scores:[{...point,outputBytes:[80,100,120,70,60][i],sampledDurationSeconds:1,encodingDurationMs:50,vmafP5:95,
+      ...(i===3?{incompleteMeasurement:true}:{}),...(i===4?{qualityRejectedReason:'test'}:{})}]}))
+  const result=readForecastEvidence(report,rows)
+  assert.deepEqual(result.observedSizeFeasibility,{positiveSavings:1,equalSize:1,oversized:1})
+  assert.deepEqual(result.excludedEvidence,{scoredReceipts:5,unusable:2,incomplete:1,qualityRejected:1,playbackRejected:0})
+  assert.equal(result.qualityAcceptanceEvaluated,false)
+  assert.throws(()=>readForecastEvidence(report,[{...rows[0],point:points[1]}]),/coordinate differs/)
 })
 
 test('only fingerprint-bound grouped measurement capture admits configured VMAFx without publication or experiments', () => {
@@ -1952,7 +1974,7 @@ test('explicit grouped capture binds stable filesystem identity and exact digest
           measurementFingerprint: 'ffmpeg', hardwareSnapshotFingerprint: 'host', grainPolicy: 'preserve',
           benchmarkCaptureMetric: 'v1', benchmarkCapture: points, samplePlan: { sampleDurationSeconds: 1 } }
         const events = [{ event: 'search-start', ...shared, model: 'vmaf-v1', windows: [{ startSeconds }] },
-          ...points.map(point => ({ event: 'probe-result', phase: 'tuning', probeWallMs: 1000,
+          ...points.map(point => ({ event: 'probe-result', phase: 'tuning', point, probeWallMs: 1000,
             scores: [{ ...point, vmafP5: 95, outputBytes: 80, sampledDurationSeconds: 1, encodingDurationMs: 500 }] }))]
         return { title, ...readForecastEvidence(report, events) }
       })
