@@ -300,6 +300,12 @@ function observationKey(item: OptimStreamObservation): string {
   return JSON.stringify([candidateEncodingKey(item.candidate), item.commandFingerprint ?? null, item.timingMode ?? 'isolated'])
 }
 
+function candidateEncodingIndex(points: readonly CandidateEncodingParameters[]): Map<string, CandidateEncodingParameters> {
+  const index = new Map<string, CandidateEncodingParameters>()
+  for (const point of points) index.set(candidateEncodingKey(point), point)
+  return index
+}
+
 function encode(file: PersistedObservationFile): Buffer {
   return Buffer.from(JSON.stringify(file) + '\n', 'utf8')
 }
@@ -709,30 +715,38 @@ export function createOptimStreamObservationStore(directory: string, options: Op
     maximumOutputBytesPerSecond: number | undefined, commandFor: (point: CandidateEncodingParameters) => readonly string[],
     excluded: ReadonlySet<string> = new Set(),
     acceptsEvidence: (candidate: CachedOptimStreamCandidate) => boolean = () => true) => {
-    const byKey = new Map(catalogue.map(point => [candidateEncodingKey(point), point]))
+    // Build the coordinate index only when the store has evidence to look up.
+    let byKey: Map<string, CandidateEncodingParameters> | undefined
     const seen = new Set(excluded)
     const insufficientEvidence = new Set<string>()
-    const observations = (await read(identity)).toReversed()
+    const observations = await read(identity)
     const sameMode = (row: OptimStreamObservation) => (row.timingMode ?? 'isolated') === timingMode
     const measurements: Array<{ candidate: MeasuredCandidate; compatibleTiming: boolean; dispatchWallMs?: number; observation: OptimStreamObservation }> = []
-    for (const row of [...observations.filter(sameMode), ...observations.filter(row => !sameMode(row))]) {
-      const { candidate, commandFingerprint, dispatchWallMs } = row
-      const key = candidateEncodingKey(candidate)
-      const point = byKey.get(key)
-      if (!point || seen.has(key) || !optimStreamObservationMatches(commandFingerprint, commandFor(point)) ||
-          !sameOptimizationMetricContract(metricBasis, candidate.metricBasis)) continue
-      if (!acceptsEvidence(candidate)) { insufficientEvidence.add(key); continue }
-      const compatibleTiming = sameMode(row)
-      insufficientEvidence.delete(key)
-      measurements.push({ candidate: { ...candidate, ...(compatibleTiming ? {} : { encodingDurationMs: undefined }), playbackBlockers: [] },
-        observation: row, compatibleTiming, ...(compatibleTiming && isFinitePositive(dispatchWallMs) ? { dispatchWallMs } : {}) })
-      seen.add(key)
+    // Prefer compatible timing, then other timing, newest first within each pass.
+    // Traverse the stored sequence directly rather than copying or sorting it.
+    for (const compatibleTiming of [true, false]) {
+      for (let index = observations.length - 1; index >= 0; index--) {
+        const row = observations[index]
+        if (sameMode(row) !== compatibleTiming) continue
+        const { candidate, commandFingerprint, dispatchWallMs } = row
+        const key = candidateEncodingKey(candidate)
+        if (seen.has(key)) continue
+        const point = (byKey ??= candidateEncodingIndex(catalogue)).get(key)
+        if (!point || !optimStreamObservationMatches(commandFingerprint, commandFor(point)) ||
+            !sameOptimizationMetricContract(metricBasis, candidate.metricBasis)) continue
+        if (!acceptsEvidence(candidate)) { insufficientEvidence.add(key); continue }
+        insufficientEvidence.delete(key)
+        measurements.push({ candidate: { ...candidate, ...(compatibleTiming ? {} : { encodingDurationMs: undefined }), playbackBlockers: [] },
+          observation: row, compatibleTiming, ...(compatibleTiming && isFinitePositive(dispatchWallMs) ? { dispatchWallMs } : {}) })
+        seen.add(key)
+      }
     }
     const sizeLowerBounds: OptimStreamSizeLowerBound[] = []
     for (const { bound, commandFingerprint } of await readSizeRejections(identity)) {
       const key = candidateEncodingKey(bound)
-      const point = byKey.get(key)
-      if (!point || seen.has(key) || !optimStreamObservationMatches(commandFingerprint, commandFor(point)) ||
+      if (seen.has(key)) continue
+      const point = (byKey ??= candidateEncodingIndex(catalogue)).get(key)
+      if (!point || !optimStreamObservationMatches(commandFingerprint, commandFor(point)) ||
           maximumOutputBytesPerSecond === undefined ||
           !(bound.prefixOutputBytes > maximumOutputBytesPerSecond * bound.plannedSampleDurationSeconds)) continue
       sizeLowerBounds.push(bound)
@@ -746,17 +760,21 @@ export function createOptimStreamObservationStore(directory: string, options: Op
   const readProgressiveAuditBlocks = async (identity: string, points: readonly CandidateEncodingParameters[],
     metricBasis: OptimizationMetricBasis | undefined, timingMode: NonNullable<OptimStreamObservation['timingMode']>,
     commandFor: (point: CandidateEncodingParameters) => readonly string[]) => {
-    const candidates = new Map(points.map(point => [candidateEncodingKey(point), point]))
+    let candidates: Map<string, CandidateEncodingParameters> | undefined
     const hits = new Map<string, {
       result: { candidate: MeasuredCandidate; sample: MeasuredCandidateSample }
       elapsedMs: number | undefined
       reused: true
     }>()
-    for (const row of (await read(identity)).toReversed()) {
-      const key = candidateEncodingKey(row.candidate), point = candidates.get(key)
-      if (!point || hits.has(key) || !row.auditSample || (row.timingMode ?? 'isolated') !== timingMode ||
-        !sameOptimizationMetricContract(metricBasis, row.candidate.metricBasis) ||
-        !optimStreamObservationMatches(row.commandFingerprint, commandFor(point))) continue
+    const observations = await read(identity)
+    for (let index = observations.length - 1; index >= 0; index--) {
+      const row = observations[index]
+      if (!row.auditSample || (row.timingMode ?? 'isolated') !== timingMode ||
+        !sameOptimizationMetricContract(metricBasis, row.candidate.metricBasis)) continue
+      const key = candidateEncodingKey(row.candidate)
+      if (hits.has(key)) continue
+      const point = (candidates ??= candidateEncodingIndex(points)).get(key)
+      if (!point || !optimStreamObservationMatches(row.commandFingerprint, commandFor(point))) continue
       hits.set(key, { result: { candidate: { ...row.candidate, playbackBlockers: [] }, sample: { ...row.auditSample, samplePath: '' } },
         elapsedMs: row.probeWallMs, reused: true as const })
     }

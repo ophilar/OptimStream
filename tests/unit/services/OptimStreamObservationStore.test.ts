@@ -77,6 +77,49 @@ describe('OptimStreamObservationStore', () => {
     }
   })
 
+  it('does no catalogue key work on an empty exact or progressive cache', async () => {
+    const directory = await mkdtemp(path.join(os.tmpdir(), 'optimstream-cold-exact-'))
+    try {
+      const store = createOptimStreamObservationStore(directory)
+      let keyReads = 0
+      const catalogue = Array.from({ length: 2048 }, (_, quality) => ({
+        ...candidate, get quality() { keyReads++; return quality },
+      }))
+      const command = vi.fn(() => ['-c:v', 'hevc_nvenc'])
+      expect(await store.readExact(identity, catalogue, candidate.metricBasis, 'isolated', 500, command))
+        .toEqual({ measurements: [], sizeLowerBounds: [], insufficientEvidence: 0 })
+      expect(await store.readProgressiveAuditBlocks(identity, catalogue, candidate.metricBasis, 'isolated', command))
+        .toEqual(new Map())
+      expect(command).not.toHaveBeenCalled()
+      expect(keyReads).toBe(0)
+    } finally { await rm(directory, { recursive: true, force: true }) }
+  })
+
+  it('returns newest compatible measurements before newest incompatible measurements', async () => {
+    const directory = await mkdtemp(path.join(os.tmpdir(), 'optimstream-exact-order-'))
+    try {
+      const store = createOptimStreamObservationStore(directory)
+      const catalogue = [candidate, ...[19, 20, 21].map(quality => ({ ...candidate, quality }))]
+      const command = () => ['-c:v', 'hevc_nvenc']
+      const put = (quality: number, timingMode: OptimStreamObservation['timingMode'], vmafP5: number,
+        commandFor = command) => store.upsertMeasured(identity, { ...candidate, quality, vmafP5 },
+          { probeWallMs: 42, dispatchWallMs: 50, timingMode }, commandFor)
+      await put(18, 'isolated', 94)
+      await put(19, 'parallel-devices', 91)
+      await put(20, 'isolated', 92)
+      await put(20, 'isolated', 96, () => ['different'])
+      await put(18, 'parallel-devices', 95)
+      await put(21, 'parallel-devices', 93)
+      const result = await store.readExact(identity, catalogue, candidate.metricBasis, 'isolated', 500, command)
+      expect(result.measurements.map(row => [row.candidate.quality, row.candidate.vmafP5,
+        row.compatibleTiming, row.candidate.encodingDurationMs, row.dispatchWallMs])).toEqual([
+        [20, 92, true, 40, 50], [18, 94, true, 40, 50],
+        [21, 93, false, undefined, undefined], [19, 91, false, undefined, undefined],
+      ])
+      expect(result.insufficientEvidence).toBe(0)
+    } finally { await rm(directory, { recursive: true, force: true }) }
+  })
+
   it('ranks the best under-cap hardware measurement from the closest compatible source', async () => {
     const store = createOptimStreamObservationStore(await mkdtemp(path.join(os.tmpdir(), 'optimstream-warm-')))
     const context = 'f'.repeat(64)
