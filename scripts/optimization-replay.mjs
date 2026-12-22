@@ -807,7 +807,8 @@ async function researchMain(args) {
         options.capture = z.discriminatedUnion('metric', [
           z.strictObject({ metric: z.literal('legacy-audit'), points: z.array(point.omit({ measuredEncoderControl: true })).min(1).max(64),
             positions: z.array(z.number().min(0).max(1)).min(1).max(10), durationSeconds: z.number().min(1).max(30) }),
-          z.strictObject({ metric: z.literal('v1'), groupedQualification: z.literal(true).optional(), points: z.array(point).min(1).max(64),
+          z.strictObject({ metric: z.literal('v1'), groupedQualification: z.literal(true).optional(),
+            expectedCapabilityFingerprint: z.string().regex(/^[a-f0-9]{64}$/).optional(), expectedMeasurementFingerprint: z.string().regex(/^[a-f0-9]{64}$/).optional(), points: z.array(point).min(1).max(64),
           positions: z.array(z.number().min(0).max(1)).min(1).max(10),
           durationSeconds: z.number().min(1).max(30) }),
         ]).parse(await readEvidence(args[++index]))
@@ -885,6 +886,14 @@ async function researchMain(args) {
         options.capture.positions.length !== 1 || !options.expectedSourceKey || options.timeoutSeconds === undefined ||
         options.parallelSearch || options.compareSolvers || options.experiment))
       throw new Error('Grouped qualification requires a bounded single-window v1 file capture with --expected-source-key')
+    if (options.capture?.groupedQualification) {
+      if (!options.capture.expectedCapabilityFingerprint || !options.capture.expectedMeasurementFingerprint)
+        throw new Error('Grouped qualification requires frozen capability and measurement fingerprints')
+      options.expectedCapabilityFingerprint = options.capture.expectedCapabilityFingerprint
+      options.expectedMeasurementFingerprint = options.capture.expectedMeasurementFingerprint
+    } else if (options.capture?.expectedCapabilityFingerprint || options.capture?.expectedMeasurementFingerprint) {
+      throw new Error('Frozen capture fingerprints require grouped qualification')
+    }
     if (options.throughputCapture && options.capture.metric !== 'v1') throw new Error('Throughput capture requires v1 measurement')
     if (options.libaomNoiseModel) options.noiseDiagnostics = true
     if (options.capture && options.encodeTo) throw new Error('Benchmark capture is measurement-only and cannot use --encode-to')

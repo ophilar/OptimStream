@@ -98,23 +98,45 @@ function validateTitleCaptures(captures) {
   return groups
 }
 
+function evaluateTitleFold(other, title, scenes) {
+  const trainCount = other.reduce((sum, row) => sum + row.rows.length, 0)
+  if (trainCount > 256) throw new Error('Forecast training exceeds 256 observations')
+  return { title, scenes: scenes.map(scene => {
+    // Train on fractional source-size use, expressed in the held-out scene's cap units.
+    const train = other.flatMap(row => row.rows.map(({ point, probeMs }) => ({
+      point: { ...point, outputBytes: point.outputBytes / row.cap * scene.cap }, probeMs,
+    })))
+    return { startSeconds: scene.start.windows[0].startSeconds,
+      ...evaluate(train, scene.rows, scene.report.benchmarkCapture, scene.cap),
+      pinnedCoordinates: scene.report.benchmarkCapture.length }
+  }) }
+}
+
 export function evaluateHeldOutTitles(captures) {
   const groups = validateTitleCaptures(captures)
   return { scope: 'leave-one-title-out; recorded coordinates only', calibration: 'unvalidated',
-    folds: [...groups].map(([title, scenes]) => {
-      const other = captures.filter(row => row.title !== title)
-      const trainCount = other.reduce((sum, row) => sum + row.rows.length, 0)
-      if (trainCount > 256) throw new Error('Forecast training exceeds 256 observations')
-      return { title, scenes: scenes.map(scene => {
-        // Train on fractional source-size use, expressed in the held-out scene's cap units.
-        const train = other.flatMap(row => row.rows.map(({ point, probeMs }) => ({
-          point: { ...point, outputBytes: point.outputBytes / row.cap * scene.cap }, probeMs,
-        })))
-        return { startSeconds: scene.start.windows[0].startSeconds,
-          ...evaluate(train, scene.rows, scene.report.benchmarkCapture, scene.cap),
-          pinnedCoordinates: scene.report.benchmarkCapture.length }
-      }) }
-    }) }
+    folds: [...groups].map(([title, scenes]) => evaluateTitleFold(captures.filter(row => row.title !== title), title, scenes)) }
+}
+
+/** Bind an explicitly listed final-qualification capture to its frozen key. */
+export function bindFinalForecastCapture(entry, capture) {
+  if (!/^[a-f0-9]{64}$/.test(entry?.sourceKey ?? '') ||
+      optimStreamSourceKey(capture?.report?.sourceIdentity) !== entry.sourceKey || capture.sourceBinding !== 'exact') {
+    throw new Error('Final qualification capture differs from its frozen source key')
+  }
+  return { title: entry.title, ...capture }
+}
+
+/** Evaluate only final groups using frozen development data. Final outcomes
+ * never enter development folds or any other final group's training. */
+export function evaluateFinalHeldOutTitles(development, final) {
+  if (!Array.isArray(development) || !Array.isArray(final) || !final.length ||
+      new Set(development.map(row => row.title)).size < 3) throw new Error('Final evaluation requires three development title groups and held-out captures')
+  const developmentTitles = new Set(development.map(row => row.title))
+  if (final.some(row => developmentTitles.has(row.title))) throw new Error('Final title groups must be excluded from development')
+  const groups = validateTitleCaptures([...development, ...final])
+  return { scope: 'fixed-development; final held-out titles only; recorded coordinates only', calibration: 'unvalidated',
+    folds: [...groups].filter(([title]) => !developmentTitles.has(title)).map(([title, scenes]) => evaluateTitleFold(development, title, scenes)) }
 }
 
 /** One score per independent calibration title, maximized over both scenes
@@ -166,7 +188,17 @@ async function loadCapture(resultPath, tracePath) {
 async function main(args) {
   const [first, second] = args
   if (!first || !second || args.length !== 2) throw new Error(
-    'Usage (Node 26): node scripts/optimstream-forecast-replay.mjs <result.json> <trace.jsonl> | --held-out <manifest.json> | --calibrate-bound <manifest.json> | --calibrate-adaptive <manifest.json>')
+    'Usage (Node 26): node scripts/optimstream-forecast-replay.mjs <result.json> <trace.jsonl> | --held-out <manifest.json> | --final-held-out <manifest.json> | --calibrate-bound <manifest.json> | --calibrate-adaptive <manifest.json>')
+  if (first === '--final-held-out') {
+    const manifest = JSON.parse(await readFile(second, 'utf8'))
+    const load = async entries => {
+      if (!Array.isArray(entries) || entries.some(row => typeof row.title !== 'string' || !row.title.trim() ||
+        typeof row.report !== 'string' || typeof row.trace !== 'string')) throw new Error('Expected development and final arrays of {title, report, trace} entries')
+      return Promise.all(entries.map(async row => bindFinalForecastCapture(row,
+        await loadCapture(resolve(dirname(second), row.report), resolve(dirname(second), row.trace)))))
+    }
+    return evaluateFinalHeldOutTitles(await load(manifest.development), await load(manifest.final))
+  }
   if (first === '--held-out' || first === '--calibrate-bound' || first === '--calibrate-adaptive') {
     const manifest = JSON.parse(await readFile(second, 'utf8'))
     const entries = first === '--held-out' ? manifest : manifest.captures

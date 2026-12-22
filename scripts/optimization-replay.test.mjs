@@ -1822,7 +1822,7 @@ test('OptimStream retains measurements across catalogue edits, not measurement e
 
 
 test('held-out forecast replay separates titles and rejects overlapping scene evidence', async () => {
-  const { readForecastEvidence, evaluateHeldOutTitles, calibratePinnedForecastBound } = await import('./optimstream-forecast-replay.mjs')
+  const { readForecastEvidence, evaluateHeldOutTitles, evaluateFinalHeldOutTitles, bindFinalForecastCapture, calibratePinnedForecastBound } = await import('./optimstream-forecast-replay.mjs')
   const points = [20, 22].map(quality => ({ encoder: 'x265', preset: 'medium', quality }))
   const make = (title, startSeconds) => {
     const sourceIdentity = { sha256: title.repeat(64), bytes: '1000' }
@@ -1865,6 +1865,13 @@ test('held-out forecast replay separates titles and rejects overlapping scene ev
   const missingContent = structuredClone(captures)
   delete missingContent[0].report.contentSha256
   assert.throws(() => evaluateHeldOutTitles(missingContent), /distinct content hashes/)
+  const final = ['d', 'e'].flatMap(title => [make(title, 0), make(title, 2)])
+  assert.equal(bindFinalForecastCapture({ title: 'd', sourceKey: 'd'.repeat(64) }, final[0]).title, 'd')
+  assert.throws(() => bindFinalForecastCapture({ title: 'd', sourceKey: 'a'.repeat(64) }, final[0]), /frozen source key/)
+  const finalResult = evaluateFinalHeldOutTitles(captures, final)
+  assert.deepEqual(finalResult.folds.map(fold => fold.title), ['d', 'e'])
+  assert.ok(finalResult.folds.every(fold => fold.scenes.every(scene => scene.train === 12 && scene.test === 2)))
+  assert.throws(() => evaluateFinalHeldOutTitles(captures, captures.slice(0, 2)), /excluded from development/)
   const insufficient = calibratePinnedForecastBound(captures, ['a', 'b'], .05)
   assert.equal(insufficient.status, 'insufficient-independent-titles')
   assert.equal(insufficient.upperResidualP5, null)
