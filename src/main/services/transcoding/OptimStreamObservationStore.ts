@@ -90,6 +90,7 @@ interface PersistedObservationFile {
 }
 
 const DEFAULT_WARM_START_LIMIT = 256
+const OBSERVATION_DB_SCHEMA_VERSION = 3
 type StoredSizeRejection = {
   source: OptimStreamWarmSource
   bound: OptimStreamSizeLowerBound
@@ -396,107 +397,116 @@ export function createOptimStreamObservationStore(directory: string, options: Op
     await mkdir(directory, { recursive: true })
     const db = new Database(path.join(directory, 'optimstream-observations.sqlite3'), { timeout: 1000 })
     try {
-      db.exec(`CREATE TABLE IF NOT EXISTS observations (
-        seq INTEGER PRIMARY KEY,
-        identity TEXT NOT NULL,
-        candidate_key TEXT NOT NULL,
-        payload TEXT NOT NULL,
-        UNIQUE (identity, candidate_key)
-      );
-      CREATE INDEX IF NOT EXISTS observations_by_identity ON observations (identity, seq);
-      CREATE INDEX IF NOT EXISTS observations_warm_compatibility ON observations
-        (json_extract(payload, '$.warmSource.compatibility'), seq);
-      CREATE TABLE IF NOT EXISTS size_rejections (
-        identity TEXT NOT NULL, candidate_key TEXT NOT NULL, timing_mode TEXT NOT NULL,
-        compatibility TEXT NOT NULL, source_sha256 TEXT NOT NULL, source_rate REAL NOT NULL,
-        payload TEXT NOT NULL, PRIMARY KEY(identity, candidate_key, timing_mode)
-      );
-      CREATE INDEX IF NOT EXISTS size_rejections_compatibility ON size_rejections(compatibility, source_rate);
-      CREATE TABLE IF NOT EXISTS selected_approvals (identity TEXT PRIMARY KEY);
-      CREATE TABLE IF NOT EXISTS sampling_plans (identity TEXT PRIMARY KEY, payload TEXT NOT NULL);
-      CREATE TABLE IF NOT EXISTS source_packet_metrics (identity TEXT PRIMARY KEY, payload TEXT NOT NULL);
-      CREATE TABLE IF NOT EXISTS mux_projections (identity TEXT PRIMARY KEY, payload TEXT NOT NULL);
-      CREATE TABLE IF NOT EXISTS full_file_calibrations (
-        policy_scope TEXT NOT NULL, fingerprint TEXT NOT NULL, payload TEXT NOT NULL,
-        active INTEGER NOT NULL CHECK(active IN (0,1)), PRIMARY KEY(policy_scope,fingerprint)
-      );
-      CREATE UNIQUE INDEX IF NOT EXISTS full_file_calibrations_active ON full_file_calibrations(policy_scope) WHERE active=1;
-      CREATE TABLE IF NOT EXISTS full_file_calibration_plans (
-        plan_id INTEGER PRIMARY KEY, policy_scope TEXT NOT NULL, payload TEXT NOT NULL, expected_active TEXT,
-        state TEXT NOT NULL DEFAULT 'collecting' CHECK(state IN ('collecting','installed','rejected')),
-        UNIQUE(policy_scope,payload)
-      );
-      CREATE TABLE IF NOT EXISTS full_file_calibration_trajectories (
-        plan_id INTEGER NOT NULL, source_key TEXT NOT NULL, payload TEXT NOT NULL, PRIMARY KEY(plan_id,source_key)
-      );
-      CREATE TABLE IF NOT EXISTS full_file_reference_coordinates (identity TEXT PRIMARY KEY, payload TEXT NOT NULL);
-      CREATE TABLE IF NOT EXISTS verified_output_feedback (scope TEXT NOT NULL, identity TEXT NOT NULL, payload TEXT NOT NULL, PRIMARY KEY(scope,identity));
-      CREATE TABLE IF NOT EXISTS rejected_output_feedback (scope TEXT NOT NULL, identity TEXT NOT NULL, payload TEXT NOT NULL, PRIMARY KEY(scope,identity));
-      CREATE TABLE IF NOT EXISTS fidelity_transition_receipts (
-        scope TEXT NOT NULL, identity TEXT NOT NULL, source_key TEXT NOT NULL, payload TEXT NOT NULL,
-        PRIMARY KEY(scope,identity)
-      );
-      CREATE TABLE IF NOT EXISTS concurrent_batch_costs (
-        seq INTEGER PRIMARY KEY, scope TEXT NOT NULL, replicate TEXT NOT NULL, payload TEXT NOT NULL,
-        UNIQUE(scope, replicate)
-      );
-      CREATE INDEX IF NOT EXISTS concurrent_batch_cost_scope ON concurrent_batch_costs(scope, seq);
-      CREATE TABLE IF NOT EXISTS marginal_utility_trajectories (
-        scope TEXT NOT NULL, source_key TEXT NOT NULL, complete INTEGER NOT NULL,
-        receipt_count INTEGER NOT NULL, payload TEXT NOT NULL, PRIMARY KEY(scope, source_key)
-      );`)
-      // Schema migration is atomic. Archive only the recognized older
-      // metric schema, byte-for-byte in the same database; malformed evidence
-      // still fails explicitly. Archived rows never enter exact or transfer
-      // searches, and migration cannot be retried partially.
-      if (Number(db.pragma('user_version', { simple: true })) < 2) db.transaction(() => {
-        const version = Number(db.pragma('user_version', { simple: true }))
-        if (version >= 2) return
-        db.exec(`CREATE TABLE IF NOT EXISTS archived_observations (
-          original_seq INTEGER PRIMARY KEY, identity TEXT NOT NULL,
-          candidate_key TEXT NOT NULL, payload TEXT NOT NULL, reason TEXT NOT NULL
-        )`)
-        const rows = db.prepare<[], { seq: number; identity: string; candidate_key: string; payload: string }>(
-          'SELECT seq, identity, candidate_key, payload FROM observations ORDER BY seq').all()
-        const archive = db.prepare('INSERT INTO archived_observations VALUES (?, ?, ?, ?, ?)')
-        const remove = db.prepare('DELETE FROM observations WHERE seq = ?')
-        const update = db.prepare('UPDATE observations SET candidate_key = ? WHERE seq = ?')
-        let archived = 0
-        for (const row of rows) {
-          const observation: unknown = JSON.parse(row.payload)
-          if (!validateObservation(observation)) {
-            if (!lacksLegacyColorRangeEvidence(observation)) throw new Error('Invalid stored OptimStream observation')
-            archive.run(row.seq, row.identity, row.candidate_key, row.payload, 'legacy-missing-color-range-evidence')
-            remove.run(row.seq)
-            archived++
-          } else if (version === 0) {
-            update.run(observationKey(observation), row.seq)
+      // Check the persisted schema version on every connection; migrations and
+      // indexes are installed under one transaction, not replayed for every read.
+      if (Number(db.pragma('user_version', { simple: true })) < OBSERVATION_DB_SCHEMA_VERSION) db.transaction(() => {
+        if (Number(db.pragma('user_version', { simple: true })) >= OBSERVATION_DB_SCHEMA_VERSION) return
+        db.exec(`CREATE TABLE IF NOT EXISTS observations (
+          seq INTEGER PRIMARY KEY,
+          identity TEXT NOT NULL,
+          candidate_key TEXT NOT NULL,
+          payload TEXT NOT NULL,
+          UNIQUE (identity, candidate_key)
+        );
+        CREATE INDEX IF NOT EXISTS observations_by_identity ON observations (identity, seq);
+        CREATE INDEX IF NOT EXISTS observations_warm_compatibility ON observations
+          (json_extract(payload, '$.warmSource.compatibility'), seq);
+        CREATE TABLE IF NOT EXISTS size_rejections (
+          identity TEXT NOT NULL, candidate_key TEXT NOT NULL, timing_mode TEXT NOT NULL,
+          compatibility TEXT NOT NULL, source_sha256 TEXT NOT NULL, source_rate REAL NOT NULL,
+          payload TEXT NOT NULL, PRIMARY KEY(identity, candidate_key, timing_mode)
+        );
+        CREATE INDEX IF NOT EXISTS size_rejections_compatibility ON size_rejections(compatibility, source_rate);
+        CREATE TABLE IF NOT EXISTS selected_approvals (identity TEXT PRIMARY KEY);
+        CREATE TABLE IF NOT EXISTS sampling_plans (identity TEXT PRIMARY KEY, payload TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS source_packet_metrics (identity TEXT PRIMARY KEY, payload TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS mux_projections (identity TEXT PRIMARY KEY, payload TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS full_file_calibrations (
+          policy_scope TEXT NOT NULL, fingerprint TEXT NOT NULL, payload TEXT NOT NULL,
+          active INTEGER NOT NULL CHECK(active IN (0,1)), PRIMARY KEY(policy_scope,fingerprint)
+        );
+        CREATE UNIQUE INDEX IF NOT EXISTS full_file_calibrations_active ON full_file_calibrations(policy_scope) WHERE active=1;
+        CREATE TABLE IF NOT EXISTS full_file_calibration_plans (
+          plan_id INTEGER PRIMARY KEY, policy_scope TEXT NOT NULL, payload TEXT NOT NULL, expected_active TEXT,
+          state TEXT NOT NULL DEFAULT 'collecting' CHECK(state IN ('collecting','installed','rejected')),
+          UNIQUE(policy_scope,payload)
+        );
+        CREATE TABLE IF NOT EXISTS full_file_calibration_trajectories (
+          plan_id INTEGER NOT NULL, source_key TEXT NOT NULL, payload TEXT NOT NULL, PRIMARY KEY(plan_id,source_key)
+        );
+        CREATE TABLE IF NOT EXISTS full_file_reference_coordinates (identity TEXT PRIMARY KEY, payload TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS verified_output_feedback (scope TEXT NOT NULL, identity TEXT NOT NULL, payload TEXT NOT NULL, PRIMARY KEY(scope,identity));
+        CREATE TABLE IF NOT EXISTS rejected_output_feedback (scope TEXT NOT NULL, identity TEXT NOT NULL, payload TEXT NOT NULL, PRIMARY KEY(scope,identity));
+        CREATE TABLE IF NOT EXISTS fidelity_transition_receipts (
+          scope TEXT NOT NULL, identity TEXT NOT NULL, source_key TEXT NOT NULL, payload TEXT NOT NULL,
+          PRIMARY KEY(scope,identity)
+        );
+        CREATE TABLE IF NOT EXISTS concurrent_batch_costs (
+          seq INTEGER PRIMARY KEY, scope TEXT NOT NULL, replicate TEXT NOT NULL, payload TEXT NOT NULL,
+          UNIQUE(scope, replicate)
+        );
+        CREATE INDEX IF NOT EXISTS concurrent_batch_cost_scope ON concurrent_batch_costs(scope, seq);
+        CREATE TABLE IF NOT EXISTS marginal_utility_trajectories (
+          scope TEXT NOT NULL, source_key TEXT NOT NULL, complete INTEGER NOT NULL,
+          receipt_count INTEGER NOT NULL, payload TEXT NOT NULL, PRIMARY KEY(scope, source_key)
+        );`)
+        // Schema migration is atomic. Archive only the recognized older
+        // metric schema, byte-for-byte in the same database; malformed evidence
+        // still fails explicitly. Archived rows never enter exact or transfer
+        // searches, and migration cannot be retried partially.
+        if (Number(db.pragma('user_version', { simple: true })) < 2) db.transaction(() => {
+          const version = Number(db.pragma('user_version', { simple: true }))
+          if (version >= 2) return
+          db.exec(`CREATE TABLE IF NOT EXISTS archived_observations (
+            original_seq INTEGER PRIMARY KEY, identity TEXT NOT NULL,
+            candidate_key TEXT NOT NULL, payload TEXT NOT NULL, reason TEXT NOT NULL
+          )`)
+          const rows = db.prepare<[], { seq: number; identity: string; candidate_key: string; payload: string }>(
+            'SELECT seq, identity, candidate_key, payload FROM observations ORDER BY seq').all()
+          const archive = db.prepare('INSERT INTO archived_observations VALUES (?, ?, ?, ?, ?)')
+          const remove = db.prepare('DELETE FROM observations WHERE seq = ?')
+          const update = db.prepare('UPDATE observations SET candidate_key = ? WHERE seq = ?')
+          let archived = 0
+          for (const row of rows) {
+            const observation: unknown = JSON.parse(row.payload)
+            if (!validateObservation(observation)) {
+              if (!lacksLegacyColorRangeEvidence(observation)) throw new Error('Invalid stored OptimStream observation')
+              archive.run(row.seq, row.identity, row.candidate_key, row.payload, 'legacy-missing-color-range-evidence')
+              remove.run(row.seq)
+              archived++
+            } else if (version === 0) {
+              update.run(observationKey(observation), row.seq)
+            }
           }
-        }
-        db.pragma('user_version = 2')
-        return archived
-      }).immediate()
-      // Upgrade the original one-plan-per-policy registry in place. Preserve
-      // every frozen assignment and first complete trajectory byte-for-byte.
-      if (!db.prepare<[],{name:string}>('PRAGMA table_info(full_file_calibration_plans)').all().some(c=>c.name==='plan_id')) db.transaction(()=>{
-        if(db.prepare<[],{name:string}>('PRAGMA table_info(full_file_calibration_plans)').all().some(c=>c.name==='plan_id'))return
-        db.exec(`ALTER TABLE full_file_calibration_plans RENAME TO previous_calibration_plans;
-          ALTER TABLE full_file_calibration_trajectories RENAME TO previous_calibration_trajectories;
-          CREATE TABLE full_file_calibration_plans (
-            plan_id INTEGER PRIMARY KEY, policy_scope TEXT NOT NULL, payload TEXT NOT NULL, expected_active TEXT,
-            state TEXT NOT NULL DEFAULT 'collecting' CHECK(state IN ('collecting','installed','rejected')),
-            UNIQUE(policy_scope,payload)
-          );
-          CREATE TABLE full_file_calibration_trajectories (
-            plan_id INTEGER NOT NULL, source_key TEXT NOT NULL, payload TEXT NOT NULL, PRIMARY KEY(plan_id,source_key)
-          );
-          INSERT INTO full_file_calibration_plans(policy_scope,payload,expected_active)
-            SELECT policy_scope,payload,expected_active FROM previous_calibration_plans;
-          INSERT INTO full_file_calibration_trajectories(plan_id,source_key,payload)
-            SELECT p.plan_id,t.source_key,t.payload FROM previous_calibration_trajectories t
-            JOIN full_file_calibration_plans p ON p.policy_scope=t.policy_scope;
-          DROP TABLE previous_calibration_trajectories;
-          DROP TABLE previous_calibration_plans;`)
+          db.pragma('user_version = 2')
+          return archived
+        }).immediate()
+        // Upgrade the original one-plan-per-policy registry in place. Preserve
+        // every frozen assignment and first complete trajectory byte-for-byte.
+        if (!db.prepare<[],{name:string}>('PRAGMA table_info(full_file_calibration_plans)').all().some(c=>c.name==='plan_id')) db.transaction(()=>{
+          if(db.prepare<[],{name:string}>('PRAGMA table_info(full_file_calibration_plans)').all().some(c=>c.name==='plan_id'))return
+          db.exec(`ALTER TABLE full_file_calibration_plans RENAME TO previous_calibration_plans;
+            ALTER TABLE full_file_calibration_trajectories RENAME TO previous_calibration_trajectories;
+            CREATE TABLE full_file_calibration_plans (
+              plan_id INTEGER PRIMARY KEY, policy_scope TEXT NOT NULL, payload TEXT NOT NULL, expected_active TEXT,
+              state TEXT NOT NULL DEFAULT 'collecting' CHECK(state IN ('collecting','installed','rejected')),
+              UNIQUE(policy_scope,payload)
+            );
+            CREATE TABLE full_file_calibration_trajectories (
+              plan_id INTEGER NOT NULL, source_key TEXT NOT NULL, payload TEXT NOT NULL, PRIMARY KEY(plan_id,source_key)
+            );
+            INSERT INTO full_file_calibration_plans(policy_scope,payload,expected_active)
+              SELECT policy_scope,payload,expected_active FROM previous_calibration_plans;
+            INSERT INTO full_file_calibration_trajectories(plan_id,source_key,payload)
+              SELECT p.plan_id,t.source_key,t.payload FROM previous_calibration_trajectories t
+              JOIN full_file_calibration_plans p ON p.policy_scope=t.policy_scope;
+            DROP TABLE previous_calibration_trajectories;
+            DROP TABLE previous_calibration_plans;`)
+        }).immediate()
+        db.exec(`CREATE INDEX IF NOT EXISTS observations_warm_source ON observations(json_extract(payload, '$.warmSource.sourceSha256'));
+          CREATE INDEX IF NOT EXISTS archived_observations_warm_source ON archived_observations(json_extract(payload, '$.warmSource.sourceSha256'));
+          CREATE INDEX IF NOT EXISTS archived_observations_by_identity ON archived_observations(identity);`)
+        db.pragma('user_version = ' + OBSERVATION_DB_SCHEMA_VERSION)
       }).immediate()
       if (!imported) {
         await importProfiles(db)
@@ -632,7 +642,8 @@ export function createOptimStreamObservationStore(directory: string, options: Op
   }
 
   const readWarmStarts = (source: OptimStreamWarmSource, timingMode: NonNullable<OptimStreamObservation['timingMode']> = 'isolated') => withDatabase(db => {
-    const rows = db.prepare<{ compatibility: string; rate: number; limit: number; timingMode: string },
+    const limit = Math.min(maxEntries, DEFAULT_WARM_START_LIMIT)
+    const rows = db.prepare<{ compatibility: string; rate: number; timingMode: string },
       { payload: string }>(`
       WITH compatible AS (
         SELECT seq, payload,
@@ -648,21 +659,21 @@ export function createOptimStreamObservationStore(directory: string, options: Op
       ORDER BY max(prior_rate / @rate, @rate / prior_rate),
         json_extract(payload, '$.candidate.vmafP5') DESC,
         json_extract(payload, '$.candidate.vmafMean') DESC,
-        measured_rate, json_extract(payload, '$.probeWallMs'), seq DESC LIMIT @limit`)
-      .all({ compatibility: source.compatibility, rate: source.maximumVideoRate,
-        limit: Math.min(maxEntries, DEFAULT_WARM_START_LIMIT), timingMode })
-    const ranked = rows.map(({ payload }) => {
-      const value: unknown = JSON.parse(payload)
-      if (!validateObservation(value) || !value.warmSource) throw new Error('Invalid stored OptimStream warm-start evidence')
-      return value
-    })
+        measured_rate, json_extract(payload, '$.probeWallMs'), seq DESC`)
+      .iterate({ compatibility: source.compatibility, rate: source.maximumVideoRate, timingMode })
     const seen = new Set<string>()
-    return ranked.flatMap(observation => {
+    const ranked: Array<{ candidateKey: string; probeWallMs: number }> = []
+    // The cap counts distinct admitted suggestions, not duplicate stored receipts.
+    for (const { payload } of rows) {
+      const observation: unknown = JSON.parse(payload)
+      if (!validateObservation(observation) || !observation.warmSource) throw new Error('Invalid stored OptimStream warm-start evidence')
       const candidateKey = candidateEncodingKey(observation.candidate)
-      if (seen.has(candidateKey)) return []
+      if (seen.has(candidateKey)) continue
       seen.add(candidateKey)
-      return [{ candidateKey, probeWallMs: observation.probeWallMs }]
-    })
+      ranked.push({ candidateKey, probeWallMs: observation.probeWallMs })
+      if (ranked.length >= limit) break
+    }
+    return ranked
   })
 
   /** Censored receipts remain distinct from scored measurements in one database. */
@@ -763,7 +774,8 @@ export function createOptimStreamObservationStore(directory: string, options: Op
     trainingSources?.forEach(assertIdentity)
     const trainingKeys=JSON.stringify(trainingSources??null)
     if (!isFinitePositive(currentVideoCap)) throw new Error('Invalid current video cap for OptimStream transfer evidence')
-    const rows = db.prepare<{ compatibility: string; sourceSha256: string; rate: number; limit: number; timingMode: string; trainingKeys: string },
+    const limit = Math.min(maxEntries, DEFAULT_WARM_START_LIMIT)
+    const rows = db.prepare<{ compatibility: string; sourceSha256: string; rate: number; timingMode: string; trainingKeys: string },
       { payload: string }>(`
       SELECT payload FROM observations
       WHERE json_extract(payload, '$.warmSource.compatibility') = @compatibility
@@ -771,11 +783,12 @@ export function createOptimStreamObservationStore(directory: string, options: Op
         AND coalesce(json_extract(payload, '$.timingMode'), 'isolated') = @timingMode
         AND (@trainingKeys='null' OR json_extract(payload, '$.warmSource.sourceSha256') IN (SELECT value FROM json_each(@trainingKeys)))
       ORDER BY max(json_extract(payload, '$.warmSource.maximumVideoRate') / @rate,
-        @rate / json_extract(payload, '$.warmSource.maximumVideoRate')), seq DESC LIMIT @limit`)
-      .all({ compatibility: source.compatibility, sourceSha256: source.sourceSha256,
-        rate: source.maximumVideoRate, limit: Math.min(maxEntries, DEFAULT_WARM_START_LIMIT), timingMode, trainingKeys })
+        @rate / json_extract(payload, '$.warmSource.maximumVideoRate')), seq DESC`)
+      .iterate({ compatibility: source.compatibility, sourceSha256: source.sourceSha256,
+        rate: source.maximumVideoRate, timingMode, trainingKeys })
     const seen = new Set<string>()
-    const scored: OptimStreamTransferObservation[] = rows.flatMap(({ payload }) => {
+    const scored: OptimStreamTransferObservation[] = []
+    for (const { payload } of rows) {
       const value: unknown = JSON.parse(payload)
       if (!validateObservation(value) || !value.warmSource) throw new Error('Invalid stored OptimStream transfer evidence')
       const { candidate, warmSource, dispatchWallMs } = value
@@ -785,26 +798,28 @@ export function createOptimStreamObservationStore(directory: string, options: Op
       const structural = recommendationQuality(candidate, 'symmetric-filtered')
       // Incomplete weighted projections may be retained as evidence, but
       // must never enter the posterior as ordinary unweighted estimates.
-      if (!isFinitePositive(rate) || !quality) return []
+      if (!isFinitePositive(rate) || !quality) continue
       const key = JSON.stringify([warmSource.sourceSha256, candidateEncodingKey(candidate)])
-      if (seen.has(key)) return []
+      if (seen.has(key)) continue
       seen.add(key)
-      return [{ point: candidate, sourceSha256: warmSource.sourceSha256,
+      scored.push({ point: candidate, sourceSha256: warmSource.sourceSha256,
         rateRatio: rate / warmSource.maximumVideoRate,
         sourceRateRatio: warmSource.maximumVideoRate / currentVideoCap,
         ...(warmSource.content ? { sourceContent: warmSource.content } : {}),
         ...(structural ? { structuralMean: structural.mean, structuralP5: structural.p5 } : {}),
         p5: quality.p5, mean: quality.mean, cambi: candidate.stratifiedPanelEvidence?.cambiMean ?? candidate.cambiMean,
         ...(isFinitePositive(encodeEffort) ? { encodeSecondsPerSampleSecond: encodeEffort } : {}),
-        ...(dispatchWallMs === undefined ? {} : { probeSecondsPerSampleSecond: dispatchWallMs / 1000 / candidate.sampledDurationSeconds }) }]
-    })
-    const rejected = db.prepare<{ compatibility: string; sourceSha256: string; rate: number; limit: number; timingMode: string; trainingKeys: string },
+        ...(dispatchWallMs === undefined ? {} : { probeSecondsPerSampleSecond: dispatchWallMs / 1000 / candidate.sampledDurationSeconds }) })
+      if (scored.length >= limit) break
+    }
+    const rejected = db.prepare<{ compatibility: string; sourceSha256: string; rate: number; timingMode: string; trainingKeys: string },
       IndexedSizeRejection>(`SELECT identity,candidate_key,timing_mode,compatibility,source_sha256,source_rate,payload FROM size_rejections WHERE compatibility=@compatibility
       AND source_sha256<>@sourceSha256 AND timing_mode=@timingMode
       AND (@trainingKeys='null' OR source_sha256 IN (SELECT value FROM json_each(@trainingKeys)))
-      ORDER BY max(source_rate/@rate,@rate/source_rate), identity,candidate_key LIMIT @limit`)
-      .all({ compatibility: source.compatibility, sourceSha256: source.sourceSha256, rate: source.maximumVideoRate,
-        limit: Math.min(maxEntries, DEFAULT_WARM_START_LIMIT), timingMode, trainingKeys })
+      ORDER BY max(source_rate/@rate,@rate/source_rate), identity,candidate_key`)
+      .iterate({ compatibility: source.compatibility, sourceSha256: source.sourceSha256, rate: source.maximumVideoRate,
+        timingMode, trainingKeys })
+    let censoredCount = 0
     for (const row of rejected) {
       const { value, ratio } = decodeIndexedSizeRejection(row)
       const { bound, source: previous } = value
@@ -814,6 +829,7 @@ export function createOptimStreamObservationStore(directory: string, options: Op
       scored.push({ point: bound, sourceSha256: previous.sourceSha256, rateRatio: ratio,
         sourceRateRatio: previous.maximumVideoRate / currentVideoCap,
         ...(previous.content ? { sourceContent: previous.content } : {}), censored: true })
+      if (++censoredCount >= limit) break
     }
     return scored
   })

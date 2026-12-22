@@ -5,9 +5,12 @@ import { promisify } from 'node:util'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
-import { describe, expect, it, test } from 'vitest'
+import { describe, expect, it, test, vi } from 'vitest'
 import { createOptimStreamObservationStore, type OptimStreamObservation } from '@main/services/transcoding/OptimStreamObservationStore'
 import { SDR_VMAF_V1_MODEL, sameOptimizationMetricContract, type OptimizationMetricBasis } from '@main/services/OptimizationMetricBasis'
+import { sourcePacketMetricsCacheKey } from '@main/services/utils/ffprobePacketScanner'
+import { resolveOptimStreamSourceIdentity, optimStreamMeasurementKey } from '@main/services/transcoding/OptimStreamSourceIdentity.mjs'
+
 
 const identity = 'a'.repeat(64)
 const candidate = {
@@ -269,6 +272,34 @@ it('rolls back a batch with invalid evidence', async () => {
 })
 
 
+it('fills warm-start and transfer limits with distinct admitted coordinates rather than duplicate receipts', async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), 'optimstream-distinct-priors-'))
+  try {
+    const store = createOptimStreamObservationStore(directory, { maxEntries: 2 })
+    const source = { sourceSha256: 'b'.repeat(64), compatibility: 'f'.repeat(64), maximumVideoRate: 500 }
+    const target = { ...source, sourceSha256: 'c'.repeat(64) }
+    const put = (key: string, quality: number, vmafP5: number) => store.upsert(key.repeat(64), {
+      ...observation, warmSource: source, candidate: { ...candidate, quality, vmafP5 },
+    })
+    await put('1', 20, 92)
+    await put('2', 18, 96)
+    await put('3', 18, 97)
+    const warm = await store.readWarmStarts(target)
+    expect(warm).toHaveLength(2)
+    const scored = await store.readTransferObservations(target)
+    expect(scored.map(row => row.point.quality)).toEqual([18, 20])
+    expect(scored[0].p5).toBe(97)
+    const reject = (key: string, quality: number) => store.upsertSizeRejection(key.repeat(64), source,
+      { ...candidate, quality, prefixOutputBytes: 2400, plannedSampleDurationSeconds: 3 })
+    await reject('4', 18) // scored evidence takes precedence
+    await reject('5', 22)
+    await reject('6', 22)
+    await reject('7', 24)
+    const rows = await store.readTransferObservations(target)
+    expect(rows.filter(row => row.censored).map(row => row.point.quality)).toEqual([22, 24])
+  } finally { await rm(directory, { recursive: true, force: true }) }
+})
+
 it('transfers scored and censored size observations without current-title leakage or invented quality', async () => {
   const store = createOptimStreamObservationStore(await mkdtemp(path.join(os.tmpdir(), 'optimstream-transfer-')))
   const compatibility = 'f'.repeat(64)
@@ -310,8 +341,37 @@ it.each([0, 1])('preserves unqualified legacy observations during schema %i migr
   expect(reopened.prepare('SELECT identity, candidate_key, payload, reason FROM archived_observations').all())
     .toEqual([{ identity: legacyIdentity, candidate_key: 'historic-key', payload: legacy,
       reason: 'legacy-missing-color-range-evidence' }])
-  expect(reopened.pragma('user_version', { simple: true })).toBe(2)
+  expect(reopened.pragma('user_version', { simple: true })).toBe(3)
   reopened.close()
+})
+
+it('installs a versioned observation schema once and indexes same-source lookups', async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), 'optimstream-schema-reuse-'))
+  const exec = vi.spyOn(Database.prototype, 'exec')
+  try {
+    const source = { sourceSha256: 'b'.repeat(64), compatibility: 'f'.repeat(64), maximumVideoRate: 500 }
+    const store = createOptimStreamObservationStore(directory)
+    await store.upsert(identity, { ...observation, warmSource: source })
+    exec.mockClear()
+    await store.read(identity)
+    await store.readSameSourceWarmStarts(source.sourceSha256, 500)
+    await createOptimStreamObservationStore(directory).read(identity)
+    expect(exec.mock.calls.filter(([sql]) => /CREATE TABLE|CREATE INDEX|ALTER TABLE/i.test(sql))).toHaveLength(0)
+    const db = new Database(path.join(directory, 'optimstream-observations.sqlite3'))
+    try {
+      expect(db.pragma('user_version', { simple: true })).toBe(3)
+      for (const table of ['observations', 'archived_observations']) {
+        const rows = db.prepare("EXPLAIN QUERY PLAN SELECT payload FROM " + table + " WHERE json_extract(payload, '$.warmSource.sourceSha256') = ?").all(source.sourceSha256)
+        expect(JSON.stringify(rows)).toMatch(/SEARCH .* USING INDEX/)
+      }
+      // Reopen a v2 database: install the new indexes without losing observations.
+      db.exec('DROP INDEX observations_warm_source; DROP INDEX archived_observations_warm_source; DROP INDEX archived_observations_by_identity')
+      db.pragma('user_version = 2')
+    } finally { db.close() }
+    expect(await createOptimStreamObservationStore(directory).read(identity)).toHaveLength(1)
+    const reopened = new Database(path.join(directory, 'optimstream-observations.sqlite3'))
+    try { expect(reopened.pragma('user_version', { simple: true })).toBe(3) } finally { reopened.close() }
+  } finally { exec.mockRestore(); await rm(directory, { recursive: true, force: true }) }
 })
 
 it('reads same-title parameters across historical profiles without accepting obsolete scores as current evidence', async () => {
@@ -565,6 +625,45 @@ test('retains source packet accounting under one exact identity',async()=>{
 })
 
 
+test('source-only packet metrics hit across scorers and miss on binary, source, or scan changes', async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), 'optimstream-packet-scope-'))
+  try {
+    const source = path.join(directory, 'source.mkv'), probe = path.join(directory, 'probe.exe')
+    await writeFile(source, 'first source identity')
+    await writeFile(probe, 'first probe identity')
+    const version = 'ffprobe version fixture'
+    const sourceIdentity = await resolveOptimStreamSourceIdentity(source)
+    const probeIdentity = await resolveOptimStreamSourceIdentity(probe)
+    const scan = { inputArgs: ['-protocol_whitelist', 'file'] }
+    const cpu = { source: sourceIdentity.key, tool: { key: probeIdentity.key, version }, scan, scorer: 'cpu-vmaf-v1' }
+    const cuda = { ...cpu, scorer: 'cuda-vmafx' }
+    const packetKey = (job: typeof cpu) => sourcePacketMetricsCacheKey(job.source, job.tool, job.scan)
+    const a = createOptimStreamObservationStore(directory), b = createOptimStreamObservationStore(directory)
+    const metrics = { streamBytes: { 0: 700, 1: 200 }, streamDurationTicks: { 0: 1000 } }
+    expect(await a.readSourcePacketMetrics(packetKey(cpu))).toBeUndefined()
+    await a.recordSourcePacketMetrics(packetKey(cpu), metrics)
+    expect(packetKey(cpu)).toEqual(packetKey(cuda))
+    expect(await b.readSourcePacketMetrics(packetKey(cuda))).toEqual(metrics)
+    await writeFile(source, 'updated longer file source identity')
+    await writeFile(probe, 'updated longer probe executable identity')
+    const changedSource = await resolveOptimStreamSourceIdentity(source)
+    const changedProbe = await resolveOptimStreamSourceIdentity(probe)
+    const changedKeys = [
+      sourcePacketMetricsCacheKey(changedSource.key, cuda.tool, scan),
+      sourcePacketMetricsCacheKey(cuda.source, { ...cuda.tool, key: changedProbe.key }, scan),
+      sourcePacketMetricsCacheKey(cuda.source, { ...cuda.tool, version: 'ffprobe version changed' }, scan),
+      sourcePacketMetricsCacheKey(cuda.source, cuda.tool, { ...scan, inputArgs: ['-protocol_whitelist', 'file,crypto'] }),
+      sourcePacketMetricsCacheKey(cuda.source, cuda.tool, { ...scan, videoStreamIndex: 'first' }),
+      sourcePacketMetricsCacheKey(cuda.source, cuda.tool, { ...scan, videoStreamIndex: 0 }),
+      optimStreamMeasurementKey(['source-packet-accounting-v1', cuda.source, 'old-scorer-fingerprint', probe, 1000, []]),
+    ]
+    for (const key of changedKeys) {
+      expect(key).not.toEqual(packetKey(cpu))
+      expect(await b.readSourcePacketMetrics(key)).toBeUndefined()
+    }
+  } finally { await rm(directory, { recursive: true, force: true }) }
+})
+
 it('keeps one frozen target mux evidence receipt in the canonical store',async()=>{
   const directory=await mkdtemp(path.join(os.tmpdir(),'optimstream-mux-projection-'))
   try{
@@ -812,6 +911,28 @@ it('round-trips joint acquisition and audit transitions across store instances w
    expect(await b.readAuditRevealTransitions(key(14),other)).toEqual([serial])
    await expect(b.recordAuditRevealTransition(key(14),{...serial,costSeconds:2})).rejects.toThrow('Conflicting')
  }finally{await rm(directory,{recursive:true,force:true})}
+})
+
+it('pins exact audited staging evidence without adding a discovery-cache entry', async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), 'optimstream-isolated-approval-pin-'))
+  try {
+    const store = createOptimStreamObservationStore(directory)
+    const auditScope = approvedAuditScope('c'.repeat(64), 'd'.repeat(64), true)
+    const tuningScope = approvedTuningScope(identity, auditScope)
+    const command = () => ['-c:v','hevc_nvenc']
+    const evidence = {probeWallMs:42,timingMode:'isolated' as const}
+    const read = (scope: string, recipe = command, response = candidate.sampleResponseFingerprint) =>
+      store.readExact(scope,[candidate],candidate.metricBasis,'isolated',500,recipe,
+        new Set(),row=>row.sampleResponseFingerprint===response)
+    expect(await store.upsertMeasured(tuningScope,candidate,evidence,command)).toBe(true)
+    expect(await store.upsertMeasured(auditScope,{...candidate,encodingDurationMs:60},evidence,command)).toBe(true)
+    expect((await read(identity)).measurements).toHaveLength(0)
+    expect((await read(tuningScope)).measurements[0].candidate.encodingDurationMs).toBe(40)
+    expect((await read(auditScope)).measurements[0].candidate.encodingDurationMs).toBe(60)
+    expect((await read(tuningScope,() => ['-c:v','av1_nvenc'])).measurements).toHaveLength(0)
+    expect((await read(tuningScope,command,'e'.repeat(64))).measurements).toHaveLength(0)
+    expect((await read(approvedTuningScope('f'.repeat(64),auditScope))).measurements).toHaveLength(0)
+  } finally { await rm(directory,{recursive:true,force:true}) }
 })
 
 it('preserves both approval observations when an ordinary tuning replicate changes the same response', async () => {
