@@ -3,6 +3,7 @@ import type { FileAnalysisResult } from '@main/services/MediaFileAnalyzer'
 import { assertVideoCodecConversion, measuredOptimizationTargetCodecs } from '@main/services/transcoding/OptimizationCodecPolicy'
 import { TranscodeCommandFactory } from '@main/services/transcoding/TranscodeCommandFactory'
 import { verifyPlannedStreams } from '@main/services/transcoding/VerifyPlannedStreams'
+import { encoderDeviceInitializationArgs } from '@main/services/TranscodingCapabilities'
 
 const analysis = (codec: string): FileAnalysisResult => ({
   success: true, filePath: 'test.mkv', durationMs: 100_000, fileSizeBytes: 2_000_000,
@@ -12,6 +13,22 @@ const analysis = (codec: string): FileAnalysisResult => ({
 const streamCounts = { expectedAudioCount: 0, expectedSubtitleCount: 0 }
 
 describe('measured HEVC recompression route', () => {
+  it('pins Windows hardware commands to stable PCI identity instead of adapter order', () => {
+    expect(encoderDeviceInitializationArgs('NVIDIA', {
+      kind: 'directx', index: 0, vendorId: '10de', deviceId: '2c05',
+    }, 'win32')).toEqual([
+      '-init_hw_device', 'd3d11va=selected,vendor_id=0x10de,device_id=0x2c05',
+      '-filter_hw_device', 'selected',
+    ])
+    expect(encoderDeviceInitializationArgs('Intel', {
+      kind: 'directx', index: 1, vendorId: '8086', deviceId: '4680',
+    }, 'win32')).toEqual([
+      '-init_hw_device', 'd3d11va=intel,vendor_id=0x8086,device_id=0x4680',
+      '-init_hw_device', 'qsv=selected@intel', '-filter_hw_device', 'selected',
+    ])
+    expect(() => encoderDeviceInitializationArgs('NVIDIA', { kind: 'directx', index: 0 } as never, 'win32'))
+      .toThrow()
+  })
   it('offers HEVC and AV1 for ordinary HEVC sources, preserving explicit targets and excluding AV1-to-AV1', () => {
     for (const source of ['H.265', 'hevc', 'HEVC']) {
       expect(measuredOptimizationTargetCodecs(source)).toEqual(['hevc', 'av1'])

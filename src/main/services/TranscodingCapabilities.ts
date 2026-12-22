@@ -69,11 +69,13 @@ export function encoderDeviceInitializationArgs(
 ): string[] | undefined {
   if (platform === 'linux' && vendor === 'NVIDIA' && selector?.kind === 'nvenc') return []
   if (platform === 'win32' && selector?.kind === 'directx') {
+    const stableDeviceSelector = `selected,vendor_id=0x${selector.vendorId.replace(/^0x/, '')},device_id=0x${selector.deviceId.replace(/^0x/, '')}`
     if (vendor === 'Intel' && !qsvD3d11Upload) {
-      return ['-init_hw_device', `d3d11va=intel:${selector.index}`, '-init_hw_device', 'qsv=selected@intel', '-filter_hw_device', 'selected']
+      const intelDeviceSelector = `intel,vendor_id=0x${selector.vendorId.replace(/^0x/, '')},device_id=0x${selector.deviceId.replace(/^0x/, '')}`
+      return ['-init_hw_device', `d3d11va=${intelDeviceSelector}`, '-init_hw_device', 'qsv=selected@intel', '-filter_hw_device', 'selected']
     }
     if (vendor === 'NVIDIA' || vendor === 'AMD' || vendor === 'Intel') {
-      return ['-init_hw_device', `d3d11va=selected:${selector.index}`, '-filter_hw_device', 'selected']
+      return ['-init_hw_device', `d3d11va=${stableDeviceSelector}`, '-filter_hw_device', 'selected']
     }
   }
   if (platform === 'linux' && vendor === 'Intel' && selector?.kind === 'drm') {

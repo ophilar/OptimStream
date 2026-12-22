@@ -1,19 +1,64 @@
+import { access, realpath, stat } from 'node:fs/promises'
+import { constants } from 'node:fs'
+import { PathUtils } from './PathUtils'
+import path from 'node:path'
+import { optimStreamMeasurementKey, resolveOptimStreamSourceIdentity } from '../transcoding/OptimStreamSourceIdentity.mjs'
 import type { AnalyzedVideoStream, AnalyzedAudioStream, FileAnalysisResult } from '../MediaFileAnalyzer'
 import { runOptimStreamMediaProcess } from '../transcoding/OptimStreamMediaProcess'
 import { StreamByteAccumulator } from '../transcoding/StreamByteAccounting'
 
+type PacketScanOptions = { videoStreamIndex?: number | 'first'; signal?: AbortSignal; inputArgs?: readonly string[] }
+
+const packetArgs = (options: PacketScanOptions) => ['-v', 'error', ...options.inputArgs ?? [],
+  ...(options.videoStreamIndex === 'first' ? ['-select_streams', 'v:0'] : []),
+  '-show_entries', 'packet=stream_index,size,pts,duration,duration_time:packet_side_data=', '-of', 'compact=p=1:nk=0']
+
+/** Packet evidence depends on the source, pinned probe and scanner, not on VMAF or an encoder. */
+export function sourcePacketMetricsCacheKey(sourceKey: string, probe: { key: string; version: string }, options: PacketScanOptions = {}) {
+  return optimStreamMeasurementKey(['source-packet-accounting-v2', sourceKey, probe.key, probe.version,
+    packetArgs(options), options.videoStreamIndex ?? null])
+}
+
+async function resolvePacketProbe(executable: string, signal?: AbortSignal): Promise<string> {
+  const requested = PathUtils.resolveExecutablePath(executable)
+  if (!requested) throw new Error('Missing ffprobe packet executable')
+  const direct = path.isAbsolute(requested)
+  const names = process.platform === 'win32' && !path.extname(requested) ? [requested + '.exe'] : [requested]
+  const roots = process.platform === 'win32' ? [process.cwd(), ...(process.env.PATH ?? '').split(path.delimiter)] :
+    (process.env.PATH ?? '').split(path.delimiter)
+  const candidates = direct ? names.map(name => path.resolve(name)) :
+    roots.flatMap(root => names.map(name => path.resolve(root.replace(/^"(.*)"$/, '$1'), name)))
+  for (const candidate of candidates) {
+    signal?.throwIfAborted()
+    try {
+      await access(candidate, constants.X_OK)
+      if ((await stat(candidate)).isFile()) return await realpath(candidate)
+    } catch (error) {
+      if (!['ENOENT', 'ENOTDIR', 'EACCES'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error
+    }
+  }
+  throw new Error('Could not resolve the executable used for ffprobe packet accounting')
+}
+
+/** Pin precisely the executable that will scan the source. No full binary hash. */
+export async function bindSourcePacketMetricsScan(executable: string, sourceKey: string, options: PacketScanOptions = {}) {
+  const { signal } = options
+  const pinned = await resolvePacketProbe(executable, signal)
+  const identity = await resolveOptimStreamSourceIdentity(pinned, { signal })
+  const { stdout } = await runOptimStreamMediaProcess(pinned, ['-version'], signal)
+  const version = stdout.trim()
+  if (!/^ffprobe version\b/m.test(version)) throw new Error('Could not verify the pinned ffprobe packet tool')
+  const verifyTool = () => resolveOptimStreamSourceIdentity(pinned, { expectedSourceKey: identity.key, signal })
+  await verifyTool()
+  return { executable: pinned, key: sourcePacketMetricsCacheKey(sourceKey, { key: identity.key, version }, options), verifyTool }
+}
+
 /** Stream packet rows without buffering the movie's packet list. */
-export async function scanFFprobePacketMetrics(executable: string, filePath: string, options: {
-  videoStreamIndex?: number | 'first'
-  signal?: AbortSignal
-  inputArgs?: readonly string[]
-} = {}): Promise<ReturnType<StreamByteAccumulator['finishWithBitrate']>> {
+export async function scanFFprobePacketMetrics(executable: string, filePath: string,
+  options: PacketScanOptions = {}): Promise<ReturnType<StreamByteAccumulator['finishWithBitrate']>> {
   const { videoStreamIndex, signal } = options
   signal?.throwIfAborted()
-  const args = ['-v', 'error', ...options.inputArgs ?? [],
-    ...(videoStreamIndex === 'first' ? ['-select_streams', 'v:0'] : []),
-    '-show_entries', 'packet=stream_index,size,pts,duration,duration_time:packet_side_data=',
-    '-of', 'compact=p=1:nk=0', filePath]
+  const args = [...packetArgs(options), filePath]
   const accumulator = new StreamByteAccumulator(videoStreamIndex)
   const { stderr } = await runOptimStreamMediaProcess(executable, args, signal, undefined, { onStdout: chunk => accumulator.write(chunk.toString()) })
   if (stderr.trim()) throw new Error(stderr.trim())

@@ -16,7 +16,7 @@ export interface GpuInfo {
 }
 
 export type GpuEncoderDeviceSelector =
-  | { kind: 'directx'; index: number }
+  | { kind: 'directx'; index: number; vendorId: string; deviceId: string }
   | { kind: 'nvenc'; index: number }
   | { kind: 'drm'; path: string }
 

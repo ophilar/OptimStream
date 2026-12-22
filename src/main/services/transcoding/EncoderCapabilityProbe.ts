@@ -58,6 +58,7 @@ export class FfmpegEncoderCapabilityProbe implements EncoderCapabilityProbe {
 
   private async detectWindowsGpusWithFfmpeg(ffmpegPath: string): Promise<GpuInfo[]> {
     const gpus: GpuInfo[] = []
+    const identities = new Set<string>()
     for (let adapterIndex = 0; ; adapterIndex++) {
       const result = await this.runCapabilityProcess(ffmpegPath, [
         '-hide_banner', '-loglevel', 'info',
@@ -69,10 +70,15 @@ export class FfmpegEncoderCapabilityProbe implements EncoderCapabilityProbe {
       if (!match) break
       const [, vendorId, deviceId, name] = match
       const vendor = GpuDetector.parseVendor(name)
+      const stableVendorId = vendorId.toLowerCase()
+      const stableDeviceId = deviceId.toLowerCase()
+      const identity = `${stableVendorId}-${stableDeviceId}`
+      if (identities.has(identity)) throw new Error(`Duplicate Windows GPU identity ${identity}; refusing ambiguous adapter mapping`)
+      identities.add(identity)
       gpus.push({
-        id: `win-d3d11-${adapterIndex}-${vendorId.toLowerCase()}-${deviceId.toLowerCase()}`,
+        id: `win-d3d11-${identity}`,
         name: name.trim(), vendor,
-        encoderDeviceSelector: { kind: 'directx', index: adapterIndex },
+        encoderDeviceSelector: { kind: 'directx', index: adapterIndex, vendorId: stableVendorId, deviceId: stableDeviceId },
       })
     }
     this.environment.log?.('info', '[TranscodingService]', `FFmpeg D3D11 GPU discovery found ${gpus.length} adapter(s): ${JSON.stringify(gpus.map(gpu => ({ id: gpu.id, name: gpu.name, vendor: gpu.vendor, selector: gpu.encoderDeviceSelector })))}`)
