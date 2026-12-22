@@ -103,9 +103,11 @@ describe('OptimStream search catalogue', () => {
   it('defers a predicted late dispatch without recording it as attempted or excluding cheaper candidates', async () => {
     const a = { encoder: 'nvenc_h265', gpuId: 'gpu', preset: 'p7', quality: 20 }
     const b = { ...a, quality: 21 }
+    const forbidden = { ...a, quality: 22 }
     const attempted = new Set<string>()
-    const context = { catalogue: [a, b], measurements: [], attempted, profile: 'balanced' as const,
-      probeOptions: { warmStarts: [{ candidateKey: candidateEncodingKey(a), probeWallMs: 100 }] } }
+    const allowed = new Set([candidateEncodingKey(a), candidateEncodingKey(b)])
+    const context = { catalogue: [a, b, b, forbidden], measurements: [], attempted, profile: 'balanced' as const,
+      probeOptions: { candidateKeys: allowed, warmStarts: [{ candidateKey: candidateEncodingKey(a), probeWallMs: 100 }] } }
     const search = createOptimizationEngine(performance.now() + 10_000)
     expect(await search.nextRound(undefined, context)).toEqual([a])
     expect(search.checkDispatch(50, a)).toBe('predicted-no-fit')
@@ -116,6 +118,7 @@ describe('OptimStream search catalogue', () => {
     attempted.add(candidateEncodingKey(b))
     expect(await search.nextRound(undefined, context)).toEqual([])
     expect(search.noProbeFits).toBe(true)
+    expect(allowed).toEqual(new Set([candidateEncodingKey(a), candidateEncodingKey(b)]))
   })
 
   it('passes the size ceiling and candidate eligibility into live Lexicographic search', async () => {

@@ -259,8 +259,17 @@ export function createOptimizationEngine(deadline: number | (() => number), solv
       lastPrediction = undefined
       lastRecommendationPhase = undefined
       const allowed = context.probeOptions?.candidateKeys
-      const candidateKeys = dispatchDeferred.size || unsupportedKeys.size ? new Set(context.catalogue.map(candidateEncodingKey)
-        .filter(key => !dispatchDeferred.has(key) && !unsupportedKeys.has(key) && (!allowed || allowed.has(key)))) : allowed
+      let candidateKeys = allowed
+      if (dispatchDeferred.size || unsupportedKeys.size) {
+        const eligible = new Set<string>()
+        // Preserve catalogue order, but do not allocate full key and filtered
+        // arrays on every dispatch after a coordinate is deferred or rejected.
+        for (const point of context.catalogue) {
+          const key = candidateEncodingKey(point)
+          if (!dispatchDeferred.has(key) && !unsupportedKeys.has(key) && (!allowed || allowed.has(key))) eligible.add(key)
+        }
+        candidateKeys = eligible
+      }
       const remainingMs = currentDeadline() - performance.now()
       const budget = context.probeOptions?.timeBudget
       const selectionStarted = performance.now()
