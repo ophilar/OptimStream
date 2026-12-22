@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { replayConvergenceShadow, shadowConvergenceDecision } from './optimstream-convergence-shadow.mjs'
-import { continuationEconomicsProgress, summarizeConvergenceDiagnostics } from './optimization-measure-synthetic.mjs'
+import { acquisitionDecisionProgress, continuationEconomicsProgress, summarizeConvergenceDiagnostics } from './optimization-measure-synthetic.mjs'
 
 const basis = () => ({phase:'acquisition-decision', acquisitionScope:'unrestricted',
   continuation:{frozenAxes:['mean','p5','savings','encode-effort'], effortReference:2, projectionMatches:true,
@@ -76,7 +76,7 @@ test('live convergence diagnostics preserve anchored progress and unresolved cov
     measuredCount:4,attemptedCount:7,unsupportedCount:1,unresolvedCount:2,
   })
   assert.deepEqual(diagnostics,{anchoredHypervolume:.31,rawAnchoredHypervolume:.31,meaningfulAnchoredHypervolume:null,
-    anchoredHypervolumeGain:null,
+    anchoredHypervolumeProjection:null,anchoredHypervolumeGain:null,
     anchoredHypervolumeUpper:.47,anchoredHypervolumeGap:.16,
     predictedGainPerSecond:.02,predictedProbeCostSeconds:5,predictedGain:.1,meaningfulPredictedGainFraction:null,
     materialGainBasis:'unresolved-joint-outcome',heuristicMaterialPredictedPositiveFraction:null,
@@ -91,5 +91,48 @@ test('live convergence diagnostics preserve anchored progress and unresolved cov
   assert.equal(bound.heuristicMaterialPredictedPositiveFraction,null)
   assert.equal(bound.meaningfulPredictedGainFraction,null)
 })
-  assert.ok(Math.abs(summarizeConvergenceDiagnostics({recommendationSet:{bounds:[{lower:.31,upper:.47,gap:.16}]},previousAnchoredHypervolume:.2})
-    .anchoredHypervolumeGain-.11)<Number.EPSILON*8)
+test('hypervolume gain compares only the same measured projection',()=>{
+  const recommendationSet = {axes:['mean','p5','savings'],bounds:[{lower:.2,upper:.4,gap:.2}]}
+  const qualityBasis = 'symmetric-filtered'
+  const first=summarizeConvergenceDiagnostics({recommendationSet,qualityBasis})
+  const previousConvergence={value:first.anchoredHypervolume,projection:first.anchoredHypervolumeProjection}
+  assert.deepEqual(first.anchoredHypervolumeProjection,{axes:['mean','p5','savings'],effortReference:null,
+    qualityBasis,units:'normalized-anchored-recommendation-hypervolume',basis:'raw'})
+  const next={...recommendationSet,bounds:[{lower:.31,upper:.47,gap:.16}]}
+  const nextResult=summarizeConvergenceDiagnostics({recommendationSet:next,qualityBasis,previousConvergence})
+  assert.ok(Math.abs(nextResult.anchoredHypervolumeGain-.11)<Number.EPSILON*8)
+  const four={...next,axes:[...next.axes,'encode-effort'],effortReference:2}
+  for(const input of [
+    {recommendationSet:four,qualityBasis},
+    {recommendationSet:next,qualityBasis:'primary-reference'},
+    {recommendationSet:{...next,meaningfulAnchoredHypervolume:.31},qualityBasis},
+    {recommendationSet:next},
+  ])assert.equal(summarizeConvergenceDiagnostics({...input,previousConvergence}).anchoredHypervolumeGain,null)
+  const fourth=summarizeConvergenceDiagnostics({recommendationSet:four,qualityBasis})
+  const priorFour={value:fourth.anchoredHypervolume,projection:fourth.anchoredHypervolumeProjection}
+  assert.equal(summarizeConvergenceDiagnostics({recommendationSet:{...four,effortReference:3},qualityBasis,previousConvergence:priorFour}).anchoredHypervolumeGain,null)
+  assert.equal(summarizeConvergenceDiagnostics({recommendationSet:next,qualityBasis,previousConvergence:priorFour}).anchoredHypervolumeGain,null)
+  assert.equal(summarizeConvergenceDiagnostics({recommendationSet:four,qualityBasis,previousConvergence:priorFour}).anchoredHypervolumeGain,0)
+})
+
+test('production acquisition event records partial decision-time plan evidence without inventing qualified audit coverage',()=>{
+  const e=basis()
+  const detail=acquisitionDecisionProgress({acquisitionScope:e.acquisitionScope,continuation:e.continuation,
+    auditAcquisition:{selected:{kind:'none'}},auditPlan:{independent:true},plannedBlocksPerCandidate:3,
+    reservePlan:{status:'eligible-finalists',blocks:6,reserveMs:50},retainedReserveMs:50,remainingMs:100})
+  assert.deepEqual(detail.shadowAuditState,{planIndependent:true,plannedBlocksPerCandidate:3,
+    priorReserveStatus:'eligible-finalists',priorReservePendingBlocks:6,priorEstimatedReserveMs:50,
+    retainedReserveMs:50,remainingMs:100,unavailableReason:'decision-time-panel-binding-unavailable'})
+  const event={phase:'acquisition-decision',...detail}
+  const result=shadowConvergenceDecision(event,1000)
+  assert.equal(result.state,'unresolved')
+  assert.equal(result.reason,'decision-time-panel-binding-unavailable')
+  assert.equal(result.auditAtDecision,'unknown-or-unfunded')
+  const replay=replayConvergenceShadow({sourceBytes:1000,finalistValidation:{...fullAudit,plan:{independent:true}}},[event])
+  assert.equal(replay.states.unresolved,1)
+  assert.equal(replay.terminal.audit,'complete-independent')
+  assert.equal(replay.lastDecision.state,'unresolved')
+  const noPlan=acquisitionDecisionProgress({acquisitionScope:e.acquisitionScope,continuation:e.continuation,
+    plannedBlocksPerCandidate:0})
+  assert.equal(shadowConvergenceDecision(noPlan,1000).reason,'no-decision-time-independent-audit-plan')
+})

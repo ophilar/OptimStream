@@ -1632,15 +1632,28 @@ export function searchDecisionProgress(decision, { catalogue, attempted, measure
 }
 
 export function summarizeConvergenceDiagnostics({ recommendationSet, decision, measuredCount, attemptedCount,
-  unsupportedCount = 0, unresolvedCount = null, previousAnchoredHypervolume = null }) {
+  unsupportedCount = 0, unresolvedCount = null, qualityBasis, previousConvergence }) {
   const bound = recommendationSet?.bounds?.at(-1)
   const finite = value => Number.isFinite(value) ? value : null
+  const axes = recommendationSet?.axes
+  const effortReference = recommendationSet?.effortReference
+  const validAxes = axes?.join(',') === 'mean,p5,savings'
+    ? effortReference === undefined
+    : axes?.join(',') === 'mean,p5,savings,encode-effort' && Number.isFinite(effortReference) && effortReference > 0
+  const anchoredHypervolumeProjection = validAxes && ['primary-reference','symmetric-filtered'].includes(qualityBasis)
+    ? { axes: [...axes], effortReference: effortReference ?? null, qualityBasis,
+      units: 'normalized-anchored-recommendation-hypervolume',
+      basis: Number.isFinite(recommendationSet.meaningfulAnchoredHypervolume) ? 'meaningful-neighborhood' : 'raw' }
+    : null
+  const sameProjection = anchoredHypervolumeProjection !== null &&
+    JSON.stringify(anchoredHypervolumeProjection) === JSON.stringify(previousConvergence?.projection)
   const predictedGainPerSecond = finite(decision?.priority)
   const predictedProbeCostSeconds = finite(decision?.expectedProbeMs === undefined ? undefined : decision.expectedProbeMs / 1000)
   return {
     anchoredHypervolume: finite(bound?.lower),
-    anchoredHypervolumeGain: Number.isFinite(bound?.lower) && Number.isFinite(previousAnchoredHypervolume)
-      ? bound.lower - previousAnchoredHypervolume : null,
+    anchoredHypervolumeProjection,
+    anchoredHypervolumeGain: sameProjection && Number.isFinite(bound?.lower) && Number.isFinite(previousConvergence?.value)
+      ? bound.lower - previousConvergence.value : null,
     rawAnchoredHypervolume: finite(recommendationSet?.rawAnchoredHypervolume ?? bound?.lower),
     meaningfulAnchoredHypervolume: finite(recommendationSet?.meaningfulAnchoredHypervolume),
     anchoredHypervolumeUpper: finite(bound?.upper),
@@ -1662,6 +1675,23 @@ export function summarizeConvergenceDiagnostics({ recommendationSet, decision, m
     neighborhoodRepresentativeCount: Number.isSafeInteger(recommendationSet?.neighborhoodRepresentativeCount)
       ? recommendationSet.neighborhoodRepresentativeCount : null,
   }
+}
+
+/** Record only the audit facts available at this decision. A geometric
+ * sampling plan and the prior reserve estimate do not attest the current
+ * nominated panel's independent receipts or complete priced funding. */
+export function acquisitionDecisionProgress({ acquisitionScope, continuation, auditAcquisition,
+  auditPlan, plannedBlocksPerCandidate, reservePlan, retainedReserveMs, remainingMs }) {
+  return { acquisitionScope, continuation, auditAcquisition, shadowAuditState: {
+    planIndependent: auditPlan?.independent === true,
+    plannedBlocksPerCandidate: finiteProgressValue(plannedBlocksPerCandidate),
+    priorReserveStatus: reservePlan?.status ?? null,
+    priorReservePendingBlocks: finiteProgressValue(reservePlan?.blocks),
+    priorEstimatedReserveMs: finiteProgressValue(reservePlan?.reserveMs),
+    retainedReserveMs: finiteProgressValue(retainedReserveMs),
+    remainingMs: finiteProgressValue(remainingMs),
+    unavailableReason: auditPlan?.independent === true ? 'decision-time-panel-binding-unavailable' : 'no-decision-time-independent-audit-plan',
+  } }
 }
 
 export function continuationEconomicsProgress({ economics, domains, controlContrast, qualityDiscovery, projectionMatches,
@@ -2896,7 +2926,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         excludedSource:sourceKey,metricBasis,windows:auditPlan.windows,sameMetricContract:policy.sameOptimizationMetricContract})
       :new Map()
     let latestJointEconomics
-    let previousAnchoredHypervolume
+    let previousConvergence
     const probeAdmission = policy.createOptimStreamControlVerification(smokeControl, measured, nativeBitDepth, ({ point, ...outcome }) => {
       const row = { ...point, ...outcome }
       controlPreflight.push(row)
@@ -3479,18 +3509,23 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         const convergence = summarizeConvergenceDiagnostics({ recommendationSet: set, decision,
           measuredCount: measured.length, attemptedCount: attempted.size, unsupportedCount: search.unsupportedKeys.size,
           unresolvedCount: Math.max(0, attempted.size - measured.length - search.unsupportedKeys.size),
-          previousAnchoredHypervolume })
-        if (convergence.anchoredHypervolume !== null) previousAnchoredHypervolume = convergence.anchoredHypervolume
+          qualityBasis, previousConvergence })
+        previousConvergence = { value: convergence.anchoredHypervolume, projection: convergence.anchoredHypervolumeProjection }
         return continuationEconomicsProgress({
         economics: latestJointEconomics, domains: actionDomains, controlContrast, qualityDiscovery: Boolean(qualityProbe),
         projectionMatches: projectionMatches||Boolean(qualityProbe), axes: qualityProbe?['mean','p5']:set.axes,
         effortReference: qualityProbe?undefined:set.effortReference, remainingUtility, opportunityRate, valuation,
         convergence,
       })}
+      const logAcquisitionDecision = auditAcquisition => progress?.('acquisition-decision', acquisitionDecisionProgress({
+        acquisitionScope: stage, continuation: logContinuation(), auditAcquisition, auditPlan,
+        plannedBlocksPerCandidate: progressiveBlocks.length, reservePlan: lastFinalistReserve,
+        retainedReserveMs: budget.reserveMs, remainingMs: Math.max(0,budget.totalDeadline-performance.now()),
+      }))
       if(jointEconomicStopReceipt(latestJointEconomics,Number(input.size))){
-        progress?.('acquisition-decision', { acquisitionScope: stage, continuation: logContinuation(), auditAcquisition: auditAcquisitionProgress({
+        if(progress)logAcquisitionDecision(auditAcquisitionProgress({
           qualificationDomain, eligible: qualificationCandidates.length, unpricedReasons: unpricedAuditReasons, opportunityRate, probe: proposedAcquisition, qualification:qualificationEstimates, economicStop: true,
-        }) })
+        }))
         return false
       }
       // Existing cold-start probes are still needed to learn the discrepancy
@@ -3575,9 +3610,9 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         Number.isFinite(proposedAcquisition?.gainPerSecond)&&proposedAcquisition.gainPerSecond>=0&&
         proposedAcquisition.gainPerSecond<=opportunityRate
       contextGate(deferToFinalists?'priced-probe-below-opportunity-rate':'selected-'+(choice?.kind??'none'))
-      progress?.('acquisition-decision', { acquisitionScope: stage, continuation: logContinuation(), auditAcquisition: auditAcquisitionProgress({
+      if(progress)logAcquisitionDecision(auditAcquisitionProgress({
         qualificationDomain, eligible: qualificationCandidates.length, unpricedReasons: unpricedAuditReasons, opportunityRate, probe: proposedAcquisition, qualification:qualificationEstimates, choice,
-      }) })
+      }))
       if(deferToFinalists)return 'defer-to-finalists'
       if(choice?.kind==='model-refinement'){
         const started=performance.now()

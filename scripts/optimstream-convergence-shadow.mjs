@@ -32,7 +32,9 @@ export function shadowConvergenceDecision(event, sourceBytes) {
     audit.completedBlocks >= 0 && audit.plannedBlocks > audit.completedBlocks &&
     Number.isFinite(audit.remainingMs) && Number.isFinite(audit.reserveMs) &&
     audit.reserveMs > 0 && audit.remainingMs >= audit.reserveMs
-  if (!auditComplete && !budget) blockers.push('no-decision-time-independent-audit-or-funded-reserve')
+  if (!auditComplete && !budget) blockers.push(
+    ['decision-time-panel-binding-unavailable','no-decision-time-independent-audit-plan'].includes(audit?.unavailableReason)
+      ? audit.unavailableReason : 'no-decision-time-independent-audit-or-funded-reserve')
   const rawProbe = event.auditAcquisition?.probe
   const probe = Number.isFinite(rawProbe?.gainPerSecond) && Number.isFinite(rawProbe?.costSeconds) && rawProbe.costSeconds > 0
     ? { forecastGainPerSecond:rawProbe.gainPerSecond, forecastCostSeconds:rawProbe.costSeconds,
