@@ -1,5 +1,144 @@
 # OptimStream qualification review
 
+## Latest matched Transparent validation: December 21, 2026
+
+The search cap was increased to **600 seconds per arm** and a matched Transparent-tier comparison was completed for all four pinned titles. Each title used one frozen sampling plan, equal baseline/current arms, cold and warm lanes, and the same source identity. A longer cap produced more candidate and audit evidence, but every arm remained `incomplete` and stopped on `measurement-deadline`; no stopping rule is promoted and no convergence certificate exists.
+
+**Operational acceptance rule:** a measurement deadline is an acceptable terminal search reason when the report carries an independently audited, receipt-valid staging recommendation. It does not certify convergence. Provisional, incomplete, or technically verified-but-quality-inconclusive results remain non-release evidence and must not be executed or published as successful outputs.
+
+| Title | Baseline cold | Current cold | Current warm | Baseline warm |
+|---|---|---|---|---|
+| Harlock | 42 measurements, 0 recs; insufficient validation | 31, 0; insufficient validation | 50, 2; audited staging recommendation | 90, 0; insufficient validation |
+| Babylon-5 | 30, 3; sample-relative recommendation | 27, 0; insufficient validation | 39, 0; insufficient validation | 55, 3; sample-relative recommendation |
+| Lower-Decks | 24, 3; sample-relative recommendation | 15, 3; audited staging recommendation | 22, 3; audited staging recommendation | 48, 3; adaptively audited relative recommendation |
+| Kings-Speech | 25, 3; sample-relative recommendation | 26, 1; audited staging recommendation | 39, 1; audited staging recommendation | 46, 3; sample-relative recommendation |
+
+These results are exploration evidence, not proof that the revised solver dominates the baseline. They do show that the 600-second cap exposes materially different candidate sets across arms; recommendation counts and measured coordinates are not stable enough to justify stopping-rule promotion. Size and encode time remain continuous measured axes; no calibration cohort, learned band, or new hardcoded threshold was introduced.
+
+#### Equal-measurement prefix check
+
+Using only retained measurement order, each cold pair was truncated to the smaller arm's count. The table reports the best raw VMAF mean/P5 and smallest measured output bytes in that equal prefix; these are exploratory raw observations, not independently audited recommendations.
+
+| Title | Equal probes | Baseline max mean / P5 | Current max mean / P5 | Baseline min bytes | Current min bytes |
+|---|---:|---:|---:|---:|---:|
+| Harlock | 31 | 99.3003 / 98.0800 | 98.3772 / 97.1887 | 16,510 | 21,747 |
+| Babylon-5 | 27 | 99.7537 / 98.9595 | 99.2569 / 97.0085 | 48,705 | 85,890 |
+| Lower-Decks | 15 | 99.7563 / 98.8250 | 99.9468 / 99.6630 | 95,727 | 82,912 |
+| Kings-Speech | 25 | 99.0978 / 97.6439 | 99.4164 / 98.2723 | 59,046 | 85,357 |
+
+The current arm is better on the raw quality prefix for Lower Decks and King's Speech, while baseline is better for Harlock and Babylon 5. This is mixed evidence, not dominance; it reinforces that stopping promotion and release claims require more than the current four-title corpus.
+
+**Terminology and tier contract.** An arm is a baseline/current implementation lane with a cold/warm cache pass; it is not a quality tier. The production anchored search measures one shared evidence set and derives Transparent, Balanced, and Maximum Savings as tier views. The later profile-specific Babylon 5 runs were bounded admission experiments only; they are not three production searches and are not evidence that tiers require separate encodes.
+
+### Reserve starvation correction
+
+The retained Babylon 5 diagnostics showed why some long runs made little search progress: current warm spent about 223 seconds on completed probes while reserving about 369 seconds for speculative finalist replacements. The reserve planner now reserves current finalist-panel work during discovery and defers omitted-replacement catch-up until a finalist panel has actually completed. This remains fail-closed—unqualified or incomplete finalists still cannot publish—but prevents speculative replacements from consuming the exploration budget.
+
+A bounded post-fix current-arm check reached **four measured probes** by the 120-second search deadline; the earlier matched baseline arm reached two in a comparable wall interval. It still ended incomplete and spent roughly 40 seconds in result assembly, so this is a throughput signal, not a convergence or release result. No further long matrix was started.
+
+The post-deadline path now refuses to start a new finalist panel after the total deadline has expired. It returns the explicit incomplete result instead of doing additional audit work that cannot qualify a release candidate. A regression test covers both the live and expired deadline cases.
+
+Stopping activation is now opt-in throughout the objective, engine, and policy layers: an omitted `activateStopping` value remains shadow-only. Tests that intentionally exercise a stopping rule set it to `true`; ordinary discovery continues to report economic and convergence evidence without terminating on it.
+
+Every anchored discovery report now exposes its terminal `stopReason` at the public top level. Older receipts remain readable through the existing `catalogueCoverage.stop` field, but new reports no longer require consumers to traverse diagnostic data to distinguish a deadline, catalogue exhaustion, economic shadow result, or unresolved continuation.
+
+Tier choices with no compatible encode-time measurement now carry `estimatedEncodingSecondsUnavailableReason` instead of silently omitting the effort axis.
+
+Convergence diagnostics now also record `anchoredHypervolumeGain`, the change from the prior decision's anchored hypervolume on the same normalized reference scale. The first decision is explicitly null; this is diagnostic only and does not activate stopping.
+
+Independent finalist admission now applies the existing tier quality gate before relative ranking. A single poor finalist therefore cannot establish its own reference and survive merely because the panel contains no better candidate; it is rejected or the tier remains unavailable.
+
+Implicit lookahead tolerance was removed as well. The solver no longer derives a probe-cost fraction as a hidden numerical/materiality threshold; refinement requires an explicit research option and otherwise remains observational.
+
+Regression evidence after the driver changes is green: Vitest reports **362 passed / 8 skipped**, and the host-permission benchmark/protocol suite reports **309 passed / 9 skipped / 0 failed**.
+
+### Balanced-tier follow-up: Babylon 5
+
+The same matched 600-second protocol was run with the configured `balanced` profile. Baseline cold/warm produced 24/50 measurements and three sample-relative recommendations in each lane; current cold/warm produced 12/21 measurements and no recommendations. All four reports still exposed `transparent`, `balanced`, and `maximum_savings` slots, each explicitly marked `measurement_incomplete`. This validates abstention for an incomplete shared search, but does not qualify any tier or demonstrate current-over-baseline superiority.
+
+## Earlier post-admission validation: December 21, 2026
+
+The revised admission path was rerun in a matched **16-arm matrix**: four pinned titles, cold and warm lanes, and baseline/current arms under equal 180-second search budgets. The current arm emitted no invalid quality recommendation. Babylon 5 abstained because no candidate passed the configured quality gate; the other current arms emitted one or two admissible staging recommendations. Every arm stopped on a deadline, insufficient validation, or a recycled-reserve boundary. None established convergence.
+
+| Title | Current cold | Current warm | Interpretation |
+|---|---|---|---|
+| Babylon 5 | 4 measured, 0 recommendations | 6 measured, 0 recommendations | Correct abstention; no admissible finalist was established |
+| Harlock | 8 measured, 1 recommendation | 14 measured, 1 recommendation | Admissible staging result; both runs stopped on the measurement deadline |
+| The King's Speech | 6 measured, 1 recommendation | 10 measured, 2 recommendations | Admissible staging results; both runs stopped on the measurement deadline |
+| Lower Decks | 3 measured, 1 recommendation | 6 measured, 2 recommendations | Admissible staging results; cold stopped at a recycled-reserve boundary, warm at the deadline |
+
+The matrix is an exploration comparison, not a convergence certificate. Size and encode time remain continuous measured axes; no calibration cohort, learned band, or new hardcoded threshold was added. Stopping rules remain shadow-only.
+
+Regression evidence is green: Vitest reports **362 passed / 8 skipped**, and the complete benchmark/protocol suite reports **309 passed / 9 skipped / 0 failed** on the host. The two restricted-environment failures from the sandbox rerun (hardlink creation and PowerShell authorization) both pass when executed on the host.
+
+### Nine-phase implementation audit
+
+This is an implementation and qualification audit, not a release claim.
+
+| Phase | Current evidence | Status / unresolved blocker |
+|---|---|---|
+| 1. Single admission and ranking policy | `MeasuredOptimizationPolicy.meetsConfiguredQualityGate`, finalist admission, replay and output activation use the same configured quality authority. | Implemented; independent B5 gate regression now passes. |
+| 2. Outcome topology | `OptimizationOutcomeResolution` keeps VMAF topology separate; size/time remain continuous unless an explicit research policy is supplied. | Implemented; no calibration or new defaults. |
+| 3. Joint posterior uncertainty | Joint mean/P5/rate/effort forecasts, explicit-axis covariance input (`estimateJointOutcomeCovariance`), residual provenance and posterior diagnostics are retained. | Implemented as replay/shadow by default, with explicit acquisition-mode steering; empirical title-level validation of all four axes remains incomplete. |
+| 4. Exploration | Local monotonicity/feasibility-boundary candidates, neglected-region checks and cost-aware acquisition are present. | Implemented; matched longer-run improvement is not yet demonstrated. |
+| 5. Tier-aware frontier selection | Anchored raw/meaningful hypervolume, quality anchor protection, bounded finalist selection, and same-search tier views are implemented. | Implemented; current deadline-limited matrix remains incomplete for all three tier outcomes, so frontier superiority is unproven. |
+| 6. Independent audits and output verification | Disjoint finalist/output panels, retained receipts, stream/decode checks and configured output admission are exercised. | Technically implemented; Harlock/Lower Decks/King's Speech matched-quality reviews remain incomplete. |
+| 7. Convergence and stopping | Hypervolume bounds, stability/regret diagnostics and economic stop receipts are recorded. | Shadow-only; every matched arm stopped on deadline, incomplete evidence, or reserve boundary. |
+| 8. Matched exploration qualification | Four-title, cold/warm, current/baseline Transparent matrix completed under equal 600-second budgets; prior 180-second matrix retained below. | Evidence exists, but no better/equivalent Transparent result or convergence certificate was demonstrated. |
+| 9. Release qualification | Independent staging receipts exist for three titles; GPU capability paths are exercised. | Blocked by B5 rejection, unresolved HDR, packaging/licensing, reproducible-build and Totality integration qualification. |
+
+### Joint-payoff replay math (shadow)
+
+The design's joint payoff is implemented as a deterministic replay primitive, exposed through `--replay-joint-payoff`. It draws the mean, pooled P5, source-normalized rate and optional encode-effort outcomes from one correlated posterior draw, applies the same-draw materiality policy, recomputes the anchored recommendation hypervolume, and optionally divides the expected gain by one supplied measured action cost. The replay reports raw and meaningful expected gain, feasibility, approximation gap and observed regret when retained outcomes are supplied. It is explicitly marked `statisticalCoverage:false` and `optimalityCertified:false`; it never authorizes stopping. Live acquisition remains marginal by default. An explicit research-only `--joint-payoff-mode acquisition` opt-in now ranks probes with that same joint payoff using explicit Monte Carlo integration (low-order quadrature remains replay-compatible only), while retaining the existing admission, audit and deadline controls; promotion still requires matched retained traces and longer held-out continuations at equal budgets.
+
+The payoff evaluator treats normalized VMAF draws outside `[0,1]` as infeasible rather than clamping them into the domain. Directed material improvement is also distinct from symmetric neighborhood distance: a larger output or slower encode can be materially different without being counted as an improvement. These guards preserve the meaning of the expected payoff without adding product thresholds. Quality-discovery decisions now emit the same shadow replay payload as replacement decisions, so a run that has not yet reached replacement search can still be compared mathematically without changing its active policy.
+
+A bounded synthetic-media smoke subsequently emitted three quality-discovery joint-payoff checkpoints and replayed them through the CLI. The replay reported mean expected joint raw gain `0.1577` versus marginal approximation gain `0`, with feasibility probabilities between `0.7222` and `0.8333`. This is an end-to-end math/trace check only: it is not title evidence, has no observed regret, and remains `statisticalCoverage:false` / `optimalityCertified:false`.
+
+A bounded warm Harlock trace then emitted one real quality-discovery checkpoint. Its same-draw replay estimated joint raw gain `0.08066` versus marginal gain `0.01522` (gap `0.06544`), at `0.00669` expected gain per second and `0.2083` feasible-draw probability. Trace handling now joins a later exact probe result to its shadow checkpoint as an observed outcome, allowing realized gain/regret to be computed without fabricating a counterfactual. The candidate was not subsequently measured in that bounded run, so observed regret and recommendation stability remain unavailable; this is real-source acquisition evidence, not release qualification.
+
+The explicit acquisition-mode Harlock smoke used the same 120-second operational budget and 1,024 deterministic Monte Carlo draws. It emitted one checkpoint with mode `acquisition`, joint expected raw gain `0.44430`, standard error `0.00259`, feasible probability `0.98340`, and cost `11.6318` seconds. The matched marginal 120-second trace measured seven candidates; the joint-steered trace measured six, and both correctly returned no recommendation because finalist evidence was incomplete. This verifies steering and receipt binding, not superiority; the mode remains research-only until matched decision utility and regret are demonstrated.
+
+The same opt-in smoke was run on the other three pinned titles under equal 120-second budgets. Babylon 5 measured 4 candidates with no recommendation, Lower Decks measured 2 with no recommendation, and King's Speech measured 4 with one recommendation; none reached the covariance/frontier state needed to emit a joint checkpoint. Their marginal controls measured 4, 1 and 4 candidates respectively. These runs confirm explicit mode compatibility and correct abstention, but only Harlock provides a live joint-steering observation; no matched superiority claim follows.
+
+A follow-up synthetic smoke exercised that join with 11 shadow checkpoints and 11 observed outcomes; matched rows contained realized raw gains after the VMAF 0–100 to normalized 0–1 conversion. This validates the observation path only and supplies no title-level regret comparison.
+
+The numerical-integration audit found that low-order Gaussian quadrature is not itself an accuracy certificate when feasibility/materiality are discontinuous. On a fixed correlated three-axis replay fixture, order-3 and order-5 rules produced raw gains `0.18366` and `0.15170`; deterministic Monte Carlo with `65,536` joint draws produced `0.16471` with reported standard error `0.00084`. The evaluator now supports explicit Monte Carlo draws with deterministic seeds and exposes the sampling error, while retaining the old quadrature modes for compatible replay. This is a numerical-sensitivity diagnostic, not a calibrated bound or live acquisition authority.
+
+The objective policy can select that integration method explicitly for a research shadow (`jointPayoffIntegration`); Monte Carlo requires an explicit positive sample count. The default remains marginal acquisition, while the explicit acquisition mode is opt-in. Stopping behavior remains untouched and shadow-only.
+
+The first real Harlock run through that policy used 1,024 deterministic Monte Carlo draws. It measured seven candidates in 120 seconds and emitted one shadow plus its exact observed probe join. The shadow estimated raw joint gain `0.12788` versus the active marginal approximation `0.02669`, feasible probability `0.29297`, and Monte Carlo standard error `0.00631`; the run still stopped at `measurement-deadline` with `optimalityCertified:false`. Replay now preserves the checkpoint's frozen source-rate scale (rather than defaulting it to `1`), reproducing the same estimate. The observed candidate was not a supported positive-savings outcome under the frozen whole-file projection, so no realized-gain or regret claim is made.
+
+A matched 120-second Babylon 5 run with the same integration settings measured four candidates and emitted no joint shadow because the measured covariance/frontier was not yet eligible. It stopped at the same operational deadline. This is an explicit missing-evidence result, not a zero-payoff or convergence result.
+
+Lower Decks under the same nominal 120-second command was operationally split by its reserved finalist budget: tuning ended after about 60 seconds with one measured candidate and no eligible joint shadow. It likewise stopped at a deadline. This confirms that nominal wall-clock equality is not enough for matched acquisition comparisons; the usable tuning budget and reserve must be reported separately.
+
+King's Speech used the full 120-second tuning window, measured four candidates, and emitted no eligible joint shadow before its deadline stop. Across these three titles, only Harlock reached the covariance/frontier state needed for a shadow within the short budget; that is evidence about admission coverage, not title-independent convergence.
+
+A 300-second Babylon 5 continuation with the same 1,024-draw policy measured seven candidates and emitted two joint shadows. Their expected gains were `0.12649` (SE `0.00555`) and `0.18221` (SE `0.00566`), versus marginal approximations `0.03251` and `0.05494`; the replay mean gap was `0.11062`. One observed join was invalid/infeasible under the whole-file projection and the other was unobserved, so there is still no regret oracle. The run stopped at the measurement deadline, not convergence.
+
+Replaying those same frozen checkpoints with order-3 Gaussian quadrature instead of Monte Carlo changed the mean expected gain from `0.15938` (4,096-draw Monte Carlo) to `0.26072`. This is why the quadrature result is retained only as a compatibility comparator; it is not treated as a numerical guarantee for discontinuous feasibility/materiality payoffs.
+
+The replicated replay (four independent deterministic seeds, 2,048 draws each) gave mean expected gain `0.15989`, with between-replicate standard errors `0.00154` and `0.00185` for the two checkpoints. This narrows numerical sampling uncertainty but does not provide statistical coverage, regret, or convergence authority.
+
+A fresh 300-second Harlock `--parallel-search` run measured eight candidates and emitted two joint shadows plus two observed joins, but the scheduler dispatched no concurrent batch. Therefore it still supplied no same-decision alternative and no regret oracle; its terminal reason remained `measurement-deadline` with a reserved finalist budget.
+
+The scheduler admission was corrected so `--parallel-search` keeps score capacity one by default and an explicit `--parallel-scoring` opts into the verified two-score capacity. The explicit-capacity Harlock rerun still emitted no batch because compatible batch pricing was missing; it recorded that unresolved reason rather than manufacturing concurrency or regret.
+
+A 300-second warm Harlock trace produced **13 shadow and 13 observed** joint checkpoints. Replay showed mean expected joint gain `0.13` versus marginal gain `0.01`; matched rows include realized gains (for example, expected/realized `0.3395/0.4430`, `0.1380/0.4168`, and `0.3846/0.3812`). These are first real observed-payoff diagnostics, not a regret oracle: no unchosen alternatives were observed at the same decision states, and the run still stopped operationally.
+
+Replay now derives oracle gain and regret only when alternatives are members of the same observed concurrent batch. It does not compare sequential candidates with different baselines or infer unmeasured alternatives.
+
+### Independent full-file verification
+
+Babylon 5's extended discovery run did reach an audited staging recommendation (99 measurements and 3/3 independent audit blocks), but its independent full-file output was not admissible. The output was **3,984,376,678 bytes** with valid decode and retained streams (one audio, three subtitles), yet its full-file VMAF was mean **94.1114** and P5 **85.6106**. P5 is below the existing `balanced` quality gate used by this selection. The corrected activation path now resolves the metric contract from either the full quality result or its matched-audit receipt, applies that same configured gate to independent output evidence, and emitted a terminal **`no-verified-output`** result with no published output. This is a quality-admission correction, not a new threshold or calibration step; Babylon 5 has no release-valid recommendation from this run.
+
+The current Harlock cold selection was independently encoded and verified. The output was **214,701,878 bytes**, saving **68,363,015 bytes** from the pinned source. Full output quality used VMAF v1.0.16 3D0h over 2,160 frames: mean **96.1087**, P5 **93.7624**, and CAMBI **2.0675**. One audio stream and one subtitle stream were retained; stream and decode checks completed successfully and the source was not overwritten. The matched-finalist quality review remains **inconclusive**, so this is staging evidence rather than release approval.
+
+The current Lower Decks cold selection was also independently encoded and verified. The output was **2,812,806,330 bytes**, saving **5,429,603,161 bytes** from the pinned source. Full output quality over 2,160 frames was mean **98.7232**, P5 **97.0462**, and CAMBI **0.1781**. Two audio streams and seven subtitle streams were retained; stream, decode, and retained-packet checks completed successfully. Its matched-finalist review is not a release certificate: mean differences were low-priority, while P5 differences require scene inspection.
+
+The current King’s Speech cold selection was independently encoded and verified. The output was **5,668,120,284 bytes**, saving **576,264,109 bytes** from the pinned source. Full output quality over 2,250 frames was mean **95.0830**, P5 **92.4493**, and CAMBI **0.8907**. Three audio streams and one subtitle stream were retained; stream, decode, and retained-packet checks completed successfully. Its matched-finalist mean/P5 review remains **inconclusive**, so it is staging evidence rather than release approval.
+
 ## Latest matched validation: December 18, 2026
 
 The matched rerun returned **16/16 discovery reports**: four titles, cold and warm, across baseline `d71400b` and revised `f70cabd`. The 180-second search budget, pinned source and measured sampling geometry were matched; each revision used its own cache. The older baseline did not emit an ordered catalogue digest, so ordered catalogue parity is unverified. All 16 reported `measurement-deadline`, not convergence. Staging receipts increased **6 → 17** overall and **0 → 9** on warm runs. Receipts authorize staged verification, not publication. No new full-file result was produced by this matrix.
@@ -199,3 +338,165 @@ On policy 80 / a082936, warm discovery finished all three independent audit bloc
 | NVENC HEVC P5 CQ1 10-bit, lookahead off + AQ4 | ee93844 | 2,843,674,363 | 65.50% | -0.09278 / -0.4563 | -0.04328 / -0.5190 | 294.890 | Matched primary mean and P5 rejection |
 
 Deltas compare the fully encoded output against its own approved finalist on the same 72 frames; they are not deltas against the original. The third attempt used the same policy-80 approval after the catalogue-diagnostics commit, not a new discovery. All three attempts stopped at matched primary quality with no verified output; full decode, retained-stream acceptance and independent-output quality were not reached. All three rejected staging files were absent after completion. Keep the original and hold release. For follow-up, investigate matched sample-to-full mean shifts without weakening the acceptance rule on these same results; candidate 2 is a useful paired case because both denoised measures improved while the primary mean fell.
+
+## Corrected discovery matrix and independent-output queue (2026-12-19)
+
+The corrected baseline/current matrix has 16 valid reports, all ending at `measurement-deadline`. None establishes economic convergence. Across all eight pairs, source identity, FFmpeg version, hardware fingerprint, measurement version and scope, tuning starts, audit windows, and 314,560 catalogue coordinates match. The current runs share an ordered catalogue digest. The baseline reports and retained logs do not supply that digest or the ordered replay seed, so exact catalogue order remains unverified; matching counts and scopes are not a substitute.
+
+The current build produced 16 staging receipt entries. Exact receipt comparison gives **13 unique** selections: Babylon 5 cold #1 equals warm #2; Lower Decks cold #1 equals warm #1, and cold #2 equals warm #3. Each distinct receipt is verified once. The staging driver now allows 1,800 seconds for independent verification, up from 900; source admission and output checks are unchanged. The prior Harlock warm #1 attempt used 114.810 seconds to encode, then hit the 900-second quality-verification budget and finished without a staged output.
+
+| Selection | Actual bytes / savings | Primary mean / P5 | Denoised mean / P5 | CAMBI | Wall time | Verdict |
+|---|---:|---:|---:|---:|---:|---|
+| Babylon 5 cold #1 (same receipt as warm #2) | 1,515,685,024 / 70.12% | 84.1513 / 73.8429 | 91.8228 / 84.1821 | 10.9051 | 644.359 s | Verified output; full decode and retained-stream checks passed, 1 audio and 3 subtitle streams. Independent quality measured on 2,160 held-out frames; observed quality review, not a release approval. |
+
+The Harlock warm #1 retry is first; the other 11 remaining receipts are queued serially. Record actual bytes, integrity, retained streams and metadata, both quality score pairs, CAMBI, stage durations, and verdict from each terminal protocol report. A timeout does not imply quality rejection or convergence. No release approval or source replacement is implied. VMAFx CPU/CUDA parity remains a separate host check after the serial outputs.
+### Harlock independent output results
+
+All three warm receipts completed full decode and retained-stream verification, preserved one audio and one subtitle stream, and scored 2,160 held-out frames. The results are staged verification, not release approval.
+
+| Receipt | Actual bytes / savings | Primary mean / P5 | Denoised mean / P5 | CAMBI | Wall time |
+|---|---:|---:|---:|---:|---:|
+| Harlock warm #1 | 147,967,006 / 47.73% | 94.0168 / 91.3603 | 95.0756 / 92.5273 | 2.0909 | 299.696 s |
+| Harlock warm #2 | 71,291,838 / 74.81% | 48.2818 / 20.0432 | 50.7579 / 22.0210 | 1.6199 | 343.447 s |
+| Harlock warm #3 | 111,028,011 / 60.78% | 90.7638 / 86.1685 | 92.1200 / 87.9494 | 2.0650 | 321.427 s |
+
+#1 leads on measured quality. #2's poor absolute quality warrants excluding it from release consideration, despite successful technical verification. The independent primary review flagged P5 scene inspection for all three, and mean scene inspection for #2. Do not interpret the verify-output status as perceptual acceptance or reintroduce an unrelated fixed consistency threshold. The remaining serial queue continues under the same verification rules.
+### King's Speech independent output results
+
+Warm #1 completed technical verification in 1,421.904 s: 5,668,120,284 bytes, saving 576,264,109 bytes (9.23%). Full decode and retained-packet checks passed; 3 audio and 1 subtitle streams were retained. Primary VMAF mean/P5 were 95.0830/92.4493; denoised pooled mean/P5 were 96.1864/94.1641 (2,250 frames); CAMBI was 0.8907. The primary comparison remained in the inconclusive review bands. Encoding took 557.523 s, quality scoring 440.166 s, stream/decode 327.964 s and retained-packet verification 66.863 s. This is technical verification, not release approval.
+
+### NVENC AV1 interoperability: Intel QSV (2026-12-19)
+
+FFmpeg 9.1 used av1_qsv with D3D11 hardware surfaces on Intel UHD 770 (PCI 8086:4680, driver 32.0.101.7095, Intel oneVPL implementation 2.15); no software fallback. Software reference was libdav1d. Six completed av1_nvenc outputs (Harlock ×3, King's Speech ×2, Babylon 5 ×1; 8- and 10-bit) each contributed 120 decoded frames at the beginning, middle and late in the file. With original PTS retained (copyts, noaccurate_seek, explicit same-time frame selection, fps_mode passthrough), all 2,160 paired timestamps, durations and decoded-plane checksums matched. No non-increasing timestamp or QSV-only adjacent repeated frame was observed. Harlock and B5 had 41–42 ms gaps; King's Speech had 40 ms. The opening repeated images on King's Speech and B5 also occurred in software.
+
+The default input accurate-seek comparison showed shifts in six of 15 windows before timestamp-preserving controls. In focused repeats of Harlock #3 and King's Speech #1 the same decoded images were offset by three frames in that test. Explicit source timestamps aligned every controlled window; these results isolate the comparison to the FFmpeg seek path and do not establish whether a particular player uses that path. Keep a separate target-player playback check for display pacing, dropped/late frames and A/V sync. FFmpeg null-output decoding cannot establish that layer. Nothing was re-encoded, published or substituted.
+
+### Additional independent output results (12:19 Israel)
+
+| Receipt | Actual bytes / savings | Primary mean / P5 | Denoised pooled mean / P5 | CAMBI | Wall time | Evidence |
+|---|---:|---:|---:|---:|---:|---|
+| King's Speech warm #2 | 5,795,424,545 / 7.19% | 90.2356 / 85.1064 | 95.7405 / 93.5731 | 8.1687 | 1,151.320 s | Full decode and retained-stream checks passed: 3 audio, 1 subtitle. 2,250 held-out frames. Primary review inconclusive. |
+| Lower Decks warm #1 (same receipt as cold #1) | 2,812,806,330 / 65.87% | 98.7232 / 97.0462 | 98.5656 / 96.8046 | 0.1781 | 818.941 s | Full decode and retained-stream checks passed: 2 audio, 7 subtitles. 2,160 held-out frames. Primary P5 flagged for scene inspection. |
+
+King's Speech #2 took 365.084 s encoding, 437.269 s quality scoring, 250.534 s stream/decode and 68.730 s retained-packet verification. Lower Decks #1 spent 175.668 s, 429.878 s, 139.225 s and 63.375 s respectively in the same stages. Technical verification now covers every title (7 of 13 distinct selections); Lower Decks warm #2 is running. This is not release approval.
+
+### Lower Decks alternatives and Harlock playback feedback (12:47 Israel)
+
+| Receipt | Actual bytes / savings | Primary mean / P5 | Denoised pooled mean / P5 | CAMBI | Wall time | Evidence |
+|---|---:|---:|---:|---:|---:|---|
+| Lower Decks warm #2 | 1,210,804,553 / 85.31% | 96.8353 / 94.2112 | 97.3001 / 95.2309 | 1.7393 | 821.894 s | Full decode and retained-stream checks passed: 2 audio, 7 subtitles; 2,160 held-out frames. Primary P5 review inconclusive. |
+| Lower Decks warm #3 (same receipt as cold #2) | 2,834,010,765 / 65.62% | 95.9257 / 91.7020 | 98.3495 / 96.4658 | 4.1700 | 904.321 s | Full decode and retained-stream checks passed: 2 audio, 7 subtitles; 2,160 held-out frames. Primary P5 flagged for scene inspection. |
+
+Lower Decks #2 encoding/scoring/full decode + stream checks/retained-packet stages: 197.420 / 459.779 / 96.024 / 59.279 s. For #3: 181.178 / 480.586 / 162.111 / 67.129 s. Nine of thirteen distinct selections have completed technical checks; Lower Decks cold #3 is running. No release approval implied.
+
+Harlock playback A/B: the owner reported both the original A and NVENC AV1 candidate B looked very good, for the matched 18.6-second scene at 15:19.668. Both AV1 clips matched software on all 445 frames in the separate Intel QSV decoder comparison. The owner's visual result is for this scene; player, active decoder, and dropped-frame telemetry were not reported. The B scene's primary VMAF mean/P5 were 95.41/93.79; the deliberately low-quality C was 57.62/37.59.
+
+### Objective audit and full-output trade-offs (12:50 Israel)
+
+The design optimizes quality (denoised mean and P5), whole-file savings, and encoding effort, not savings alone. Source trace: `AnchoredReplacementOptimizationSolver.nextProbe` enables recommendation acquisition; `OptimStreamObjective` models encode effort separately from probe/qualification cost; `OptimStreamRecommendationSet` passes mean, P5, savings and compatible measured effort to the anchored set. It only uses that effort axis when the participating set has compatible evidence and a usable reference; timings invalidated by resource-context differences are not reused. Exact compatible completed output timing, where available, is disclosed separately from sample encode effort. All eight corrected current-build discovery reports explicitly list all four axes. None claims optimality. Focused recommendation tests for effort gain/missing effort and timing invalidation: 2 passed.
+
+On disk, compare actual size savings, denoised pooled mean/P5 and **encode-only** elapsed time, not total validation wall time. Primary scores, CAMBI, scene review and technical checks above remain part of qualification. These are the observed trade-offs for completed staged outputs, not certified dominance or a final recommendation.
+
+| Title / receipt | Denoised mean / P5 | Actual savings | Encode only |
+|---|---:|---:|---:|
+| Harlock warm #1 | 95.08 / 92.53 | 47.73% | 22.617 s |
+| Harlock warm #2 | 50.76 / 22.02 | 74.81% | 36.683 s (quality too low for release) |
+| Harlock warm #3 | 92.12 / 87.95 | 60.78% | 35.597 s |
+| King's Speech warm #1 | 96.19 / 94.16 | 9.23% | 557.523 s |
+| King's Speech warm #2 | 95.74 / 93.57 | 7.19% | 365.084 s |
+| Lower Decks warm #1 | 98.57 / 96.80 | 65.87% | 175.668 s |
+| Lower Decks warm #2 | 97.30 / 95.23 | 85.31% | 197.420 s |
+| Lower Decks warm #3 | 98.35 / 96.47 | 65.62% | 181.178 s |
+| Babylon 5 cold #1 | 91.82 / 84.18 | 70.12% | See staged receipt |
+
+On Lower Decks, #1 is the better-quality, faster encode; #2 saves more disk while taking 21.752 s longer to encode and giving up 1.27 mean / 1.57 P5. #1 is nominally ahead of #3 on all four listed dimensions; the P5 review flags and uncertainty remain separate. This is why maximum savings is not a winner label.
+
+### Recommendation cap and additional staged receipts (13:20 Israel)
+
+The three-choice cap is per discovery request, not per title across multiple runs. All eight corrected current discovery responses passed the native protocol validator (2–3 returned recommendations each, some provisional; 0–3 independently audited staging receipts). Adding a fourth recommendation to each of the six three-choice reports was rejected as invalid cardinality. Two focused selector tests passed. Lower Decks' fourth unique output, below, came from combining separate cold and warm validations; it is not a fourth recommendation in either response.
+
+| Receipt | Actual bytes / savings | Primary mean / P5 | Denoised pooled mean / P5 | CAMBI | Encode / verification wall | Evidence |
+|---|---:|---:|---:|---:|---:|---|
+| Lower Decks cold #3 | 1,248,339,905 / 84.85% | 91.58 / 87.17 | 96.99 / 94.73 | 9.5141 | 197.857 / 858.218 s | Full decode and retained streams passed: 2 audio, 7 subtitles. Primary P5 review inconclusive. |
+| Babylon 5 warm #1 | 2,841,776,150 / 43.98% | 92.73 / 84.36 | 94.25 / 87.91 | 1.9380 | 181.123 / 887.077 s | Full decode and retained streams passed: 1 audio, 3 subtitles. Primary review inconclusive. |
+
+Lower Decks cold #3 took 510.329 s to score, 79.854 s to verify stream/decode and 59.175 s for retained packets. Babylon 5 warm #1 took 381.780 s, 276.020 s and 34.621 s respectively. Eleven of thirteen distinct staged outputs have technically verified; Babylon 5 warm #3 is running. No release decision follows from these checks alone.
+
+### Terminal staged-output validation (13:36 Israel, 2026-12-19)
+
+The serial queue finished. All 13 distinct configurations across the four titles passed technical staged-output checks (16 receipts before exact deduplication). Final retries did not time out. Discovery remains 16/16 valid deadline stops, not economic convergence. Exact ordered baseline catalogue parity is still unverified. Technical verification is distinct from perceptual acceptance or publication authorization.
+
+| Receipt | Actual bytes / savings | Primary mean / P5 | Denoised pooled mean / P5 | CAMBI | Encode / total wall | Evidence |
+|---|---:|---:|---:|---:|---:|---:|---|
+| Babylon 5 warm #3 | 397,131,323 / 92.17% | 55.04 / 41.25 | 58.53 / 45.31 | 2.5465 | 184.876 / 731.100 s | Full decode and streams passed (1 audio, 3 subtitles); both primary measures flagged for scene review. Too low in absolute quality to consider for release. |
+| Babylon 5 cold #2 | 1,502,590,551 / 70.38% | 89.74 / 79.81 | 91.89 / 84.14 | 2.3357 | 222.209 / 919.134 s | Full decode and streams passed (1 audio, 3 subtitles); primary P5 review inconclusive. |
+
+Both used 2,160 held-out frames. Babylon 5 warm #3 scoring, stream/decode and retained comparison took 410.306, 101.359 and 27.780 s. Cold #2 took 425.530, 227.689 and 32.335 s respectively. Exclude Babylon 5 warm #3 and Harlock warm #2 from release consideration on visual-quality grounds despite successful technical execution. Preserve B5 warm #1 as the higher-quality observed trade-off over the larger savings of cold choices; do not choose by savings alone. The Harlock A/B viewer check covered one scene only.
+
+The independent CPU staged-output report is complete. CUDA VMAFx build and parity remain separate open release gates: demonstrate the actual per-feature backend without fallback and compare identical frames and decisions before changing the deployed scoring path. No source replacement or media publication was performed.
+
+### Native Windows VMAFx SDR scorer validation (2026-12-19)
+
+This closes the short-fixture CUDA execution and score-parity checks noted above. A private native FFmpeg n9.0.2 build uses VMAFx commit 7134fe8b7d6953f3c8223ead0cafa7a29eb32921, 44 shared FFmpeg fixes, and four VMAFx integration patches. It uses the embedded VMAF v1 3d0h model. The binary is under %LOCALAPPDATA%/OptimStream/vmafx-rc3-stage/patch-replay/FFmpeg-n9.0.2/ffmpeg.exe and uses the sibling staging prefix cuda-prefix/bin for runtime DLLs. No system FFmpeg was replaced. The verified fix quotes the native model option value before FFmpeg parses the filtergraph.
+
+| Matched comparison | Frames | VMAF mean / interpolated P5 | CAMBI mean | Maximum CPU-CUDA per-frame delta (VMAF / CAMBI) |
+|---|---:|---:|---:|---:|
+| Netflix real-content golden pair | 48 | 82.81606 / 79.27676 | 0.259684 | 0 / 0 |
+| Harlock A/B, primary | 48 | 95.89607 / 95.25373 | 1.870144 | 0 / 0 |
+| Harlock A/B, denoised | 48 | 96.67146 / 96.02449 | 1.082254 | 0 / 0 |
+
+The Harlock clips had identical relative timestamps for the 48 compared frames. The existing FFmpeg decoded and normalized both to shared 640x480 full-range 10-bit comparison inputs; the denoised arm also applied the existing vaguedenoiser filter. Every accelerator receipt identifies all five extractor instances as CUDA, including both CAMBI instances, with no CPU fallback. The Netflix fixture also matched the stock CPU path exactly at reported frame precision. Native JSON receipts are retained in golden-real-pair and harlock-ab-48 under the staging root. The embedded-ID OptimStream adapter regression passed with strict receipts; its focused test file recorded 79 passed and six unrelated optional tests skipped.
+
+This was SDR scorer validation, not full-title decision parity or a decode-to-score speedup test. The minimal build consumes software-decoded raw inputs; hardware decode, HDR, Intel SYCL, and release deployment were not validated. Keep the existing release gates and scoring default unchanged.
+
+### Matched CLI timing and ordered catalogue closure (2026-12-19)
+
+Local commit `74f6233` wires opt-in VMAFx scoring into ordinary discovery and output verification. CPU remains the default. The private Windows CUDA bundle was not published. Corresponding-source and third-party licensing review must precede redistribution.
+
+The release gate is now executable without a media run: `npm run validate:vmafx-bundle -- <manifest.json> <bundle-root>` verifies pinned FFmpeg/VMAFx revisions, corresponding-source digest, every shipped runtime digest, and license ownership. No production bundle manifest has yet been supplied, so this gate remains unpassed; the validator does not encode adapter IDs or host-specific assumptions.
+
+Lower Decks warm #1, existing staged output, same pinned scorer build and protocol-2 verify-output request: CPU 608.536 s, CUDA 422.449 s from request start to terminal exit (1.44×; 30.6% less wall time). Both scored 2,160 aligned independent frames; primary VMAF mean/P5 98.723163/97.046198, denoised 98.565596/96.804617, CAMBI mean 0.1781435769, identical verdict. The P5 scene-review band was triggered by a **positive** matched-audit P5 change from 93.977903 to 96.892656. It is not a failed gate. Timings are sequential observed host timings, not an isolated throughput experiment or an encoding speedup. The 13 staged technical results and the two explicitly excluded low-quality candidates are unchanged.
+
+The ordered initial catalogue is now verified for all eight baseline/current pairs. Forward recomputation of the d71400b joint scope using the current ordered digest and retained baseline report inputs matched six direct historical scope fields; for the two Harlock reports it matched the historical full-file calibration-policy scope wrapping the joint scope. This does not imply identical adaptive traversal. The existing 16 deadline stops are not convergence: 98 revised audit alternatives lacked a supported price, and no revised run resolved the full action domain. Keep unsupported actions unpriced. Qualify estimates by linking action-to-outcome trajectories and bounding unresolved regions before claiming convergence.
+
+### Intel UHD 770 VMAFx scoring (2026-12-19)
+
+The official portable Windows VMAFx v1.0.0-rc.3 SYCL tester (source 40e87b1) initially failed runtime initialization. Its bundled Level Zero loader could not initialize the installed driver, while the Windows loader enumerated the UHD 770 and driver API 1.6. Using the Windows loader only in a private copy of the tester restored SYCL execution; no driver, system path, or OptimStream default was changed.
+
+Strict per-feature receipts record all five extractors on the Intel GPU, including both CAMBI instances. Per-frame VMAF v1 and CAMBI matched CPU and prior CUDA exactly on 48 Netflix 8-bit frames and 96 Harlock 10-bit frames across the primary and denoised tracks. Harlock short-clip SYCL wall time was about 0.99–1.07 s versus 0.24–0.33 s CPU in alternating runs. This qualifies the standalone Intel backend on these inputs, not the OptimStream FFmpeg import path, a full-title speed claim, or automatic hardware selection.
+
+For Lower Decks warm #1, the three downscaled source/output still pairs sampled within matched audit windows showed no obvious visual deterioration. This is a visual spot-check, not a rendered playback or release-approval test.
+
+### Harlock rendered AV1 playback check (2026-12-19)
+
+FFplay rendered the same 18.6-second NVENC AV1 sample through SDL/Direct3D, with audio as clock and volume muted. The explicit av1_qsv decoder initialized Intel oneVPL hardware with a system-memory output surface. Its dropped-frame counter reached 24 (bursts near 0.48, 7.81 and 14.13 seconds); the libdav1d software control finished with zero. Both runs exited normally. The test is one matched pair on this host; it establishes pacing loss in that tested QSV playback setup, not corrupt encoded frames or recurrence in another player. Previous timestamp-preserving decode parity remains valid.
+
+FFplay's separate Vulkan playback attempt hit the same access violation with both QSV and the libdav1d software control. This renderer failure is not attributed specifically to the codec or to QSV. No media, system settings, or default decoder was changed.
+
+### Harlock QSV timing isolation (2026-12-19)
+
+Serial matched replay of the same 18.6-second 640x480 10-bit NVENC AV1 sample in FFplay SDL/Direct3D. Default audio-clock QSV runs dropped 14 and 10 frames, both near startup; the earlier QSV run dropped 24 in three bursts. Libdav1d dropped zero. QSV with async depth 1 dropped 15. Video-clock QSV with frame dropping still enabled reported zero drops, but up to 0.432 s observed A/V difference versus 0.027 s for the software audio-clock control. The FFplay counter adds early and late frame drops; the logs do not identify the precise stage of the stall.
+
+The file has 445 video packets with 41–42 ms presentation intervals. Offline QSV and libdav1d each decoded 445 frames, at 8.12x and 56.3x real time on this short fixture. Earlier same-time raster parity remains applicable. The result isolates the failure to the tested real-time playback path rather than absent frames or insufficient average decode throughput. Software decoding is the tested workaround. Do not change the encoding recommendation or quality rule on this evidence alone.
+
+### Bayesian cache transfer replay (2026-12-19)
+
+A read-only leave-one-source-out replay exercised the existing hierarchical acquisition forecast on stored isolated measurements. Each fold used one measured target coordinate, then forecast its other recorded coordinates with and without eligible historical rows. Other sources were restricted to the same warm-source compatibility key and isolated timing; no holdout rows from the target entered its prior. Outcomes assess tuning forecasts only. The replay does not assume a counterfactual encode or audit result.
+
+- Three compatibility groups, twelve held-out source folds, 36 forecast targets. The no-transfer arm produced 22 usable P5/rate forecasts; the transfer arm produced 33. Three targets were unsupported by either arm.
+- On the same 22 targets, mean absolute P5 error was 14.30 without transfer and 9.14 with it; absolute log-rate error was 0.324 and 0.166 respectively. These are descriptive estimates on a small observed-only panel, not independent calibration, a quality pass, or evidence of fewer probes to a verified winner.
+- The four titles in the current parallel matrix have distinct warm-source compatibility keys, with no other source in the corresponding timing scopes across the retained matrix and inspected cache. All 98 revised audit-shadow entries remained unpriced. Isolated timing is not pooled into the parallel benchmark, and missing probe-to-audit-to-output links are not treated as zero gain.
+
+The next discriminating experiment is a frozen matched capture on independent, compatible sources, with full linked probe, held-out audit, and output-verification outcomes; compare expected utility per second and verified decisions before allowing transfer evidence to affect stopping. Keep the independent audit, quality rules, and production stopping behavior unchanged.
+
+### Babylon 5 frozen third audit (2026-12-19)
+
+The same B5 source, catalogue, scoring fingerprint, tuning windows and ordered audit windows were used for the 300-second control and 600-second warm continuation. The continuation reused all ten prior tuning measurements but searched additional configurations, so this is not an isolated audit-block contrast. Both stopped at two completed audit blocks and issued no staging receipt.
+
+The audit-only diagnostic then froze the continuation's eight observed finalists, exact tuning receipts, audit order and effort reference. It reproduced the two-block checkpoint and reused 21 exact audit observations; only three additional observations were measured. The third block changed one selected member and lowered same-scale anchored hypervolume from 0.48406 to 0.46732. Source, measurement, capability, catalogue and audit scope were checked before resumption. Discovery did not run again. The panel is independent measured evidence, not a convergence certificate, staging approval or a verified output. The normal public resume contract remains implementation work; see Design section 3.4.
+
+### Quality-only topology readback (2026-12-20)
+
+The versioned SDR VMAF v1 review policy labels mean and P5 neighborhoods in traced research results. It does not alter raw recommendation axes, rankings, probe acquisition, acceptance, or stopping. Size and encode-time practical tolerances remain unresolved, so the ordinary result does not report meaningful hypervolume or a neighborhood representative count. Four-axis tolerances remain an explicit historical sensitivity input only.
+
+A fresh cold Harlock run with the unchanged anchored policy and CPU scoring used 292.965 solver seconds under a 300 s cap (302.942 s wall including setup), ended at a measurement deadline, and completed all three sample audit blocks without staging. Replay on the exact tuning and audited candidates preserved raw axes, hypervolume, ordering and membership. There were no jointly low-priority mean/P5 differences among 55 tuning or three audited pairs. Its best audited denoised mean/P5 was 94.40/90.87 with 31.53% projected savings, not an output verification. The retained Babylon 5 replay found one near pair among 15 tuning and one among three audited pairs without changing raw selection. No new Babylon 5 CUDA result, renderer qualification, covariance fit, or release decision is inferred.
