@@ -1890,6 +1890,8 @@ test('held-out forecast replay separates titles and rejects overlapping scene ev
   assert.equal(firstScene.posteriorCovariance.status, 'unavailable')
   assert.equal(firstScene.fourAxisQualification, 'incomplete')
   assert.equal(firstScene.posteriorCovariance.model.observations, 0)
+  assert.equal(firstScene.posteriorCovariance.reason, 'no-scored-outcomes')
+  assert.equal(firstScene.posteriorCovariance.model.pairedEffortObservations, 0)
   assert.equal(firstScene.posteriorCovariance.model.covarianceAvailable, false)
   const missingMean = structuredClone(captures)
   for (const scene of missingMean.filter(row=>row.title==='a')) for(const row of scene.rows) delete row.point.vmafMean

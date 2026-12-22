@@ -144,7 +144,16 @@ export type OptimStreamRecommendationPhase = {
     unresolvedCandidates: number
     qualityBlockers: number
     fullDomain: boolean
-    jointOutcomeModel?: { axes: readonly ('mean' | 'p5' | 'log-rate' | 'log-encode-effort')[]; observations: number; covarianceAvailable: boolean; covariance?: number[][] }
+    jointOutcomeModel?: {
+      axes: readonly ('mean' | 'p5' | 'log-rate' | 'log-encode-effort')[]
+      covarianceAxes: readonly string[]
+      observations: number
+      pairedEffortObservations: number
+      missingEffortObservations: number
+      covarianceAvailable: boolean
+      covariance?: number[][]
+      fourAxisUnavailableReason?: 'no-scored-outcomes' | 'missing-or-unqualified-encode-effort' | 'joint-covariance-unavailable'
+    }
     status: 'unresolved' | 'model-covered'
   }
 }
@@ -220,7 +229,8 @@ export type OptimStreamProbePrediction = {
   encodeEffortLower?: number
   qualityDiscoveryAcquisition?: { qualityBasis: RecommendationQualityBasis; frontierKey: string; costSeconds: number; gainPerSecond: number; expectedGain?: number; jointPayoffShadow?: OptimStreamProbePrediction['jointPayoffShadow'] }
   recommendationAcquisition?: { axes: readonly string[]; effortReference?: number; incumbentKeys: readonly string[]; expectedGainLower: number; gainPerSecond: number;
-    channels?: readonly GaussianUtilityAxis[]; jointPayoffShadow?: OptimStreamProbePrediction['jointPayoffShadow'] }
+    channels?: readonly GaussianUtilityAxis[]; jointPayoffShadow?: OptimStreamProbePrediction['jointPayoffShadow']
+    jointPayoffFallbackReason?: 'no-scored-outcomes' | 'missing-or-unqualified-encode-effort' | 'joint-covariance-unavailable' | 'joint-payoff-unavailable' }
   transferGuard?: Partial<Record<keyof HierarchicalChannels, { weight: number; scored: number }>>
   selectionMode?: 'conservative' | 'feasibility-discovery'
   materialImprovementProbability?: number
@@ -776,12 +786,17 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
     return quality && Number.isFinite(logRate)
       ? [{mean:quality.mean/100,p5:quality.p5/100,logRate,effort:measuredEncodeEffort(point)}] : []
   }) : []
-  const jointOutcomeAxes = jointOutcomeRows.length && jointOutcomeRows.every(point => Number.isFinite(point.effort))
+  const pairedEffortObservations = jointOutcomeRows.filter(point => Number.isFinite(point.effort)).length
+  const missingEffortObservations = jointOutcomeRows.length - pairedEffortObservations
+  const jointOutcomeAxes = jointOutcomeRows.length && missingEffortObservations === 0
     ? ['mean', 'p5', 'log-rate', 'log-encode-effort'] as const
     : ['mean', 'p5', 'log-rate'] as const
   const jointOutcomeCovariance = anchoredDomain ? estimateJointOutcomeCovariance(
     jointOutcomeRows.map(point => [point.mean, point.p5, point.logRate,
       ...(jointOutcomeAxes.length === 4 ? [Math.log1p(point.effort!)] : [])]), jointOutcomeAxes) : undefined
+  const fourAxisUnavailableReason = !jointOutcomeRows.length ? 'no-scored-outcomes' as const :
+    missingEffortObservations > 0 ? 'missing-or-unqualified-encode-effort' as const :
+    !jointOutcomeCovariance ? 'joint-covariance-unavailable' as const : undefined
   const jointOutcomeCorrelation = jointOutcomeCovariance
     ? covarianceToCorrelation(jointOutcomeCovariance.covariance.slice(0, 3).map(row => row.slice(0, 3)))
     : undefined
@@ -1335,6 +1350,8 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
             ...choice.prediction, recommendationAcquisition: { axes: replacement.axes, effortReference: replacement.effortReference,
               incumbentKeys: replacement.keys, expectedGainLower: gain, gainPerSecond: perSecond,
               ...(jointPayoffShadow ? { jointPayoffShadow } : {}),
+              ...(jointPayoffAcquisition && acquisitionChannels.length === 4 && jointGain === undefined
+                ? { jointPayoffFallbackReason: fourAxisUnavailableReason ?? 'joint-payoff-unavailable' as const } : {}),
               ...(policy.concurrentAcquisition ? { channels: acquisitionChannels } : {}) },
           } }
         }
@@ -1749,8 +1766,12 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
       fullDomain: fullProbeDomain,
       jointOutcomeModel: {
         axes: jointOutcomeAxes,
+        covarianceAxes: jointOutcomeCovariance?.axes ?? [],
         observations: jointOutcomeRows.length,
+        pairedEffortObservations,
+        missingEffortObservations,
         covarianceAvailable: Boolean(jointOutcomeCovariance),
+        ...(fourAxisUnavailableReason ? { fourAxisUnavailableReason } : {}),
         ...(jointOutcomeCovariance ? { covariance: jointOutcomeCovariance.covariance } : {}),
       },
       status: full && qualityBlockers===0 ? 'model-covered' as const : 'unresolved' as const,

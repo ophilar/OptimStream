@@ -1038,6 +1038,48 @@ it('uses joint quality gain before finding any feasible incumbent when scored ab
   expect(acquisition?.expectedGain).toBe(payoff?.expectedRawGain)
 })
 
+it('reports actual joint covariance axes and requested four-axis fallback for mixed timing evidence', async () => {
+  const a=point('p5',20), b=point('p5',25), c=point('p5',30), d=point('p5',22)
+  const complete=[
+    measured(a,{outputBytes:50,vmafMean:100,vmafP5:100,encodingDurationMs:3000}),
+    measured(b,{outputBytes:30,vmafMean:96,vmafP5:94,encodingDurationMs:2000}),
+    measured(c,{outputBytes:120,vmafMean:93,vmafP5:90,encodingDurationMs:2500}),
+  ]
+  const run=async (rows: MeasuredCandidate[], mode: 'shadow' | 'acquisition') => {
+    const onDecision=vi.fn()
+    await nextOptimStreamProbeAsync(undefined,[a,b,c,d],rows,new Set(rows.map(candidateEncodingKey)),{
+      maximumOutputBytesPerSecond:100,onDecision,
+      probeWallMs:new Map(rows.map(row=>[candidateEncodingKey(row),4000])),
+      feasibilityPolicy:{history:[],metricModel:'vmaf_v1.0.16_3d0h',recommendationQualityBasis:'primary-reference',
+        recommendationAcquisition:true,jointActionAcquisition:true,recommendationSource:{sourceRate:100,retainedRate:0},
+        economics:{sourceDurationSeconds:10},jointPayoffIntegration:{method:'monte-carlo',mode,sampleCount:64}},
+    })
+    return onDecision.mock.lastCall![0]
+  }
+  const mixed=[complete[0],complete[1],{...complete[2],encodingDurationMs:undefined}]
+  const incomplete=await run(mixed,'acquisition')
+  const mixedModel=incomplete.recommendationPhase.recommendationStability.jointOutcomeModel
+  expect(mixedModel).toMatchObject({
+    axes:['mean','p5','log-rate'],covarianceAxes:['mean','p5','log-rate'],observations:3,
+    pairedEffortObservations:2,missingEffortObservations:1,covarianceAvailable:true,
+    fourAxisUnavailableReason:'missing-or-unqualified-encode-effort',
+  })
+  expect(incomplete.prediction?.recommendationAcquisition?.jointPayoffFallbackReason)
+    .toBe('missing-or-unqualified-encode-effort')
+  expect(incomplete.prediction?.recommendationAcquisition?.jointPayoffShadow).toBeUndefined()
+  const shadow=await run(mixed,'shadow')
+  expect(shadow.prediction?.recommendationAcquisition?.jointPayoffFallbackReason).toBeUndefined()
+  const qualified=await run(complete,'acquisition')
+  const completeModel=qualified.recommendationPhase.recommendationStability.jointOutcomeModel
+  expect(completeModel).toMatchObject({
+    axes:['mean','p5','log-rate','log-encode-effort'],covarianceAxes:['mean','p5','log-rate','log-encode-effort'],
+    observations:3,pairedEffortObservations:3,missingEffortObservations:0,covarianceAvailable:true,
+  })
+  expect(completeModel.fourAxisUnavailableReason).toBeUndefined()
+  expect(qualified.prediction?.recommendationAcquisition?.jointPayoffFallbackReason).toBeUndefined()
+  expect(qualified.prediction?.recommendationAcquisition?.jointPayoffShadow?.replayInputs?.channels).toHaveLength(4)
+})
+
 it('estimates joint outcome dependence from complete scored above-cap rows without making them incumbents', async () => {
   const a=point('p5',20), b=point('p5',25), c=point('p5',30), d=point('p5',35)
   const rows=[

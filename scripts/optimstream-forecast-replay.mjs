@@ -187,7 +187,7 @@ function evaluateGroupedForecast(other, scene) {
     rawAxes: Object.fromEntries(axes.map(axis => [axis, errors[axis]])),
     probeCost: errors.probeSecondsPerSampleSecond, fullFourAxisPredictions, forecastReceipts,
     posteriorCovariance: covarianceAvailable ? { status: 'available', ...jointOutcomeModel, statisticalCoverage: false } :
-      { status: 'unavailable', reason: 'no complete paired target outcomes for joint measurement covariance', ...(jointOutcomeModel ? { model: jointOutcomeModel } : {}) },
+      { status: 'unavailable', reason: jointOutcomeModel?.fourAxisUnavailableReason ?? 'joint-outcome-model-unavailable', ...(jointOutcomeModel ? { model: jointOutcomeModel } : {}) },
     fourAxisQualification: fullFourAxisPredictions === scene.rows.length && covarianceAvailable ? 'evaluated-unvalidated' : 'incomplete',
     observedSizeFeasibility: observedSizeFeasibility(scene.rows, cap) }
 }
