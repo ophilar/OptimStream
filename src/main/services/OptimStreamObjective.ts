@@ -1,6 +1,6 @@
-import { dispatchBudgetBlock as optimStreamDispatchBudgetBlock, paretoEnvelope as sharedParetoEnvelope, paretoCoverGap, normalizedParetoGap, normalCdf, logNormalCdf, conditionalGaussian, boundedExpectedImprovement, logBoundedExpectedImprovement, softWithinGroupSlope, createCovarianceFactor, fitCensoredGaussianSteps, logCostAwareImprovement, prefersAcquisition, type CovarianceFactor, uncoveredParetoBoxes, prepareParetoGain, bayesianProbeValue, twoStepNetUpperBound, positiveGainUpperBound, preparePositiveParetoPayoffBound, twoStepParetoValuesSteps, twoStepParetoRefinementSteps, type ParetoRefinementOptions, type ParetoRefinementResult, type GaussianUtilityAxis, covarianceToCorrelation } from '@fluxcommon/optimization'
+import { dispatchBudgetBlock as optimStreamDispatchBudgetBlock, paretoEnvelope as sharedParetoEnvelope, paretoCoverGap, normalizedParetoGap, normalCdf, logNormalCdf, conditionalGaussian, boundedExpectedImprovement, logBoundedExpectedImprovement, softWithinGroupSlope, createCovarianceFactor, fitCensoredGaussianSteps, logCostAwareImprovement, prefersAcquisition, type CovarianceFactor, uncoveredParetoBoxes, prepareParetoGain, bayesianProbeValue, twoStepNetUpperBound, positiveGainUpperBound, preparePositiveParetoPayoffBound, twoStepParetoValuesSteps, twoStepParetoRefinementSteps, type ParetoRefinementOptions, type ParetoRefinementResult, type GaussianUtilityAxis, covarianceToCorrelation, estimateConditionalJointOutcomeCovariance, type ConditionalJointOutcomeCovariance } from '@fluxcommon/optimization'
 export { logNormalCdf, lowerBoundGaussianUpdate } from '@fluxcommon/optimization'
-import { prepareAnchoredReplacementGain, selectAnchoredRecommendationSet, prepareJointQualityDiscovery, estimateJointOutcomeCovariance, evaluateJointPosteriorHypervolumePayoff, estimateTitleMarginalUtilityRate, estimatedEconomicBound, widenWithPairedDiscrepancy, expectedGainWithMatchedOutputErrors, type MatchedOutputErrorModel, recommendationQuality, recommendationVideoRate, recommendationEncodeEffort, collapseEquivalentRecommendationPoints, type PairedDiscrepancy, type RecommendationRefinementReceipt, type RecommendationQualityBasis, type MarginalUtilityReceipt, type MarginalUtilityTrajectory } from './OptimStreamRecommendationSet.mjs'
+import { prepareAnchoredReplacementGain, selectAnchoredRecommendationSet, prepareJointQualityDiscovery, evaluateJointPosteriorHypervolumePayoff, estimateTitleMarginalUtilityRate, estimatedEconomicBound, widenWithPairedDiscrepancy, expectedGainWithMatchedOutputErrors, type MatchedOutputErrorModel, recommendationQuality, recommendationVideoRate, recommendationEncodeEffort, collapseEquivalentRecommendationPoints, type PairedDiscrepancy, type RecommendationRefinementReceipt, type RecommendationQualityBasis, type MarginalUtilityReceipt, type MarginalUtilityTrajectory } from './OptimStreamRecommendationSet.mjs'
 import { vmafIncludesCambi, isComparableOptimStreamObservation } from './OptimizationMetricContract.mjs'
 import { minimumMeaningfulSavingsBytes, minimumMeaningfulEncodeSeconds, type OptimizationOutcomeResolution } from './OptimizationOutcomeResolution.mjs'
 import { isSourceContentDescriptor, type SourceContentDescriptor } from './transcoding/MeasuredSamplePlan.ts'
@@ -153,6 +153,8 @@ export type OptimStreamRecommendationPhase = {
       covarianceAvailable: boolean
       covariance?: number[][]
       fourAxisUnavailableReason?: 'no-scored-outcomes' | 'missing-or-unqualified-encode-effort' | 'joint-covariance-unavailable'
+      conditionalUnavailableReason?: Extract<ConditionalJointOutcomeCovariance, {status:'unidentifiable'}>['reason']
+      conditionalEvidence?: Extract<ConditionalJointOutcomeCovariance, {status:'available'}>['conditional']
     }
     status: 'unresolved' | 'model-covered'
   }
@@ -230,7 +232,7 @@ export type OptimStreamProbePrediction = {
   qualityDiscoveryAcquisition?: { qualityBasis: RecommendationQualityBasis; frontierKey: string; costSeconds: number; gainPerSecond: number; expectedGain?: number; jointPayoffShadow?: OptimStreamProbePrediction['jointPayoffShadow'] }
   recommendationAcquisition?: { axes: readonly string[]; effortReference?: number; incumbentKeys: readonly string[]; expectedGainLower: number; gainPerSecond: number;
     channels?: readonly GaussianUtilityAxis[]; jointPayoffShadow?: OptimStreamProbePrediction['jointPayoffShadow']
-    jointPayoffFallbackReason?: 'no-scored-outcomes' | 'missing-or-unqualified-encode-effort' | 'joint-covariance-unavailable' | 'joint-payoff-unavailable' }
+    jointPayoffFallbackReason?: 'no-scored-outcomes' | 'missing-or-unqualified-encode-effort' | 'joint-covariance-unavailable' | 'joint-payoff-unavailable' | Extract<ConditionalJointOutcomeCovariance, {status:'unidentifiable'}>['reason'] }
   transferGuard?: Partial<Record<keyof HierarchicalChannels, { weight: number; scored: number }>>
   selectionMode?: 'conservative' | 'feasibility-discovery'
   materialImprovementProbability?: number
@@ -788,15 +790,23 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
   }) : []
   const pairedEffortObservations = jointOutcomeRows.filter(point => Number.isFinite(point.effort)).length
   const missingEffortObservations = jointOutcomeRows.length - pairedEffortObservations
-  const jointOutcomeAxes = jointOutcomeRows.length && missingEffortObservations === 0
+  const jointOutcomeFit = anchoredDomain ? estimateConditionalJointOutcomeCovariance(
+    jointOutcomeRows.map(point => [point.mean, point.p5, point.logRate,
+      point.effort === undefined ? undefined : Math.log1p(point.effort)]),
+    ['mean', 'p5', 'log-rate', 'log-encode-effort']) : undefined
+  // The qualified effort measurements identify the conditional relationship;
+  // the measured quality/rate marginal preserves all scored target outcomes.
+  // Conditional transport across timing availability is an explicit model
+  // assumption, not measured timing, statistical coverage or calibration.
+  const jointOutcomeCovariance = jointOutcomeFit?.status === 'available' ? jointOutcomeFit.joint : jointOutcomeFit?.marginal
+  const jointOutcomeAxes = jointOutcomeFit?.status === 'available' || (jointOutcomeRows.length && missingEffortObservations === 0)
     ? ['mean', 'p5', 'log-rate', 'log-encode-effort'] as const
     : ['mean', 'p5', 'log-rate'] as const
-  const jointOutcomeCovariance = anchoredDomain ? estimateJointOutcomeCovariance(
-    jointOutcomeRows.map(point => [point.mean, point.p5, point.logRate,
-      ...(jointOutcomeAxes.length === 4 ? [Math.log1p(point.effort!)] : [])]), jointOutcomeAxes) : undefined
   const fourAxisUnavailableReason = !jointOutcomeRows.length ? 'no-scored-outcomes' as const :
-    missingEffortObservations > 0 ? 'missing-or-unqualified-encode-effort' as const :
-    !jointOutcomeCovariance ? 'joint-covariance-unavailable' as const : undefined
+    jointOutcomeFit?.status === 'available' ? undefined :
+    missingEffortObservations > 0 ? 'missing-or-unqualified-encode-effort' as const : 'joint-covariance-unavailable' as const
+  const conditionalUnavailableReason = missingEffortObservations > 0 && jointOutcomeFit?.status === 'unidentifiable'
+    ? jointOutcomeFit.reason : undefined
   const jointOutcomeCorrelation = jointOutcomeCovariance
     ? covarianceToCorrelation(jointOutcomeCovariance.covariance.slice(0, 3).map(row => row.slice(0, 3)))
     : undefined
@@ -1351,7 +1361,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
               incumbentKeys: replacement.keys, expectedGainLower: gain, gainPerSecond: perSecond,
               ...(jointPayoffShadow ? { jointPayoffShadow } : {}),
               ...(jointPayoffAcquisition && acquisitionChannels.length === 4 && jointGain === undefined
-                ? { jointPayoffFallbackReason: fourAxisUnavailableReason ?? 'joint-payoff-unavailable' as const } : {}),
+                ? { jointPayoffFallbackReason: conditionalUnavailableReason ?? fourAxisUnavailableReason ?? 'joint-payoff-unavailable' as const } : {}),
               ...(policy.concurrentAcquisition ? { channels: acquisitionChannels } : {}) },
           } }
         }
@@ -1772,6 +1782,8 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
         missingEffortObservations,
         covarianceAvailable: Boolean(jointOutcomeCovariance),
         ...(fourAxisUnavailableReason ? { fourAxisUnavailableReason } : {}),
+        ...(conditionalUnavailableReason ? { conditionalUnavailableReason } : {}),
+        ...(jointOutcomeFit?.status === 'available' && jointOutcomeFit.conditional ? {conditionalEvidence:jointOutcomeFit.conditional} : {}),
         ...(jointOutcomeCovariance ? { covariance: jointOutcomeCovariance.covariance } : {}),
       },
       status: full && qualityBlockers===0 ? 'model-covered' as const : 'unresolved' as const,

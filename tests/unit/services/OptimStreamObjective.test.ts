@@ -1064,8 +1064,9 @@ it('reports actual joint covariance axes and requested four-axis fallback for mi
     pairedEffortObservations:2,missingEffortObservations:1,covarianceAvailable:true,
     fourAxisUnavailableReason:'missing-or-unqualified-encode-effort',
   })
+  expect(mixedModel.conditionalUnavailableReason).toBe('insufficient-paired-degrees-of-freedom')
   expect(incomplete.prediction?.recommendationAcquisition?.jointPayoffFallbackReason)
-    .toBe('missing-or-unqualified-encode-effort')
+    .toBe('insufficient-paired-degrees-of-freedom')
   expect(incomplete.prediction?.recommendationAcquisition?.jointPayoffShadow).toBeUndefined()
   const shadow=await run(mixed,'shadow')
   expect(shadow.prediction?.recommendationAcquisition?.jointPayoffFallbackReason).toBeUndefined()
@@ -1078,6 +1079,63 @@ it('reports actual joint covariance axes and requested four-axis fallback for mi
   expect(completeModel.fourAxisUnavailableReason).toBeUndefined()
   expect(qualified.prediction?.recommendationAcquisition?.jointPayoffFallbackReason).toBeUndefined()
   expect(qualified.prediction?.recommendationAcquisition?.jointPayoffShadow?.replayInputs?.channels).toHaveLength(4)
+})
+
+it('identifies the mixed four-axis conditional model using qualified effort and all scored quality/rate outcomes', async () => {
+  const rows: MeasuredCandidate[]=[]
+  for(const x of [-1,1]) for(const y of [-1,1]) for(const z of [-1,1]) {
+    const effort=Math.expm1(1.2+.1*x-.08*y+.2*z+.025*x*y*z)
+    rows.push(measured(point('p5',20+rows.length),{vmafMean:98+2*x,vmafP5:94+2*y,
+      outputBytes:100*Math.exp(-.4+.2*z),encodingDurationMs:1000*effort}))
+  }
+  // A perfect observed quality anchor closes quality discovery without
+  // eliminating possible size/effort gains from the other preset.
+  const anchorZ=(Math.log(.9)+.4)/.2
+  rows.push(measured(point('p5',29),{vmafMean:100,vmafP5:100,outputBytes:90,
+    encodingDurationMs:1000*Math.expm1(1.2+.1-.08*3+.2*anchorZ)}))
+  // Above-cap measurement contributes to the unconditional marginal but has
+  // no compatible timing (the cache intentionally strips it).
+  rows.push(measured(point('p5',28),{vmafMean:92,vmafP5:90,outputBytes:120,encodingDurationMs:undefined}))
+  const probe=point('p6',20),onDecision=vi.fn()
+  await nextOptimStreamProbeAsync(undefined,[...rows,probe],rows,new Set(rows.map(candidateEncodingKey)),{
+    maximumOutputBytesPerSecond:100,onDecision,probeWallMs:new Map(rows.map(row=>[candidateEncodingKey(row),4000])),
+    feasibilityPolicy:{history:[],metricModel:'vmaf_v1.0.16_3d0h',recommendationQualityBasis:'primary-reference',
+      recommendationAcquisition:true,jointActionAcquisition:true,recommendationSource:{sourceRate:100,retainedRate:0},
+      economics:{sourceDurationSeconds:10},jointPayoffIntegration:{method:'monte-carlo',mode:'acquisition',sampleCount:128}},
+  })
+  const decision=onDecision.mock.lastCall![0],model=decision.recommendationPhase.recommendationStability.jointOutcomeModel
+  expect(model).toMatchObject({axes:['mean','p5','log-rate','log-encode-effort'],
+    covarianceAxes:['mean','p5','log-rate','log-encode-effort'],observations:10,pairedEffortObservations:9,
+    missingEffortObservations:1,covarianceAvailable:true,
+    conditionalEvidence:{assumption:'conditional-target-axis-invariant-given-observed-axes',residualDegreesOfFreedom:5}})
+  expect(model.fourAxisUnavailableReason).toBeUndefined()
+  expect(model.conditionalUnavailableReason).toBeUndefined()
+  expect(model.conditionalEvidence.coefficients[0]).toBeCloseTo(.1/.02)
+  expect(model.conditionalEvidence.coefficients[1]).toBeCloseTo(-.08/.02)
+  expect(model.conditionalEvidence.coefficients[2]).toBeCloseTo(1)
+  const gains=decision.prediction?.recommendationAcquisition
+  expect(gains?.jointPayoffFallbackReason).toBeUndefined()
+  expect(gains?.jointPayoffShadow?.replayInputs?.channels).toHaveLength(4)
+})
+
+it('preserves the marginal and labels rank-deficient paired effort as unidentifiable in the real objective',async()=>{
+  const rows=Array.from({length:6},(_,i)=>measured(point('p5',20+i),{vmafMean:100-i,vmafP5:100-i,
+    outputBytes:100*Math.exp(-.5-.1*i),encodingDurationMs:1000*(3+i)}))
+  rows.push(measured(point('p5',30),{vmafMean:95,vmafP5:91,outputBytes:120,encodingDurationMs:undefined}))
+  const next=point('p5',24.5),onDecision=vi.fn()
+  await nextOptimStreamProbeAsync(undefined,[...rows,next],rows,new Set(rows.map(candidateEncodingKey)),{
+    maximumOutputBytesPerSecond:100,onDecision,probeWallMs:new Map(rows.map(row=>[candidateEncodingKey(row),10000])),
+    feasibilityPolicy:{history:[],metricModel:'vmaf_v1.0.16_3d0h',recommendationQualityBasis:'primary-reference',
+      recommendationAcquisition:true,jointActionAcquisition:true,recommendationSource:{sourceRate:100,retainedRate:0},
+      economics:{sourceDurationSeconds:10},jointPayoffIntegration:{method:'monte-carlo',mode:'acquisition',sampleCount:128}},
+  })
+  const decision=onDecision.mock.lastCall![0],model=decision.recommendationPhase.recommendationStability.jointOutcomeModel
+  expect(model).toMatchObject({covarianceAxes:['mean','p5','log-rate'],observations:7,
+    pairedEffortObservations:6,missingEffortObservations:1,covarianceAvailable:true,
+    conditionalUnavailableReason:'rank-deficient-paired-predictors'})
+  expect(model.conditionalEvidence).toBeUndefined()
+  expect(decision.prediction?.recommendationAcquisition?.jointPayoffFallbackReason).toBe('rank-deficient-paired-predictors')
+  expect(decision.prediction?.recommendationAcquisition?.jointPayoffShadow).toBeUndefined()
 })
 
 it('estimates joint outcome dependence from complete scored above-cap rows without making them incumbents', async () => {
