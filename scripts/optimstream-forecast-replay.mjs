@@ -121,19 +121,83 @@ function validateTitleCaptures(captures) {
   return groups
 }
 
+/** Grouped qualification uses the production hierarchical transfer posterior,
+ * not donor observations masquerading as the held-out source's incumbents.
+ * Axis errors are on raw measured quality/rate/effort; probe cost is separate.
+ * With no paired target outcomes, a missing joint covariance is explicit. */
+function evaluateGroupedForecast(other, scene) {
+  const cap = scene.cap, catalogue = scene.report.benchmarkCapture
+  const history = other.flatMap(row => row.rows.map(({ point, probeMs }) => ({
+    point, sourceSha256: optimStreamSourceKey(row.report.sourceIdentity),
+    rateRatio: point.outputBytes / point.sampledDurationSeconds / row.cap,
+    sourceRateRatio: row.cap / cap, p5: point.vmafP5,
+    ...(Number.isFinite(point.vmafMean) ? { mean: point.vmafMean } : {}),
+    ...(Number.isFinite(point.cambiMean) ? { cambi: point.cambiMean } : {}),
+    encodeSecondsPerSampleSecond: point.encodingDurationMs / 1000 / point.sampledDurationSeconds,
+    probeSecondsPerSampleSecond: probeMs / 1000 / point.sampledDurationSeconds,
+  })))
+  const forecasts = new Map()
+  let jointOutcomeModel
+  solveOptimStreamProbe(catalogue, catalogue, [], [], cap, undefined, false, createOptimStreamPosteriorCache(), [], {
+    history, recommendationAcquisition: true, recommendationQualityBasis: 'primary-reference',
+    metricModel: scene.start.model, economics: { sourceDurationSeconds: scene.report.samplePlan.durationMs / 1000 },
+    recommendationSource: { sourceRate: cap, retainedRate: 0 },
+    collectForecastMarginals: true,
+    onForecast: forecast => forecasts.set(candidateEncodingKey(forecast.point), forecast),
+    onRecommendationPhase: phase => { jointOutcomeModel = phase.recommendationStability?.jointOutcomeModel },
+  })
+  const axes = ['mean', 'p5', 'bytesPerSecond', 'encodeSecondsPerSampleSecond']
+  const metrics = Object.fromEntries([...axes, 'probeSecondsPerSampleSecond'].map(axis => [axis, { count: 0, absoluteError: 0 }]))
+  const forecastReceipts = []
+  let unavailable = 0, feasibilityMisses = 0, falseFeasible = 0, fullFourAxisPredictions = 0
+  for (const { point, probeMs } of scene.rows) {
+    const forecast = forecasts.get(candidateEncodingKey(point)), center = forecast?.jointCenter, cost = forecast?.jointMarginals?.logProbeEffort
+    if (!center) { unavailable++; continue }
+    const finite = Number.isFinite
+    const predicted = {
+      mean: finite(center.mean) ? center.mean * 100 : undefined,
+      p5: finite(center.p5) ? center.p5 * 100 : undefined,
+      bytesPerSecond: Math.exp(center.logRate) * cap,
+      encodeSecondsPerSampleSecond: finite(center.logEncodeEffort) ? Math.expm1(center.logEncodeEffort) : undefined,
+      probeSecondsPerSampleSecond: cost && finite(cost.mean) && finite(cost.sd) ? Math.exp(cost.mean + cost.sd ** 2 / 2) : undefined,
+    }
+    const actual = { mean: point.vmafMean, p5: point.vmafP5, bytesPerSecond: point.outputBytes / point.sampledDurationSeconds,
+      encodeSecondsPerSampleSecond: point.encodingDurationMs / 1000 / point.sampledDurationSeconds,
+      probeSecondsPerSampleSecond: probeMs / 1000 / point.sampledDurationSeconds }
+    forecastReceipts.push({ coordinateKey: candidateEncodingKey(point),
+      predicted: Object.fromEntries(Object.entries(predicted).map(([axis,value])=>[axis,finite(value)?value:null])),
+      actual: Object.fromEntries(Object.entries(actual).map(([axis,value])=>[axis,finite(value)?value:null])),
+      latentMarginals: forecast.jointMarginals, statisticalCoverage: false })
+    if (axes.every(axis => finite(predicted[axis]) && finite(actual[axis]))) fullFourAxisPredictions++
+    if (finite(predicted.bytesPerSecond) && (predicted.bytesPerSecond < cap) !== (actual.bytesPerSecond < cap)) {
+      feasibilityMisses++
+      if (predicted.bytesPerSecond < cap) falseFeasible++
+    }
+    for (const [axis, metric] of Object.entries(metrics)) if (finite(predicted[axis]) && finite(actual[axis])) {
+      metric.count++
+      metric.absoluteError += Math.abs(predicted[axis] - actual[axis])
+    }
+  }
+  const errors = Object.fromEntries(Object.entries(metrics).map(([axis, metric]) => [axis,
+    { count: metric.count, meanAbsoluteError: metric.count ? metric.absoluteError / metric.count : null }]))
+  const covarianceAvailable = jointOutcomeModel?.covarianceAvailable === true && jointOutcomeModel.axes?.length === 4
+  return { train: history.length, test: scene.rows.length, unavailable, feasibilityMisses, falseFeasible,
+    model: 'hierarchical-transfer; no target conditioning',
+    predictionBasis: 'nominal latent centers transformed to raw units; probe effort posterior mean',
+    rawAxes: Object.fromEntries(axes.map(axis => [axis, errors[axis]])),
+    probeCost: errors.probeSecondsPerSampleSecond, fullFourAxisPredictions, forecastReceipts,
+    posteriorCovariance: covarianceAvailable ? { status: 'available', ...jointOutcomeModel, statisticalCoverage: false } :
+      { status: 'unavailable', reason: 'no complete paired target outcomes for joint measurement covariance', ...(jointOutcomeModel ? { model: jointOutcomeModel } : {}) },
+    fourAxisQualification: fullFourAxisPredictions === scene.rows.length && covarianceAvailable ? 'evaluated-unvalidated' : 'incomplete',
+    observedSizeFeasibility: observedSizeFeasibility(scene.rows, cap) }
+}
+
 function evaluateTitleFold(other, title, scenes) {
   const trainCount = other.reduce((sum, row) => sum + row.rows.length, 0)
   if (trainCount > 256) throw new Error('Forecast training exceeds 256 observations')
-  return { title, scenes: scenes.map(scene => {
-    // Train on fractional source-size use, expressed in the held-out scene's cap units.
-    const train = other.flatMap(row => row.rows.map(({ point, probeMs }) => ({
-      point: { ...point, outputBytes: point.outputBytes / row.cap * scene.cap }, probeMs,
-    })))
-    return { startSeconds: scene.start.windows[0].startSeconds,
-      ...evaluate(train, scene.rows, scene.report.benchmarkCapture, scene.cap),
-      pinnedCoordinates: scene.report.benchmarkCapture.length, excludedEvidence: scene.excludedEvidence,
-      qualityAcceptanceEvaluated: scene.qualityAcceptanceEvaluated }
-  }) }
+  return { title, scenes: scenes.map(scene => ({ startSeconds: scene.start.windows[0].startSeconds,
+    ...evaluateGroupedForecast(other, scene), pinnedCoordinates: scene.report.benchmarkCapture.length,
+    excludedEvidence: scene.excludedEvidence, qualityAcceptanceEvaluated: scene.qualityAcceptanceEvaluated })) }
 }
 
 export function evaluateHeldOutTitles(captures) {

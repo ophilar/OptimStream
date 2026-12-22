@@ -41,6 +41,8 @@ export type OptimStreamAdaptiveForecast = {
   logRateUpper: number
   qualityUpper: number
   jointCenter?: { logRate: number; mean?: number; p5?: number; logEncodeEffort?: number }
+  /** Nominal model marginals on their native latent axes; probe cost is not an outcome axis. */
+  jointMarginals?: { logRate: Gaussian; mean?: Gaussian; p5?: Gaussian; logEncodeEffort?: Gaussian; logProbeEffort?: Gaussian }
 }
 export type OptimStreamAdaptiveCalibration = { residual: number; toleranceParetoPercent: number }
 export type { OptimizationOutcomeResolution } from './OptimizationOutcomeResolution.mjs'
@@ -191,6 +193,8 @@ export type OptimStreamFeasibilityPolicy = {
    * catalogue, fixed training history and exact measurement contract. */
   calibration?: OptimStreamAdaptiveCalibration
   onForecast?: (forecast: OptimStreamAdaptiveForecast) => void
+  /** Opt-in offline receipt; avoid collecting every latent marginal during ordinary acquisition. */
+  collectForecastMarginals?: boolean
   traceDispatchedForecasts?: boolean
   onConvergenceBound?: (gapPercent: number) => void
   economics?: OptimStreamEconomicSearch
@@ -1026,7 +1030,11 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
     const z = 1.6448536269514722
     const jointCenter = policy.recommendationAcquisition && (policy.onForecast || policy.traceDispatchedForecasts)
       ? { logRate: rate.mean, mean: mean?.mean, p5: q?.mean, logEncodeEffort: encode?.mean } : undefined
-    const forecast = { point: candidate, ...(policy.onForecast && jointCenter ? { jointCenter } : {}), logRateLower: rate.mean - z * rate.sd,
+    const jointMarginals = policy.collectForecastMarginals && policy.onForecast && jointCenter ? {
+      logRate: { ...rate }, ...(mean ? { mean: { ...mean } } : {}), ...(q ? { p5: { ...q } } : {}),
+      ...(encode ? { logEncodeEffort: { ...encode } } : {}), ...(cost ? { logProbeEffort: { ...cost } } : {}),
+    } : undefined
+    const forecast = { point: candidate, ...(policy.onForecast && jointCenter ? { jointCenter, ...(jointMarginals ? { jointMarginals } : {}) } : {}), logRateLower: rate.mean - z * rate.sd,
       logRateUpper: rate.mean + z * rate.sd, qualityUpper: q ? Math.min(1, Math.max(0, q.mean + z * q.sd)) : 1 }
     if (policy.calibration) forecasts.push(forecast)
     policy.onForecast?.(forecast)

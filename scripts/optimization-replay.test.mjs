@@ -1863,11 +1863,11 @@ test('held-out forecast replay separates titles and rejects overlapping scene ev
     const report = { sourceIdentity, contentSha256, measurementScope, maximumOutputBytesPerSecond: 100,
       measurementVersion: 24, measurementFingerprint: 'ffmpeg', hardwareSnapshotFingerprint: 'host',
       grainPolicy: 'preserve', benchmarkCaptureMetric: 'v1', benchmarkCapture: points,
-      samplePlan: { sampleDurationSeconds: 1 } }
+      samplePlan: { durationMs: 10000, sampleDurationSeconds: 1 } }
     const events = [{ event: 'search-start', sourceIdentity, contentSha256, measurementScope,
-      model: 'vmaf-v1', windows: [{ startSeconds }] },
+      model: 'vmaf_v1.0.16_3d0h', windows: [{ startSeconds }] },
       ...points.map(point => ({ event: 'probe-result', phase: 'tuning', point, probeWallMs: 1000,
-        scores: [{ ...point, vmafP5: 95, outputBytes: 80, sampledDurationSeconds: 1, encodingDurationMs: 500 }] }))]
+        scores: [{ ...point, vmafMean: 97, vmafP5: 95, outputBytes: 80, sampledDurationSeconds: 1, encodingDurationMs: 500 }] }))]
     return { title, ...readForecastEvidence(report, events) }
   }
   const captures = ['a', 'b', 'c'].flatMap(title => [make(title, 0), make(title, 2)])
@@ -1877,6 +1877,27 @@ test('held-out forecast replay separates titles and rejects overlapping scene ev
   assert.equal(result.folds[0].scenes[0].train, 8)
   assert.equal(result.folds[0].scenes[0].test, 2)
   assert.equal(result.folds[0].scenes[0].falseFeasible, 0)
+  const firstScene = result.folds[0].scenes[0]
+  assert.deepEqual(Object.keys(firstScene.rawAxes), ['mean','p5','bytesPerSecond','encodeSecondsPerSampleSecond'])
+  assert.equal(firstScene.rawAxes.mean.count, 2)
+  assert.equal(firstScene.rawAxes.p5.count, 2)
+  assert.equal(firstScene.rawAxes.encodeSecondsPerSampleSecond.count, 2)
+  assert.equal(firstScene.probeCost.count, 2)
+  assert.equal(firstScene.fullFourAxisPredictions, 2)
+  assert.equal(firstScene.forecastReceipts.length,2)
+  assert.ok(firstScene.forecastReceipts.every(row=>['logRate','mean','p5','logEncodeEffort','logProbeEffort'].every(axis=>
+    Number.isFinite(row.latentMarginals[axis]?.mean)&&Number.isFinite(row.latentMarginals[axis]?.sd))))
+  assert.equal(firstScene.posteriorCovariance.status, 'unavailable')
+  assert.equal(firstScene.fourAxisQualification, 'incomplete')
+  assert.equal(firstScene.posteriorCovariance.model.observations, 0)
+  assert.equal(firstScene.posteriorCovariance.model.covarianceAvailable, false)
+  const missingMean = structuredClone(captures)
+  for (const scene of missingMean.filter(row=>row.title==='a')) for(const row of scene.rows) delete row.point.vmafMean
+  const missingMeanResult = evaluateHeldOutTitles(missingMean).folds[0].scenes[0]
+  assert.deepEqual(missingMeanResult.rawAxes.mean, {count:0,meanAbsoluteError:null})
+  assert.equal(missingMeanResult.fullFourAxisPredictions, 0)
+  assert.equal(missingMeanResult.rawAxes.p5.count, 2)
+  assert.deepEqual(missingMeanResult.forecastReceipts.map(row=>row.predicted),firstScene.forecastReceipts.map(row=>row.predicted))
   const equalSize = structuredClone(captures)
   for (const scene of equalSize.filter(row => row.title === 'a')) {
     scene.rows[0].point.outputBytes = scene.cap * scene.rows[0].point.sampledDurationSeconds
@@ -1884,7 +1905,7 @@ test('held-out forecast replay separates titles and rejects overlapping scene ev
   }
   const equalResult = evaluateHeldOutTitles(equalSize).folds[0].scenes[0]
   assert.deepEqual(equalResult.observedSizeFeasibility, {positiveSavings:0,equalSize:1,oversized:1})
-  assert.equal(equalResult.falseFeasible,2)
+  assert.equal(equalResult.falseFeasible,1)
   assert.throws(() => evaluateHeldOutTitles([captures[0], captures[0], ...captures.slice(2)]), /disjoint/)
   const filesystemCaptures = structuredClone(captures)
   for (const scene of filesystemCaptures) {
@@ -1972,10 +1993,10 @@ test('explicit grouped capture binds stable filesystem identity and exact digest
         const shared = { sourceIdentity, contentSha256: digest, measurementScope }
         const report = { ...shared, maximumOutputBytesPerSecond: 100, measurementVersion: 24,
           measurementFingerprint: 'ffmpeg', hardwareSnapshotFingerprint: 'host', grainPolicy: 'preserve',
-          benchmarkCaptureMetric: 'v1', benchmarkCapture: points, samplePlan: { sampleDurationSeconds: 1 } }
-        const events = [{ event: 'search-start', ...shared, model: 'vmaf-v1', windows: [{ startSeconds }] },
+          benchmarkCaptureMetric: 'v1', benchmarkCapture: points, samplePlan: { durationMs: 10000, sampleDurationSeconds: 1 } }
+        const events = [{ event: 'search-start', ...shared, model: 'vmaf_v1.0.16_3d0h', windows: [{ startSeconds }] },
           ...points.map(point => ({ event: 'probe-result', phase: 'tuning', point, probeWallMs: 1000,
-            scores: [{ ...point, vmafP5: 95, outputBytes: 80, sampledDurationSeconds: 1, encodingDurationMs: 500 }] }))]
+            scores: [{ ...point, vmafMean: 97, vmafP5: 95, outputBytes: 80, sampledDurationSeconds: 1, encodingDurationMs: 500 }] }))]
         return { title, ...readForecastEvidence(report, events) }
       })
       writeFileSync(file, payload + ' altered')
