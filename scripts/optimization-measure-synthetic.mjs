@@ -1368,6 +1368,20 @@ export function usesMeasurementObservationScope(capture, experimentalMeasurement
   return !capture && (!experimentalMeasurement || nativeComparison)
 }
 
+/** A fixed, isolated grouped capture is measurement-only and binds its
+ * actual scorer fingerprint before probing. Legacy capture, experiments and
+ * publication retain their existing restrictions. */
+export function assertLocalMeasurementMode({ experimentalMeasurement, configuredFrameMetricScorer, capture,
+  output, anchoredSelection, qualification, calibrationPath }) {
+  const pinnedGroupedCapture = capture?.groupedQualification === true && capture.metric === 'v1' &&
+    capture.positions?.length === 1 && /^[a-f0-9]{64}$/.test(capture.expectedCapabilityFingerprint ?? '') &&
+    /^[a-f0-9]{64}$/.test(capture.expectedMeasurementFingerprint ?? '') && !output
+  if ((experimentalMeasurement && (capture || output || qualification || calibrationPath)) ||
+      (configuredFrameMetricScorer && ((capture && !pinnedGroupedCapture) || (output && !anchoredSelection) || qualification || calibrationPath))) {
+    throw new Error('Alternate frame scoring and experimental measurement components are restricted to measurement-only search')
+  }
+}
+
 export function canPersistComparisonTuning(measurementKey, matchedMux) {
   return Boolean(measurementKey && !matchedMux)
 }
@@ -1935,10 +1949,8 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
   const calibrationPath = process.env.TOTALITY_OPTIMSTREAM_ADAPTIVE_CALIBRATION
   const experimentalMeasurement = modules.measurementExperiment
   const configuredFrameMetricScorer = modules.configuredFrameMetricScorer
-  if ((experimentalMeasurement && (capture || output || qualification || calibrationPath)) ||
-      (configuredFrameMetricScorer && (capture || (output && !anchoredSelection) || qualification || calibrationPath))) {
-    throw new Error('Alternate frame scoring and experimental measurement components are restricted to measurement-only search')
-  }
+  assertLocalMeasurementMode({ experimentalMeasurement, configuredFrameMetricScorer, capture, output,
+    anchoredSelection, qualification, calibrationPath })
   if (qualification || calibrationPath) {
     if (qualification && calibrationPath || capture || output || modules.deviceScheduler ||
       modules.options.timeoutSeconds !== undefined || modules.options.solverKind || grainPolicy !== 'preserve') {

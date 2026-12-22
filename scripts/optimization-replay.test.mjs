@@ -1,4 +1,4 @@
-import { jointAuditContinuationScope, sampleProjectionCutoff, buildLocalSearchCatalogue, resolveBenchmarkCapturePoints, packReplayCatalogue, unpackReplayCatalogue, summarizeSolverDomains, withComparisonCheckpoint, compactComparisonReport, matchedMuxArms, canPersistComparisonTuning, usesMeasurementObservationScope, readFrozenComparisonEvidence, freezeComparisonEvidence, outputQualityPassesConfiguredGate } from './optimization-measure-synthetic.mjs'
+import { jointAuditContinuationScope, sampleProjectionCutoff, buildLocalSearchCatalogue, resolveBenchmarkCapturePoints, packReplayCatalogue, unpackReplayCatalogue, summarizeSolverDomains, withComparisonCheckpoint, compactComparisonReport, matchedMuxArms, canPersistComparisonTuning, usesMeasurementObservationScope, assertLocalMeasurementMode, readFrozenComparisonEvidence, freezeComparisonEvidence, outputQualityPassesConfiguredGate } from './optimization-measure-synthetic.mjs'
 import { candidateDeviceKey, candidateFamilyKey, candidateEncodingKey, optimStreamMeasurementKey, optimStreamMeasurementScope, optimStreamCommandFingerprint, optimStreamObservationMatches, hashOptimStreamSourceIdentity, resolveOptimStreamSourceIdentity, optimStreamSourceKey, sameOptimStreamSourceStat } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
 import { summarizeSoftwareDecodeChecks, auditAcquisitionProgress, controlContrastAuditProgress, comparableQualityDiscoveryProbe, hasPositiveCompletedSavings, acquisitionCoordinateToken, searchDecisionProgress, continuationEconomicsProgress, preflightOptimStreamOutputDelivery, traceDispatchedTuningForecast, settleDispatchedTuningForecast } from './optimization-measure-synthetic.mjs'
 import { auditRankedFinalists, independentComparisonPlan, independentValidationPlan, finalistValidationReserveMs, finalistPanelMayStart, createOptimizationTimeBudget, estimateFinalistPanelMs, planActionableFinalistReserve, evaluateFinalistMeasurement, validateSelectionBindings, createIndependentFinalistPanel, selectIndependentPanelFinalist } from '../src/main/services/OptimizationFinalistValidation.mjs'
@@ -1911,6 +1911,21 @@ test('held-out forecast replay separates titles and rejects overlapping scene ev
   assert.equal(finite.upperResidualP5, 0)
   assert.equal(finite.productionStoppingAuthorized, false)
   assert.throws(() => calibratePinnedForecastBound(captures, ['a', 'a'], .05), /fixed training/)
+})
+
+test('only fingerprint-bound grouped measurement capture admits configured VMAFx without publication or experiments', () => {
+  const capture={metric:'v1',groupedQualification:true,positions:[.1],expectedCapabilityFingerprint:'a'.repeat(64),expectedMeasurementFingerprint:'b'.repeat(64)}
+  const configuredFrameMetricScorer={}
+  const input={capture,configuredFrameMetricScorer}
+  assert.doesNotThrow(()=>assertLocalMeasurementMode(input))
+  assert.equal(usesMeasurementObservationScope(capture,undefined,false),false)
+  for (const change of [{capture:{...capture,groupedQualification:undefined}}, {capture:{...capture,metric:'legacy-audit'}},
+    {capture:{...capture,expectedMeasurementFingerprint:undefined}}, {capture:{...capture,positions:[.1,.9]}},
+    {experimentalMeasurement:{}}, {output:'out.mkv'}, {output:'out.mkv',anchoredSelection:true}, {qualification:true}, {calibrationPath:'calibration.json'}]) {
+    assert.throws(()=>assertLocalMeasurementMode({...input,...change}),/restricted to measurement-only search/)
+  }
+  assert.doesNotThrow(()=>assertLocalMeasurementMode({configuredFrameMetricScorer}))
+  assert.doesNotThrow(()=>assertLocalMeasurementMode({configuredFrameMetricScorer,output:'out.mkv',anchoredSelection:true}))
 })
 
 test('explicit grouped capture binds stable filesystem identity and exact digest to both replay receipts', async () => {
