@@ -1956,6 +1956,12 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
   let catalogue = buildLocalSearchCatalogue(policy, modules, { targetCodecs, snapshot, fingerprint,
     encoderPolicy, selectedGpuId, nativeBitDepth, metricDomain: metricBasis?.domain, grainPolicy, legacyCapture, capturePoints: capture?.points })
   if (capture) catalogue = resolveBenchmarkCapturePoints(policy, catalogue, capture.points, nativeBitDepth)
+  if (capture?.groupedQualification && modules.configuredFrameMetricScorer) {
+    const requiredDecoders = [...new Set([video.codec_name,
+      ...catalogue.map(point => modules.registry.ENCODER_PROBES[point.encoder].codec)])]
+    await modules.configuredFrameMetricScorer.requireVideoDecoders(modules.ffmpeg, requiredDecoders, signal)
+    trace?.('preflight', { stage: 'scorer-decoder-inventory', requiredDecoders, qualification: 'inventory-only' })
+  }
   if(selection){
     if(!output||sourceIdentity.kind!=='filesystem-v1'||modules.options.solverKind==='anchored-replacement-experimental')
       throw new Error('Selected execution requires local qualified evidence and a distinct output')

@@ -11,6 +11,28 @@ export function requireFfmpegFilters(listing: string, requiredFilters: readonly 
   }
 }
 
+/** FFmpeg's decoder inventory names each implementation and explicitly
+ * declares aliases with "(codec <name>)". Do not infer support from prose. */
+export function parseFfmpegVideoDecoderCodecs(listing: string): Set<string> {
+  const codecs = new Set<string>()
+  for (const match of listing.matchAll(/^[ \t]*V[A-Z.]{5}[ \t]+([a-z0-9_]+)[ \t]+(.+)$/gim)) {
+    codecs.add(match[1].toLowerCase())
+    const alias = /\(codec ([a-z0-9_]+)\)\s*$/i.exec(match[2])
+    if (alias) codecs.add(alias[1].toLowerCase())
+  }
+  return codecs
+}
+
+/** Inventory presence is only necessary, never sufficient for decoding a
+ * particular bitstream; actual decoder/score failures remain authoritative. */
+export function requireFfmpegVideoDecoders(listing: string, required: readonly string[]): void {
+  const available = parseFfmpegVideoDecoderCodecs(listing)
+  const missing = [...new Set(required)].filter(codec => !available.has(codec))
+  if (missing.length) {
+    throw new Error('Configured frame scorer does not declare video decoder support for: ' + missing.join(', '))
+  }
+}
+
 /** Preserve the build token, not just the major/minor version. A release
  * requirement is explicit; arbitrary git snapshots do not satisfy it. */
 export function ffmpegVersionEvidence(output: string, required?: string): string {

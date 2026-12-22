@@ -1484,3 +1484,23 @@ it('pools every primary and structural score on a 172,800-frame output window', 
     expect(scores).toHaveBeenCalledTimes(2)
   } finally { await rm(directory,{recursive:true,force:true}) }
 })
+
+it('checks exact configured VMAFx decoder listing without implying bitstream qualification', async () => {
+  const { parseFfmpegVideoDecoderCodecs, requireFfmpegVideoDecoders } = await import('@main/services/transcoding/FfmpegFilterCapabilities')
+  const hevcOnly = 'Decoders:\n V..... hevc HEVC (High Efficiency Video Coding)\n A..... av1 Audio decoy\n'
+  const mixed = hevcOnly + ' V....D libdav1d dav1d AV1 decoder (codec av1)\n'
+  expect([...parseFfmpegVideoDecoderCodecs(hevcOnly)]).toEqual(['hevc'])
+  expect(() => requireFfmpegVideoDecoders(hevcOnly, ['hevc', 'av1'])).toThrow('av1')
+  expect(() => requireFfmpegVideoDecoders(mixed, ['hevc', 'av1'])).not.toThrow()
+  const misleading = hevcOnly + ' V..... other Decoder mentioning av1 but not declaring it\n'
+  expect(() => requireFfmpegVideoDecoders(misleading, ['av1'])).toThrow('av1')
+  const run = vi.fn().mockResolvedValueOnce(hevcOnly).mockResolvedValueOnce(mixed)
+  const scorer = new VmafxFrameMetricScorer({ run }, 'cuda', 'configured-scorer')
+  const signal = new AbortController().signal
+  await expect(scorer.requireVideoDecoders('stock-encoder', ['hevc', 'av1'], signal)).rejects.toThrow('av1')
+  await expect(scorer.requireVideoDecoders('stock-encoder', ['hevc', 'av1'], signal)).resolves.toBeUndefined()
+  expect(run.mock.calls).toEqual([
+    ['configured-scorer', ['-hide_banner', '-decoders'], signal],
+    ['configured-scorer', ['-hide_banner', '-decoders'], signal],
+  ])
+})

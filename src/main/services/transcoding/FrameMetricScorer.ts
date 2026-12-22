@@ -6,6 +6,7 @@ import { HDR_VMAF_V1_MODEL, type OptimizationMetricBasis } from '../Optimization
 import { PathUtils } from '../utils/PathUtils'
 import { getErrorMessage } from '../utils/errorUtils'
 import { OptimStreamTerminationError } from './OptimStreamMediaProcess'
+import { requireFfmpegVideoDecoders } from './FfmpegFilterCapabilities'
 
 export interface VmafScoringOptions {
   model: OptimizationMetricBasis['model']
@@ -71,6 +72,11 @@ export class FfmpegFrameMetricScorer implements FrameMetricScorer {
         })
       : undefined
     return JSON.stringify({ backend: this.backend, version, help, identity, engine })
+  }
+
+  async requireVideoDecoders(binary: string, required: readonly string[], signal?: AbortSignal): Promise<void> {
+    const listing = await this.runner.run(this.scorerBinary ?? binary, ['-hide_banner', '-decoders'], signal)
+    requireFfmpegVideoDecoders(listing, required)
   }
 
   async score(request: FrameMetricRequest) {
