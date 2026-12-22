@@ -3,6 +3,7 @@ import { spawnSync } from 'node:child_process'
 import { approvedAuditScope, coldAuditBlockSeconds, planProgressiveReserve, progressiveAuditHasPendingWork, validateFrozenSamplingPlan, chooseProgressiveAuditBatch, createIndependentFinalistPanel, auditProgressiveRecommendationSet, captureMatchedCataloguePanels, createProgressiveAuditReceiptCache, orderIndependentAuditPlan, selectionApprovalBinding, qualifiedObservationBinding } from '../src/main/services/OptimizationFinalistValidation.mjs'
 import { candidateEncodingKey } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
 import { test } from 'node:test'
+import { evaluateJointGaussianPayoff } from '@fluxcommon/optimization'
 import { planColdTemporalContextPilot, parseTemporalContextFrameHashes, sameTemporalContextFrames, pairTemporalContextTrial, summarizeMatchedContextEvidence, observeMatchedContextCorpus, fullFileCalibrationPolicyScope, boundFullFileQualificationScope, installFullFileCalibration, assignFullFileCalibrationCohort, registerFullFileCalibrationPlan, collectFullFileCalibrationTrajectory, calibratedPanelEconomicHeadroom, calibratedFullFileEconomicHeadroom, evaluateFullFileApproval, evaluateAuditedStagingApproval, resolveCalibratedCardinality, applyCalibratedCardinality, captureFullFileReference, createFullFileReferenceObserver, assembleFullFileCalibration, resolveFullFileCalibration, canonicalPriorSourceKeys, assertReferenceTrainingContext, evaluateResearchAuditStop, assembleJointReferenceCalibration, usesIsolatedJointEvidence, createJointReferenceObserver, evaluateLiveJointEpoch, evaluateJointDecisionEnvelope, calibrateJointDecisionResolution, replayJointDecision, replayJointCatalogueTrajectory } from './optimstream-adaptive-calibration.mjs'
 import { evaluateOutputContinuation, shadowQualificationChoice, linkedFidelityOutputEvidence, priceAuditCompletion, priceProbeAuditCompletion, priceRefinementAuditCompletion, refinementContinuationHistory, priceJointAuditReveal, priceJointAcquisitionCompletion, priceAdaptiveAuditReveal, outputRevealUtility, estimateOutputOpportunityRate, stagedOutputScenarios, priceStagedOutputAction, fidelityTransferGeometry, fidelityPairSupport, historicalFidelityPairs, modelMatchedOutputErrors, expectedGainWithMatchedOutputErrors, matchedOutputContextPairs, provisionalRecommendationSet, isFeasibleAnchoredRecommendation, summarizeRecommendationProjection, summarizeMeasuredActionDomain, createMeasuredSubsetRefinement, compatibleRefinedKeys, createNestedFidelityProgression, chooseConcurrentScoreCapacity, summarizeConcurrentActionDomain, accumulatePairedDiscrepancy, completedOutputDiscrepancies, widenWithPairedDiscrepancy, evaluateJointActionEconomics, jointEconomicStopReceipt, jointSearchCompletion, preferredProbeAcquisition, measuredAuditPair, estimateConcurrentRecommendationPair, planConcurrentQuadratureRefinement, estimateConcurrentBatchCost, selectRecommendationAction, nominateAuditReplacementPool, measureBatchMarginalUtility, matchedRecommendationPanelEvidence, boundJointRecommendationGap, estimateFidelityAction, estimateJointFidelityAction, nominateConcurrentRefinement, buildMixedMeasuredActionPanel, summarizeMixedConcurrentDomain, summarizeProbeMeasuredConcurrentDomain, combineConcurrentActionDomains, matchedFidelityFrameEvidence, measuredFidelityPair, recommendationQuality, recommendationVideoRate, recommendationEncodeEffort, measuredRecommendationPoints, selectAnchoredRecommendationSet, measuredRecommendationSet, prepareAnchoredReplacementGain, prepareJointQualityDiscovery, measureMarginalUtility, estimateMarginalUtilityRate, estimateTitleMarginalUtilityRate, estimatedEconomicBound } from '../src/main/services/OptimStreamRecommendationSet.mjs'
 import { estimateJointOutcomeCorrelation, estimateJointOutcomeCovariance, evaluateJointPosteriorHypervolumePayoff, compareJointPosteriorPayoffReplay } from '../src/main/services/OptimStreamRecommendationSet.mjs'
@@ -11,6 +12,33 @@ const p = (key, mean, p5, savings, effort) => ({ key, mean, p5, savings, effort 
 const sample = [p('quality', .99, .98, .1, 2), p('compact', .9, .89, .8, 1),
   p('fast', .96, .95, .4, .2), p('other-anchor', .98, .99, .09, 1.8),
   p('dominated', .8, .8, .1, 3)]
+
+test('posterior payoff equals complete recommendation selection on every shared draw', () => {
+  for (const dimensions of [3,4]) {
+    const effortReference=dimensions===4?4:undefined
+    const baselinePoints=dimensions===4?sample:sample.map(({effort,...point})=>point)
+    const channels=[{mean:.94,sd:.05},{mean:.92,sd:.04},{mean:Math.log(.5),sd:.7},
+      ...(dimensions===4?[{mean:Math.log1p(.8),sd:.35}]:[])]
+    const rateScale=.9
+    const integrationMethod='monte-carlo',sampleCount=128,randomSeed='bound-equality'
+    const baseline=selectAnchoredRecommendationSet(baselinePoints,{effortReference}).bounds.at(-1).lower
+    const expected=evaluateJointGaussianPayoff({channels,integrationMethod,sampleCount,randomSeed,
+      payoff:([mean,p5,logRate,logEffort])=>{
+        const savings=rateScale * -Math.expm1(logRate)
+        const effort=dimensions===4?Math.expm1(logEffort):undefined
+        if(!(mean>=0&&mean<=1&&p5>=0&&p5<=1&&savings>0&&savings<=1)||
+          dimensions===4&&!(effort>0&&effort<=effortReference))return undefined
+        const point=p('probe',mean,p5,savings,effort)
+        const result=selectAnchoredRecommendationSet([...baselinePoints,point],{effortReference})
+        return {gain:Math.max(0,result.bounds.at(-1).lower-baseline)}
+      }})
+    const actual=evaluateJointPosteriorHypervolumePayoff({baselinePoints,candidateKey:'probe',channels,
+      effortReference,rateScale,integrationMethod,sampleCount,randomSeed})
+    assert.equal(actual.expectedRawGain,expected.expectedRawGain)
+    assert.equal(actual.feasibleProbability,expected.feasibleProbability)
+    assert.deepEqual(actual.monteCarloStandardError,expected.monteCarloStandardError)
+  }
+})
 
 test('joint covariance preserves explicit axes and measured cross-axis dependence', () => {
   const result = estimateJointOutcomeCovariance([[1, 2, 4], [3, 4, 8], [5, 6, 12]], ['mean', 'p5', 'log-rate'])

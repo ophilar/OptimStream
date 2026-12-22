@@ -11,7 +11,13 @@ const keyOrder = (a, b) => a.key < b.key ? -1 : a.key > b.key ? 1 : 0
  * A frozen effort reference is derived from observed extent, not a nonlinear
  * speed preference. Equal or incomplete timings use an explicit 3-axis projection.
  * This is not independent qualification or a statistical convergence certificate. */
-export function selectAnchoredRecommendationSet(points, { effortReference, preferredKeysByCardinality } = {}) {
+export function selectAnchoredRecommendationSet(points, options = {}) {
+  return selectMeasuredRecommendationSet(points, options, true)
+}
+
+// Posterior payoff needs only the attained utility, not the diagnostic upper
+// bounds. Keep one selection loop for both paths.
+function selectMeasuredRecommendationSet(points, { effortReference, preferredKeysByCardinality }, includeBounds) {
   const seen = new Set()
   for (const point of points) {
     if (typeof point.key !== 'string' || !point.key || seen.has(point.key) ||
@@ -47,35 +53,46 @@ export function selectAnchoredRecommendationSet(points, { effortReference, prefe
   // savings or effort. The remaining slots still use anchored hypervolume.
   const qualityOrder = (a, b) => b.p5 - a.p5 || b.mean - a.mean || singletonOrder(a, b)
   const seed = anchors.sort(qualityOrder)[0]
-  if (!seed) return { axes, effortReference: reference, keys: [], qualityAnchorKeys: [],
-    bounds: [], evidence: 'measured-domain-only', optimalityCertified: false }
+  if (!seed) return includeBounds ? { axes, effortReference: reference, keys: [], qualityAnchorKeys: [],
+    bounds: [], evidence: 'measured-domain-only', optimalityCertified: false } : 0
   // A linear number of candidate gain evaluations per slot, even when
   // many anchors exist. The singleton bound covers every omitted anchor.
-  const ranked = [...rows].sort(singletonOrder)
+  const ranked = includeBounds ? [...rows].sort(singletonOrder) : undefined
   const selected = [seed], selectedKeys = new Set([seed.key])
   let utility = volume(seed.values)
   const bounds = []
   for (let k = 1; k <= 3; k++) {
+    if (!includeBounds && k === 3) return utility
     const boxes = uncoveredParetoBoxes(selected.map(row => row.values), dimensions)
-    const gains = rows.filter(row => !selectedKeys.has(row.key))
-      .map(row => ({ row, gain: marginal(row.values, boxes) }))
-      .sort((a, b) => b.gain - a.gain || keyOrder(a.row, b.row))
-    // For any <=k set A, submodularity implies U(A) <= U(R) +
-    // sum of its k largest marginal gains relative to R. The independent
-    // anchor+singleton bound covers even anchors not evaluated as seeds.
-    const residualBound = utility + gains.slice(0, k).reduce((sum, row) => sum + row.gain, 0)
-    // The quality-priority seed is not necessarily the largest-volume anchor.
-    // Keep the upper bound valid for every omitted anchor by maximizing the
-    // singleton anchor term before adding the remaining k-1 volumes.
-    const top = ranked.slice(0, k)
-    const singletonBound = anchors.reduce((bound,anchor) => Math.max(bound,
-      volume(anchor.values) + top.filter(row => row !== anchor).slice(0, k - 1)
-        .reduce((sum, row) => sum + volume(row.values), 0)), 0)
-    const upper = Math.max(utility, Math.min(1, residualBound, singletonBound))
-    bounds.push({ k, keys: selected.map(row => row.key), lower: utility,
-      upper, gap: upper - utility })
-    if (k < 3 && gains[0]?.gain > 0) {
-      const { row, gain } = gains[0]
+    const gains = includeBounds ? [] : undefined
+    let best
+    const gainOrder = (a, b) => b.gain - a.gain || keyOrder(a.row, b.row)
+    for (const row of rows) {
+      if (selectedKeys.has(row.key)) continue
+      const entry = { row, gain: marginal(row.values, boxes) }
+      if (gains) gains.push(entry)
+      else if (!best || gainOrder(entry, best) < 0) best = entry
+    }
+    if (includeBounds) {
+      gains.sort(gainOrder)
+      best = gains[0]
+      // For any <=k set A, submodularity implies U(A) <= U(R) +
+      // sum of its k largest marginal gains relative to R. The independent
+      // anchor+singleton bound covers even anchors not evaluated as seeds.
+      const residualBound = utility + gains.slice(0, k).reduce((sum, row) => sum + row.gain, 0)
+      // The quality-priority seed is not necessarily the largest-volume anchor.
+      // Keep the upper bound valid for every omitted anchor by maximizing the
+      // singleton anchor term before adding the remaining k-1 volumes.
+      const top = ranked.slice(0, k)
+      const singletonBound = anchors.reduce((bound,anchor) => Math.max(bound,
+        volume(anchor.values) + top.filter(row => row !== anchor).slice(0, k - 1)
+          .reduce((sum, row) => sum + volume(row.values), 0)), 0)
+      const upper = Math.max(utility, Math.min(1, residualBound, singletonBound))
+      bounds.push({ k, keys: selected.map(row => row.key), lower: utility,
+        upper, gap: upper - utility })
+    }
+    if (k < 3 && best?.gain > 0) {
+      const { row, gain } = best
       selected.push(row); selectedKeys.add(row.key); utility = Math.min(1, utility + gain)
     }
   }
@@ -474,8 +491,8 @@ function prepareJointOutcomeScoring(baselinePoints, dimensions, { effortReferenc
           dimensions===4&&!(Number.isFinite(effort)&&effort>0)) return undefined
       if (savings<=0 || dimensions===4&&effort>effortReference)
         return {feasible:false,gain:0,meaningful:false}
-      const selected=selectAnchoredRecommendationSet([...points,point],{effortReference})
-      const gain=Math.max(0,(selected.bounds.at(-1)?.lower??0)-baselineUtility)
+      const utility=selectMeasuredRecommendationSet([...points,point],{effortReference},false)
+      const gain=Math.max(0,utility-baselineUtility)
       const meaningful=outcomeResolution ? selectedPhysical.some(incumbent=>
         materiallyImprovesOutcome(physical(point),incumbent,outcomeResolution)===true) : true
       return {feasible:true,gain,meaningful}
