@@ -4179,8 +4179,9 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       await settleAuditReveal(capture,[receipt],capture?.joint?performance.now()-started:receipt.elapsedMs)
       return receipt
     }
+    const nominationAdmission = row => policy.meetsConfiguredQualityGate(row, 'maximum_savings')
     const buildTuningRecommendationSet = rows => {
-      const admittedRows = rows.filter(row => policy.meetsConfiguredQualityGate(row, 'maximum_savings'))
+      const admittedRows = rows.filter(nominationAdmission)
       const initial = !capture && ['vmaf_v1.0.16_3d0h','hdr_vmaf_v1.1.8_3d0h'].includes(metricBasis?.model)
         ? measuredRecommendationSet(admittedRows,recommendationOptions) : undefined
       const points = initial && measuredRecommendationPoints(admittedRows,recommendationOptions)
@@ -4218,7 +4219,8 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       let replacementKeys = []
       if (audit && anchoredSolver) {
         const tuningSet = buildTuningRecommendationSet(rows)
-        const auditPool = tuningSet ? nominateAuditReplacementPool(rows, tuningSet, recommendationOptions,
+        const admittedRows = rows.filter(nominationAdmission)
+        const auditPool = tuningSet ? nominateAuditReplacementPool(admittedRows, tuningSet, recommendationOptions,
           {includeOmittedKeys:stagingDiscovery}) : undefined
         const nominatedKeys=auditPool?.keys ?? tuningSet?.keys ?? []
         const progressForKey=key=>auditProgressFor(byKey.get(key))
@@ -4227,7 +4229,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
           return !state.complete&&!state.rejected
         })
         if (auditPool?.omittedKeys?.length && (!reenteringAfterPanel || progressiveAuditHasPendingWork({
-          keys:nominatedKeys,nominationCandidates:rows,tuningSet,options:recommendationOptions,progressForKey
+          keys:nominatedKeys,nominationCandidates:admittedRows,tuningSet,options:recommendationOptions,progressForKey,nominationAdmission
         }))) {
           // Use the same measured feasible domain and frozen projection as the
           // actual audit replacement selector, not an extra ranking or gate.
@@ -4628,7 +4630,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         nominationCandidates,
         tuningSet:tuningRecommendationSet,
         options:recommendationOptions,windows:auditPlan.windows,signal:budget.validationSignal,includeReplacements:true,
-        nominationAdmission:row => policy.meetsConfiguredQualityGate(row, 'maximum_savings'),
+        nominationAdmission,
         allowAdaptiveStop:modules.options.jointAuditStop===true,
         ...(concurrentProbes?{
           selectBatch:pending=>chooseProgressiveAuditBatch(pending,{price:auditActionPrice,history:auditBatchHistory,
@@ -4774,7 +4776,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       searchWallSeconds: tuningElapsedMs / 1000, verificationSeconds: budget.reserveMs / 1000,
       bytesPerComputeSecond: policy.configuredOptimStreamComputeValue() }
     const provisionalSet=anchoredSolver
-      ? provisionalRecommendationSet(nominationCandidates.filter(row => policy.meetsConfiguredQualityGate(row, 'maximum_savings')),
+      ? provisionalRecommendationSet(nominationCandidates.filter(nominationAdmission),
         tuningRecommendationSet,recommendationPanel,recommendationOptions) : undefined
     const qualifiedOutputPlan=anchoredSolver&&auditPlan?.independent?independentValidationPlan(measurement,analysis.durationMs,
       COMPLETED_OUTPUT_VALIDATION_POSITIONS,modules.config.transcoding.sampleDurationSeconds,

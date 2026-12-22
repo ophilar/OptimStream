@@ -678,18 +678,19 @@ function auditReplacementKeys(nominationCandidates,projection,axes,excluded,admi
 export function progressiveAuditHasPendingWork({keys,nominationCandidates,tuningSet,options,progressForKey,nominationAdmission=()=>true}){
   const projection={...options,effortReference:tuningSet.effortReference,includeEffort:tuningSet.axes.includes('encode-effort')}
   const admitted=new Set(keys),excluded=new Set()
-  for(const key of admitted){
+  const pending=key=>{
     const progress=progressForKey(key)
+    if(progress.rejected){excluded.add(key);return false}
     if(!progress.complete)return true
-    if(!isFeasibleAnchoredRecommendation(progress.pooled,projection))excluded.add(key)
+    if(!isFeasibleAnchoredRecommendation(progress.pooled,projection)||!nominationAdmission(progress.pooled))excluded.add(key)
+    return false
   }
+  for(const key of admitted)if(pending(key))return true
   for(;;){
     const replacements=auditReplacementKeys(nominationCandidates,projection,tuningSet.axes,excluded,admitted,nominationAdmission)
     if(!replacements.length)return false
     for(const key of replacements){
-      const progress=progressForKey(key)
-      if(!progress.complete)return true
-      if(!isFeasibleAnchoredRecommendation(progress.pooled,projection))excluded.add(key)
+      if(pending(key))return true
       admitted.add(key)
     }
   }
@@ -700,15 +701,18 @@ export async function auditProgressiveRecommendationSet({tuningCandidates,nomina
   nominationAdmission=()=>true}) {
   const observations=[],prefixes=[],replacementEvents=[]
   let replacementPool
+  let lastRows=[]
   const admittedResult=result=>{
-    if(!result?.recommendations)return result
-    const recommendations=result.recommendations.filter(nominationAdmission)
-    if(!result.set)return {...result,recommendations}
-    const set=recommendations.length
-      ? measuredRecommendationSet(recommendations,{...options,effortReference:result.set.effortReference,
-          includeEffort:result.set.axes.includes('encode-effort')})
-      : {...result.set,keys:[],bounds:[]}
-    return {...result,recommendations,set:set??{...result.set,keys:[],bounds:[]}}
+    if(!result?.set)return result
+    // Preserve raw matched-panel evidence and reselect from every measured
+    // admissible candidate, not only the raw three-slot shortlist.
+    const rows=lastRows.filter(nominationAdmission)
+    const set=measuredRecommendationSet(rows,projection)
+    if(!set||(set.keys.length&&JSON.stringify(set.axes)!==JSON.stringify(tuningSet.axes)))
+      return incomplete('incompatible-admitted-objective-projection')
+    const audited=new Map(rows.map(row=>[candidateEncodingKey(row),row]))
+    return {...result,set:{...set,axes:tuningSet.axes,effortReference:tuningSet.effortReference},
+      recommendations:set.keys.map(key=>audited.get(key))}
   }
   const incomplete=(reason,status='panel-incomplete')=>({status,reason,observations,prefixes,
     recommendations:[],qualification:'insufficient-validation',statisticalCoverage:false,replacementPool,replacementEvents})
@@ -785,11 +789,12 @@ export async function auditProgressiveRecommendationSet({tuningCandidates,nomina
       return incomplete('incompatible-objective-projection')
     const audited=new Map(rows.map(row=>[candidateEncodingKey(row),row]))
     last={set,recommendations:set.keys.map(key=>audited.get(key))}
+    lastRows=rows
     if(includeReplacements){
-      // A partial prefix's size estimate cannot reject the full panel.
+      // A partial prefix's size or quality estimate cannot reject the full panel.
       const excluded=new Set(frozen.filter(entry=>entry.rejected).map(entry=>entry.key))
       if(index===windows.length-1) for(const row of rows){
-        if(!isFeasibleAnchoredRecommendation(row,projection))excluded.add(candidateEncodingKey(row))
+        if(!isFeasibleAnchoredRecommendation(row,projection)||!nominationAdmission(row))excluded.add(candidateEncodingKey(row))
       }
       const additions=auditReplacementKeys(nominationCandidates,projection,tuningSet.axes,excluded,admitted,nominationAdmission)
       if(additions.length){

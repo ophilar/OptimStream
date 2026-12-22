@@ -1169,6 +1169,49 @@ test('audit feedback replaces rejected finalists using equal-prefix measurements
  assert.deepEqual(incomplete.recommendations,[])
 })
 
+test('final quality admission reselects all pooled passing alternatives and catches up only after the last block',async()=>{
+ const metricBasis={model:'vmaf_v1.0.16_3d0h',domain:'sdr',vmafMaximum:100,qualityContract:'uncalibrated',colorEvidence:'embedded',rangeEvidence:'embedded'}
+ const rows=[99,97,95,93,92,91].map((vmafMean,i)=>({encoder:'x265',preset:'medium',quality:20+i,metricBasis,
+   vmafMean,vmafP5:vmafMean-1,outputBytes:[80,60,40,20,21,22][i],sampledDurationSeconds:1,encodingDurationMs:100}))
+ const options={sourceBytes:1000,durationSeconds:10,retainedBytesPerSecond:10,maximumVideoRate:90,
+   candidateKey:candidateEncodingKey,comparable:r=>!r.incompleteMeasurement}
+ // Fixture's injected qualification contract; production uses its existing configured gate.
+ const nominationAdmission=row=>row.vmafMean>=90&&row.vmafP5>=89
+ const tuningSet=measuredRecommendationSet(rows,options)
+ const pool=nominateAuditReplacementPool(rows,tuningSet,options,{includeOmittedKeys:true})
+ const failed=rows.slice(3,5),late=rows[5],lateKey=candidateEncodingKey(late)
+ assert.equal(tuningSet.keys.length,3)
+ assert(failed.every(row=>pool.keys.includes(candidateEncodingKey(row))))
+ assert(pool.omittedKeys.includes(lateKey))
+ const auditRow=row=>failed.includes(row)?{...row,vmafMean:85,vmafP5:84,outputBytes:5+row.quality-23}:row
+ const calls=[]
+ const result=await auditProgressiveRecommendationSet({tuningCandidates:rows,tuningSet,options,includeReplacements:true,
+   windows:[{startSeconds:1,durationSeconds:1},{startSeconds:4,durationSeconds:1}],signal:new AbortController().signal,
+   async measureBlock(row,index){calls.push([candidateEncodingKey(row),index]);return {candidate:auditRow(row),sample:{}}},
+   poolBlocks:blocks=>blocks[0].candidate,nominationAdmission})
+ assert.equal(result.status,'panel-observed')
+ assert.equal(result.recommendations.length,3)
+ assert(result.recommendations.every(nominationAdmission))
+ assert.deepEqual(result.set.keys,measuredRecommendationSet(rows.map(auditRow).filter(nominationAdmission),options).keys)
+ assert.deepEqual(result.recommendations.map(candidateEncodingKey),result.set.keys)
+ assert(failed.some(row=>result.prefixes[0].keys.includes(candidateEncodingKey(row))))
+ assert.equal(result.replacementEvents.length,1)
+ assert.equal(result.replacementEvents[0].blocks,2)
+ assert(result.replacementEvents[0].nominated.includes(lateKey))
+ assert.deepEqual(calls.filter(([key])=>key===lateKey),[[lateKey,0],[lateKey,1]])
+ assert(calls.findIndex(([key])=>key===lateKey)>calls.findLastIndex(([key,block])=>block===1&&pool.keys.includes(key)))
+ assert(result.observations.some(row=>row.status==='observed'&&row.measurement&&!nominationAdmission(row.measurement)))
+ // Recycled reserve uses exactly the same final gate and treats a definitive
+ // rejection as settled rather than perpetually pending.
+ const progress=new Map(pool.keys.map(key=>[key,{complete:true,pooled:auditRow(rows.find(row=>candidateEncodingKey(row)===key))}]))
+ const reserveArgs={keys:pool.keys,nominationCandidates:rows,tuningSet,options,nominationAdmission,
+   progressForKey:key=>progress.get(key)??{complete:false}}
+ assert.equal(progressiveAuditHasPendingWork(reserveArgs),true)
+ progress.set(lateKey,{complete:true,pooled:late})
+ assert.equal(progressiveAuditHasPendingWork(reserveArgs),false)
+ for(const row of failed)progress.set(candidateEncodingKey(row),{complete:false,rejected:true})
+ assert.equal(progressiveAuditHasPendingWork(reserveArgs),false)
+})
 test('joint pair value removes redundant utility and learns batch cost',()=>{
  const points=[{key:'base',mean:.9,p5:.9,savings:.1}]
  const action=(key,mean,p5,rate,sd=0)=>({key,channels:[{mean,sd},{mean:p5,sd},{mean:Math.log(rate),sd}]})
