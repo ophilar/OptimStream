@@ -2,16 +2,7 @@ import { nativeOptimizationBitDepth, normalizeFfmpegPixelEvidence } from './util
 import { LEGACY_VMAF_MODEL, SDR_VMAF_V1_MODEL, HDR_VMAF_V1_MODEL, VMAF_SCORE_MAXIMUM } from './OptimizationMetricContract.mjs'
 export { LEGACY_VMAF_MODEL, SDR_VMAF_V1_MODEL, HDR_VMAF_V1_MODEL, VMAF_SCORE_MAXIMUM, isOptimizationMetricBasis, sameOptimizationMetricContract } from './OptimizationMetricContract.mjs'
 
-/** Shared numeric contract for aggregate candidate evidence, independent of approval and cache ownership. */
-export function hasValidMeasuredCandidateMetrics(candidate: {
-  outputBytes?: unknown; sampledDurationSeconds?: unknown; vmafMean?: unknown; vmafP5?: unknown; cambiMean?: unknown
-}): boolean {
-  const positive = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value) && value > 0
-  const nonnegative = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value) && value >= 0
-  const vmaf = (value: unknown) => nonnegative(value) && value <= VMAF_SCORE_MAXIMUM
-  return positive(candidate.outputBytes) && positive(candidate.sampledDurationSeconds) &&
-    vmaf(candidate.vmafMean) && vmaf(candidate.vmafP5) && nonnegative(candidate.cambiMean)
-}
+export { hasValidMeasuredCandidateMetrics, isComparableOptimStreamObservation } from './OptimizationMetricContract.mjs'
 
 export type OptimizationMetricBasis =
   | { model: typeof LEGACY_VMAF_MODEL; domain: 'sdr'; vmafMaximum: 100; qualityContract: 'legacy-audit'; colorEvidence: 'embedded' | 'inferred' | 'ambiguous'; rangeEvidence: 'embedded' | 'measured' | 'unknown' }

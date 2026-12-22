@@ -998,6 +998,7 @@ it('uses the explicit joint-payoff acquisition mode without changing the default
   const active = run('acquisition')
   expect(shadow?.prediction?.qualityDiscoveryAcquisition?.jointPayoffShadow?.replayInputs?.mode).toBe('shadow')
   expect(active?.prediction?.qualityDiscoveryAcquisition?.jointPayoffShadow?.replayInputs?.mode).toBe('acquisition')
+  expect(active?.prediction?.qualityDiscoveryAcquisition?.jointPayoffShadow?.replayInputs?.objective).toBe('quality-discovery')
   expect(active?.gainPerSecond).not.toBe(shadow?.gainPerSecond)
   expect(() => solveOptimStreamProbe(
     [a, b, c], [c], rows,
@@ -1007,6 +1008,72 @@ it('uses the explicit joint-payoff acquisition mode without changing the default
   )).toThrow('Joint-payoff acquisition mode requires explicit Monte Carlo integration')
 })
 
+
+it('uses joint quality gain before finding any feasible incumbent when scored above-cap covariance exists', () => {
+  const a=point('p5',20), b=point('p5',25), c=point('p5',35)
+  const rows=[
+    measured(a,{outputBytes:120,vmafMean:94,vmafP5:88}),
+    measured(b,{outputBytes:102,vmafMean:91,vmafP5:85}),
+  ]
+  const result=solveOptimStreamProbe([a,b,c],[c],rows,rows.map(point=>({point,probeMs:1000})),
+    100,undefined,false,createOptimStreamPosteriorCache(),[],{
+      history:[],metricModel:'vmaf_v1.0.16_3d0h',recommendationQualityBasis:'primary-reference',
+      recommendationAcquisition:true,recommendationSource:{sourceRate:100,retainedRate:0},
+      economics:{sourceDurationSeconds:10},
+      jointPayoffIntegration:{method:'monte-carlo',mode:'acquisition',sampleCount:256},
+    })
+  const acquisition=result?.prediction?.qualityDiscoveryAcquisition
+  const payoff=acquisition?.jointPayoffShadow
+  expect(payoff?.replayInputs?.objective).toBe('quality-discovery')
+  expect(payoff?.replayInputs?.baselinePoints).toEqual([])
+
+  expect(payoff?.expectedRawGain).toBeGreaterThan(0)
+  expect(acquisition?.expectedGain).toBe(payoff?.expectedRawGain)
+})
+
+it('estimates joint outcome dependence from complete scored above-cap rows without making them incumbents', async () => {
+  const a=point('p5',20), b=point('p5',25), c=point('p5',30), d=point('p5',35)
+  const rows=[
+    measured(a,{outputBytes:80,vmafMean:96,vmafP5:90}),
+    measured(b,{outputBytes:120,vmafMean:98,vmafP5:94}),
+    measured(c,{outputBytes:160,vmafMean:99,vmafP5:97}),
+  ]
+  const incomplete=measured(point('p5',40),{outputBytes:10,vmafMean:100,vmafP5:100,incompleteMeasurement:true})
+  const censored={...point('p5',45),prefixOutputBytes:200,plannedSampleDurationSeconds:1}
+  const evidence=[...rows,incomplete]
+  const onDecision=vi.fn()
+  const options={
+    maximumOutputBytesPerSecond:100,onDecision,
+    probeWallMs:new Map(evidence.map(row=>[candidateEncodingKey(row),1000])),
+    sizeLowerBounds:[censored],
+    feasibilityPolicy:{history:[],metricModel:'vmaf_v1.0.16_3d0h' as const,
+      recommendationQualityBasis:'primary-reference' as const,recommendationAcquisition:true,jointActionAcquisition:true,
+      recommendationSource:{sourceRate:100,retainedRate:0},economics:{sourceDurationSeconds:10}},
+  }
+  const catalogue=[a,b,c,d,incomplete,censored]
+  const attempted=new Set([...evidence,censored].map(candidateEncodingKey))
+  await nextOptimStreamProbeAsync(undefined,catalogue,evidence,attempted,options)
+  const decision=onDecision.mock.lastCall![0]
+  const stability=decision.recommendationPhase.recommendationStability
+  const joint=stability.jointOutcomeModel
+  expect(joint.observations).toBe(3)
+  expect(joint.covarianceAvailable).toBe(true)
+  const rates=rows.map(row=>Math.log(row.outputBytes/100))
+  const center=rates.reduce((sum,value)=>sum+value,0)/rates.length
+  const variance=rates.reduce((sum,value)=>sum+(value-center)**2,0)/(rates.length-1)
+  expect(joint.covariance[2][2]).toBeCloseTo(variance,12)
+  // Only the 80-byte candidate contributes to measured terminal utility.
+  expect(stability.measuredUtility).toBeCloseTo(.96*.9*.2,12)
+  // A later fidelity projection may update the incumbent but not the tuning covariance.
+  await nextOptimStreamProbeAsync(undefined,catalogue,evidence,attempted,{
+    ...options,feasibilityPolicy:{...options.feasibilityPolicy,
+      recommendationEvidence:observations=>observations.map(row=>
+        candidateEncodingKey(row)===candidateEncodingKey(a) ? {...row,outputBytes:60} : row)}
+  })
+  const refined=onDecision.mock.lastCall![0].recommendationPhase.recommendationStability
+  expect(refined.jointOutcomeModel).toEqual(joint)
+  expect(refined.measuredUtility).toBeCloseTo(.96*.9*.4,12)
+})
 
 it('binds the live joint-payoff baseline to whole-file savings with retained streams', () => {
   const a=point('p5',20), b=point('p5',25), c=point('p5',30)

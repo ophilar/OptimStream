@@ -94,6 +94,7 @@ export function estimateMarginalUtilityRate(receipts: readonly MarginalUtilityRe
   effortReference?: number): { samples: number; rate: number } | undefined
 export { estimateJointOutcomeCovariance } from '@fluxcommon/optimization'
 export function evaluateJointPosteriorHypervolumePayoff(options: {
+  objective?: 'quality-discovery' | 'anchored-replacement'
   baselinePoints: readonly RecommendationPoint[]
   candidateKey: string
   channels: readonly { mean: number; sd: number }[]
@@ -111,7 +112,9 @@ export function evaluateJointPosteriorHypervolumePayoff(options: {
   randomSeed?: number | string
   replicateCount?: number
 }): {
-  baselineAnchoredHypervolume: number
+  objective: 'quality-discovery' | 'anchored-replacement'
+  baselineAnchoredHypervolume?: number
+  baselineQualityHypervolume?: number
   expectedRawGain: number
   expectedMeaningfulGain?: number
   expectedRawGainPerSecond?: number
@@ -131,6 +134,7 @@ export function evaluateJointPosteriorHypervolumePayoff(options: {
   optimalityCertified: false
 } | undefined
 export function compareJointPosteriorPayoffReplay(checkpoints: readonly {
+  objective?: 'quality-discovery' | 'anchored-replacement'
   checkpointId?: string | number
   baselinePoints: readonly RecommendationPoint[]
   candidateKey: string

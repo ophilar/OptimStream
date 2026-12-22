@@ -17,7 +17,7 @@ export function selectAnchoredRecommendationSet(points, options = {}) {
 
 // Posterior payoff needs only the attained utility, not the diagnostic upper
 // bounds. Keep one selection loop for both paths.
-function selectMeasuredRecommendationSet(points, { effortReference, preferredKeysByCardinality }, includeBounds) {
+function validateMeasuredRecommendationPoints(points) {
   const seen = new Set()
   for (const point of points) {
     if (typeof point.key !== 'string' || !point.key || seen.has(point.key) ||
@@ -26,6 +26,10 @@ function selectMeasuredRecommendationSet(points, { effortReference, preferredKey
       throw new Error('Invalid or duplicate measured recommendation coordinate')
     seen.add(point.key)
   }
+}
+
+function selectMeasuredRecommendationSet(points, { effortReference, preferredKeysByCardinality }, includeBounds) {
+  validateMeasuredRecommendationPoints(points)
   if (effortReference !== undefined && !(Number.isFinite(effortReference) && effortReference > 0))
     throw new Error('Invalid frozen effort reference')
   let minEffort = Infinity, maxEffort = -Infinity
@@ -465,21 +469,25 @@ export function estimateJointOutcomeCorrelation(points) {
   return covarianceToCorrelation(fit.covariance)
 }
 
-function prepareJointOutcomeScoring(baselinePoints, dimensions, { effortReference, outcomeResolution, sourceBytes, sourceDurationSeconds }) {
+function prepareJointOutcomeScoring(baselinePoints, dimensions, { objective, effortReference, outcomeResolution, sourceBytes, sourceDurationSeconds }) {
   // The dimension is part of the acquisition geometry, not something to
   // infer again after adding a posterior draw without an effort coordinate.
+  if (objective==='quality-discovery' && dimensions!==3) return undefined
   if (dimensions===4 && (!(Number.isFinite(effortReference)&&effortReference>0) ||
       baselinePoints.some(point=>!(Number.isFinite(point.effort)&&point.effort>0)))) return undefined
   if (dimensions===3 && effortReference!==undefined) return undefined
   if (outcomeResolution && (!(Number.isFinite(sourceBytes)&&sourceBytes>0) ||
       !(Number.isFinite(sourceDurationSeconds)&&sourceDurationSeconds>0))) return undefined
   const points=dimensions===3?baselinePoints.map(({effort,...point})=>point):baselinePoints
-  const baseline=selectAnchoredRecommendationSet(points,{effortReference})
-  if (!baseline.keys.length) return undefined
-  const baselineUtility=baseline.bounds.at(-1)?.lower??0
+  if(objective==='quality-discovery')validateMeasuredRecommendationPoints(points)
+  const discovery=objective==='quality-discovery'?prepareJointQualityDiscovery(points):undefined
+  const baseline=discovery?undefined:selectAnchoredRecommendationSet(points,{effortReference})
+  if (!discovery&&!baseline.keys.length) return undefined
+  const baselineUtility=discovery?discovery.baseline:baseline.bounds.at(-1)?.lower??0
   const physical=point=>({mean:point.mean*100,p5:point.p5*100,outputBytes:(1-point.savings)*sourceBytes,
     effortSeconds:point.effort===undefined?undefined:point.effort*sourceDurationSeconds})
-  const selectedPhysical=outcomeResolution?baseline.keys.map(key=>physical(points.find(point=>point.key===key))):[]
+  const selectedPhysical=outcomeResolution?(discovery?discovery.frontier.map(row=>({mean:row.x*100,p5:row.y*100})):
+    baseline.keys.map(key=>physical(points.find(point=>point.key===key)))):[]
   return {
     baselineUtility,
     score(point) {
@@ -490,11 +498,14 @@ function prepareJointOutcomeScoring(baselinePoints, dimensions, { effortReferenc
           !Number.isFinite(savings) || savings>1 ||
           dimensions===4&&!(Number.isFinite(effort)&&effort>0)) return undefined
       if (savings<=0 || dimensions===4&&effort>effortReference)
-        return {feasible:false,gain:0,meaningful:false}
-      const utility=selectMeasuredRecommendationSet([...points,point],{effortReference},false)
-      const gain=Math.max(0,utility-baselineUtility)
-      const meaningful=outcomeResolution ? selectedPhysical.some(incumbent=>
-        materiallyImprovesOutcome(physical(point),incumbent,outcomeResolution)===true) : true
+        return {feasible:false,gain:0,meaningful:outcomeResolution&&!selectedPhysical.length?undefined:false}
+      // Quality discovery maximizes only the two quality coordinates. Size
+      // is a strict feasibility constraint; it is not a quality reward.
+      const gain=discovery?discovery.expectedGain({mean,sd:0},{mean:p5,sd:0},{mean:-1,sd:0}):
+        Math.max(0,selectMeasuredRecommendationSet([...points,point],{effortReference},false)-baselineUtility)
+      const materialPoint=discovery?{mean:mean*100,p5:p5*100}:physical(point)
+      const meaningful=outcomeResolution ? (selectedPhysical.length?selectedPhysical.some(incumbent=>
+        materiallyImprovesOutcome(materialPoint,incumbent,outcomeResolution)===true):undefined) : true
       return {feasible:true,gain,meaningful}
     },
   }
@@ -528,23 +539,28 @@ function integrateJointRecommendationPayoff(integrate, replicateCount, sampleCou
  * only and no invented materiality policy.
  */
 export function evaluateJointPosteriorHypervolumePayoff({
-  baselinePoints, candidateKey, channels, correlation, covariance, effortReference,
+  baselinePoints, candidateKey, channels, correlation, covariance, effortReference, objective='anchored-replacement',
   sourceBytes, sourceDurationSeconds, outcomeResolution, rateScale = 1, costSeconds, quadratureOrder = 3,
   integrationMethod = 'gauss-hermite', sampleCount, randomSeed, replicateCount,
 } = {}) {
-  if(!Array.isArray(baselinePoints)||!baselinePoints.length||typeof candidateKey!=='string'||!candidateKey||
+  // An empty quality frontier is valid, with zero utility. Replacement
+  // requires an actual incumbent set.
+  if(!Array.isArray(baselinePoints)||(!baselinePoints.length&&objective!=='quality-discovery')||
+    typeof candidateKey!=='string'||!candidateKey||
     !Array.isArray(channels)||![3,4].includes(channels.length)||
     channels.some(channel=>!channel||![channel.mean,channel.sd].every(Number.isFinite)||channel.sd<0)) return undefined
   if(baselinePoints.some(point=>typeof point?.key!=='string'||point.key===candidateKey)) return undefined
   const dimensions=channels.length
+  if(!['quality-discovery','anchored-replacement'].includes(objective))return undefined
   if(integrationMethod!=='gauss-hermite'&&integrationMethod!=='monte-carlo')return undefined
   if(integrationMethod==='gauss-hermite'&&![2,3,5].includes(quadratureOrder))return undefined
   if(integrationMethod==='monte-carlo'&&(!Number.isInteger(sampleCount)||sampleCount<1))return undefined
   if (integrationMethod==='monte-carlo'&&replicateCount!==undefined&&(!Number.isInteger(replicateCount)||replicateCount<2))return undefined
   if (!(Number.isFinite(rateScale)&&rateScale>0&&rateScale<=1) || baselinePoints.some(point=>point.savings>rateScale))return undefined
-  const trackMeaningful=Boolean(outcomeResolution)
+  // A pairwise resolution has no comparator before the first feasible point.
+  const trackMeaningful=Boolean(outcomeResolution&&baselinePoints.length)
   const scorer=prepareJointOutcomeScoring(baselinePoints,dimensions,
-    {effortReference,outcomeResolution,sourceBytes,sourceDurationSeconds})
+    {objective,effortReference,outcomeResolution,sourceBytes,sourceDurationSeconds})
   if (!scorer) return undefined
   const integrate=seed=>evaluateJointGaussianPayoff({
     channels, correlation, covariance, quadratureOrder, integrationMethod, sampleCount,
@@ -563,8 +579,9 @@ export function evaluateJointPosteriorHypervolumePayoff({
     integrationMethod==='monte-carlo'?replicateCount:undefined,sampleCount,randomSeed??candidateKey,trackMeaningful)
   if(!scored)return undefined
   const priced=Number.isFinite(costSeconds)&&costSeconds>0
-  return {baselineAnchoredHypervolume:scorer.baselineUtility,...scored,
-    ...(priced?{expectedRawGainPerSecond:scored.expectedRawGain/costSeconds,...(outcomeResolution?{expectedMeaningfulGainPerSecond:scored.expectedMeaningfulGain/costSeconds}:{}),costSeconds}:{}),
+  return {objective,...(objective==='quality-discovery'?{baselineQualityHypervolume:scorer.baselineUtility}:
+    {baselineAnchoredHypervolume:scorer.baselineUtility}),...scored,
+    ...(priced?{expectedRawGainPerSecond:scored.expectedRawGain/costSeconds,...(trackMeaningful?{expectedMeaningfulGainPerSecond:scored.expectedMeaningfulGain/costSeconds}:{}),costSeconds}:{}),
     quadratureOrder,integrationMethod,...(integrationMethod==='monte-carlo'?{sampleCount}:{}),
     axes:dimensions===4?['mean','p5','log-rate','log1p-effort']:['mean','p5','log-rate'],
     evidence:'joint-posterior-hypervolume-payoff-replay',statisticalCoverage:false,optimalityCertified:false}
@@ -610,22 +627,24 @@ export function compareJointPosteriorPayoffReplay(checkpoints, {
     if (!joint) return undefined
     const dimensions=checkpoint.channels.length
     const scorer=prepareJointOutcomeScoring(checkpoint.baselinePoints,dimensions,{
-      effortReference:checkpoint.effortReference,outcomeResolution,sourceBytes,sourceDurationSeconds,
+      objective:joint.objective,effortReference:checkpoint.effortReference,outcomeResolution,sourceBytes,sourceDurationSeconds,
     })
     const realizedGain=outcome=>{
       const point=replayOutcomePoint(outcome,checkpoint.candidateKey,dimensions,checkpointRateScale)
       const result=point&&scorer.score(point)
-      return result?{feasible:result.feasible,raw:result.gain,meaningful:result.meaningful?result.gain:0}:undefined
+      return result?{feasible:result.feasible,raw:result.gain,meaningful:result.meaningful===undefined?undefined:result.meaningful?result.gain:0}:undefined
     }
     const chosen=checkpoint.observedOutcome===undefined?undefined:realizedGain(checkpoint.observedOutcome)
     const alternatives=(checkpoint.observedAlternatives??[]).map((outcome,index)=>({index,...(realizedGain(outcome)??{})}))
       .filter(row=>Number.isFinite(row.raw))
     const oracleRaw=alternatives.length?Math.max(...alternatives.map(row=>row.raw)):undefined
-    const oracleMeaningful=alternatives.length?Math.max(...alternatives.map(row=>row.meaningful)):undefined
-    rows.push({ checkpointId:checkpoint.checkpointId??rows.length, candidateKey:checkpoint.candidateKey,
-      expectedJointGain:outcomeResolution?(joint.expectedMeaningfulGain??0):joint.expectedRawGain,
+    const meaningfulAlternatives=alternatives.map(row=>row.meaningful).filter(Number.isFinite)
+    const oracleMeaningful=meaningfulAlternatives.length?Math.max(...meaningfulAlternatives):undefined
+    const expectedJointGain=joint.expectedMeaningfulGain??joint.expectedRawGain
+    rows.push({ checkpointId:checkpoint.checkpointId??rows.length, candidateKey:checkpoint.candidateKey,objective:joint.objective,
+      expectedJointGain,payoffBasis:joint.expectedMeaningfulGain===undefined?'raw':'meaningful',
       expectedRawJointGain:joint.expectedRawGain, approximationExpectedGain:checkpoint.approximationExpectedGain,
-      expectedGainGap:(outcomeResolution?(joint.expectedMeaningfulGain??0):joint.expectedRawGain)-checkpoint.approximationExpectedGain,
+      expectedGainGap:expectedJointGain-checkpoint.approximationExpectedGain,
       ...(joint.expectedRawGainPerSecond!==undefined?{expectedRawGainPerSecond:joint.expectedRawGainPerSecond}:{}),
       ...(joint.expectedMeaningfulGainPerSecond!==undefined?{expectedMeaningfulGainPerSecond:joint.expectedMeaningfulGainPerSecond}:{}),
       meaningfulProbability:joint.meaningfulProbability, feasibleProbability:joint.feasibleProbability,
@@ -635,15 +654,27 @@ export function compareJointPosteriorPayoffReplay(checkpoints, {
       ...(joint.monteCarloStandardError?{monteCarloStandardError:joint.monteCarloStandardError}:{}),
       ...(checkpoint.observedOutcome===undefined ? { observedOutcomeStatus:'missing' } :
         { observedOutcomeStatus:chosen?.feasible?'feasible':'invalid-or-infeasible',
-          ...(chosen?{realizedRawGain:chosen.raw,realizedMeaningfulGain:chosen.meaningful}:{}) }),
+          ...(chosen?{realizedRawGain:chosen.raw,...(chosen.meaningful===undefined?{}:{realizedMeaningfulGain:chosen.meaningful})}:{}) }),
       ...(oracleRaw!==undefined?{oracleRawGain:oracleRaw,...(chosen?{rawRegret:Math.max(0,oracleRaw-chosen.raw)}:{})}:{}),
-      ...(oracleMeaningful!==undefined?{oracleMeaningfulGain:oracleMeaningful,...(chosen?{meaningfulRegret:Math.max(0,oracleMeaningful-chosen.meaningful)}:{})}:{}),
+      ...(oracleMeaningful!==undefined?{oracleMeaningfulGain:oracleMeaningful,...(chosen?.meaningful!==undefined?{meaningfulRegret:Math.max(0,oracleMeaningful-chosen.meaningful)}:{})}:{}),
     })
   }
-  const mean=key=>{const values=rows.map(row=>row[key]).filter(Number.isFinite);return values.length?values.reduce((sum,value)=>sum+value,0)/values.length:undefined}
-  return {checkpoints:rows,summary:{count:rows.length,meanExpectedJointGain:mean('expectedJointGain'),
-    meanApproximationGain:mean('approximationExpectedGain'),meanExpectedGainGap:mean('expectedGainGap'),
-    meanRawRegret:mean('rawRegret'),meanMeaningfulRegret:mean('meaningfulRegret')},
+  const summarize=group=>{
+    const mean=key=>{const values=group.map(row=>row[key]).filter(Number.isFinite);return values.length?values.reduce((sum,value)=>sum+value,0)/values.length:undefined}
+    return {count:group.length,meanExpectedJointGain:mean('expectedJointGain'),
+      meanApproximationGain:mean('approximationExpectedGain'),meanExpectedGainGap:mean('expectedGainGap'),
+      meanRawRegret:mean('rawRegret'),meanMeaningfulRegret:mean('meaningfulRegret')}
+  }
+  const summarizeComparable=group=>{
+    const bases=[...new Set(group.map(row=>row.payoffBasis))]
+    return bases.length===1?summarize(group):{count:group.length,
+      byPayoffBasis:Object.fromEntries(bases.map(basis=>[basis,summarize(group.filter(row=>row.payoffBasis===basis))]))}
+  }
+  const objectives=[...new Set(rows.map(row=>row.objective))]
+  // Do not average across different hypervolume spaces, or across first
+  // discovery's raw payoff and later pairwise materiality-based payoffs.
+  return {checkpoints:rows,summary:{...(objectives.length===1?summarizeComparable(rows):{count:rows.length}),
+    byObjective:Object.fromEntries(objectives.map(objective=>[objective,summarizeComparable(rows.filter(row=>row.objective===objective))]))},
     evidence:'matched-joint-payoff-replay',statisticalCoverage:false,optimalityCertified:false}
 }
 

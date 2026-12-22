@@ -13,6 +13,76 @@ const sample = [p('quality', .99, .98, .1, 2), p('compact', .9, .89, .8, 1),
   p('fast', .96, .95, .4, .2), p('other-anchor', .98, .99, .09, 1.8),
   p('dominated', .8, .8, .1, 3)]
 
+test('quality-discovery posterior and replay reward only quality on the feasible domain', () => {
+  const baselinePoints=[p('base',.96,.94,.15)]
+  const channels=[{mean:.96,sd:0},{mean:.94,sd:0},{mean:Math.log(.1),sd:0}]
+  const fixture={baselinePoints,candidateKey:'probe',channels,approximationExpectedGain:0}
+  const discovery=evaluateJointPosteriorHypervolumePayoff({...fixture,objective:'quality-discovery'})
+  const replacement=evaluateJointPosteriorHypervolumePayoff({...fixture,objective:'anchored-replacement'})
+  assert.equal(discovery.expectedRawGain,0)
+  assert.ok(replacement.expectedRawGain>.67)
+  assert.equal(discovery.baselineQualityHypervolume, .96*.94)
+  assert.equal(discovery.baselineAnchoredHypervolume,undefined)
+  const improved=[{mean:.98,sd:0},channels[1],{mean:Math.log(.99),sd:0}]
+  const expected=(.98-.96)*.94
+  const result=evaluateJointPosteriorHypervolumePayoff({...fixture,channels:improved,objective:'quality-discovery'})
+  assert.ok(Math.abs(result.expectedRawGain-expected)<1e-12)
+  assert.equal(evaluateJointPosteriorHypervolumePayoff({...fixture,objective:'quality-discovery',
+    channels:[...improved.slice(0,2),{mean:.01,sd:0}]}).expectedRawGain,0)
+  const observedOutcome={mean:.96,p5:.94,savings:.9}
+  const replay=compareJointPosteriorPayoffReplay([
+    {...fixture,objective:'quality-discovery',observedOutcome},
+    {...fixture,objective:'anchored-replacement',observedOutcome},
+  ])
+  assert.equal(replay.checkpoints[0].realizedRawGain,0)
+  assert.ok(replay.checkpoints[1].realizedRawGain>.67)
+  assert.equal(replay.summary.meanExpectedJointGain,undefined)
+  assert.equal(replay.summary.byObjective['quality-discovery'].meanExpectedJointGain,0)
+  assert.ok(replay.summary.byObjective['anchored-replacement'].meanExpectedJointGain>.67)
+})
+
+test('joint quality payoff prices the first feasible point from an empty frontier', () => {
+  const options={objective:'quality-discovery',baselinePoints:[],candidateKey:'first',
+    channels:[{mean:.9,sd:0},{mean:.8,sd:0},{mean:Math.log(.5),sd:0}],
+    integrationMethod:'monte-carlo',sampleCount:8,
+  }
+  const result=evaluateJointPosteriorHypervolumePayoff(options)
+  assert.equal(result?.baselineQualityHypervolume,0)
+  assert.ok(Math.abs(result.expectedRawGain-.72)<1e-12)
+  assert.equal(result.feasibleProbability,1)
+  const blocked=evaluateJointPosteriorHypervolumePayoff({...options,
+    channels:[...options.channels.slice(0,2),{mean:Math.log(1.2),sd:0}]})
+  assert.equal(blocked?.expectedRawGain,0)
+  assert.equal(blocked?.feasibleProbability,0)
+  assert.equal(evaluateJointPosteriorHypervolumePayoff({...options,objective:'anchored-replacement'}),undefined)
+  const withResolution={outcomeResolution:{version:1,qualityMean:1,qualityP5:1,sourceBytes:1000,sourceDurationSeconds:10,policyId:'test'},
+    sourceBytes:1000,sourceDurationSeconds:10}
+  const explicit=evaluateJointPosteriorHypervolumePayoff({...options,...withResolution})
+  assert.equal(explicit?.expectedRawGain,result.expectedRawGain)
+  assert.equal(explicit?.expectedMeaningfulGain,undefined)
+  assert.equal(explicit?.meaningfulProbability,undefined)
+  const replay=compareJointPosteriorPayoffReplay([{...options,approximationExpectedGain:.7,
+    observedOutcome:{mean:.9,p5:.8,logRate:Math.log(.5)}}],withResolution)
+  assert.ok(Math.abs(replay.checkpoints[0].expectedJointGain-.72)<1e-12)
+  assert.ok(Math.abs(replay.checkpoints[0].realizedRawGain-.72)<1e-12)
+  assert.equal(replay.checkpoints[0].realizedMeaningfulGain,undefined)
+})
+
+test('joint replay keeps first-discovery raw and later materiality payoffs distinct in the same objective', () => {
+  const first={objective:'quality-discovery',baselinePoints:[],candidateKey:'first',approximationExpectedGain:.7,
+    channels:[{mean:.9,sd:0},{mean:.8,sd:0},{mean:Math.log(.5),sd:0}]}
+  const next={...first,baselinePoints:[p('first',.9,.8,.5)],candidateKey:'next',approximationExpectedGain:.1,
+    channels:[{mean:.98,sd:0},{mean:.97,sd:0},{mean:Math.log(.5),sd:0}]}
+  const replay=compareJointPosteriorPayoffReplay([first,next],{
+    outcomeResolution:{version:1,qualityMean:1,qualityP5:1,sourceBytes:1000,sourceDurationSeconds:10,policyId:'test'},
+    sourceBytes:1000,sourceDurationSeconds:10})
+  assert.deepEqual(replay.checkpoints.map(row=>row.payoffBasis),['raw','meaningful'])
+  assert.equal(replay.summary.meanExpectedJointGain,undefined)
+  assert.equal(replay.summary.byObjective['quality-discovery'].meanExpectedJointGain,undefined)
+  assert.equal(replay.summary.byObjective['quality-discovery'].byPayoffBasis.raw.count,1)
+  assert.equal(replay.summary.byObjective['quality-discovery'].byPayoffBasis.meaningful.count,1)
+})
+
 test('posterior payoff equals complete recommendation selection on every shared draw', () => {
   for (const dimensions of [3,4]) {
     const effortReference=dimensions===4?4:undefined

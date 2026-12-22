@@ -4,7 +4,7 @@ import type { OptimizationStoppingDecision } from './OptimizationStoppingDecisio
 import { setImmediate } from 'node:timers/promises'
 import { hasOptimStreamObjective, optimStreamObjectiveSteps, type OptimStreamTimeBudget, type OptimStreamProbePrediction, type OptimStreamPosteriorCache, type OptimStreamSizeLowerBound, type OptimStreamFeasibilityPolicy, type OptimStreamEconomicStop, type OptimStreamEconomicAssessment, type OptimStreamRecommendationPhase } from './OptimStreamObjective'
 import { vmafIncludesCambi } from './OptimizationMetricContract.mjs'
-import { hasValidMeasuredCandidateMetrics, isOptimizationMetricBasis, LEGACY_VMAF_MODEL, SDR_VMAF_V1_MODEL, type OptimizationMetricBasis } from './OptimizationMetricBasis'
+import { isComparableOptimStreamObservation, isOptimizationMetricBasis, LEGACY_VMAF_MODEL, SDR_VMAF_V1_MODEL, type OptimizationMetricBasis } from './OptimizationMetricBasis'
 import type { OptimizationEncoderPolicy } from '../../shared/optimizationEncoderPolicies'
 import { isNativeGrainControl, isMeasuredSoftwareEncoder, candidateControlApplies, parseMeasuredEncoderControl, enumerateMeasuredEncoderControlCombinations, measuredEncoderControlNeedsProbe, optimStreamQualityStep, optimStreamUsesNvenc, measuredOptimizationEncoderSpec, NVENC_HEVC_CONSTQP, type MeasuredRateControlMode, type MeasuredEncoderControl } from './transcoding/OptimizationEncoderPolicy'
 
@@ -1356,10 +1356,7 @@ function measuredTradeoffFrontier(rows: readonly MeasuredCandidate[], includeBan
   )).map(({ row }) => row)
 }
 
-export function isComparableOptimStreamObservation(row: MeasuredCandidate): boolean {
-  return row.incompleteMeasurement !== true && !row.qualityRejectedReason && !row.playbackBlockers?.length &&
-    hasValidMeasuredCandidateMetrics(row)
-}
+export { isComparableOptimStreamObservation } from './OptimizationMetricBasis'
 
 function inBudgetOptimStreamObservations(
   candidates: readonly MeasuredCandidate[], maximumOutputBytesPerSecond: number | undefined,

@@ -15,3 +15,10 @@ export interface UncalibratedQualityReviewBands {
 
 export function uncalibratedQualityReviewBand(delta: number, bands?: UncalibratedQualityReviewBands):
   'unresolved' | 'low-priority' | 'inconclusive' | 'inspect-scenes'
+
+export function hasValidMeasuredCandidateMetrics(candidate: {
+  outputBytes?: unknown; sampledDurationSeconds?: unknown; vmafMean?: unknown; vmafP5?: unknown; cambiMean?: unknown
+}): boolean
+export function isComparableOptimStreamObservation(row: Parameters<typeof hasValidMeasuredCandidateMetrics>[0] & {
+  incompleteMeasurement?: boolean; qualityRejectedReason?: string; playbackBlockers?: readonly string[]
+}): boolean
