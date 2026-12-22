@@ -1,4 +1,4 @@
-import { jointAuditContinuationScope, sampleProjectionCutoff, buildLocalSearchCatalogue, resolveBenchmarkCapturePoints, packReplayCatalogue, unpackReplayCatalogue, summarizeSolverDomains, withComparisonCheckpoint, compactComparisonReport, matchedMuxArms, canPersistComparisonTuning, usesMeasurementObservationScope, assertLocalMeasurementMode, readFrozenComparisonEvidence, freezeComparisonEvidence, outputQualityPassesConfiguredGate } from './optimization-measure-synthetic.mjs'
+import { jointAuditContinuationScope, sampleProjectionCutoff, buildLocalSearchCatalogue, resolveBenchmarkCapturePoints, packReplayCatalogue, unpackReplayCatalogue, summarizeSolverDomains, summarizeCatalogueFamilies, withComparisonCheckpoint, compactComparisonReport, matchedMuxArms, canPersistComparisonTuning, usesMeasurementObservationScope, assertLocalMeasurementMode, readFrozenComparisonEvidence, freezeComparisonEvidence, outputQualityPassesConfiguredGate } from './optimization-measure-synthetic.mjs'
 import { candidateDeviceKey, candidateFamilyKey, candidateEncodingKey, optimStreamMeasurementKey, optimStreamMeasurementScope, optimStreamCommandFingerprint, optimStreamObservationMatches, hashOptimStreamSourceIdentity, resolveOptimStreamSourceIdentity, optimStreamSourceKey, sameOptimStreamSourceStat } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
 import { summarizeSoftwareDecodeChecks, auditAcquisitionProgress, controlContrastAuditProgress, comparableQualityDiscoveryProbe, hasPositiveCompletedSavings, acquisitionCoordinateToken, searchDecisionProgress, continuationEconomicsProgress, preflightOptimStreamOutputDelivery, traceDispatchedTuningForecast, settleDispatchedTuningForecast } from './optimization-measure-synthetic.mjs'
 import { auditRankedFinalists, independentComparisonPlan, independentValidationPlan, finalistValidationReserveMs, finalistPanelMayStart, createOptimizationTimeBudget, estimateFinalistPanelMs, planActionableFinalistReserve, evaluateFinalistMeasurement, validateSelectionBindings, createIndependentFinalistPanel, selectIndependentPanelFinalist } from '../src/main/services/OptimizationFinalistValidation.mjs'
@@ -367,11 +367,14 @@ test('anchored discovery retains oversized scored panels and does not admit samp
 test('grouped solver domains retain measured, censored, unsupported and unscored coordinates', () => {
   const point = { encoder: 'x265', preset: 'medium' }
   const rows = [1,2,3,4].map(quality => ({ ...point, quality }))
-  const result = summarizeSolverDomains({ candidateEncodingKey, candidateFamilyKey }, { x265: { codec: 'hevc' } },
+  let familyKeyCalls = 0
+  const familyKey = point => { familyKeyCalls++; return candidateFamilyKey(point) }
+  const result = summarizeSolverDomains({ candidateEncodingKey, candidateFamilyKey: familyKey }, { x265: { codec: 'hevc' } },
     new Map([[candidateFamilyKey(rows[0]), rows]]), [rows[0]], [rows[1]], new Set([candidateEncodingKey(rows[2])]))
   assert.deepEqual(result, [{ targetCodec: 'hevc', ...point, gpuId: undefined, measuredRateControlMode: undefined,
     measuredBitDepth: undefined, measuredEncoderControl: undefined, measuredQualities: [1], sampledSavingsRejectedQualities: [2],
     unsupportedQualityCoordinates: [3], unmeasuredQualityCoordinates: [4], stop: 'unscored-coordinates' }])
+  assert.equal(familyKeyCalls, 2) // only actual measured/censored rows
 })
 
 test('compact replay catalogue preserves interleaved coordinate order and rejects corrupt receipts', () => {
@@ -2896,4 +2899,21 @@ test('rejected frozen capability preflight cannot replace shared capability snap
     rmSync(path.join(directory, "transcoding.capabilities.snapshot.v2.json"), {force: true})
     rmdirSync(directory)
   }
+})
+
+test('catalogue family coverage reuses exact grouping instead of rescanning coordinates', () => {
+  const families = [
+    {encoder:'x265',preset:'medium'},
+    {encoder:'nvenc_av1',gpuId:'gpu',preset:'p5'},
+    {encoder:'x265',preset:'fast'},
+  ]
+  const catalogue = Array.from({length: 100}, (_, quality) => families.map(point => ({...point,quality}))).flat()
+  const groups = Map.groupBy(catalogue,candidateFamilyKey)
+  const codecs = {x265:'hevc',nvenc_av1:'av1'}
+  let calls = 0
+  const actual = summarizeCatalogueFamilies(groups,catalogue.length,point=>{calls++;return codecs[point.encoder]})
+  assert.equal(calls,groups.size)
+  assert.deepEqual([...actual.codecs],[...new Set(catalogue.map(point=>codecs[point.encoder]))])
+  assert.equal(actual.explorationInterval,Math.max(1,Math.ceil(catalogue.length/new Set(catalogue.map(candidateFamilyKey)).size)))
+  assert.deepEqual(summarizeCatalogueFamilies(new Map(),0,assert.fail),{codecs:new Set(),explorationInterval:1})
 })

@@ -1508,9 +1508,8 @@ export function summarizeSolverDomains(policy, encoders, families, measured, rej
     return result
   }
   const observed = group(measured), oversized = group(rejections)
-  return [...families.values()].map(rows => {
+  return [...families].map(([family, rows]) => {
     const { encoder, gpuId, preset, measuredRateControlMode, measuredBitDepth, measuredEncoderControl } = rows[0]
-    const family = policy.candidateFamilyKey(rows[0])
     const tested = observed.get(family) ?? new Set(), provenOversized = oversized.get(family) ?? new Set()
     const unsupportedQualityCoordinates = [], unmeasuredQualityCoordinates = []
     for (const point of rows) {
@@ -1525,6 +1524,14 @@ export function summarizeSolverDomains(policy, encoders, families, measured, rej
       stop: unmeasuredQualityCoordinates.length ? 'unscored-coordinates' : 'configured-family-exhausted',
     }
   })
+}
+
+/** All coordinates of a family share its encoder (and therefore codec).
+ * Reuse the already frozen family grouping; preserve first-occurrence order. */
+export function summarizeCatalogueFamilies(families, catalogueSize, codecOf) {
+  const codecs = new Set()
+  for (const points of families.values()) codecs.add(codecOf(points[0]))
+  return { codecs, explorationInterval: Math.max(1, Math.ceil(catalogueSize / Math.max(1, families.size))) }
 }
 
 /** Reuse the pure catalogue expansion within a batch for the same eligible domain.
@@ -2589,6 +2596,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     const attempted = new Set()
     const probeFailures = []
     const codecOf = point => modules.registry.ENCODER_PROBES[point.encoder].codec
+    const catalogueFamilies = summarizeCatalogueFamilies(families, catalogue.length, codecOf)
     let adaptiveQualification
     let calibratedPolicy
     if (qualification || calibrationPath) {
@@ -4414,7 +4422,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       signal: searchSignal, ordered: Boolean(capture) || qualification || Boolean(modules.options.jointPanelCapture), enforceBudget: searchBudgetMs !== undefined,
       probeWallMs: probeWallMsByCandidate, sizeLowerBounds: sampledSavingsRejections, warmStarts,
       stratifiedExploration: { seed: measurementFingerprint,
-        interval: Math.max(1, Math.ceil(catalogue.length / Math.max(1, new Set(catalogue.map(policy.candidateFamilyKey)).size))) },
+        interval: catalogueFamilies.explorationInterval },
       // One cost-aware authority governs every solver comparison. Solver
       // strategies may nominate coordinates, while the shared posterior and
       // economic stop decide whether another measurement is worthwhile.
@@ -5307,7 +5315,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       measurementVersion: policy.MEASUREMENT_VERSION, searchVersion: policy.OPTIMIZATION_SEARCH_VERSION,
       measurementFingerprint, ffmpegVersion,
       ...(modules.scoringBackend ? { scoringBackend: modules.scoringBackend } : {}),
-      targetCodecs: [...new Set(catalogue.map(row => modules.registry.ENCODER_PROBES[row.encoder].codec))],
+      targetCodecs: [...catalogueFamilies.codecs],
       encoderPolicy, ...(encoderPolicy === 'hardware' ? { gpuId: selectedGpuId } : {}), hardwareSnapshotFingerprint: fingerprint, hardwareCapabilityQueries: modules.capabilityQueries(), hardwareCapabilityRechecks: modules.capabilityRechecks(),
       qualityProfile, elapsedMs, measurements: measured, selected, decision, stopReason: searchStop, encoding, partial: partialSearch,
       ...(temporalContextStudy?{temporalContextStudy,contextMuxEvidence,contextAcquisition}:{}),
@@ -5410,7 +5418,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         catalogueDigest,
         total: catalogue.length, attempted: attempted.size, resolved: resolvedCount, unsupportedCount: search.unsupportedKeys.size,
         unscoredCount: catalogue.length - resolvedCount,
-        unavailableCodecs: targetCodecs.filter(codec => !catalogue.some(point => codecOf(point) === codec)),
+        unavailableCodecs: targetCodecs.filter(codec => !catalogueFamilies.codecs.has(codec)),
         stop: searchStop,
         stopping,
       },
