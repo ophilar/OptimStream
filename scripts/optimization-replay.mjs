@@ -79,6 +79,18 @@ const inputSchema = z.strictObject({
   })).max(512),
 })
 
+/** Explicitly pinned operations may inspect the current environment, but must
+ * not replace shared capability evidence with a snapshot they cannot admit. */
+export async function persistMatchingCapabilitySnapshot(snapshots, value, expectedFingerprint, fingerprintSnapshot) {
+  if (expectedFingerprint) {
+    const { fingerprint, deviceEncoders } = JSON.parse(value)
+    const observed = fingerprintSnapshot({ snapshotFingerprint: fingerprint, deviceEncoders })
+    if (observed !== expectedFingerprint) return false
+  }
+  await snapshots.write(value)
+  return true
+}
+
 export async function withPolicy(run, measure = false, localFile = null, replayEngine = false, storageOnly = false) {
   if ((measure || localFile) && process.platform === 'win32') {
     const { ensureOptimStreamWindowsAffinity } = await import('../src/main/services/transcoding/FfmpegCpuBudget.ts')
@@ -116,7 +128,11 @@ export async function withPolicy(run, measure = false, localFile = null, replayE
       },
       storage: snapshots ? {
         get: key => key === store.ENCODER_CAPABILITY_SNAPSHOT_KEY ? snapshots.read() : Promise.resolve(undefined),
-        set: async (key, value) => { if (key === store.ENCODER_CAPABILITY_SNAPSHOT_KEY) await snapshots.write(value) },
+        set: async (key, value) => {
+          if (key === store.ENCODER_CAPABILITY_SNAPSHOT_KEY)
+            await persistMatchingCapabilitySnapshot(snapshots, value, localFile.expectedCapabilityFingerprint,
+              snapshot => probe.getCapabilitySnapshotFingerprint(snapshot))
+        },
       } : undefined,
     }) : null
     const capabilities = () => capabilitySnapshot ??= (async () => {

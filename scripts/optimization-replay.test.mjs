@@ -2866,3 +2866,34 @@ test('chronological replay reuses only unchanged covariance factors with identic
   assert.equal(aggregate.unavailable,0)
   assert.equal(Object.values(aggregate.meanAbsoluteError).reduce((n,row)=>n+row.count,0),3)
 })
+
+test('rejected frozen capability preflight cannot replace shared capability snapshot', async () => {
+  const { persistMatchingCapabilitySnapshot } = await import('./optimization-replay.mjs')
+  const { createServer } = await import('vite')
+  const { buildAliases } = await import('../buildAliases.mts')
+  const root = path.resolve(import.meta.dirname, '..')
+  const vite = await createServer({root, configFile: false, resolve: {alias: buildAliases},
+    optimizeDeps: {noDiscovery: true, include: []},
+    server: {middlewareMode: true, hmr: false, ws: false, watch: null}})
+  const directory = mkdtempSync(path.join(os.tmpdir(), 'optimstream-capability-pin-'))
+  try {
+    const { EncoderCapabilityService } = await vite.ssrLoadModule('/src/main/services/transcoding/EncoderCapabilityService.ts')
+    const { createEncoderCapabilitySnapshotStore } = await vite.ssrLoadModule('/src/main/services/transcoding/EncoderCapabilitySnapshotStore.ts')
+    const fingerprintSnapshot = snapshot => EncoderCapabilityService.prototype.getCapabilitySnapshotFingerprint(snapshot)
+    const admitted = {fingerprint: 'stock', deviceEncoders: {gpu: ['nvenc_h265']}}
+    const rejected = {fingerprint: 'scorer', deviceEncoders: {software: []}}
+    const expected = fingerprintSnapshot({snapshotFingerprint: admitted.fingerprint, deviceEncoders: admitted.deviceEncoders})
+    const store = createEncoderCapabilitySnapshotStore(directory)
+    await store.write(JSON.stringify(admitted))
+    assert.equal(await persistMatchingCapabilitySnapshot(store, JSON.stringify(rejected), expected, fingerprintSnapshot), false)
+    assert.equal(await store.read(), JSON.stringify(admitted))
+    assert.equal(await persistMatchingCapabilitySnapshot(store, JSON.stringify(admitted), expected, fingerprintSnapshot), true)
+    assert.equal(await store.read(), JSON.stringify(admitted))
+    assert.equal(await persistMatchingCapabilitySnapshot(store, JSON.stringify(rejected), undefined, fingerprintSnapshot), true)
+    assert.equal(await store.read(), JSON.stringify(rejected))
+  } finally {
+    await vite.close()
+    rmSync(path.join(directory, "transcoding.capabilities.snapshot.v2.json"), {force: true})
+    rmdirSync(directory)
+  }
+})
