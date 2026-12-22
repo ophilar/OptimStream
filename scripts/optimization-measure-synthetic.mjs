@@ -1362,6 +1362,12 @@ export async function withComparisonCheckpoint(file, work, contract) {
   }
 }
 
+/** Persistence scope is determined by measurement provenance, not the scorer
+ * implementation. The measurement fingerprint already identifies the scorer. */
+export function usesMeasurementObservationScope(capture, experimentalMeasurement, nativeComparison) {
+  return !capture && (!experimentalMeasurement || nativeComparison)
+}
+
 export function canPersistComparisonTuning(measurementKey, matchedMux) {
   return Boolean(measurementKey && !matchedMux)
 }
@@ -2502,9 +2508,10 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     // selection still requires the independent validation panel below, so a
     // reused observation never approves a published output by itself.
     const nativeComparison = session && modules.options.experiment.sampling === 'native' && !session.cold
-    // A configured scorer gets authoritative packet accounting, but persistent
-    // tuning/prior reuse remains isolated until its separate validation.
-    if (!capture && !configuredFrameMetricScorer && (!experimentalMeasurement || nativeComparison) && modules.observationStore) {
+    // The ordinary native route uses the same source-bound measurement store
+    // for configured scorers. Their executable/backend/model fingerprint is
+    // already part of both exact and cross-title compatibility identities.
+    if (usesMeasurementObservationScope(capture, experimentalMeasurement, nativeComparison) && modules.observationStore) {
       trace?.('preflight', { stage: 'measurement-cache-identity' })
       try {
         if (!await sourceUnchanged()) throw new Error('source changed after identity resolution')
@@ -2603,7 +2610,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         exactWithoutCompatibleTiming: measurementCache.reusedWithoutCompatibleTiming,
         sizeRejectionsReused: sampledSavingsRejections.length })
     }
-    else if (experimentalMeasurement || configuredFrameMetricScorer) trace?.('measurement-cache', { ...measurementCache, readsSkipped: experimentalMeasurement ? 'isolated-measurement-experiment' : 'configured-frame-scorer' })
+    else if (experimentalMeasurement) trace?.('measurement-cache', { ...measurementCache, readsSkipped: 'isolated-measurement-experiment' })
     // Keep historical timing contracts unchanged for reference, capture and review.
     const evidenceDrivenReserve = Boolean(comparisonMux || (!session && !referenceRun && !experimentalMeasurement &&
       !capture && !reviewDirectory && !qualification && !calibrationPath && !isolatedJointEvidence))
@@ -5135,7 +5142,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         const tuningScope=approvedTuningScope(measurementScope,scope)
         const probeWallMs=probeWallMsByCandidate.get(key)
         if(!saved)continue
-        if(configuredFrameMetricScorer){
+        if(configuredFrameMetricScorer&&!measurementKey){
           if(!Number.isFinite(probeWallMs)||probeWallMs<=0||
             !await modules.observationStore.upsertMeasured(tuningScope,tuning,{probeWallMs,timingMode},()=>commandFor(tuning)))continue
         }else{

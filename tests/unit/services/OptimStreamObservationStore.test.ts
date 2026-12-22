@@ -6,7 +6,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { describe, expect, it, test, vi } from 'vitest'
-import { createOptimStreamObservationStore, type OptimStreamObservation } from '@main/services/transcoding/OptimStreamObservationStore'
+import { createOptimStreamObservationStore, optimStreamWarmSource, type OptimStreamObservation } from '@main/services/transcoding/OptimStreamObservationStore'
 import { SDR_VMAF_V1_MODEL, sameOptimizationMetricContract, type OptimizationMetricBasis } from '@main/services/OptimizationMetricBasis'
 import { sourcePacketMetricsCacheKey } from '@main/services/utils/ffprobePacketScanner'
 import { resolveOptimStreamSourceIdentity, optimStreamMeasurementKey } from '@main/services/transcoding/OptimStreamSourceIdentity.mjs'
@@ -527,6 +527,29 @@ it('reuses exact censored observations only with command-bound evidence and the 
   } finally {
     await rm(directory, { recursive: true, force: true })
   }
+})
+
+it('admits native configured-scorer observations across titles only within the same scorer fingerprint', async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), 'optimstream-scorer-transfer-'))
+  try {
+    const store = createOptimStreamObservationStore(directory)
+    const video = { index: 0, codec: 'h264', width: 1920, height: 1080, frameRate: 24, bitDepth: 10 }
+    const source = (key: string, scorer: string) => optimStreamWarmSource(key, video,
+      [1, 'capabilities', scorer, candidate.metricBasis, '.mkv'], 500)!
+    const cuda = optimStreamMeasurementKey(['ffmpeg', 'vmafx-cuda', 'same-build'])
+    const cpu = optimStreamMeasurementKey(['ffmpeg', 'libvmaf-cpu'])
+    const donor = 'b'.repeat(64), otherDonor = 'c'.repeat(64), current = 'd'.repeat(64)
+    const command = () => ['-c:v', 'hevc_nvenc']
+    for (const [scope, key, scorer] of [[identity, donor, cuda], ['e'.repeat(64), otherDonor, cpu],
+      ['f'.repeat(64), current, cuda]]) {
+      await store.upsertMeasured(scope, candidate, { probeWallMs: 42, timingMode: 'isolated', warmSource: source(key, scorer) }, command)
+    }
+    const cudaPrior = await store.readTransferObservations(source(current, cuda))
+    expect(cudaPrior.map(row => row.sourceSha256)).toEqual([donor])
+    expect(cudaPrior[0].mean).toBe(candidate.vmafMean)
+    expect((await store.readTransferObservations(source(current, cpu))).map(row => row.sourceSha256)).toEqual([otherDonor])
+    expect(await store.readTransferObservations(source(current, optimStreamMeasurementKey(['ffmpeg', 'vmafx-cuda', 'different-build'])))).toEqual([])
+  } finally { await rm(directory, { recursive: true, force: true }) }
 })
 
 it('preserves optional source content and distinct structural quality in transfer receipts', async()=>{

@@ -1,4 +1,4 @@
-import { jointAuditContinuationScope, sampleProjectionCutoff, buildLocalSearchCatalogue, resolveBenchmarkCapturePoints, packReplayCatalogue, unpackReplayCatalogue, summarizeSolverDomains, withComparisonCheckpoint, compactComparisonReport, matchedMuxArms, canPersistComparisonTuning, readFrozenComparisonEvidence, freezeComparisonEvidence, outputQualityPassesConfiguredGate } from './optimization-measure-synthetic.mjs'
+import { jointAuditContinuationScope, sampleProjectionCutoff, buildLocalSearchCatalogue, resolveBenchmarkCapturePoints, packReplayCatalogue, unpackReplayCatalogue, summarizeSolverDomains, withComparisonCheckpoint, compactComparisonReport, matchedMuxArms, canPersistComparisonTuning, usesMeasurementObservationScope, readFrozenComparisonEvidence, freezeComparisonEvidence, outputQualityPassesConfiguredGate } from './optimization-measure-synthetic.mjs'
 import { candidateDeviceKey, candidateFamilyKey, candidateEncodingKey, optimStreamMeasurementKey, optimStreamMeasurementScope, optimStreamCommandFingerprint, optimStreamObservationMatches, hashOptimStreamSourceIdentity, resolveOptimStreamSourceIdentity, optimStreamSourceKey, sameOptimStreamSourceStat } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
 import { summarizeSoftwareDecodeChecks, auditAcquisitionProgress, controlContrastAuditProgress, comparableQualityDiscoveryProbe, hasPositiveCompletedSavings, acquisitionCoordinateToken, searchDecisionProgress, continuationEconomicsProgress, preflightOptimStreamOutputDelivery, traceDispatchedTuningForecast, settleDispatchedTuningForecast } from './optimization-measure-synthetic.mjs'
 import { auditRankedFinalists, independentComparisonPlan, independentValidationPlan, finalistValidationReserveMs, finalistPanelMayStart, createOptimizationTimeBudget, estimateFinalistPanelMs, planActionableFinalistReserve, evaluateFinalistMeasurement, validateSelectionBindings, createIndependentFinalistPanel, selectIndependentPanelFinalist } from '../src/main/services/OptimizationFinalistValidation.mjs'
@@ -12,7 +12,7 @@ import path from 'node:path'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { withPolicy, replayOptimizationEvidence, replayOptimizationFixture, replayOptimStreamBenchmark, replayOptimStreamCapture, replaySingleFamilyBenchmark, replayOptimStreamStopping, replayOptimStreamSeed, compareOptimStreamSeedPolicies, boundedConsumerQualityChoices, optimizationResultExitCode } from './optimization-replay.mjs'
-test('built-in CUDA scorer preserves ordinary packet accounting, explicit sampling experiments do not', async () => {
+test('built-in CUDA scorer preserves ordinary packet accounting and observation scope, explicit sampling experiments do not', async () => {
   const previous = process.env.OPTIMSTREAM_VMAFX_BACKEND
   process.env.OPTIMSTREAM_VMAFX_BACKEND = 'cuda'
   try {
@@ -23,6 +23,8 @@ test('built-in CUDA scorer preserves ordinary packet accounting, explicit sampli
         options: { ...modules.options, solverKind: 'anchored-replacement-experimental' },
         experimentalMeasurement: modules.measurementExperiment })
       assert.equal(ordinary, !modules.options.experiment)
+      assert.equal(usesMeasurementObservationScope(false, modules.measurementExperiment, false), ordinary)
+      assert.equal(usesMeasurementObservationScope(true, modules.measurementExperiment, false), false)
       if (modules.options.experiment) assert.ok(modules.measurementExperiment.tuningWindowPlanner)
     }
     await withPolicy(check, true, { software: true })
