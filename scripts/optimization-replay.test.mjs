@@ -104,6 +104,38 @@ test('folder catalogue reuse preserves the exact existing domain expansion', asy
   }, true, { software: true })
 })
 
+test('bounded captures admit exactly requested legal variants without full control expansion', async () => {
+  await withPolicy((policy, _, eligibility, production) => {
+    const base = [{ encoder:'nvenc_h265', gpuId:'fixture', preset:'p6', quality:20, measuredBitDepth:8 },
+      { encoder:'nvenc_h265', gpuId:'fixture', preset:'p6', quality:22, measuredBitDepth:8 },
+      { encoder:'nvenc_h265', gpuId:'fixture', preset:'p6', quality:20, measuredBitDepth:8, measuredRateControlMode:'nvenc-hevc-constqp' },
+      { encoder:'svt_av1', preset:'8', quality:24, measuredBitDepth:8 },
+      { encoder:'qsv_h265', gpuId:'intel', preset:'medium', quality:18, measuredBitDepth:8 }]
+    const requested = [base[0], {...base[1],measuredBitDepth:10,measuredEncoderControl:'spatial-aq-on'}, base[2],
+      {...base[2],measuredEncoderControl:'spatial-aq-on'}, {...base[3],measuredEncoderControl:'svt-grain-8'},
+      {...base[4],measuredBitDepth:10}, {...base[0],measuredEncoderControl:'unsupported'}]
+    for (const changeDepth of [false,true]) for(const grain of ['preserve','remove']) {
+      const full=policy.buildOptimStreamControlCatalogue(base,8,changeDepth,grain)
+      const keys=new Set(requested.map(policy.candidateEncodingKey))
+      const subset=policy.buildOptimStreamControlCatalogue(base,8,changeDepth,grain,requested)
+      assert.deepEqual(subset,full.filter(point=>keys.has(policy.candidateEncodingKey(point))))
+      assert.deepEqual(policy.buildOptimStreamControlCatalogue(base,8,changeDepth,grain,[base[0]]),[base[0]])
+      assert.ok(full.length>subset.length)
+    }
+    const snapshot={gpus:[],deviceEncoders:{software:['x265']}}
+    const modules={eligibility,grain:production.grain,searchCatalogues:new Map()}
+    const domain={targetCodecs:['hevc'],snapshot,fingerprint:'bounded',encoderPolicy:'automatic',nativeBitDepth:8,metricDomain:'sdr',grainPolicy:'preserve',legacyCapture:false}
+    const ordinary=buildLocalSearchCatalogue(policy,modules,domain)
+    const points=[{encoder:'x265',preset:'medium',quality:18},{encoder:'x265',preset:'slow',quality:22,measuredBitDepth:10}]
+    const bounded=buildLocalSearchCatalogue(policy,modules,{...domain,capturePoints:points})
+    assert.deepEqual(resolveBenchmarkCapturePoints(policy,bounded,points,8),resolveBenchmarkCapturePoints(policy,ordinary,points,8))
+    assert.equal(bounded.length,2)
+    assert.equal(buildLocalSearchCatalogue(policy,modules,domain),ordinary)
+    const illegal=[{...points[0],quality:17}]
+    assert.throws(()=>resolveBenchmarkCapturePoints(policy,buildLocalSearchCatalogue(policy,modules,{...domain,capturePoints:illegal}),illegal,8),/verified encoder catalogue/)
+  }, true, {software:true})
+})
+
 test('independent output quality uses the configured tier gate after finalist review', async () => {
   await withPolicy(policy => {
     const basis = { model: 'vmaf_v1.0.16_3d0h', domain: 'sdr', vmafMaximum: 100,

@@ -1516,8 +1516,8 @@ export function summarizeSolverDomains(policy, encoders, families, measured, rej
 /** Reuse the pure catalogue expansion within a batch for the same eligible domain.
  * The array is copied only when a caller changes order; candidate coordinates are read-only. */
 export function buildLocalSearchCatalogue(policy, modules, { targetCodecs, snapshot, fingerprint,
-  encoderPolicy, selectedGpuId, nativeBitDepth, metricDomain, grainPolicy, legacyCapture }) {
-  const cache = modules.searchCatalogues
+  encoderPolicy, selectedGpuId, nativeBitDepth, metricDomain, grainPolicy, legacyCapture, capturePoints }) {
+  const cache = capturePoints === undefined ? modules.searchCatalogues : undefined
   const key = JSON.stringify([fingerprint, policy.OPTIMIZATION_SEARCH_VERSION, targetCodecs, encoderPolicy,
     encoderPolicy === 'hardware' ? selectedGpuId : null, nativeBitDepth, metricDomain, grainPolicy, Boolean(legacyCapture)])
   const previous = cache?.get(key)
@@ -1531,7 +1531,8 @@ export function buildLocalSearchCatalogue(policy, modules, { targetCodecs, snaps
     return policy.buildMeasuredSearchCatalogue(eligible.map(point => ({ ...point, measuredBitDepth: nativeBitDepth })))
   })
   if (!catalogue.length) throw new Error('No verified encoder supports a legal target codec for this source')
-  if (!legacyCapture) catalogue = policy.buildOptimStreamControlCatalogue(catalogue, nativeBitDepth, metricDomain === 'sdr', grainPolicy)
+  if (!legacyCapture) catalogue = policy.buildOptimStreamControlCatalogue(catalogue, nativeBitDepth, metricDomain === 'sdr', grainPolicy,
+    capturePoints?.map(point => ({ measuredBitDepth: nativeBitDepth, ...point })))
   cache?.set(key, catalogue)
   return catalogue
 }
@@ -1902,7 +1903,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
   const encoderPolicy = modules.options.encoderPolicy ?? 'automatic'
   const selectedGpuId = modules.options.gpuId ?? snapshot.selectedGpuId
   let catalogue = buildLocalSearchCatalogue(policy, modules, { targetCodecs, snapshot, fingerprint,
-    encoderPolicy, selectedGpuId, nativeBitDepth, metricDomain: metricBasis?.domain, grainPolicy, legacyCapture })
+    encoderPolicy, selectedGpuId, nativeBitDepth, metricDomain: metricBasis?.domain, grainPolicy, legacyCapture, capturePoints: capture?.points })
   if (capture) catalogue = resolveBenchmarkCapturePoints(policy, catalogue, capture.points, nativeBitDepth)
   if(selection){
     if(!output||sourceIdentity.kind!=='filesystem-v1'||modules.options.solverKind==='anchored-replacement-experimental')

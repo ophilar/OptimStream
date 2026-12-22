@@ -149,7 +149,7 @@ export interface CalibrationCandidateEvidence {
   rateLimit?: number
 }
 
-function groupMeasurementsBy<T, K>(values: T[], key: (value: T) => K): Map<K, T[]> {
+function groupMeasurementsBy<T, K>(values: readonly T[], key: (value: T) => K): Map<K, T[]> {
   const groups = new Map<K, T[]>()
   for (const value of values) {
     const identity = key(value)
@@ -738,25 +738,40 @@ export function buildOptimStreamControlCatalogue(
   nativeBitDepth: 8 | 10,
   allowSdrDepthChange: boolean,
   grain: GrainPolicy = 'preserve',
+  requested?: readonly CandidateEncodingParameters[],
 ): CandidateEncodingParameters[] {
+  // Fixed captures already identify a bounded set of coordinates. Index them
+  // by their native baseline, then use this same expansion to verify only
+  // requested variants. Ordinary search still visits the entire catalogue.
+  const requestedByBase = requested === undefined ? undefined : groupMeasurementsBy(requested, point =>
+    candidateEncodingKey({ ...point, measuredBitDepth: nativeBitDepth, measuredEncoderControl: undefined }))
   const controlsByEncoder = new Map<string, MeasuredEncoderControl[]>()
   const result: CandidateEncodingParameters[] = []
   for (const point of catalogue) {
-    result.push(point)
+    const wanted = requestedByBase?.get(candidateEncodingKey(point))
+    if (requestedByBase && !wanted) continue
+    const wantedKeys = wanted && new Set(wanted.map(candidateEncodingKey))
+    const emit = (variant: CandidateEncodingParameters) => {
+      if (!wantedKeys || wantedKeys.has(candidateEncodingKey(variant))) result.push(variant)
+    }
+    emit(point)
     if (point.measuredRateControlMode) continue
     const encoder = point.encoder
-    let controls = controlsByEncoder.get(encoder)
-    if (!controls) {
-      const singles = candidateControlApplies(encoder).filter(control => grain === 'preserve' || !isNativeGrainControl(control))
-      const multiAxisLimit = Math.max(2, singles.filter(control => !measuredEncoderControlNeedsProbe(control)).length)
-      controls = enumerateMeasuredEncoderControlCombinations(encoder, singles, multiAxisLimit)
-      controlsByEncoder.set(encoder, controls)
+    let controls: MeasuredEncoderControl[] = []
+    if (!wanted || wanted.some(row => row.measuredEncoderControl !== undefined)) {
+      controls = controlsByEncoder.get(encoder) ?? []
+      if (!controlsByEncoder.has(encoder)) {
+        const singles = candidateControlApplies(encoder).filter(control => grain === 'preserve' || !isNativeGrainControl(control))
+        const multiAxisLimit = Math.max(2, singles.filter(control => !measuredEncoderControlNeedsProbe(control)).length)
+        controls = enumerateMeasuredEncoderControlCombinations(encoder, singles, multiAxisLimit)
+        controlsByEncoder.set(encoder, controls)
+      }
     }
-    for (const measuredEncoderControl of controls) result.push({ ...point, measuredBitDepth: nativeBitDepth, measuredEncoderControl })
+    for (const measuredEncoderControl of controls) emit({ ...point, measuredBitDepth: nativeBitDepth, measuredEncoderControl })
     if (allowSdrDepthChange && (['nvenc_h265', 'nvenc_av1'].includes(encoder) || isMeasuredSoftwareEncoder(encoder))) {
       const measuredBitDepth = nativeBitDepth === 8 ? 10 : 8
-      result.push({ ...point, measuredBitDepth })
-      for (const measuredEncoderControl of controls) result.push({ ...point, measuredBitDepth, measuredEncoderControl })
+      emit({ ...point, measuredBitDepth })
+      for (const measuredEncoderControl of controls) emit({ ...point, measuredBitDepth, measuredEncoderControl })
     }
   }
   return result
