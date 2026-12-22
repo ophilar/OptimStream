@@ -15,12 +15,25 @@ export interface RecommendationSet {
   bounds: { k: number; keys: string[]; lower: number; upper: number; gap: number }[]
   evidence: 'measured-domain-only'
   optimalityCertified: false
+  rawAnchoredHypervolume?: number
+  meaningfulAnchoredHypervolume?: number
+  equivalenceClassCount?: number
+  neighborhoodRepresentativeCount?: number
 }
 export interface RecommendationRefinementReceipt {
   coordinateKeys: readonly string[]; axes: readonly string[]; effortReference?: number; keysByCardinality: readonly (readonly string[])[]
 }
 export function selectAnchoredRecommendationSet(points: readonly RecommendationPoint[], options?: { effortReference?: number; preferredKeysByCardinality?: readonly (readonly string[])[] }): RecommendationSet
-export function prepareJointQualityDiscovery(points: readonly { mean: number; p5: number }[]): {
+export function collapseEquivalentRecommendationPoints(points: readonly RecommendationPoint[], options?: { sourceBytes?: number; durationSeconds?: number; outcomeResolution?: unknown }): RecommendationPoint[]
+export function compareOutcomeResolutionSensitivity(measurements: readonly unknown[], options: Record<string, unknown>, resolutions: readonly unknown[]): readonly {
+  policyId?: string
+  rawAnchoredHypervolume: number
+  meaningfulAnchoredHypervolume?: number
+  equivalenceClassCount?: number
+  effortReference?: number
+}[]
+export function estimateJointOutcomeCorrelation(points: readonly { mean: number; p5: number; savings: number }[]): number[][] | undefined
+export function prepareJointQualityDiscovery(points: readonly { mean: number; p5: number }[], options?: { correlation?: readonly (readonly number[])[] }): {
   frontier: { x: number; y: number }[]
   baseline: number
   covers(meanUpper: number, p5Upper: number): boolean
@@ -79,6 +92,80 @@ export function measureMarginalUtility(before: readonly RecommendationPoint[], a
 export function measureBatchMarginalUtility(before: readonly RecommendationPoint[], after: readonly RecommendationPoint[], actions: readonly { resolved: boolean; phase?: string; effortReference?: number; selectionMs?: number }[], elapsedMs: number): MarginalUtilityReceipt | undefined
 export function estimateMarginalUtilityRate(receipts: readonly MarginalUtilityReceipt[], phase: MarginalUtilityPhase,
   effortReference?: number): { samples: number; rate: number } | undefined
+export { estimateJointOutcomeCovariance } from '@fluxcommon/optimization'
+export function evaluateJointPosteriorHypervolumePayoff(options: {
+  baselinePoints: readonly RecommendationPoint[]
+  candidateKey: string
+  channels: readonly { mean: number; sd: number }[]
+  correlation?: readonly (readonly number[])[]
+  covariance?: readonly (readonly number[])[]
+  effortReference?: number
+  sourceBytes?: number
+  sourceDurationSeconds?: number
+  outcomeResolution?: unknown
+  rateScale?: number
+  costSeconds?: number
+  quadratureOrder?: 2 | 3 | 5
+  integrationMethod?: 'gauss-hermite' | 'monte-carlo'
+  sampleCount?: number
+  randomSeed?: number | string
+  replicateCount?: number
+}): {
+  baselineAnchoredHypervolume: number
+  expectedRawGain: number
+  expectedMeaningfulGain?: number
+  expectedRawGainPerSecond?: number
+  expectedMeaningfulGainPerSecond?: number
+  costSeconds?: number
+  meaningfulProbability?: number
+  feasibleProbability: number
+  scenarios: number
+  quadratureOrder: 2 | 3 | 5
+  integrationMethod: 'gauss-hermite' | 'monte-carlo'
+  sampleCount?: number
+  monteCarloStandardError?: { rawGain: number; meaningfulGain?: number }
+  replicateCount?: number
+  axes: string[]
+  evidence: 'joint-posterior-hypervolume-payoff-replay'
+  statisticalCoverage: false
+  optimalityCertified: false
+} | undefined
+export function compareJointPosteriorPayoffReplay(checkpoints: readonly {
+  checkpointId?: string | number
+  baselinePoints: readonly RecommendationPoint[]
+  candidateKey: string
+  channels: readonly { mean: number; sd: number }[]
+  correlation?: readonly (readonly number[])[]
+  covariance?: readonly (readonly number[])[]
+  effortReference?: number
+  approximationExpectedGain: number
+  costSeconds?: number
+  rateScale?: number
+  rateProjection?: 'container-savings-v2'
+  quadratureOrder?: 2 | 3 | 5
+  integrationMethod?: 'gauss-hermite' | 'monte-carlo'
+  sampleCount?: number
+  randomSeed?: number | string
+  replicateCount?: number
+  observedOutcome?: Record<string, number>
+  observedAlternatives?: readonly Record<string, number>[]
+}[], options?: {
+  outcomeResolution?: unknown
+  sourceBytes?: number
+  sourceDurationSeconds?: number
+  rateScale?: number
+  quadratureOrder?: 2 | 3 | 5
+  integrationMethod?: 'gauss-hermite' | 'monte-carlo'
+  sampleCount?: number
+  randomSeed?: number | string
+  replicateCount?: number
+}): {
+  checkpoints: readonly Record<string, unknown>[]
+  summary: Record<string, unknown>
+  evidence: 'matched-joint-payoff-replay'
+  statisticalCoverage: false
+  optimalityCertified: false
+} | undefined
 export interface MarginalUtilityTrajectory {
   sourceKey: string
   complete: boolean

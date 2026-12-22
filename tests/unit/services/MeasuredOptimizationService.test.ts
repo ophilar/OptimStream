@@ -746,6 +746,15 @@ describe('automatic decoded VMAF basis', () => {
     expect(resolveOptimizationMetricBasis(hdr)).toMatchObject({ model: 'hdr_vmaf_v1.1.8_3d0h', domain: 'hdr10', qualityContract: 'uncalibrated' })
   })
 
+  it('does not relabel an HDR reference/output mismatch as SDR', () => {
+    const source = { frames: 2, timestamps: [0, .5], timestampPrecisionSeconds: .001,
+      ...hdr, colorRange: 'tv' }
+    const basis = resolveOptimizationMetricBasis(source)
+    const sdrOutput = { ...source, pixelFormat: 'yuv420p', colorTransfer: 'bt709', colorPrimaries: 'bt709', colorSpace: 'bt709' }
+    expect(basis.domain).toBe('hdr10')
+    expect(() => verifyReferenceBoundScoredOutput(source, sdrOutput, basis)).toThrow(/color|metric|HDR|SDR|pixelFormat/i)
+  })
+
   it('does not silently score unsupported/ambiguous material as SDR or HDR10', () => {
     expect(resolveOptimizationMetricBasis({ ...sdr, height: 720 })).toMatchObject({ domain: 'sdr', colorEvidence: 'embedded', qualityContract: 'uncalibrated' })
     expect(() => resolveOptimizationMetricBasis({ ...sdr, colorRange: undefined })).toThrow('verified geometry')
@@ -1097,7 +1106,7 @@ it('verifies actual output against the approved finalist on matched scenes witho
   const unmatchedWindow = { ...outputWindow, startSeconds: plan.windows[1].startSeconds }
   assess.mockResolvedValue({ ...score, ...outputWindow, windows: [outputWindow, unmatchedWindow] })
   const measuredReview = service.verifyOutputQuality(request)
-  await expect(measuredReview).resolves.toMatchObject({ qualityReview: { primary: { meanDelta: -0.5, meanBand: 'inconclusive' } } })
+  await expect(measuredReview).resolves.toMatchObject({ qualityReview: { policyVersion: 1, primary: { meanDelta: -0.5, meanBand: 'inconclusive' } } })
   expect(assess).toHaveBeenCalledTimes(2)
   expect(error).not.toHaveBeenCalledWith('[MeasuredOptimization]', 'Matched finalist quality rejected', expect.anything())
   expect(error).not.toHaveBeenCalledWith('[MeasuredOptimization]', 'Matched finalist quality requires scene review', expect.anything())
@@ -1121,6 +1130,11 @@ it('verifies actual output against the approved finalist on matched scenes witho
   await expect(service.verifyOutputQuality(request)).resolves.toMatchObject({ qualityReview: { primary: { p5Delta: -1 } } })
   expect(error).not.toHaveBeenCalledWith('[MeasuredOptimization]', 'Matched finalist quality rejected', expect.anything())
   expect(error).not.toHaveBeenCalledWith('[MeasuredOptimization]', 'Matched finalist quality requires scene review', expect.anything())
+
+  assess.mockResolvedValue({ ...score, vmafP5: 82 })
+  await expect(service.verifyOutputQuality(request)).resolves.toMatchObject({
+    qualityReview: { policyVersion: 1, primary: { p5Delta: -3, p5Band: 'inspect-scenes' } },
+  })
 
   const pooled = { frames: 72, vmafMean: 94, vmafP5: 90 }
   const pooledRequest = { ...request, approvedFinalist: { plan, measurement: { ...measurement, pooledStructuralVmaf: pooled } } }
@@ -1380,9 +1394,9 @@ it('weights pooled frame quality, rate and effort without changing raw receipts'
 it('compares aligned pooled denoised output independently of window percentiles',async()=>{
   const {comparePooledStructuralOutput}=await import('@main/services/MeasuredOptimizationService')
   const approved={frames:100,vmafMean:95,vmafP5:91}
-  expect(comparePooledStructuralOutput(approved,{...approved,vmafMean:96})).toBe('matched')
-  expect(comparePooledStructuralOutput(approved,{...approved,vmafP5:90})).toBe('regressed')
-  expect(comparePooledStructuralOutput(approved,{...approved,vmafMean:94})).toBe('regressed')
+  expect(comparePooledStructuralOutput(approved,{...approved,vmafMean:96})).toBe('review')
+  expect(comparePooledStructuralOutput(approved,{...approved,vmafP5:90})).toBe('review')
+  expect(comparePooledStructuralOutput(approved,{...approved,vmafMean:94})).toBe('review')
   expect(comparePooledStructuralOutput(approved,{...approved,frames:99})).toBe('unavailable')
   expect(comparePooledStructuralOutput(approved,undefined)).toBe('unavailable')
   expect(comparePooledStructuralOutput(approved,{...approved,vmafP5:NaN})).toBe('unavailable')

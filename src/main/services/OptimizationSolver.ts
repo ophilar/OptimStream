@@ -46,6 +46,70 @@ function pendingCoordinates(context: OptimizationSolverContext): CandidateEncodi
   return context.catalogue.filter(point => isPendingCoordinate(candidateEncodingKey(point), context))
 }
 
+function stableExplorationHash(value: string): number {
+  let hash = 2166136261
+  for (const byte of new TextEncoder().encode(value)) hash = Math.imul(hash ^ byte, 16777619)
+  return hash >>> 0
+}
+
+/** Choose one deterministic candidate from the least-observed configuration
+ * stratum. This is an exploration check only and never rules out coordinates. */
+export function selectStratifiedExplorationCandidate(
+  catalogue: readonly CandidateEncodingParameters[], attempted: ReadonlySet<string>, seed: string,
+  isEligible?: (point: CandidateEncodingParameters, key: string) => boolean,
+): CandidateEncodingParameters | undefined {
+  const counts = new Map<string, number>()
+  for (const point of catalogue) if (attempted.has(candidateEncodingKey(point))) {
+    const key = candidateFamilyKey(point)
+    counts.set(key, (counts.get(key) ?? 0) + 1)
+  }
+  let best: CandidateEncodingParameters | undefined, bestCount = Infinity, bestHash = Infinity, bestKey = ''
+  // Find the same deterministic minimum without sorting or rehashing candidates.
+  for (const point of catalogue) {
+    const key = candidateEncodingKey(point)
+    if (attempted.has(key) || (isEligible && !isEligible(point, key))) continue
+    const count = counts.get(candidateFamilyKey(point)) ?? 0
+    if (count > bestCount) continue
+    const hash = stableExplorationHash(`${seed}:${key}`)
+    if (count < bestCount || hash < bestHash || (hash === bestHash && key.localeCompare(bestKey) < 0)) {
+      best = point; bestCount = count; bestHash = hash; bestKey = key
+    }
+  }
+  return best
+}
+
+/** Summarize observed local monotonicity without excluding any coordinate.
+ * The result is a diagnostic for boundary exploration and model review. */
+export function summarizeLocalMonotonicity(
+  catalogue: readonly CandidateEncodingParameters[], measurements: readonly MeasuredCandidate[],
+) {
+  const byKey=new Map(measurements.map(row=>[candidateEncodingKey(row),row]))
+  const families=new Map<string,CandidateEncodingParameters[]>()
+  for(const point of catalogue){const key=candidateFamilyKey(point);families.set(key,[...(families.get(key)??[]),point])}
+  let pairs=0,sizeOrdered=0,qualityOrdered=0,timingPairs=0,timeOrdered=0,unresolvedFamilies=0
+  for(const points of families.values()){
+    const rows=points.map(point=>({point,row:byKey.get(candidateEncodingKey(point))})).filter(item=>item.row&&isComparableOptimStreamObservation(item.row))
+    let familyPairs=0
+    for(let i=0;i<rows.length;i++) for(let j=i+1;j<rows.length;j++){
+      const left=rows[i],right=rows[j]
+      if(left.point.quality===right.point.quality)continue
+      const low=left.point.quality<right.point.quality?left:right
+      const high=low===left?right:left
+      const lowRow=low.row!,highRow=high.row!
+      familyPairs++;pairs++
+      if(measuredBytesPerSecond(highRow)<=measuredBytesPerSecond(lowRow))sizeOrdered++
+      if(highRow.vmafMean<=lowRow.vmafMean&&highRow.vmafP5<=lowRow.vmafP5)qualityOrdered++
+      if(Number.isFinite(highRow.encodingDurationMs)&&Number.isFinite(lowRow.encodingDurationMs)){
+        timingPairs++; if(highRow.encodingDurationMs!>=lowRow.encodingDurationMs!)timeOrdered++
+      }
+    }
+    if(rows.length>1&&familyPairs===0)unresolvedFamilies++
+  }
+  return {families:families.size,pairs,sizeOrderedFraction:pairs?sizeOrdered/pairs:undefined,
+    qualityOrderedFraction:pairs?qualityOrdered/pairs:undefined,timingPairs,
+    timeOrderedFraction:timingPairs?timeOrdered/timingPairs:undefined,unresolvedFamilies}
+}
+
 /** All strategies select final outcomes under the same measured-quality contract. */
 abstract class MeasuredOptimizationSolver implements OptimizationSolver {
   abstract readonly kind: OptimizationSolverKind
@@ -156,11 +220,48 @@ export class LexicographicOptimizationSolver extends MeasuredOptimizationSolver 
   }
 }
 
+/** A stratified check is a nomination, not a new legal domain or a stopping rule. */
+async function proposeAdaptiveCoordinate(signal: AbortSignal | undefined, context: OptimizationSolverContext,
+  options: OptimStreamProbeOptions) {
+  const propose = (probeOptions: OptimStreamProbeOptions) =>
+    nextOptimStreamProbeAsync(signal, context.catalogue, context.measurements, context.attempted, probeOptions)
+  const exploration = options.stratifiedExploration
+  if (!options.firstProbe && !options.reserveSoftwareProbe && exploration &&
+      Number.isSafeInteger(exploration.interval) && exploration.interval > 0 &&
+      context.attempted.size > 0 && context.attempted.size % exploration.interval === 0) {
+    const started = performance.now()
+    const point = selectStratifiedExplorationCandidate(context.catalogue, context.attempted, exploration.seed,
+      (candidate,key) => isPendingCoordinate(key, context) &&
+        Math.min(options.timeBudget?.remainingMs ?? Infinity, options.timeBudget?.candidateMs?.(candidate) ?? Infinity) > 0)
+    if (point) {
+      let decision: Parameters<NonNullable<OptimStreamProbeOptions['onDecision']>>[0] | undefined
+      const budget = options.timeBudget
+      const remaining = () => budget && { ...budget, remainingMs: Math.max(0, budget.remainingMs - (performance.now() - started)) }
+      const nominatedKey = candidateEncodingKey(point)
+      const chosen = await propose({ ...options, candidateKeys: new Set([nominatedKey]),
+        timeBudget: remaining(), onDecision: value => { decision = value } })
+      const rest = remaining()
+      if (chosen || rest?.remainingMs === 0 || decision?.reason === 'objective-certified-gap' ||
+          decision?.reason === 'objective-economic-stop' || !context.catalogue.some(candidate => {
+            const key = candidateEncodingKey(candidate)
+            return key !== nominatedKey && isPendingCoordinate(key, context) &&
+              Math.min(rest?.remainingMs ?? Infinity, rest?.candidateMs?.(candidate) ?? Infinity) > 0
+          })) {
+        if (decision) options.onDecision?.(decision)
+        return chosen
+      }
+      // An unavailable nominated probe cannot exhaust the caller's other legal settings.
+      return propose({ ...options, timeBudget: rest })
+    }
+  }
+  return propose(options)
+}
+
 export class CurrentAdaptiveOptimizationSolver extends MeasuredOptimizationSolver {
   readonly kind = 'current-adaptive' as const
 
   nextProbe(signal: AbortSignal | undefined, context: OptimizationSolverContext) {
-    return nextOptimStreamProbeAsync(signal, context.catalogue, context.measurements, context.attempted, {
+    return proposeAdaptiveCoordinate(signal, context, {
       ...context.probeOptions, maximumOutputBytesPerSecond: context.maximumOutputBytesPerSecond,
     })
   }
@@ -174,7 +275,7 @@ export class AnchoredReplacementOptimizationSolver extends MeasuredOptimizationS
     const options = context.probeOptions
     const policy = options?.feasibilityPolicy
     if (policy?.calibration) throw new Error('Legacy calibration does not qualify anchored replacement acquisition')
-    return nextOptimStreamProbeAsync(signal, context.catalogue, context.measurements, context.attempted, {
+    return proposeAdaptiveCoordinate(signal, context, {
       ...options, maximumOutputBytesPerSecond: context.maximumOutputBytesPerSecond,
       feasibilityPolicy: { ...policy, history: policy?.history ?? [], recommendationAcquisition: true },
     })
@@ -340,6 +441,7 @@ export class HybridAdaptiveLexicographicSolver extends MeasuredOptimizationSolve
   readonly kind = 'hybrid-adaptive-lexicographic' as const
   private readonly adaptive = new CurrentAdaptiveOptimizationSolver()
   private readonly lexicographic = new LexicographicOptimizationSolver()
+  private readonly sizeBoundary = new SizeBracketOptimizationSolver('linear')
 
   async nextProbe(signal: AbortSignal | undefined, context: OptimizationSolverContext) {
     signal?.throwIfAborted()
@@ -373,13 +475,16 @@ export class HybridAdaptiveLexicographicSolver extends MeasuredOptimizationSolve
       nominationReceipts.push({ strategy, point, wallMs: performance.now() - began,
         reason: decision?.reason, allocation: decision?.lexicographicAllocation })
     }
-    const publish = (decision: Decision) => options?.onDecision?.({ ...decision, hybridNominations: nominationReceipts })
-    // The shared Bayesian lookahead already models the size boundary. Running
-    // the bracket solver here as a second nomination duplicated catalogue
-    // fitting and consumed search budget without adding independent evidence.
-    // Lexico remains the single advisory nomination. It never restricts the
-    // domain, and the adaptive pass still evaluates every legal coordinate.
+    const publish = (decision: Decision) => options?.onDecision?.({ ...decision,
+      hybridNominations: nominationReceipts,
+      monotonicity: summarizeLocalMonotonicity(context.catalogue, context.measurements),
+    })
+    // The bracket is a cheap local feasibility-boundary nomination. It never
+    // excludes coordinates or authorizes convergence. The shared Bayesian
+    // objective remains the sole dispatch authority.
     await nominate('lexicographic', context => this.lexicographic.nominateProbe(signal, context))
+    if (context.maximumOutputBytesPerSecond !== undefined)
+      await nominate('size-bracket', context => this.sizeBoundary.nextProbe(signal, context))
     // Hierarchical economic search evaluates the full domain and incorporates
     // the nomination in its existing Bayesian lookahead. Never reinterpret a
     // restricted stop.

@@ -1,8 +1,8 @@
-import { jointAuditContinuationScope, sampleProjectionCutoff, buildLocalSearchCatalogue, resolveBenchmarkCapturePoints, packReplayCatalogue, unpackReplayCatalogue, summarizeSolverDomains, withComparisonCheckpoint, compactComparisonReport, matchedMuxArms, canPersistComparisonTuning, readFrozenComparisonEvidence, freezeComparisonEvidence } from './optimization-measure-synthetic.mjs'
+import { jointAuditContinuationScope, sampleProjectionCutoff, buildLocalSearchCatalogue, resolveBenchmarkCapturePoints, packReplayCatalogue, unpackReplayCatalogue, summarizeSolverDomains, withComparisonCheckpoint, compactComparisonReport, matchedMuxArms, canPersistComparisonTuning, readFrozenComparisonEvidence, freezeComparisonEvidence, outputQualityPassesConfiguredGate } from './optimization-measure-synthetic.mjs'
 import { candidateDeviceKey, candidateFamilyKey, candidateEncodingKey, optimStreamMeasurementKey, optimStreamMeasurementScope, optimStreamCommandFingerprint, optimStreamObservationMatches, hashOptimStreamSourceIdentity, resolveOptimStreamSourceIdentity, optimStreamSourceKey, sameOptimStreamSourceStat } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
-import { summarizeSoftwareDecodeChecks, auditAcquisitionProgress, controlContrastAuditProgress, comparableQualityDiscoveryProbe, hasPositiveCompletedSavings, acquisitionCoordinateToken, searchDecisionProgress, continuationEconomicsProgress, preflightOptimStreamOutputDelivery } from './optimization-measure-synthetic.mjs'
-import { auditRankedFinalists, independentComparisonPlan, independentValidationPlan, finalistValidationReserveMs, createOptimizationTimeBudget, estimateFinalistPanelMs, planActionableFinalistReserve, evaluateFinalistMeasurement, validateSelectionBindings, createIndependentFinalistPanel, selectIndependentPanelFinalist } from '../src/main/services/OptimizationFinalistValidation.mjs'
-import { optimStreamReportBinding, isTemporalContextPacketStudy, projectedVideoRateCeiling, projectRetainedPacketBudget, retainedStreamAccounting, retainedAttachmentSignature, resolveTargetMuxPacketBudget, estimateIncrementalMuxOverhead, selectedOutputSizeRejection, matchedOutputQualityRejection, assessmentArtifactReceipt } from './optimization-measure-synthetic.mjs'
+import { summarizeSoftwareDecodeChecks, auditAcquisitionProgress, controlContrastAuditProgress, comparableQualityDiscoveryProbe, hasPositiveCompletedSavings, acquisitionCoordinateToken, searchDecisionProgress, continuationEconomicsProgress, preflightOptimStreamOutputDelivery, traceDispatchedTuningForecast, settleDispatchedTuningForecast } from './optimization-measure-synthetic.mjs'
+import { auditRankedFinalists, independentComparisonPlan, independentValidationPlan, finalistValidationReserveMs, finalistPanelMayStart, createOptimizationTimeBudget, estimateFinalistPanelMs, planActionableFinalistReserve, evaluateFinalistMeasurement, validateSelectionBindings, createIndependentFinalistPanel, selectIndependentPanelFinalist } from '../src/main/services/OptimizationFinalistValidation.mjs'
+import { usesOrdinaryPacketAccounting, optimStreamReportBinding, isTemporalContextPacketStudy, projectedVideoRateCeiling, projectRetainedPacketBudget, retainedStreamAccounting, retainedAttachmentSignature, resolveTargetMuxPacketBudget, estimateIncrementalMuxOverhead, selectedOutputSizeRejection, matchedOutputQualityRejection, assessmentArtifactReceipt } from './optimization-measure-synthetic.mjs'
 import { spawnSync } from 'node:child_process'
 import { requestErrorEnvelope } from '../src/shared/optimstream-protocol.mjs'
 import { nativeOptimStreamCacheDirectory, resolveOptimStreamStorage } from '../src/main/services/transcoding/OptimStreamDataDirectory.mjs'
@@ -12,6 +12,27 @@ import path from 'node:path'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { withPolicy, replayOptimizationEvidence, replayOptimizationFixture, replayOptimStreamBenchmark, replayOptimStreamCapture, replaySingleFamilyBenchmark, replayOptimStreamStopping, replayOptimStreamSeed, compareOptimStreamSeedPolicies, boundedConsumerQualityChoices, optimizationResultExitCode } from './optimization-replay.mjs'
+test('built-in CUDA scorer preserves ordinary packet accounting, explicit sampling experiments do not', async () => {
+  const previous = process.env.OPTIMSTREAM_VMAFX_BACKEND
+  process.env.OPTIMSTREAM_VMAFX_BACKEND = 'cuda'
+  try {
+    const check = (_policy, _measurement, _encoders, modules) => {
+      assert.equal(modules.scoringBackend, 'cuda')
+      assert.equal(modules.configuredFrameMetricScorer.constructor.name, 'VmafxFrameMetricScorer')
+      const ordinary = usesOrdinaryPacketAccounting({ sourceIdentity: { kind: 'filesystem-v1' },
+        options: { ...modules.options, solverKind: 'anchored-replacement-experimental' },
+        experimentalMeasurement: modules.measurementExperiment })
+      assert.equal(ordinary, !modules.options.experiment)
+      if (modules.options.experiment) assert.ok(modules.measurementExperiment.tuningWindowPlanner)
+    }
+    await withPolicy(check, true, { software: true })
+    await withPolicy(check, true, { software: true, experiment: { sampling: 'equal-gap' } })
+  } finally {
+    if (previous === undefined) delete process.env.OPTIMSTREAM_VMAFX_BACKEND
+    else process.env.OPTIMSTREAM_VMAFX_BACKEND = previous
+  }
+})
+
 test('explicit context research enables measured packet costing with filesystem identity, excluding historical SHA and ordinary paths',()=>{
   const digest='a'.repeat(64)
   const identity=Object.freeze({sha256:digest,bytes:'1000'})
@@ -78,6 +99,22 @@ test('folder catalogue reuse preserves the exact existing domain expansion', asy
       assert.notEqual(result, first)
       assert.deepEqual(result, buildLocalSearchCatalogue(policy, { ...modules, searchCatalogues: undefined }, other))
     }
+  }, true, { software: true })
+})
+
+test('independent output quality uses the configured tier gate after finalist review', async () => {
+  await withPolicy(policy => {
+    const basis = { model: 'vmaf_v1.0.16_3d0h', domain: 'sdr', vmafMaximum: 100,
+      qualityContract: 'uncalibrated', colorEvidence: 'embedded', rangeEvidence: 'embedded' }
+    const selected = { encoder: 'x265', preset: 'medium', quality: 22, outputBytes: 100,
+      sampledDurationSeconds: 3, vmafMean: 99, vmafP5: 99, cambiMean: 1,
+      metricBasis: basis, incompleteMeasurement: false, playbackBlockers: [] }
+    const good = { metricBasis: basis, vmafMean: 99, vmafP5: 99, cambiMean: 1 }
+    const bad = { ...good, vmafP5: 80 }
+    assert.equal(outputQualityPassesConfiguredGate(policy, selected, good, 'maximum_savings'), true)
+    assert.equal(outputQualityPassesConfiguredGate(policy, selected, bad, 'maximum_savings'), false)
+    const receiptShape = { ...bad, metricBasis: undefined, matchedAuditEvidence: { metricBasis: basis } }
+    assert.equal(outputQualityPassesConfiguredGate(policy, selected, receiptShape, 'maximum_savings'), false)
   }, true, { software: true })
 })
 
@@ -744,6 +781,87 @@ test('standalone CLI separates invalid input, successful replay, and incomplete 
   assert.equal(JSON.parse(sparse.stdout).baseline.decision, 'missing-replay-evidence')
 })
 
+test('joint payoff replay CLI reports matched checkpoint evidence without certification', () => {
+  const input={checkpoints:[{baselinePoints:[{key:'base',mean:.9,p5:.88,savings:.2}],candidateKey:'probe',
+    channels:[{mean:.95,sd:.001},{mean:.94,sd:.001},{mean:Math.log(.5),sd:.001}],
+    approximationExpectedGain:.01,observedOutcome:{mean:.95,p5:.94,savings:.5},
+    observedAlternatives:[{mean:.95,p5:.94,savings:.5},{mean:.99,p5:.99,savings:.5}]}],options:{quadratureOrder:2}}
+  const run=runResearch(['--replay-joint-payoff','-'],{input:JSON.stringify(input)})
+  assert.equal(run.status,0)
+  const result=JSON.parse(run.stdout)
+  assert.equal(result.evidence,'matched-joint-payoff-replay')
+  assert.equal(result.statisticalCoverage,false)
+  assert.equal(result.optimalityCertified,false)
+  assert.ok(result.summary.meanRawRegret>0)
+})
+
+test('joint payoff replay CLI accepts emitted shadow trace events', () => {
+  const input={events:[{event:'joint-payoff-shadow',candidateKey:'probe',approximationExpectedGain:.01,jointPayoff:{replayInputs:{
+    baselinePoints:[{key:'base',mean:.9,p5:.88,savings:.2}],candidateKey:'probe',
+    channels:[{mean:.95,sd:.001},{mean:.94,sd:.001},{mean:Math.log(.5),sd:.001}],costSeconds:2,
+  }}},{event:'joint-payoff-observed',candidateKey:'probe',observedOutcome:{mean:.95,p5:.94,logRate:Math.log(.5)}}],options:{quadratureOrder:2}}
+  const run=runResearch(['--replay-joint-payoff','-'],{input:JSON.stringify(input)})
+  assert.equal(run.status,0)
+  const result=JSON.parse(run.stdout)
+  assert.equal(result.evidence,'matched-joint-payoff-replay')
+  assert.ok(Number.isFinite(result.checkpoints[0].realizedRawGain))
+})
+
+test('joint payoff replay binds observations to exact dispatch checkpoints, not reused candidate keys', () => {
+  const shadow=id=>({event:'joint-payoff-shadow',candidateKey:'probe',checkpointId:id,scope:'scope',
+    approximationExpectedGain:.01,jointPayoff:{replayInputs:{
+      baselinePoints:[{key:'base',mean:.9,p5:.88,savings:.2}],candidateKey:'probe',
+      channels:[{mean:.95,sd:0},{mean:.94,sd:0},{mean:Math.log(.5),sd:0}],
+    }}})
+  const observed=(id,mean)=>({event:'joint-payoff-observed',candidateKey:'probe',checkpointId:id,scope:'scope',
+    observedOutcome:{mean,p5:mean,logRate:Math.log(.5)}})
+  const input={events:[shadow(1),observed(1,.7),shadow(2),shadow(3),observed(3,.99)]}
+  const run=runResearch(['--replay-joint-payoff','-'],{input:JSON.stringify(input)})
+  assert.equal(run.status,0,run.stderr)
+  const rows=JSON.parse(run.stdout).checkpoints
+  assert.equal(rows.length,3)
+  assert.equal(rows[0].checkpointId,1)
+  assert.equal(rows[1].checkpointId,2)
+  assert.equal(rows[1].observedOutcomeStatus,'missing')
+  assert.ok(rows[0].realizedRawGain<rows[2].realizedRawGain)
+})
+
+test('joint payoff replay derives regret alternatives only from the same observed batch', () => {
+  const input={events:[
+    {event:'joint-payoff-shadow',candidateKey:'a',approximationExpectedGain:.01,jointPayoff:{replayInputs:{
+      baselinePoints:[{key:'base',mean:.9,p5:.88,savings:.2}],candidateKey:'a',
+      channels:[{mean:.95,sd:.001},{mean:.94,sd:.001},{mean:Math.log(.5),sd:.001}],costSeconds:2,
+    }}},
+    {event:'joint-payoff-observed',candidateKey:'a',observedOutcome:{mean:.95,p5:.94,logRate:Math.log(.5)}},
+    {event:'joint-payoff-observed',candidateKey:'b',observedOutcome:{mean:.99,p5:.99,logRate:Math.log(.5)}},
+    {event:'concurrent-batch',keys:['a','b']},
+  ],options:{quadratureOrder:2}}
+  const run=runResearch(['--replay-joint-payoff','-'],{input:JSON.stringify(input)})
+  assert.equal(run.status,0)
+  const row=JSON.parse(run.stdout).checkpoints[0]
+  assert.ok(Number.isFinite(row.oracleRawGain))
+  assert.ok(Number.isFinite(row.rawRegret))
+  assert.ok(row.rawRegret>0)
+})
+
+test('joint payoff replay cannot reuse an alternative observed in a different dispatch batch', () => {
+  const shadow=(id,batchId)=>({event:'joint-payoff-shadow',candidateKey:'a',checkpointId:id,batchId,scope:'scope',
+    approximationExpectedGain:.01,jointPayoff:{replayInputs:{
+      baselinePoints:[{key:'base',mean:.9,p5:.88,savings:.2}],candidateKey:'a',
+      channels:[{mean:.95,sd:0},{mean:.94,sd:0},{mean:Math.log(.5),sd:0}],
+    }}})
+  const observed=(id,batchId,key,mean)=>({event:'joint-payoff-observed',candidateKey:key,checkpointId:id,batchId,scope:'scope',
+    observedOutcome:{mean,p5:mean,logRate:Math.log(.5)}})
+  const batch=(batchId,completedKeys)=>({event:'concurrent-batch',scope:'scope',batchId,keys:['a','b'],completedKeys})
+  const input={events:[shadow(1,1),observed(1,1,'a',.9),observed(2,1,'b',.99),batch(1,['a','b']),
+    shadow(3,2),observed(3,2,'a',.9),batch(2,['a'])]}
+  const run=runResearch(['--replay-joint-payoff','-'],{input:JSON.stringify(input)})
+  assert.equal(run.status,0,run.stderr)
+  const rows=JSON.parse(run.stdout).checkpoints
+  assert.ok(rows[0].rawRegret>0)
+  assert.equal(rows[1].rawRegret,undefined)
+})
+
 test('public CLI exposes only protocol operations, not research switches', () => {
   const help = runStandalone(['--help'])
   assert.equal(help.status, 0, help.stderr)
@@ -1362,6 +1480,47 @@ test('OptimStream replay counts recorded probe wall time and preserves playback 
   assert.equal(missing.optimStream.stop, 'missing-probe-wall-time')
 })
 
+test('OptimStream replay separates configured tier admission from the diagnostic leader', async () => {
+  const point = quality => ({ encoder: 'x265', preset: 'medium', quality })
+  const row = (quality, vmafMean, vmafP5) => ({
+    ...point(quality), outputBytes: 100 - quality, sampledDurationSeconds: 1, probeWallMs: 5,
+    vmafMean, vmafP5, cambiMean: 1,
+  })
+  const result = await replayOptimStreamBenchmark({
+    catalogue: [18, 19, 20].map(point), measurements: [row(18, 97, 96), row(19, 91, 90), row(20, 88, 85)],
+    qualityProfile: 'balanced', maximumOutputBytesPerSecond: 200, probeLimit: 3, encodeBudgetMs: 15, costBasis: 'probe-wall',
+    solverKinds: ['current-adaptive'],
+  })
+  const run = result.strategies.currentAdaptive
+  assert.equal(run.trace[0].quality, 19)
+  assert.equal(run.trace[0].feasible, undefined)
+  assert.equal(run.trace.at(-1).feasible, candidateEncodingKey(point(18)))
+})
+
+test('OptimStream replay defers a non-fitting proposal and measures a cheaper alternative', async () => {
+  const point = quality => ({ encoder: 'x265', preset: 'medium', quality })
+  const row = (quality, probeWallMs) => ({
+    ...point(quality), outputBytes: 100 - quality, sampledDurationSeconds: 1,
+    probeWallMs, vmafMean: 97, vmafP5: 96, cambiMean: 1,
+  })
+  const base = {
+    catalogue: [18, 19, 20].map(point), measurements: [row(18, 6), row(19, 12), row(20, 6)],
+    qualityProfile: 'balanced', maximumOutputBytesPerSecond: 200, probeLimit: 3, encodeBudgetMs: 11, costBasis: 'probe-wall',
+  }
+  const result = await replayOptimStreamBenchmark({ ...base, solverKinds: ['current-adaptive', 'anchored-replacement-experimental'] })
+  for (const run of Object.values(result.strategies)) {
+    assert.equal(run.stop, 'recorded-probe-wall-budget')
+    assert.equal(run.encodeMs, 6)
+    assert.equal(run.trace.length, 1)
+    assert.notEqual(run.trace[0].quality, 19)
+    assert.equal(run.trace[0].feasible, run.trace[0].candidateKey)
+  }
+  const absent = await replayOptimStreamBenchmark({ ...base, measurements: [row(18, 6), row(20, 6)], solverKinds: ['current-adaptive'] })
+  assert.equal(absent.strategies.currentAdaptive.stop, 'missing-measurement')
+  assert.equal(absent.strategies.currentAdaptive.missing.quality, 19)
+  assert.equal(absent.strategies.currentAdaptive.encodeMs, 0)
+})
+
 test('sample projection prefix proof matches the inclusive source-size ceiling, including variable durations', () => {
   // Research reference only. Its row is exactly MeasuredCandidateSample's
   // sampleIndex/outputBytes, with total duration from the reference windows.
@@ -1443,6 +1602,9 @@ test('shared finalist budget reserves time and classifies only comparable eviden
   assert.equal(evaluateFinalistMeasurement(policy, 'balanced', 100, undefined).status, 'insufficient')
   assert.equal(evaluateFinalistMeasurement(policy, 'balanced', 100, { candidates: [{ incompleteMeasurement: true }] }).status, 'insufficient')
   assert.equal(evaluateFinalistMeasurement(policy, 'balanced', 100, { candidates: [{}] }).reason, 'no_positive_savings')
+  assert.equal(evaluateFinalistMeasurement({ ...policy, meetsConfiguredQualityGate: () => false }, 'balanced', 100,
+    { candidates: [{ outputBytes: 1, sampledDurationSeconds: 1, vmafMean: 1, vmafP5: 1, cambiMean: 1 }] }).reason,
+    'quality_threshold_unmet')
   assert.equal(evaluateFinalistMeasurement(policy, 'balanced', 100, { candidates: [], sampledSavingsRejections: [{}] }).reason, 'sampled-projection-proven-no-savings')
 })
 
@@ -2343,6 +2505,86 @@ test('evidence-driven finalist reserve follows real unique roles and releases be
   assert.equal(budget.reconcileFinalistReserve(0),false)
 })
 
+test('expired total deadlines do not start a new finalist panel', () => {
+  assert.equal(finalistPanelMayStart({ validationAborted: false, totalDeadline: 100, now: 99 }), true)
+  assert.equal(finalistPanelMayStart({ validationAborted: false, totalDeadline: 100, now: 100 }), false)
+  assert.equal(finalistPanelMayStart({ validationAborted: true, totalDeadline: 100, now: 1 }), false)
+})
+
+test('the total deadline aborts initial tuning even when the reserve remains zero',async()=>{
+  const budget=createOptimizationTimeBudget(25,{evidenceDrivenReserve:true})
+  const initialSearchSignal=budget.searchSignal
+  const parent=new AbortController()
+  const parentBudget=createOptimizationTimeBudget(60_000,{evidenceDrivenReserve:true,parentSignal:parent.signal})
+  parent.abort(new Error('cancelled by owner'))
+  assert.equal(parentBudget.searchSignal.reason,parent.signal.reason)
+  assert.equal(parentBudget.validationSignal.reason,parent.signal.reason)
+  const reserved=createOptimizationTimeBudget(25,{evidenceDrivenReserve:true})
+  reserved.reconcileFinalistReserve(25)
+  assert.equal(reserved.searchSignal.aborted,true)
+  assert.equal(reserved.validationSignal.aborted,false)
+  assert.equal(budget.reserveMs,0)
+  await new Promise(resolve=>setTimeout(resolve,50))
+  assert.equal(budget.validationSignal.aborted,true)
+  assert.equal(initialSearchSignal.aborted,true)
+  assert.equal(initialSearchSignal.reason,budget.validationSignal.reason)
+})
+
+test('completed audit can reopen tuning without resetting the total deadline or cancellation', () => {
+  const parent = new AbortController()
+  const budget = createOptimizationTimeBudget(190_000,{evidenceDrivenReserve:true,parentSignal:parent.signal})
+  const total = budget.totalDeadline
+  const validation = budget.validationSignal
+  assert.equal(budget.resumeTuningAfterAudit(),false)
+  budget.reserveForFinalists(190_000)
+  const initialTuning = budget.searchSignal
+  assert.equal(initialTuning.aborted,true)
+  assert.equal(validation.aborted,false)
+  assert.equal(budget.resumeTuningAfterAudit(),true)
+  assert.notEqual(budget.searchSignal,initialTuning)
+  assert.equal(budget.searchSignal.aborted,false)
+  assert.equal(initialTuning.aborted,true)
+  assert.equal(budget.totalDeadline,total)
+  assert.equal(budget.tuningDeadline,total)
+  assert.equal(budget.validationSignal,validation)
+  assert.equal(budget.reconcileFinalistReserve(30_000),true)
+  assert.equal(budget.tuningDeadline,total-30_000)
+  parent.abort()
+  assert.equal(budget.searchSignal.aborted,true)
+  assert.equal(budget.resumeTuningAfterAudit(),false)
+})
+
+test('audit reserve cycles reopen only after new settled evidence and keep the original deadline', async () => {
+  const {recycleProgressiveAuditReserve}=await import('../src/main/services/OptimizationFinalistValidation.mjs')
+  const budget=createOptimizationTimeBudget(190_000,{evidenceDrivenReserve:true})
+  const total=budget.totalDeadline
+  budget.reserveForFinalists(190_000)
+  const complete={status:'panel-observed'},incomplete={status:'panel-incomplete'}
+  let cycles=0
+  const state=await recycleProgressiveAuditReserve(budget,{panel:complete,blockedByReserve:true,settledAudits:3},
+    async previous=>{
+      cycles++
+      assert.equal(budget.searchSignal.aborted,false)
+      assert.equal(budget.totalDeadline,total)
+      if(cycles===1){
+        budget.reserveForFinalists(190_000)
+        return {panel:complete,blockedByReserve:true,settledAudits:previous.settledAudits+3}
+      }
+      budget.reserveForFinalists(190_000)
+      return {panel:incomplete,blockedByReserve:true,settledAudits:previous.settledAudits+1}
+    })
+  assert.equal(cycles,2)
+  assert.equal(state.panel, incomplete)
+  let stable=0
+  await recycleProgressiveAuditReserve(budget,{panel:complete,blockedByReserve:true,settledAudits:6},
+    async previous=>{
+      stable++
+      budget.reserveForFinalists(190_000)
+      return previous
+    })
+  assert.equal(stable,1)
+})
+
 test('joint audit continuation transfers across titles without merging exact batch timing scopes',()=>{
   const digest=c=>c.repeat(64),common={measurementVersion:1,capabilityFingerprint:digest('c'),
     measurementFingerprint:digest('d'),metricBasis:{model:'vmaf_v1.0.16_3d0h'},
@@ -2368,4 +2610,76 @@ test('local progress reports an early failure without adding stdout or logging s
   assert.deepEqual(lifecycle.map(({diagnostic,event,status})=>[diagnostic,event,status]),
     [['optimstream-cli','start',undefined],['optimstream-cli','terminal','failed']])
   assert.ok(!JSON.stringify(lifecycle).includes(source))
+})
+
+test('accepted native-engine dispatch links its frozen forecast to complete fresh observations only', async () => {
+  await withPolicy(async (policy, _measurement, _encoder, _native, _solver, engine) => {
+    const basis = { model: 'vmaf_v1.0.16_3d0h', domain: 'sdr', vmafMaximum: 100,
+      qualityContract: 'uncalibrated', colorEvidence: 'embedded', rangeEvidence: 'embedded' }
+    const first = { encoder: 'nvenc_h265', gpuId: 'gpu', preset: 'p5', quality: 18, measuredBitDepth: 8 }
+    const next = { ...first, quality: 21 }
+    const row = { ...first, outputBytes: 120, sampledDurationSeconds: 2, encodingDurationMs: 1000,
+      vmafMean: 98, vmafP5: 96, cambiMean: 0, metricBasis: basis, sampleResponseFingerprint: 'fixture-seed' }
+    const windows = [{ startSeconds: 4, durationSeconds: 1 }, { startSeconds: 9, durationSeconds: 1 }]
+    const trace = []
+    const run = async traceEnabled => {
+      const measurements = [row]
+      const search = engine.createOptimizationEngine(Infinity, 'anchored-replacement-experimental')
+      const admission = policy.createOptimStreamControlVerification(async () => { throw new Error('fixture asks for no control check') }, [], 8, () => undefined)
+      await search.run({ catalogue: [first, next], measurements, attempted: new Set([candidateEncodingKey(first)]),
+        admission, profile: 'balanced', nativeBitDepth: 8, maximumOutputBytesPerSecond: 100, ordered: false,
+        probeWallMs: new Map([[candidateEncodingKey(first), 8000]]),
+        feasibilityPolicy: { metricModel: basis.model, history: [], recommendationQualityBasis: 'primary-reference',
+          recommendationSource: { sourceRate: 110, retainedRate: 10 }, traceDispatchedForecasts: traceEnabled,
+          economics: policy.optimStreamEconomicSearch(12), activateStopping: false },
+        async measure(point, _dispatchTime, decision) {
+          assert.deepEqual(point, next)
+          const observation = { ...row, ...point, outputBytes: 100, encodingDurationMs: 800, vmafMean: 97,
+            vmafP5: 95, sampleResponseFingerprint: 'fresh-fixture-response' }
+          if (traceEnabled) {
+            const frozen = traceDispatchedTuningForecast({ id: 1, point, decision, scope: 'fixture-tuning', windows,
+              commandFingerprint: 'fixture-command', metricBasis: basis, maximumVideoRate: 100, timingMode: 'isolated',
+              solverKind: search.solverKind, searchVersion: policy.OPTIMIZATION_SEARCH_VERSION })
+            assert.equal(frozen.status, 'available')
+            assert.deepEqual(frozen.coordinate, candidateEncodingKey(next))
+            assert.deepEqual(Object.keys(frozen.vector), ['logRate', 'mean', 'p5', 'logEncodeEffort'])
+            trace.push({ event: 'probe-forecast', ...frozen })
+            const samples = windows.map((window, sampleIndex) => ({ ...window, sampleIndex, frames: 24,
+              coordinate: candidateEncodingKey(point), metricBasis: basis }))
+            const settled = { phase: 'tuning', scope: frozen.scope, point, samples, sourceUnchanged: true,
+              result: { metricBasis: basis, candidates: [observation] }, comparable: policy.isComparableOptimStreamObservation }
+            const pair = settleDispatchedTuningForecast(frozen, settled)
+            trace.push({ event: 'probe-result', forecastPair: pair })
+            assert.deepEqual(pair.observed, { logRate: Math.log(.5), mean: .97, p5: .95, logEncodeEffort: Math.log1p(.4) })
+            assert.deepEqual(pair.residual, Object.fromEntries(Object.entries(pair.observed)
+              .map(([axis, value]) => [axis, value - frozen.vector[axis]])))
+            for (const [override, expected] of [
+              [{ phase: 'audit' }, 'scope-mismatch'],
+              [{ point: first }, 'scope-mismatch'],
+              [{ scope: 'different-window-signature' }, 'scope-mismatch'],
+              [{ samples: [...samples].reverse() }, 'incomplete-window-evidence'],
+              [{ samples: [{ ...samples[0], startSeconds: 5 }, samples[1]] }, 'incomplete-window-evidence'],
+              [{ samples: [{ ...samples[0], screeningOnly: true }, samples[1]] }, 'incomplete-window-evidence'],
+              [{ sourceUnchanged: false }, 'source-changed'],
+              [{ result: { ...settled.result, metricBasis: { ...basis, qualityContract: 'calibrated' } } }, 'metric-mismatch'],
+              [{ result: { ...settled.result, candidates: [row] } }, 'coordinate-mismatch'],
+              [{ result: { ...settled.result, candidates: [], sampledSavingsRejections: [{}] } }, 'size-censored'],
+              [{ result: { ...settled.result, candidates: [] } }, 'unmeasured'],
+            ]) {
+              const rejected = settleDispatchedTuningForecast(frozen, { ...settled, ...override })
+              assert.equal(rejected.status, expected)
+              assert.equal(rejected.residual, undefined)
+            }
+            assert.equal(settleDispatchedTuningForecast({ ...frozen, status: 'reused-samples' }, settled).status, 'reused-samples')
+            assert.equal(traceDispatchedTuningForecast({ ...frozen, point, decision: { ...decision, point: first } }).status, 'no-dispatch-forecast')
+          } else assert.equal(decision?.prediction?.jointCenter, undefined)
+          measurements.push(observation)
+        },
+      })
+      return measurements
+    }
+    assert.deepEqual(await run(true), await run(false))
+    assert.deepEqual(trace.map(e => [e.event, e.id ?? e.forecastPair.id]), [['probe-forecast', 1], ['probe-result', 1]])
+    assert.equal(trace[1].forecastPair.status, 'matched-fresh-tuning')
+  }, false, null, true)
 })

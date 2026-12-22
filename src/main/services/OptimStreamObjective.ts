@@ -1,7 +1,8 @@
-import { dispatchBudgetBlock as optimStreamDispatchBudgetBlock, paretoEnvelope as sharedParetoEnvelope, paretoCoverGap, normalizedParetoGap, normalCdf, logNormalCdf, conditionalGaussian, boundedExpectedImprovement, logBoundedExpectedImprovement, softWithinGroupSlope, createCovarianceFactor, fitCensoredGaussianSteps, logCostAwareImprovement, prefersAcquisition, type CovarianceFactor, uncoveredParetoBoxes, prepareParetoGain, bayesianProbeValue, twoStepNetUpperBound, positiveGainUpperBound, preparePositiveParetoPayoffBound, twoStepParetoValuesSteps, twoStepParetoRefinementSteps, type ParetoRefinementOptions, type ParetoRefinementResult, type GaussianUtilityAxis } from '@fluxcommon/optimization'
+import { dispatchBudgetBlock as optimStreamDispatchBudgetBlock, paretoEnvelope as sharedParetoEnvelope, paretoCoverGap, normalizedParetoGap, normalCdf, logNormalCdf, conditionalGaussian, boundedExpectedImprovement, logBoundedExpectedImprovement, softWithinGroupSlope, createCovarianceFactor, fitCensoredGaussianSteps, logCostAwareImprovement, prefersAcquisition, type CovarianceFactor, uncoveredParetoBoxes, prepareParetoGain, bayesianProbeValue, twoStepNetUpperBound, positiveGainUpperBound, preparePositiveParetoPayoffBound, twoStepParetoValuesSteps, twoStepParetoRefinementSteps, type ParetoRefinementOptions, type ParetoRefinementResult, type GaussianUtilityAxis, covarianceToCorrelation } from '@fluxcommon/optimization'
 export { logNormalCdf, lowerBoundGaussianUpdate } from '@fluxcommon/optimization'
-import { prepareAnchoredReplacementGain, prepareJointQualityDiscovery, estimateTitleMarginalUtilityRate, estimatedEconomicBound, widenWithPairedDiscrepancy, expectedGainWithMatchedOutputErrors, type MatchedOutputErrorModel, recommendationQuality, recommendationVideoRate, recommendationEncodeEffort, type PairedDiscrepancy, type RecommendationRefinementReceipt, type RecommendationQualityBasis, type MarginalUtilityReceipt, type MarginalUtilityTrajectory } from './OptimStreamRecommendationSet.mjs'
+import { prepareAnchoredReplacementGain, selectAnchoredRecommendationSet, prepareJointQualityDiscovery, estimateJointOutcomeCovariance, evaluateJointPosteriorHypervolumePayoff, estimateTitleMarginalUtilityRate, estimatedEconomicBound, widenWithPairedDiscrepancy, expectedGainWithMatchedOutputErrors, type MatchedOutputErrorModel, recommendationQuality, recommendationVideoRate, recommendationEncodeEffort, collapseEquivalentRecommendationPoints, type PairedDiscrepancy, type RecommendationRefinementReceipt, type RecommendationQualityBasis, type MarginalUtilityReceipt, type MarginalUtilityTrajectory } from './OptimStreamRecommendationSet.mjs'
 import { vmafIncludesCambi } from './OptimizationMetricContract.mjs'
+import { minimumMeaningfulSavingsBytes, minimumMeaningfulEncodeSeconds, type OptimizationOutcomeResolution } from './OptimizationOutcomeResolution.mjs'
 import { isSourceContentDescriptor, type SourceContentDescriptor } from './transcoding/MeasuredSamplePlan.ts'
 import type { CandidateEncodingParameters, MeasuredCandidate } from './MeasuredOptimizationPolicy'
 import { candidateDeviceKey, candidateEncodingKey } from './transcoding/OptimStreamSourceIdentity.mjs'
@@ -42,6 +43,7 @@ export type OptimStreamAdaptiveForecast = {
   jointCenter?: { logRate: number; mean?: number; p5?: number; logEncodeEffort?: number }
 }
 export type OptimStreamAdaptiveCalibration = { residual: number; toleranceParetoPercent: number }
+export type { OptimizationOutcomeResolution } from './OptimizationOutcomeResolution.mjs'
 export type OptimStreamForecastResiduals = { logRate: number; p5: number; mean: number; logCambi: number; logEncodeEffort?: number }
 export type OptimStreamTerminalObjectives = readonly ['savings', 'p5', 'mean'] |
   readonly ['savings', 'p5', 'mean', 'encode-effort'] |
@@ -128,8 +130,25 @@ export type OptimStreamRecommendationPhase = {
   /** Estimated headroom in the frozen whole-container utility, independent of probe prices. */
   remainingUtility?: number
   economicBound?: { remainingUtility: number; minimumCost: number; stop: boolean; pricedForecasts: number; minimumProbeSeconds: number }
+  /** Decision uncertainty over the frozen measured recommendation projection.
+   * This is diagnostic and never authorizes stopping or publication. */
+  recommendationStability?: {
+    measuredUtility?: number
+    measuredSubsetGap?: number
+    /** Upper bound on regret within the reported anchored scope. This is a
+     * diagnostic, not a global optimality or stopping certificate. */
+    posteriorRegretUpper?: number
+    posteriorRegretScope: 'frozen-domain' | 'measured-subset' | 'unavailable'
+    unresolvedCandidates: number
+    qualityBlockers: number
+    fullDomain: boolean
+    jointOutcomeModel?: { axes: readonly ('mean' | 'p5' | 'log-rate' | 'log-encode-effort')[]; observations: number; covarianceAvailable: boolean; covariance?: number[][] }
+    status: 'unresolved' | 'model-covered'
+  }
 }
 export type OptimStreamFeasibilityPolicy = {
+  /** Explicit deactivation switch for shadow mode. Production supplies false. */
+  activateStopping?: boolean
   /** Explicit current scoring model, including on a cold start. */
   metricModel?: string
   /** Experimental replacement acquisition; does not inherit baseline convergence. */
@@ -152,7 +171,7 @@ export type OptimStreamFeasibilityPolicy = {
   /** Actual completed live dispatch order; cached rows are conditioning evidence, not prequential scores. */
   liveObservationOrder?: ReadonlyMap<string, number>
   onRecommendationPhase?: (receipt: OptimStreamRecommendationPhase) => void
-  recommendationSource?: { sourceRate: number; retainedRate?: number }
+  recommendationSource?: { sourceRate: number; retainedRate?: number; effortReference?: number }
   sourceContent?: SourceContentDescriptor
   history: readonly OptimStreamTransferObservation[]
   unsupportedKeys?: ReadonlySet<string>
@@ -162,14 +181,23 @@ export type OptimStreamFeasibilityPolicy = {
   deferRestrictedForecasts?: boolean
   /** Additional solver nominations for lookahead; full forecast coverage is unchanged. */
   acquisitionNominations?: ReadonlySet<string>
+  /** Numerical integration for the joint posterior payoff. The default mode
+   * is shadow-only; acquisition steering is an explicit research opt-in and
+   * does not alter stopping authority. */
+  jointPayoffIntegration?:
+    | { method: 'gauss-hermite'; mode?: 'shadow'; sampleCount?: never; seed?: never }
+    | { method: 'monte-carlo'; mode?: 'shadow' | 'acquisition'; sampleCount: number; replicateCount?: number; seed?: number | string }
   /** The caller must validate the independent-title receipt against the full
    * catalogue, fixed training history and exact measurement contract. */
   calibration?: OptimStreamAdaptiveCalibration
   onForecast?: (forecast: OptimStreamAdaptiveForecast) => void
+  traceDispatchedForecasts?: boolean
   onConvergenceBound?: (gapPercent: number) => void
   economics?: OptimStreamEconomicSearch
   onEconomicStop?: (estimate: OptimStreamEconomicStop) => void
   onEconomicAssessment?: (assessment: OptimStreamEconomicAssessment) => void
+  /** Explicit practical resolution. Absent means materiality is unresolved. */
+  outcomeResolution?: OptimizationOutcomeResolution
 }
 
 export type OptimStreamProbePrediction = {
@@ -186,11 +214,48 @@ export type OptimStreamProbePrediction = {
   meanUpper?: number
   cambiLower?: number
   encodeEffortLower?: number
-  qualityDiscoveryAcquisition?: { qualityBasis: RecommendationQualityBasis; frontierKey: string; costSeconds: number; gainPerSecond: number }
+  qualityDiscoveryAcquisition?: { qualityBasis: RecommendationQualityBasis; frontierKey: string; costSeconds: number; gainPerSecond: number; expectedGain?: number; jointPayoffShadow?: OptimStreamProbePrediction['jointPayoffShadow'] }
   recommendationAcquisition?: { axes: readonly string[]; effortReference?: number; incumbentKeys: readonly string[]; expectedGainLower: number; gainPerSecond: number;
-    channels?: readonly GaussianUtilityAxis[] }
+    channels?: readonly GaussianUtilityAxis[]; jointPayoffShadow?: OptimStreamProbePrediction['jointPayoffShadow'] }
   transferGuard?: Partial<Record<keyof HierarchicalChannels, { weight: number; scored: number }>>
   selectionMode?: 'conservative' | 'feasibility-discovery'
+  materialImprovementProbability?: number
+  jointCenter?: OptimStreamAdaptiveForecast['jointCenter']
+  materialGainBasis?: 'quality-topology-frechet-lower-bound' | 'joint-hypervolume-frechet-lower-bound'
+  materialProbabilityRange?: readonly [number, number]
+  /** Joint posterior payoff evidence. Acquisition steering is explicit and
+   * independently visible in replayInputs.mode; stopping remains separate. */
+  jointPayoffShadow?: {
+    expectedRawGain: number
+    expectedMeaningfulGain?: number
+    meaningfulProbability?: number
+    feasibleProbability: number
+    scenarios: number
+    quadratureOrder?: 2 | 3 | 5
+    integrationMethod?: 'gauss-hermite' | 'monte-carlo'
+    sampleCount?: number
+    replicateCount?: number
+    monteCarloStandardError?: { rawGain: number; meaningfulGain?: number }
+    evidence: 'joint-posterior-hypervolume-payoff-replay'
+    statisticalCoverage: false
+    optimalityCertified: false
+    replayInputs?: {
+      baselinePoints: readonly { key: string; mean: number; p5: number; savings: number; effort?: number }[]
+      candidateKey: string
+      channels: readonly { mean: number; sd: number }[]
+      covariance?: readonly (readonly number[])[]
+      effortReference?: number
+      rateScale: number
+      rateProjection: 'container-savings-v2'
+      mode?: 'shadow' | 'acquisition'
+      costSeconds: number
+      integrationMethod?: 'gauss-hermite' | 'monte-carlo'
+      sampleCount?: number
+      replicateCount?: number
+      randomSeed?: number | string
+    }
+  }
+  explorationOnly?: boolean
 }
 type CensoredProbe = { point: CandidateEncodingParameters; waitedMs: number }
 export type OptimStreamTimeBudget = {
@@ -543,7 +608,8 @@ function* learnedHierarchicalChannel(rows: HierarchicalRow[], channel: 'rate' | 
 }
 
 type HierarchicalPrediction = { point: CandidateEncodingParameters; gainPerSecond?: number;
-  completionProbability?: number; expectedProbeMs?: number; prediction?: OptimStreamProbePrediction }
+  completionProbability?: number; expectedProbeMs?: number; prediction?: OptimStreamProbePrediction;
+  exploration?: { candidatesEvaluated: number; positiveGainFraction: number; largestExpectedGainPerSecond: number | null } }
 
 function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParameters[],
   measured: readonly Observation[], bounds: readonly OptimStreamSizeLowerBound[],
@@ -553,6 +619,11 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
   forecastPoints: readonly CandidateEncodingParameters[], policy: OptimStreamFeasibilityPolicy,
   resolvedTrajectory: boolean, decisionDeadline: number): Generator<void, HierarchicalPrediction | undefined> {
   const objectiveStartedAt = performance.now()
+  if (policy.jointPayoffIntegration?.mode === 'acquisition' && policy.jointPayoffIntegration.method !== 'monte-carlo')
+    throw new Error('Joint-payoff acquisition mode requires explicit Monte Carlo integration')
+  if (policy.jointPayoffIntegration?.method === 'monte-carlo' &&
+      (!Number.isInteger(policy.jointPayoffIntegration.sampleCount) || policy.jointPayoffIntegration.sampleCount < 1))
+    throw new Error('Monte Carlo joint-payoff integration requires a positive integer sampleCount')
   const calibrationEligible = resolvedTrajectory && !budget && (!policy.calibration || !policy.unsupportedKeys?.size)
   const requested: OptimStreamTerminalObjectives = policy.economics?.terminalObjectives ?? ['savings', 'p5', 'mean', 'banding']
   const encodingEffort = Boolean(policy.recommendationAcquisition) || hasOptimStreamObjective(requested, 'encode-effort')
@@ -650,21 +721,102 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
   const baseRecommendationRows = measured.map(row=>row.point)
   const recommendationRows = anchoredDomain && policy.recommendationEvidence
     ? policy.recommendationEvidence(baseRecommendationRows) : baseRecommendationRows
+  const resolution = policy.outcomeResolution
   const recommendationPoints = anchoredDomain
     ? recommendationRows.flatMap(point => {
       const rate = recommendationVideoRate(point)
       const quality = recommendationQuality(point, recommendationBasis)
       return rate > 0 && rate < cap && quality
         ? [{ key: candidateEncodingKey(point), mean: quality.mean / 100, p5: quality.p5 / 100, savings: 1 - rate / cap, effort: measuredEncodeEffort(point) }] : []
-    }) : []
-  const replacement = prepareAnchoredReplacementGain(recommendationPoints,{refinement:policy.recommendationRefinement?.current})
-  const jointQuality = anchoredDomain ? prepareJointQualityDiscovery(recommendationPoints) : undefined
+      }) : []
+  // The Gaussian rate model is relative to the cap, but physical materiality
+  // and the coordinator's recommendation points are relative to the source.
+  const savingsScale=scope&&fullCeiling?cap/scope.sourceRate:undefined
+  const resolvedRecommendationPoints = resolution && savingsScale!==undefined&&recommendationPoints.length
+    ? (() => {
+      const byKey=new Map(recommendationPoints.map(point=>[point.key,point]))
+      return collapseEquivalentRecommendationPoints(recommendationPoints.map(point=>({...point,savings:point.savings*savingsScale})),{
+        sourceBytes:resolution.sourceBytes,durationSeconds:resolution.sourceDurationSeconds,outcomeResolution:resolution,
+      }).map(point=>byKey.get(point.key)!)
+    })() : recommendationPoints
+  const measuredFeasible = measured.filter(row => {
+    const rate = recommendationVideoRate(row.point)
+    return Number.isFinite(rate) && rate > 0 && rate < cap
+  })
+  const incumbentMean = measuredFeasible.length
+    ? Math.max(...measuredFeasible.map(row => recommendationQuality(row.point, recommendationBasis)?.mean ?? -Infinity)) : undefined
+  const incumbentP5 = measuredFeasible.length
+    ? Math.max(...measuredFeasible.map(row => recommendationQuality(row.point, recommendationBasis)?.p5 ?? -Infinity)) : undefined
+  const incumbentRateRatio = measuredFeasible.length
+    ? Math.min(...measuredFeasible.map(row => recommendationVideoRate(row.point) / cap)) : undefined
+  const minimumMeaningfulSavings=resolution?minimumMeaningfulSavingsBytes(resolution.sourceBytes,resolution):undefined
+  const incumbentEffort=Math.min(...measuredFeasible.flatMap(row=>{
+    const effort=measuredEncodeEffort(row.point)
+    return effort===undefined?[]:[effort]
+  }))
+  const minimumMeaningfulEffort=resolution&&Number.isFinite(incumbentEffort)
+    ?minimumMeaningfulEncodeSeconds(incumbentEffort*resolution.sourceDurationSeconds,resolution):undefined
+  const rawReference=scope?.effortReference ?? (resolution&&resolvedRecommendationPoints.length!==recommendationPoints.length
+    ?selectAnchoredRecommendationSet(recommendationPoints).effortReference:undefined)
+  const replacement = prepareAnchoredReplacementGain(resolvedRecommendationPoints,{
+    refinement:policy.recommendationRefinement?.current,effortReference:rawReference})
+  const jointOutcomeAxes = recommendationPoints.length && recommendationPoints.every(point => Number.isFinite(point.effort))
+    ? ['mean', 'p5', 'log-rate', 'log-encode-effort'] as const
+    : ['mean', 'p5', 'log-rate'] as const
+  const jointOutcomeCovariance = anchoredDomain ? estimateJointOutcomeCovariance(
+    recommendationPoints.map(point => [point.mean, point.p5, Math.log1p(-point.savings),
+      ...(jointOutcomeAxes.length === 4 ? [Math.log1p(Math.max(0, point.effort))] : [])]), jointOutcomeAxes) : undefined
+  const jointOutcomeCorrelation = jointOutcomeCovariance
+    ? covarianceToCorrelation(jointOutcomeCovariance.covariance.slice(0, 3).map(row => row.slice(0, 3)))
+    : undefined
+  const jointQuality = anchoredDomain ? prepareJointQualityDiscovery(resolvedRecommendationPoints, {
+    correlation: jointOutcomeCorrelation,
+  }) : undefined
   const qualityFrontierKey = jointQuality ? JSON.stringify(jointQuality.frontier) : undefined
+  const jointPayoffAcquisition = policy.jointPayoffIntegration?.mode === 'acquisition'
+  // Shared payoff construction for quality discovery and replacement. It is
+  // shadow-only unless the caller explicitly selects acquisition mode.
+  const buildJointPayoffShadow = (candidateKey: string, channels: readonly GaussianUtilityAxis[],
+    probeSeconds: number, effortReference?: number) => {
+    if (!scope || !(scope.sourceRate > 0) || !resolvedRecommendationPoints.length ||
+        !jointOutcomeCovariance || channels.length < 3 || channels.length > 4 ||
+        jointOutcomeCovariance.axes.length < channels.length) return undefined
+    const covariance = jointOutcomeCovariance.covariance.slice(0, channels.length)
+      .map(row => row.slice(0, channels.length))
+    const replayInputs = {
+      baselinePoints: resolvedRecommendationPoints.map(point => ({
+        ...point, savings: point.savings * (cap / scope.sourceRate),
+      })),
+      candidateKey,
+      channels: channels.map(channel => ({ mean: channel.mean, sd: channel.sd })),
+      covariance,
+      effortReference,
+      rateScale: cap / scope.sourceRate,
+      rateProjection: 'container-savings-v2' as const,
+      costSeconds: probeSeconds,
+      ...(policy.jointPayoffIntegration ? {
+        ...(policy.jointPayoffIntegration.mode === undefined ? {} : { mode: policy.jointPayoffIntegration.mode }),
+        integrationMethod: policy.jointPayoffIntegration.method,
+        ...(policy.jointPayoffIntegration.sampleCount === undefined ? {} : { sampleCount: policy.jointPayoffIntegration.sampleCount }),
+        ...(policy.jointPayoffIntegration.replicateCount === undefined ? {} : { replicateCount: policy.jointPayoffIntegration.replicateCount }),
+        ...(policy.jointPayoffIntegration.seed === undefined ? {} : { randomSeed: policy.jointPayoffIntegration.seed }),
+      } : {}),
+    }
+    const payoff = evaluateJointPosteriorHypervolumePayoff({
+      ...replayInputs,
+      sourceBytes: resolution?.sourceBytes,
+      sourceDurationSeconds: resolution?.sourceDurationSeconds,
+      outcomeResolution: resolution,
+    })
+    return payoff ? { ...payoff, replayInputs } : undefined
+  }
   let bestQuality: HierarchicalPrediction | undefined, bestQualityRate = -Infinity
   let qualityForecasts = 0, qualityBlockers = 0, pricedRecommendationForecasts = 0
   let minimumRecommendationProbeSeconds = Infinity
   const concurrentDevicePrices = new Map<string | null, { gpuId: string | null; pending: number; priced: number; minimumCostSeconds?: number }>()
   let bestReplacement: HierarchicalPrediction | undefined, bestReplacementRate = 0
+  let qualityShadow: (() => ReturnType<typeof buildJointPayoffShadow>) | undefined
+  let replacementShadow: (() => ReturnType<typeof buildJointPayoffShadow>) | undefined
   const economicValue = economic && (economic.bytesPerComputeSecond ?? observedComputeOpportunity(measured.map(row => row.point), history, cap))
   const utilityScale = economic ? economic.sourceDurationSeconds * cap : 0
   const evidence = economic && economicValue !== undefined && Number.isFinite(economicValue) && economicValue >= 0 &&
@@ -749,6 +901,14 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
   const lookaheadBins = new Map<string, LookaheadCandidate[]>()
   const cheapestByLane = new Map<string, LookaheadCandidate>()
   const nominatedLookahead: LookaheadCandidate[] = []
+  const gaussianAbove = (gaussian: Gaussian | undefined, threshold: number) => {
+    if (!gaussian || !Number.isFinite(threshold)) return 0
+    return gaussian.sd < Number.EPSILON ? Number(gaussian.mean > threshold) : 1 - normalCdf((threshold - gaussian.mean) / gaussian.sd)
+  }
+  const gaussianBelow = (gaussian: Gaussian | undefined, threshold: number) => {
+    if (!gaussian || !Number.isFinite(threshold)) return 0
+    return gaussian.sd < Number.EPSILON ? Number(gaussian.mean < threshold) : normalCdf((threshold - gaussian.mean) / gaussian.sd)
+  }
   // Only Hybrid supplies nominations. Under a deadline retain the two
   // strongest immediate actions (the horizon needs two) and its nominees.
   const boundedLookahead = Boolean(budget && (encodingEffort || policy.acquisitionNominations?.size) && !policy.coverageOnly)
@@ -764,6 +924,14 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
   let fittingMs = 0, predictionMs = 0, utilityMs = 0, cachedPredictions = 0, freshPredictions = 0, cachedChannels = 0, freshChannels = 0
   let cachedFits = 0, freshFits = 0
   let discoveryUtilityMs = 0, replacementUtilityMs = 0, candidatesVisited = 0
+  // Count priced anchored probes, not the unrelated legacy economic branch.
+  const qualityMaterialRates={priced:0,positive:0,largest:0},replacementMaterialRates={priced:0,positive:0,largest:0}
+  const observeMaterialRate=(summary: typeof qualityMaterialRates, rate: number) => {
+    if(!Number.isFinite(rate))return
+    summary.priced++
+    if(rate>0)summary.positive++
+    summary.largest=Math.max(summary.largest,rate)
+  }
   let unknownCost = false
   let costAdmissibleActions = 0, maximumFirstGain = 0, minimumFirstCost = Infinity
   let maximumQualityUpper = 0, maximumQualityCoordinate: CandidateEncodingParameters | undefined
@@ -844,7 +1012,9 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
     } else cachedPredictions++
     const { rate, q, cost, mean, banding, encode } = channels as HierarchicalChannels
     const z = 1.6448536269514722
-    const forecast = { point: candidate, ...(policy.recommendationAcquisition && policy.onForecast ? {jointCenter:{logRate:rate.mean,mean:mean?.mean,p5:q?.mean,logEncodeEffort:encode?.mean}} : {}), logRateLower: rate.mean - z * rate.sd,
+    const jointCenter = policy.recommendationAcquisition && (policy.onForecast || policy.traceDispatchedForecasts)
+      ? { logRate: rate.mean, mean: mean?.mean, p5: q?.mean, logEncodeEffort: encode?.mean } : undefined
+    const forecast = { point: candidate, ...(policy.onForecast && jointCenter ? { jointCenter } : {}), logRateLower: rate.mean - z * rate.sd,
       logRateUpper: rate.mean + z * rate.sd, qualityUpper: q ? Math.min(1, Math.max(0, q.mean + z * q.sd)) : 1 }
     if (policy.calibration) forecasts.push(forecast)
     policy.onForecast?.(forecast)
@@ -889,6 +1059,48 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
         Math.min(1, forecast.qualityUpper + (qualityResidual?.p5 ?? 0)))) qualityBlockers++
     }
     let net: number | undefined, economicProbeSeconds: number | undefined
+    const capBytes=resolution?cap*resolution.sourceDurationSeconds:undefined
+    const sizeTarget=minimumMeaningfulSavings!==undefined&&incumbentRateRatio!==undefined&&capBytes!==undefined
+      ?incumbentRateRatio-minimumMeaningfulSavings/capBytes:undefined
+    const effortTarget=minimumMeaningfulEffort!==undefined&&resolution
+      ?incumbentEffort-minimumMeaningfulEffort/resolution.sourceDurationSeconds:undefined
+    // These are marginal event probabilities. Combine them with the valid
+    // Frechet lower bound instead of assuming independence. The expected
+    // hypervolume calculations below already integrate the joint quality
+    // outcome, so this value is diagnostic and must not discount that gain.
+    const qualityMaterialEvents = resolution&&q&&mean&&incumbentMean!==undefined&&incumbentP5!==undefined
+      ? [gaussianAbove(q,(incumbentP5+resolution.qualityP5)/100),
+        gaussianAbove(mean,(incumbentMean+resolution.qualityMean)/100)]
+      : undefined
+    // Only the explicit four-axis research mode can price practical resource
+    // materiality. Partial input is not zero or independence evidence.
+    const resourceMaterialEvents = sizeTarget !== undefined && effortTarget !== undefined && encode
+      ? [sizeTarget > 0 ? gaussianBelow(rate, Math.log(sizeTarget)) : 0,
+        effortTarget > 0 ? gaussianBelow(encode, Math.log1p(effortTarget)) : 0]
+      : []
+    // Quality topology is authoritative on its own. Resource materiality is
+    // intentionally appended only when the caller explicitly supplies both
+    // size and time policies; missing preferences remain unresolved rather
+    // than suppressing a valid quality-only probability.
+    const materialEvents = qualityMaterialEvents
+      ? resourceMaterialEvents.length ? [...qualityMaterialEvents, ...resourceMaterialEvents] : qualityMaterialEvents
+      : []
+    const materialGainBasis = materialEvents.length
+      ? resourceMaterialEvents.length ? 'joint-hypervolume-frechet-lower-bound' as const : 'quality-topology-frechet-lower-bound' as const
+      : undefined
+    const frechetLowerBound = (events: readonly number[]) => events.length
+      ? Math.max(0, Math.min(1, events.reduce((sum,value)=>sum+value,0)-events.length+1)) : undefined
+    const materialImprovementProbability=frechetLowerBound(materialEvents)
+    const resourceMaterialProbability=frechetLowerBound(resourceMaterialEvents)
+    const materialProbabilityUpperBound=resourceMaterialEvents.length
+      ? Math.min(...resourceMaterialEvents) : 1
+    // The fitted channels are independent by contract today. Keep that
+    // assumption explicit and expose the dependence-free Fréchet range above.
+    // The quality hypervolume is already integrated jointly by prepareParetoGain.
+    const materialPayoffFactor=resourceMaterialEvents.length
+      ?resourceMaterialEvents.reduce((product,value)=>product*value,1):1
+    const materialProbabilityRange=resourceMaterialEvents.length
+      ? [resourceMaterialProbability,materialProbabilityUpperBound] as const : undefined
     let lookaheadEntry: LookaheadCandidate | undefined
     let boundedAxes: GaussianUtilityAxis[] | undefined, boundedCost: number | undefined
     if (economic && evidence.length && economicValue !== undefined) {
@@ -1013,6 +1225,11 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
         support: measuredCoordinates.some(row => squaredDistance(row, x) -
           (row.numeric - x.numeric) ** 2 < Number.EPSILON) ? 'observed-categories' : 'unobserved-categories',
         calibration: 'unvalidated', sizeFeasibility: Math.exp(logP),
+        ...(policy.traceDispatchedForecasts && jointCenter ? { jointCenter } : {}),
+        ...(materialImprovementProbability===undefined?{}:{materialImprovementProbability,
+          materialGainBasis,
+          ...(materialProbabilityRange?{materialProbabilityRange}:{}),
+        }),
         ...(policy.recommendationAcquisition ? { transferGuard: Object.fromEntries(Object.entries(cached.fits ?? {})
           .flatMap(([channel,fit])=>fit?.transferGuard ? [[channel,fit.transferGuard]] : [])) } : {}),
         sizeUpperBytesPerSecond: Math.exp(upperLogRate) * cap,
@@ -1022,27 +1239,40 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
         ...(encode ? { encodeEffortLower: Math.max(0, Math.expm1(encode.mean - z * encode.sd)) } : {}),
         selectionMode: tier === 1 && hasIncumbent ? 'conservative' : 'feasibility-discovery',
       } : undefined,
+
       ...(budget && Number.isFinite(seconds) ? { completionProbability: Math.exp(logFinish), expectedProbeMs: seconds * 1000 } : {}) }
     }
     if (jointQuality && validJointForecast && q && mean) {
       const probeSeconds = Number.isFinite(seconds) && seconds > 0 ? seconds : meanMeasuredSeconds
       if (probeSeconds !== undefined && probeSeconds > 0) {
         const widen = (g: Gaussian, residual: number | undefined) => ({ mean: g.mean, sd: g.sd + (residual ?? 0) / z })
+        const discoveryChannels = [
+          widen(mean, acquisitionResidual?.mean), widen(q, acquisitionResidual?.p5),
+          widen(rate, qualityResidual?.logRate),
+        ]
         const discoveryStartedAt = performance.now()
-        const gain = expectedGainWithMatchedOutputErrors(matchedOutputError,
-          [widen(mean, acquisitionResidual?.mean), widen(q, acquisitionResidual?.p5), widen(rate, qualityResidual?.logRate)],
+        const jointPayoffShadow = jointPayoffAcquisition
+          ? buildJointPayoffShadow(encodingKey, discoveryChannels, probeSeconds) : undefined
+        const jointGain = jointPayoffShadow
+          ? (resolution ? jointPayoffShadow.expectedMeaningfulGain : jointPayoffShadow.expectedRawGain)
+          : undefined
+        const gain = jointGain ?? expectedGainWithMatchedOutputErrors(matchedOutputError,
+          discoveryChannels,
           axes => jointQuality.expectedGain(axes[0], axes[1], axes[2]))
         discoveryUtilityMs += performance.now() - discoveryStartedAt
         if (gain !== undefined) {
-          const perSecond = gain * Math.exp(logFinish) / probeSeconds
+          const perSecond = gain * (jointGain === undefined ? materialPayoffFactor : 1) * Math.exp(logFinish) / probeSeconds
+          if(materialImprovementProbability!==undefined)observeMaterialRate(qualityMaterialRates,perSecond)
           if (perSecond > bestQualityRate) {
             bestQualityRate = perSecond
             const candidateProposal = proposal()
+            if (!jointPayoffAcquisition) qualityShadow = () => buildJointPayoffShadow(encodingKey, discoveryChannels, probeSeconds)
             bestQuality = { ...candidateProposal, gainPerSecond: perSecond,
               ...(candidateProposal.prediction && qualityFrontierKey && recommendationBasis ? {
                 prediction: { ...candidateProposal.prediction, qualityDiscoveryAcquisition: {
                   qualityBasis: recommendationBasis, frontierKey: qualityFrontierKey,
-                  costSeconds: probeSeconds, gainPerSecond: perSecond,
+                  costSeconds: probeSeconds, gainPerSecond: perSecond, expectedGain: gain,
+                  ...(jointPayoffShadow ? { jointPayoffShadow } : {}),
                 } },
               } : {}) }
           }
@@ -1060,18 +1290,28 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
           widen(rate, residual?.logRate, 'survival'),
           ...(replacement.effortReference === undefined ? [] : [widen(encode!, residual?.logEncodeEffort, 'survival')]),
         ]
+        // Joint posterior payoff is shadow-only by default. Explicit
+        // acquisition mode uses this same payoff for ranking; stopping remains
+        // governed by the existing shadow-only stopping policy.
         const replacementStartedAt = performance.now()
-        const modeledGain = expectedGainWithMatchedOutputErrors(matchedOutputError, acquisitionChannels,
-          axes => replacement.expectedGain(axes))
-        const gain = (modeledGain ?? replacement.expectedGain(acquisitionChannels)) * cap / scope.sourceRate
+        const jointPayoffShadow = jointPayoffAcquisition
+          ? buildJointPayoffShadow(encodingKey, acquisitionChannels, probeSeconds, replacement.effortReference) : undefined
+        const jointGain = jointPayoffShadow
+          ? (resolution ? jointPayoffShadow.expectedMeaningfulGain : jointPayoffShadow.expectedRawGain)
+          : undefined
+        const gain = jointGain ?? (expectedGainWithMatchedOutputErrors(matchedOutputError, acquisitionChannels,
+          axes => replacement.expectedGain(axes)) ?? replacement.expectedGain(acquisitionChannels)) * cap / scope.sourceRate
         replacementUtilityMs += performance.now() - replacementStartedAt
-        const perSecond = gain * Math.exp(logFinish) / probeSeconds
+        const perSecond = gain * (jointGain === undefined ? materialPayoffFactor : 1) * Math.exp(logFinish) / probeSeconds
+        if(materialImprovementProbability!==undefined)observeMaterialRate(replacementMaterialRates,perSecond)
         if (perSecond > bestReplacementRate) {
           const choice = proposal()
+          if (!jointPayoffAcquisition) replacementShadow = () => buildJointPayoffShadow(encodingKey, acquisitionChannels, probeSeconds, replacement.effortReference)
           bestReplacementRate = perSecond
           bestReplacement = { ...choice, gainPerSecond: perSecond, prediction: choice.prediction && {
             ...choice.prediction, recommendationAcquisition: { axes: replacement.axes, effortReference: replacement.effortReference,
               incumbentKeys: replacement.keys, expectedGainLower: gain, gainPerSecond: perSecond,
+              ...(jointPayoffShadow ? { jointPayoffShadow } : {}),
               ...(policy.concurrentAcquisition ? { channels: acquisitionChannels } : {}) },
           } }
         }
@@ -1284,16 +1524,9 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
       // does not, resolve the sign of the two-step continuation using
       // nested refinement rather than a fixed 16-fantasy stopping test.
       // Numerical resolution is in utility units, not a quality gate.
-      const positiveCosts = actions.map(action => action.cost).filter(cost => cost > 0)
-      const automaticTolerance = positiveCosts.length ? Math.min(...positiveCosts) / 100 : undefined
-      const automatic = (encodingEffort || globalBest.net <= 0) && automaticTolerance !== undefined &&
-        Number.isFinite(automaticTolerance) && automaticTolerance > 0
-        ? { initialFantasyCount: fantasyCount, maxFantasyCount: 256, absoluteTolerance: automaticTolerance,
-          ...(encodingEffort ? { resolveRanking: true } : {}) }
-        : undefined
       const explicitRefinement = economic.lookaheadRefinement && 'initialFantasyCount' in economic.lookaheadRefinement
         ? economic.lookaheadRefinement : undefined
-      const refinementOptions = explicitRefinement ?? automatic
+      const refinementOptions = explicitRefinement
       let refinement: ParetoRefinementResult | undefined
       let values: ReturnType<typeof twoStepParetoValuesSteps> extends Generator<void, infer T, unknown> ? T | undefined : never
       let budgeted: NonNullable<OptimStreamEconomicAssessment['lookahead']>['budgeted']
@@ -1387,7 +1620,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
       lookahead.refinement.status !== 'stop-supported' || encodingEffort && computationLimited)
     const coverageBlocksStop = !fullDomainStop && (strictCoverage || encodingEffort && !budget) &&
       (!shortlistCoverage || shortlistCoverage.status === 'unresolved-omissions')
-    const canStop = complete && economicValue !== undefined && economicValue > 0 &&
+    const canStop = policy.activateStopping === true && complete && economicValue !== undefined && economicValue > 0 &&
       globalBest!.net <= 0 && !refinementBlocksStop && !coverageBlocksStop
     const assessment: OptimStreamEconomicAssessment = {
       status: canStop ? 'economical-to-stop' : !evidence.length ? 'insufficient-evidence' :
@@ -1463,8 +1696,42 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
       }) : undefined
     const stop = bound?.stop === true && scale !== undefined && bound.remainingUtility * scale < bound.minimumCost * scale &&
       Number.isFinite(bound.minimumCost * scale)
+    // Only the dispatched observation can resolve the shadow prediction.
+    // Evaluate it once, after ranking, unless joint payoff actually drives acquisition.
+    const stopping = policy.activateStopping === true && stop && bound && scale !== undefined &&
+      !policy.jointActionAcquisition && !policy.concurrentAcquisition
+    if (!stopping && !jointPayoffAcquisition && chosen?.prediction) {
+      const started = performance.now()
+      if (chosen === bestQuality && chosen.prediction.qualityDiscoveryAcquisition) {
+        const receipt = qualityShadow?.()
+        if (receipt) chosen.prediction.qualityDiscoveryAcquisition.jointPayoffShadow = receipt
+        discoveryUtilityMs += performance.now() - started
+      } else if (chosen === bestReplacement && chosen.prediction.recommendationAcquisition) {
+        const receipt = replacementShadow?.()
+        if (receipt) chosen.prediction.recommendationAcquisition.jointPayoffShadow = receipt
+        replacementUtilityMs += performance.now() - started
+      }
+    }
     const wallMs = performance.now() - objectiveStartedAt
     const measuredUtilityMs = utilityMs + discoveryUtilityMs + replacementUtilityMs
+    const measuredSubsetGap = replacement?.bounds?.at(-1)?.gap
+    const measuredUtility = replacement?.baseline
+    const stability = {
+      ...(measuredUtility===undefined ? {} : { measuredUtility }),
+      ...(measuredSubsetGap===undefined ? {} : { measuredSubsetGap }),
+      ...(measuredSubsetGap===undefined ? {} : { posteriorRegretUpper: measuredSubsetGap }),
+      posteriorRegretScope: fullProbeDomain ? 'frozen-domain' as const : measuredSubsetGap === undefined ? 'unavailable' as const : 'measured-subset' as const,
+      unresolvedCandidates: Math.max(0, forecastPoints.length-candidateKeys.size),
+      qualityBlockers,
+      fullDomain: fullProbeDomain,
+      jointOutcomeModel: {
+        axes: jointOutcomeAxes,
+        observations: recommendationPoints.length,
+        covarianceAvailable: Boolean(jointOutcomeCovariance),
+        ...(jointOutcomeCovariance ? { covariance: jointOutcomeCovariance.covariance } : {}),
+      },
+      status: full && qualityBlockers===0 ? 'model-covered' as const : 'unresolved' as const,
+    }
     policy.onRecommendationPhase?.({
       objectiveTiming: { wallMs, fittingMs, predictionMs, utilityMs: measuredUtilityMs,
         economicUtilityMs: utilityMs, discoveryUtilityMs, replacementUtilityMs,
@@ -1482,15 +1749,24 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
         ...(Number.isFinite(minimumRecommendationProbeSeconds)?{minimumCostSeconds:minimumRecommendationProbeSeconds}:{}),
         ...(policy.concurrentAcquisition ? { devices: [...concurrentDevicePrices.values()] } : {}) },
       optimalityCertified: false,
+      recommendationStability: stability,
     })
-    if (stop && bound && scale !== undefined && !policy.jointActionAcquisition && !policy.concurrentAcquisition) {
+    if (stopping && bound && scale !== undefined) {
       // Existing stopping adapter's byte-equivalent fields represent scaled
       // utility and scaled opportunity cost, not physical bytes saved.
       policy.onEconomicStop?.({ optimisticAdditionalBytes: bound.remainingUtility * scale,
         minimumEstimatedProbeCostBytes: bound.minimumCost * scale })
       return undefined
     }
-    return chosen
+    const rates=covered?replacementMaterialRates:qualityMaterialRates
+    const exploration=rates.priced?{
+      candidatesEvaluated:candidatesVisited,positiveGainFraction:rates.positive/rates.priced,
+      largestExpectedGainPerSecond:rates.largest,
+    }:undefined
+    const explorationOnly=resolution&&chosen?.prediction?.materialImprovementProbability===0&&
+      !(Number.isFinite(chosen.gainPerSecond)&&(chosen.gainPerSecond??0)>0)
+    return chosen&&{...chosen,...(exploration?{exploration}:{}),
+      ...(explorationOnly?{prediction:{...chosen.prediction!,explorationOnly:true}}:{})}
   }
   return best ?? fallback
 }
@@ -1599,7 +1875,7 @@ export function* optimStreamObjectiveSteps(
   posteriorCache = createOptimStreamPosteriorCache(),
   sizeLowerBounds: readonly OptimStreamSizeLowerBound[] = [],
   feasibilityPolicy?: OptimStreamFeasibilityPolicy,
-): Generator<void, { point: CandidateEncodingParameters; gainPerSecond?: number; completionProbability?: number; expectedProbeMs?: number; prediction?: OptimStreamProbePrediction } | undefined> {
+): Generator<void, { point: CandidateEncodingParameters; gainPerSecond?: number; completionProbability?: number; expectedProbeMs?: number; prediction?: OptimStreamProbePrediction; exploration?: { candidatesEvaluated: number; positiveGainFraction: number; largestExpectedGainPerSecond: number | null } } | undefined> {
   // Exhausting new coordinates does not exhaust the joint action domain.
   // The coordinator still needs the frozen measured utility and coverage.
   if ((!pending.length && !feasibilityPolicy?.jointActionAcquisition) || budget && !(budget.remainingMs > 0)) return undefined
@@ -1721,9 +1997,11 @@ export function* optimStreamObjectiveSteps(
       ? Math.max(best, Math.min(1, score / 100)) : best
   }, 0)
   let best: Coordinate | undefined, bestGain = -1, bestSavings = -1, bestCost = Infinity, bestFinish = 1
+  let predictedCandidates = 0, positiveGainCandidates = 0
   let prediction: OptimStreamProbePrediction | undefined
   for (const candidate of candidates) {
     yield
+    predictedCandidates++
     const point = coordinate(candidate)
     const channels = predict(point)
     const [q, size, cost] = predictQuality ? [predictQuality(point)[0], ...channels] : channels
@@ -1741,6 +2019,7 @@ export function* optimStreamObjectiveSteps(
     if (!(finish > 0)) continue
     const sizeEvidence = sizeEvidenceWeight(point)
     const gain = finish * feasible * sizeEvidence * boundedQualityImprovement(incumbent, q.mean, q.sd) / seconds
+    if (gain > 0) positiveGainCandidates++
     const sizeGain = finish * sizeEvidence * boundedExpectedImprovement(0, size.mean, size.sd, 1)
     const betterQuality = gain > bestGain || gain === bestGain &&
       (sizeGain > bestSavings || sizeGain === bestSavings &&
@@ -1761,7 +2040,11 @@ export function* optimStreamObjectiveSteps(
       } : undefined
     }
   }
-  return best ? { point: best.point, gainPerSecond: bestGain, prediction, ...(budget ? {
+  return best ? { point: best.point, gainPerSecond: bestGain, prediction,
+    exploration: { candidatesEvaluated: predictedCandidates,
+      positiveGainFraction: predictedCandidates ? positiveGainCandidates / predictedCandidates : 0,
+      largestExpectedGainPerSecond: Number.isFinite(bestGain) ? bestGain : null },
+    ...(budget ? {
     completionProbability: bestFinish, expectedProbeMs: bestCost * 1000,
   } : {}) } : undefined
 }

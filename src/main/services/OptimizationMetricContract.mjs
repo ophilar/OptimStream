@@ -21,20 +21,15 @@ export function isOptimizationMetricBasis(value) {
     ['embedded', 'measured', 'unknown'].includes(m.rangeEvidence)
 }
 
-/** Decision margins used when independent finalist evidence compares nearby
- * quality-size points. Display precision remains separate from these margins. */
-export const OPTIMIZATION_DECISION_MARGINS = Object.freeze({
-  vmafMean: 0.05,
-  vmafP5: 0.05,
-  cambiMean: 0.05,
-  outputMb: 0.01,
-})
-
-/** Practical review bands for an observed uncalibrated point difference.
- * These bands describe follow-up priority. They are not acceptance gates. */
-export function uncalibratedQualityReviewBand(delta) {
+/** Classify an observed difference for review, not for admission or rejection. */
+export function uncalibratedQualityReviewBand(delta, bands) {
+  if (!Number.isFinite(delta) || !bands) return 'unresolved'
+  const { lowPriorityBelow, inspectScenesAt } = bands
+  if (!Number.isFinite(lowPriorityBelow) || !Number.isFinite(inspectScenesAt) ||
+      lowPriorityBelow <= 0 || inspectScenesAt <= lowPriorityBelow) return 'unresolved'
   const magnitude = Math.abs(delta)
-  return magnitude < 0.5 ? 'low-priority' : magnitude < 2 ? 'inconclusive' : 'inspect-scenes'
+  if (magnitude < lowPriorityBelow) return 'low-priority'
+  return magnitude < inspectScenesAt ? 'inconclusive' : 'inspect-scenes'
 }
 
 /** Compare the scoring contract, not the route by which color tags were established. */

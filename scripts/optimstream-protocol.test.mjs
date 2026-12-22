@@ -148,10 +148,29 @@ test('anchored discovery validates bounded recommendations, projection, source a
   const report={sourceIdentity:{kind:'filesystem-v1',key:h,bytes:'1000'},sourceBytes:1000,durationSeconds:10,
     qualityChoices:['transparent','balanced','maximum_savings'].map(profile=>({profile,status:'measurement_incomplete',reason:'cardinality-aware-recommendation-set'})),
     solverKind:'anchored-replacement-experimental',searchCompleteness:'incomplete',partial:true,decision:'sample-relative-recommendation',
+    stopReason:'measurement-deadline',
     measurementScope:h,measurementFingerprint:h,hardwareSnapshotFingerprint:h,measurementVersion:1,searchVersion:1,scoringEvidence:metricBasis,
     recommendations:[candidate],recommendationSet:{keys:[candidate.candidateKey],axes:['mean','p5','savings'],
       bounds:[1,2,3].map(k=>({k,lower:.1,upper:.1,gap:0}))},recommendationQualification:'relative-sample-recommendation'}
   assert.equal(validateAnchoredDiscoveryReport(report,h),report)
+  const tierCandidate={encoder:'x265',preset:'medium',outputBytes:80,sampledDurationSeconds:1,
+    vmafMean:97,vmafP5:95,cambiMean:0,metricBasis}
+  const tierReport={...report,qualityChoices:[
+    {profile:'transparent',status:'available',qualification:'relative-sample-recommendation',
+      estimatedOutputBytes:900,estimatedSavingsBytes:100,estimatedSavingsPercent:10,
+      estimatedEncodingSecondsUnavailableReason:'encoding effort not measured',candidate:tierCandidate},
+    {profile:'balanced',status:'measurement_incomplete',reason:'insufficient-profile-measurements'},
+    {profile:'maximum_savings',status:'measurement_incomplete',reason:'insufficient-profile-measurements'},
+  ]}
+  assert.equal(validateAnchoredDiscoveryReport(tierReport,h),tierReport)
+  assert.throws(()=>validateAnchoredDiscoveryReport({...tierReport,qualityChoices:[
+    {...tierReport.qualityChoices[0],estimatedEncodingSecondsUnavailableReason:undefined},
+    ...tierReport.qualityChoices.slice(1)]}),/quality tier choices/)
+  const completeTierReport={...report,searchCompleteness:'catalogue-exhausted',partial:false,qualityChoices:[
+    'transparent','balanced','maximum_savings'].map(profile=>({profile,status:'available',qualification:'relative-sample-recommendation',
+      estimatedOutputBytes:900,estimatedSavingsBytes:100,estimatedSavingsPercent:10,estimatedEncodingSeconds:1,candidate:tierCandidate}))}
+  assert.equal(validateAnchoredDiscoveryReport(completeTierReport,h),completeTierReport)
+  assert.throws(()=>validateAnchoredDiscoveryReport({...report,stopReason:undefined,catalogueCoverage:undefined}),/stop reason/)
   const modify=fields=>({...report,recommendations:[{...candidate,...fields}]})
   assert.throws(()=>validateAnchoredDiscoveryReport(modify({estimatedSavingsBytes:99})),/whole-file projection/)
   assert.throws(()=>validateAnchoredDiscoveryReport(modify({candidateKey:'stale'})),/candidate coordinate/)

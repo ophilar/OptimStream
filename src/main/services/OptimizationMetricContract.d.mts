@@ -7,3 +7,11 @@ export const VMAF_SCORE_MAXIMUM: 100
 export function vmafIncludesCambi(model: unknown): boolean
 export function isOptimizationMetricBasis(value: unknown): value is OptimizationMetricBasis
 export function sameOptimizationMetricContract(expected: unknown, observed: unknown): boolean
+
+export interface UncalibratedQualityReviewBands {
+  readonly lowPriorityBelow: number
+  readonly inspectScenesAt: number
+}
+
+export function uncalibratedQualityReviewBand(delta: number, bands?: UncalibratedQualityReviewBands):
+  'unresolved' | 'low-priority' | 'inconclusive' | 'inspect-scenes'

@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { gaussianAxisIntegral } from '@fluxcommon/optimization'
+import * as recommendations from '@main/services/OptimStreamRecommendationSet.mjs'
 import { nextOptimStreamProbeAsync, candidateEncodingKey, countResolvedOptimizationCoordinates } from '@main/services/MeasuredOptimizationPolicy'
 import { optimStreamObjectiveSteps, solveOptimStreamProbe, boundedQualityImprovement, createOptimStreamPosteriorCache, softCompressionSlope, logBoundedQualityImprovement, logNormalCdf, lowerBoundGaussianUpdate, calibratedAdaptiveParetoGap, titleLaneQualityPrior } from '@main/services/OptimStreamObjective'
 import { createOptimizationSolver } from '@main/services/OptimizationSolver'
@@ -101,7 +102,7 @@ describe('objective-driven OptimStream proposals', () => {
     const seen = [{ point: measured(a, { vmafP5: 95, vmafMean: 97, cambiMean: 0, outputBytes: 50 }), probeMs: 1000 }]
     const assessment = vi.fn(), stop = vi.fn()
     const result = solveOptimStreamProbe(catalogue, [b, software], [a], seen, 100, undefined, false, undefined, [],
-      { history: [], economics: { sourceDurationSeconds: 1, bytesPerComputeSecond: 1000 },
+      { history: [], activateStopping: true, economics: { sourceDurationSeconds: 1, bytesPerComputeSecond: 1000 },
         onEconomicAssessment: assessment, onEconomicStop: stop })
     expect(result).toBeUndefined()
     expect(stop).toHaveBeenCalledOnce()
@@ -109,12 +110,23 @@ describe('objective-driven OptimStream proposals', () => {
     expect(assessment.mock.calls[0][0].netValueBytes).toBeLessThan(0)
   })
 
+  it('keeps economic stopping in shadow mode unless explicitly activated', () => {
+    const a = point('a', 20), b = point('a', 22)
+    const seen = [{ point: measured(a, { outputBytes: 50, vmafP5: 95, vmafMean: 97 }), probeMs: 1000 }]
+    const stop = vi.fn()
+    const result = solveOptimStreamProbe([a, b], [b], [a], seen, 100, undefined, false, undefined, [], {
+      history: [], economics: { sourceDurationSeconds: 1, bytesPerComputeSecond: 1000 }, onEconomicStop: stop,
+    })
+    expect(result).toBeDefined()
+    expect(stop).not.toHaveBeenCalled()
+  })
+
   it('permits bounded economic stopping on the whole remaining utility cost bound', () => {
     const a = point('a', 20), b = point('a', 22), c = point('a', 24)
     const catalogue = [a, b, c]
     const seen = [{ point: measured(a, { outputBytes: 50 }), probeMs: 1000 }]
     const stop = vi.fn(), assessment = vi.fn()
-    const policy = { history: [], economics: { sourceDurationSeconds: 1, bytesPerComputeSecond: 1000 },
+    const policy = { history: [], activateStopping: true, economics: { sourceDurationSeconds: 1, bytesPerComputeSecond: 1000 },
       onEconomicStop: stop, onEconomicAssessment: assessment }
     const budget = { remainingMs: 10000 }
     expect(solveOptimStreamProbe(catalogue, [b,c], [a], seen, 100, budget, false, undefined, [], policy)).toBeUndefined()
@@ -143,7 +155,7 @@ describe('objective-driven OptimStream proposals', () => {
     const assessment = vi.fn(), stop = vi.fn()
     const run = (valuation: number) => solveOptimStreamProbe([a,b], [b], [a], seen, 100,
       { remainingMs: 60_000 }, false, undefined, [], {
-        history: [], economics: { sourceDurationSeconds: 1000, bytesPerComputeSecond: valuation },
+        history: [], activateStopping: true, economics: { sourceDurationSeconds: 1000, bytesPerComputeSecond: valuation },
         onEconomicAssessment: assessment, onEconomicStop: stop,
       })
     expect(run(1)?.point).toEqual(b)
@@ -192,10 +204,10 @@ describe('objective-driven OptimStream proposals', () => {
     const a = point('a', 20), b = point('a', 22), c = point('a', 24)
     const seen = [{ point: measured(a, { outputBytes: 90, vmafP5: 90, vmafMean: 95 }), probeMs: 1000 }]
     const assessment = vi.fn(), stop = vi.fn()
-    const run = (bytesPerComputeSecond: number, lookaheadRefinement?: {
-      initialFantasyCount: number; maxFantasyCount: number; absoluteTolerance: number
-    } | { requireCoverage: true }) => solveOptimStreamProbe([a,b,c], [b,c], [a], seen, 100, undefined, false, undefined, [],
-        { history: [], economics: { sourceDurationSeconds: 1000, bytesPerComputeSecond, lookaheadRefinement },
+    const run = (bytesPerComputeSecond: number, lookaheadRefinement: {
+      initialFantasyCount: number; maxFantasyCount: number; absoluteTolerance: number; requireCoverage?: boolean
+    } = { initialFantasyCount: 16, maxFantasyCount: 256, absoluteTolerance: .001 }) => solveOptimStreamProbe([a,b,c], [b,c], [a], seen, 100, undefined, false, undefined, [],
+        { history: [], activateStopping: true, economics: { sourceDurationSeconds: 1000, bytesPerComputeSecond, lookaheadRefinement },
           onEconomicAssessment: assessment, onEconomicStop: stop })
     // Locate a negative-value, still-shortlisted fixture. Costs above the
     // uncovered-volume bound bypass quadrature and do not test this gate.
@@ -211,15 +223,15 @@ describe('objective-driven OptimStream proposals', () => {
     expect(valuation).toBeDefined()
     expect(stop).toHaveBeenCalled()
     const automatic = assessment.mock.calls.at(-1)![0].lookahead
-    expect(automatic.refinement).toMatchObject({ status: 'stop-supported', basis: 'probe-cost-relative', optimalityCertified: false })
+    expect(automatic.refinement).toMatchObject({ status: 'stop-supported', basis: 'explicit-replay', optimalityCertified: false })
     expect(automatic.fantasies).toBeGreaterThanOrEqual(64)
     expect(automatic.fantasies).toBeLessThanOrEqual(256)
     expect(assessment.mock.calls.at(-1)![0].shortlistCoverage).toMatchObject({ status: 'enumerated', omitted: 0, strictReplay: false })
     stop.mockClear()
-    expect(run(valuation!, { requireCoverage: true })).toBeUndefined()
+    expect(run(valuation!, { initialFantasyCount: 16, maxFantasyCount: 256, absoluteTolerance: .001, requireCoverage: true })).toBeUndefined()
     expect(stop).toHaveBeenCalled()
     expect(assessment.mock.calls.at(-1)![0].shortlistCoverage).toMatchObject({ status: 'enumerated', omitted: 0, strictReplay: true })
-    expect(assessment.mock.calls.at(-1)![0].lookahead.refinement).toMatchObject({ status: 'stop-supported', basis: 'probe-cost-relative' })
+    expect(assessment.mock.calls.at(-1)![0].lookahead.refinement).toMatchObject({ status: 'stop-supported', basis: 'explicit-replay' })
     stop.mockClear()
     expect(run(valuation!, { initialFantasyCount: 4, maxFantasyCount: 16, absoluteTolerance: 1 })?.point).toBeDefined()
     const receipt = assessment.mock.calls.at(-1)![0]
@@ -275,7 +287,7 @@ describe('objective-driven OptimStream proposals', () => {
       const receipt = vi.fn(), forecast = vi.fn(), stop = vi.fn()
       const decision = solveOptimStreamProbe(domain, domain.filter(p => !rows.some(r => candidateEncodingKey(r.point) === candidateEncodingKey(p))),
         rows.map(r=>r.point), rows, 100, undefined, false, posteriorCache, [],
-        { history: [], economics: { sourceDurationSeconds: 1000, bytesPerComputeSecond },
+        { history: [], activateStopping: true, economics: { sourceDurationSeconds: 1000, bytesPerComputeSecond },
           onForecast: forecast, onEconomicAssessment: receipt, onEconomicStop: stop })
       const assessment = receipt.mock.calls[0][0]
       return { timing: assessment.objectiveTiming, evidence: { decision, forecasts: forecast.mock.calls,
@@ -944,6 +956,11 @@ it('keeps joint-action pricing available after the new-coordinate catalogue is e
   expect(decision.reason).toBe('no-eligible-coordinate')
   expect(decision.recommendationPhase).toMatchObject({phase:'recommendation-search',coverage:'model-covered',
     probePricing:{total:0,priced:0}})
+  expect(decision.recommendationPhase.recommendationStability).toMatchObject({
+    status:'model-covered', fullDomain:true, qualityBlockers:0, unresolvedCandidates:0,
+    posteriorRegretScope:'frozen-domain',
+    jointOutcomeModel:{axes:['mean','p5','log-rate','log-encode-effort'],observations:1,covarianceAvailable:false},
+  })
   expect(decision.recommendationPhase.remainingUtility).toBeCloseTo(1-.96*.9*.2)
   expect(decision.economicStop).toBeUndefined()
   const budgeted = { ...options, timeBudget: { remainingMs: 10_000 } }
@@ -959,6 +976,96 @@ it('keeps joint-action pricing available after the new-coordinate catalogue is e
   expect(failed.economicStop).toBeUndefined()
 })
 
+it('uses the explicit joint-payoff acquisition mode without changing the default', () => {
+  const a = point('p5', 20), b = point('p5', 25), c = point('p5', 30)
+  const rows = [
+    measured(a, { outputBytes: 40, vmafMean: 97, vmafP5: 94 }),
+    measured(b, { outputBytes: 60, vmafMean: 96, vmafP5: 92 }),
+  ]
+  const base = {
+    history: [], metricModel: 'vmaf_v1.0.16_3d0h',
+    recommendationQualityBasis: 'primary-reference' as const,
+    recommendationAcquisition: true,
+    recommendationSource: { sourceRate: 100, retainedRate: 0 },
+    economics: { sourceDurationSeconds: 10 },
+  }
+  const run = (mode?: 'shadow' | 'acquisition') => solveOptimStreamProbe(
+    [a, b, c], [c], rows,
+    rows.map(point => ({ point, probeMs: 1000 })), 100, undefined, false,
+    createOptimStreamPosteriorCache(), [],
+    { ...base, ...(mode ? { jointPayoffIntegration: { method: 'monte-carlo' as const, mode, sampleCount: 64 } } : {}) })
+  const shadow = run('shadow')
+  const active = run('acquisition')
+  expect(shadow?.prediction?.qualityDiscoveryAcquisition?.jointPayoffShadow?.replayInputs?.mode).toBe('shadow')
+  expect(active?.prediction?.qualityDiscoveryAcquisition?.jointPayoffShadow?.replayInputs?.mode).toBe('acquisition')
+  expect(active?.gainPerSecond).not.toBe(shadow?.gainPerSecond)
+  expect(() => solveOptimStreamProbe(
+    [a, b, c], [c], rows,
+    rows.map(point => ({ point, probeMs: 1000 })), 100, undefined, false,
+    createOptimStreamPosteriorCache(), [],
+    { ...base, jointPayoffIntegration: { method: 'gauss-hermite', mode: 'acquisition' as const } },
+  )).toThrow('Joint-payoff acquisition mode requires explicit Monte Carlo integration')
+})
+
+
+it('binds the live joint-payoff baseline to whole-file savings with retained streams', () => {
+  const a=point('p5',20), b=point('p5',25), c=point('p5',30)
+  const rows=[measured(a,{outputBytes:40,vmafMean:97,vmafP5:94}),measured(b,{outputBytes:60,vmafMean:96,vmafP5:92})]
+  const chosen=solveOptimStreamProbe([a,b,c],[c],rows,rows.map(point=>({point,probeMs:1000})),
+    80,undefined,false,createOptimStreamPosteriorCache(),[],{
+      history:[],metricModel:'vmaf_v1.0.16_3d0h',recommendationQualityBasis:'primary-reference',
+      recommendationAcquisition:true,recommendationSource:{sourceRate:100,retainedRate:20},
+      economics:{sourceDurationSeconds:10},
+    })
+  const receipt=chosen?.prediction?.qualityDiscoveryAcquisition?.jointPayoffShadow ??
+    chosen?.prediction?.recommendationAcquisition?.jointPayoffShadow
+  const replay=receipt?.replayInputs
+  expect(replay?.rateProjection).toBe('container-savings-v2')
+  expect(replay?.rateScale).toBeCloseTo(.8)
+  expect(replay?.baselinePoints.find(row=>row.key===candidateEncodingKey(a))?.savings).toBeCloseTo(.4)
+  expect(replay?.baselinePoints.find(row=>row.key===candidateEncodingKey(b))?.savings).toBeCloseTo(.2)
+})
+
+it('evaluates joint-payoff shadow only for the dispatched forecast, without changing its ranking', () => {
+  const a = point('p5', 20), b = point('p5', 25)
+  const alternatives = [22, 27, 30, 34].map(quality => point('p5', quality))
+  const rows = [
+    measured(a, { outputBytes: 40, vmafMean: 97, vmafP5: 94 }),
+    measured(b, { outputBytes: 60, vmafMean: 96, vmafP5: 92 }),
+  ]
+  const policy = {
+    history: [], metricModel: 'vmaf_v1.0.16_3d0h',
+    recommendationQualityBasis: 'primary-reference' as const,
+    recommendationAcquisition: true,
+    recommendationSource: { sourceRate: 100, retainedRate: 0 },
+    economics: { sourceDurationSeconds: 10 },
+  }
+  const run = (mode?: 'shadow' | 'acquisition') => solveOptimStreamProbe(
+    [a, b, ...alternatives], alternatives, rows,
+    rows.map(point => ({ point, probeMs: 1000 })), 100, undefined, false,
+    createOptimStreamPosteriorCache(), [],
+    { ...policy, ...(mode ? { jointPayoffIntegration: { method: 'monte-carlo' as const, mode, sampleCount: 64 } } : {}) })
+  const integration = vi.spyOn(recommendations, 'evaluateJointPosteriorHypervolumePayoff')
+  try {
+    const shadow = run('shadow')
+    expect(integration).toHaveBeenCalledTimes(1)
+    const receipt = shadow?.prediction?.qualityDiscoveryAcquisition?.jointPayoffShadow ??
+      shadow?.prediction?.recommendationAcquisition?.jointPayoffShadow
+    expect(receipt?.replayInputs?.candidateKey).toBe(candidateEncodingKey(shadow!.point))
+    expect(receipt?.scenarios).toBe(64)
+    integration.mockClear()
+    const defaultMode = run()
+    expect(integration).toHaveBeenCalledTimes(1)
+    expect(defaultMode?.point).toEqual(shadow?.point)
+    expect(defaultMode?.gainPerSecond).toBe(shadow?.gainPerSecond)
+    integration.mockClear()
+    const active = run('acquisition')
+    expect(active).toBeDefined()
+    expect(integration.mock.calls.length).toBeGreaterThan(1)
+  } finally {
+    integration.mockRestore()
+  }
+})
 
 it('reuses the exact previously fitted transfer experts for the next reveal without changing the posterior',()=>{
   const a=point('a',20),b=point('a',21),c=point('a',22),domain=[a,b,c]

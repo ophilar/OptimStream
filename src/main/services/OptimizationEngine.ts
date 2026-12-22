@@ -149,6 +149,7 @@ export interface MixedProbeCompanion {
 }
 
 export interface OptimizationEngineRun {
+  resumeAfterFinalistAudit?: boolean
   concurrentProbes?: boolean
   pipelinedPairs?: boolean
   deviceScheduler?: OptimizationDeviceScheduler
@@ -167,15 +168,16 @@ export interface OptimizationEngineRun {
   sizeLowerBounds?: readonly OptimStreamSizeLowerBound[]
   feasibilityPolicy?: OptimStreamProbeOptions['feasibilityPolicy']
   warmStarts?: OptimStreamProbeOptions['warmStarts']
+  stratifiedExploration?: OptimStreamProbeOptions['stratifiedExploration']
   onDecision?: OptimStreamProbeOptions['onDecision']
   onOrderedChoice?: (point: CandidateEncodingParameters | undefined) => void
   onDispatchBlocked?: (point: CandidateEncodingParameters, reason: 'deadline' | 'predicted-no-fit', remainingMs: number, estimateMs: number | undefined) => void
   onProbeStart?: (point: CandidateEncodingParameters, remainingMs: number) => void
   onAdmissionRejected?: (point: CandidateEncodingParameters, status: 'unsupported' | 'unverified') => void
-  measure: (point: CandidateEncodingParameters, dispatchStartedAt: number) => Promise<void>
+  measure: (point: CandidateEncodingParameters, dispatchStartedAt: number, dispatchDecision?: Parameters<NonNullable<OptimStreamProbeOptions['onDecision']>>[0]) => Promise<void>
   /** One alternative measurement action, or an explicit end to tuning without a whole-domain stopping claim. */
   refineBeforeProbe?: (decision: Parameters<NonNullable<OptimStreamProbeOptions['onDecision']>>[0] | undefined,
-    probeNomination: { points: readonly CandidateEncodingParameters[]; scoreCapacity: number }) => Promise<boolean | MixedProbeCompanion | 'defer-to-finalists'>
+    probeNomination: { points: readonly CandidateEncodingParameters[]; scoreCapacity: number }) => Promise<boolean | MixedProbeCompanion | 'defer-to-finalists' | 'return-audited-finalists'>
   /** Whole-action-domain economic receipt from the current decision epoch. */
   jointEconomicStop?: () => NonNullable<Parameters<NonNullable<OptimStreamProbeOptions['onDecision']>>[0]['economicStop']> | undefined
   initialConcurrentBatchCosts?: ReadonlyMap<string, readonly { elapsedMs: number; predictedMaxMs: number; scoreCapacity: number }[]>
@@ -213,6 +215,7 @@ export function createOptimizationEngine(deadline: number | (() => number), solv
   let previousLookahead: { candidates: number; fantasies: number; wallMs: number } | undefined
   const observedResiduals: OptimStreamForecastResiduals = { logRate: 0, p5: 0, mean: 0, logCambi: 0 }
   const dispatchDeferred = new Set<string>()
+  const batchCosts = new Map<string, { elapsedMs: number; predictedMaxMs: number; scoreCapacity: number }[]>()
   const unsupportedKeys = new Set<string>()
   const unresolvedReasons = new Map<string, string>()
   const activeCatalogueSizes = new Set<number>()
@@ -314,6 +317,13 @@ export function createOptimizationEngine(deadline: number | (() => number), solv
       return reason
     },
     async run(options: OptimizationEngineRun) {
+      if (options.resumeAfterFinalistAudit) {
+        // These are conclusions about the earlier time allocation, not
+        // evidence about a coordinate. Keep attempts and posterior state.
+        noProbeFits = false
+        deferredToFinalists = false
+        dispatchDeferred.clear()
+      }
       const { catalogue, measurements, attempted, admission, profile, maximumOutputBytesPerSecond,
         nativeBitDepth, signal, ordered, enforceBudget, maximumCandidates, probeWallMs, warmStarts } = options
       const calibrated = options.feasibilityPolicy?.calibration !== undefined
@@ -331,8 +341,10 @@ export function createOptimizationEngine(deadline: number | (() => number), solv
       type Decision = Parameters<NonNullable<OptimStreamProbeOptions['onDecision']>>[0]
       let latestDecision: Decision | undefined
       const batchDecisions = new Map<string, { decision: Decision | undefined; estimateMs: number | undefined; selectionMs: number | undefined }>()
-      const batchCosts = new Map<string, { elapsedMs: number; predictedMaxMs: number; scoreCapacity: number }[]>(
-        Array.from(options.initialConcurrentBatchCosts ?? [], ([key,rows])=>[key,[...rows]] as const))
+      if (!options.resumeAfterFinalistAudit) {
+        batchCosts.clear()
+        for (const [key, rows] of options.initialConcurrentBatchCosts ?? []) batchCosts.set(key,[...rows])
+      }
       let nextScoreCapacity=1
       let mixedCompanion: MixedProbeCompanion | undefined
       const devicePair = (points: readonly CandidateEncodingParameters[]) => JSON.stringify(points.map(p=>p.gpuId??null).sort())
@@ -370,7 +382,8 @@ export function createOptimizationEngine(deadline: number | (() => number), solv
               firstProbe: admission.firstProbe,
               reserveSoftwareProbe: !calibrated && maximumCandidates !== undefined &&
                 !admission.hasMeasurementSlot(maximumCandidates - 1),
-              probeWallMs, warmStarts, sizeLowerBounds: options.sizeLowerBounds, feasibilityPolicy, onDecision: decision => {
+              probeWallMs, warmStarts, stratifiedExploration: options.stratifiedExploration,
+              sizeLowerBounds: options.sizeLowerBounds, feasibilityPolicy, onDecision: decision => {
                 latestDecision = { ...decision, concurrentPricing: summarizeConcurrentActionDomain(
                   decision.recommendationPhase?.probePricing?.devices, batchCosts,
                   options.deviceScheduler?.maxScoreCapacity ?? 1, concurrent,pipelinedPairs) }
@@ -401,6 +414,7 @@ export function createOptimizationEngine(deadline: number | (() => number), solv
             const second = await engine.nextRound(signal, { catalogue, measurements,
               attempted: new Set([...attempted, candidateEncodingKey(first)]), profile, maximumOutputBytesPerSecond,
               probeOptions: { candidateKeys: allowed, firstProbe: false, probeWallMs, warmStarts,
+                stratifiedExploration: options.stratifiedExploration,
                 sizeLowerBounds: options.sizeLowerBounds, feasibilityPolicy,
                 onDecision: decision => {
                   secondDecision = { ...decision, restrictedNomination: true }
@@ -467,9 +481,13 @@ export function createOptimizationEngine(deadline: number | (() => number), solv
             nextScoreCapacity=1
             return [proposed[0]]
           }
+          if (alternative === 'return-audited-finalists') return []
           if (!alternative || alternative === 'defer-to-finalists') {
             if (options.refineBeforeProbe && solver.kind === 'anchored-replacement-experimental') {
-              const jointStop = !noProbeFits ? options.jointEconomicStop?.() : undefined
+              // Economic convergence is observational until its shadow
+              // evidence has been validated. The caller owns activation.
+              const jointStop = !noProbeFits && feasibilityPolicy?.activateStopping === true
+                ? options.jointEconomicStop?.() : undefined
               if (jointStop) {
                 economicStop = jointStop
                 noSafeProbe = false
@@ -528,7 +546,7 @@ export function createOptimizationEngine(deadline: number | (() => number), solv
             return
           }
           const before = measurements.length
-          await options.measure(point, dispatchStartedAt)
+          await options.measure(point, dispatchStartedAt, receipt?.decision)
           if (solver.kind === 'anchored-replacement-experimental') {
             const key = candidateEncodingKey(point)
             if (!liveObservationOrder.has(key)) liveObservationOrder.set(key, epoch)

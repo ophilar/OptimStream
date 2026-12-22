@@ -1,6 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { replayConvergenceShadow, shadowConvergenceDecision } from './optimstream-convergence-shadow.mjs'
+import { continuationEconomicsProgress, summarizeConvergenceDiagnostics } from './optimization-measure-synthetic.mjs'
 
 const basis = () => ({phase:'acquisition-decision', acquisitionScope:'unrestricted',
   continuation:{frozenAxes:['mean','p5','savings','encode-effort'], effortReference:2, projectionMatches:true,
@@ -67,3 +68,28 @@ test('continued exploration and terminal qualification are reported without hind
   assert.deepEqual(result.auditOnlyEvidence,{records:1,unpriced:1})
   assert.equal(result.changesSearch,false)
 })
+
+test('live convergence diagnostics preserve anchored progress and unresolved coverage',()=>{
+  const diagnostics=summarizeConvergenceDiagnostics({
+    recommendationSet:{bounds:[{lower:.31,upper:.47,gap:.16}]},
+    decision:{priority:.02,expectedProbeMs:5000,exploration:{positiveGainFraction:.25}},
+    measuredCount:4,attemptedCount:7,unsupportedCount:1,unresolvedCount:2,
+  })
+  assert.deepEqual(diagnostics,{anchoredHypervolume:.31,rawAnchoredHypervolume:.31,meaningfulAnchoredHypervolume:null,
+    anchoredHypervolumeGain:null,
+    anchoredHypervolumeUpper:.47,anchoredHypervolumeGap:.16,
+    predictedGainPerSecond:.02,predictedProbeCostSeconds:5,predictedGain:.1,meaningfulPredictedGainFraction:null,
+    materialGainBasis:'unresolved-joint-outcome',heuristicMaterialPredictedPositiveFraction:null,
+    largestPlausibleRemainingGain:null,measuredCount:4,attemptedCount:7,unsupportedCount:1,unresolvedCount:2,neighborhoodRepresentativeCount:null})
+  const receipt=continuationEconomicsProgress({economics:null,domains:[],controlContrast:false,qualityDiscovery:false,
+    projectionMatches:true,axes:['mean','p5'],effortReference:1,remainingUtility:.2,opportunityRate:.01,valuation:null,convergence:diagnostics})
+  assert.deepEqual(receipt.convergence,diagnostics)
+  const bound=summarizeConvergenceDiagnostics({decision:{
+    prediction:{materialGainBasis:'joint-hypervolume-frechet-lower-bound'},exploration:{positiveGainFraction:.25},
+  }})
+  assert.equal(bound.materialGainBasis,'joint-hypervolume-frechet-lower-bound')
+  assert.equal(bound.heuristicMaterialPredictedPositiveFraction,null)
+  assert.equal(bound.meaningfulPredictedGainFraction,null)
+})
+  assert.ok(Math.abs(summarizeConvergenceDiagnostics({recommendationSet:{bounds:[{lower:.31,upper:.47,gap:.16}]},previousAnchoredHypervolume:.2})
+    .anchoredHypervolumeGain-.11)<Number.EPSILON*8)

@@ -4,7 +4,7 @@ import { applyMeasuredEncoderControl } from '@main/services/transcoding/Optimiza
 import { optimStreamGrainRankingBasis, rankAlternativeMeasuredFinalists, summarizeMeasuredOptimizationQualityChoices, matchesCurrentMeasurementCacheScope, MEASUREMENT_VERSION, OPTIMIZATION_SEARCH_VERSION } from '@main/services/MeasuredOptimizationPolicy'
 import { createOptimizationEngine } from '@main/services/OptimizationEngine'
 import { createOptimizationSolver, optimizationSolverKinds, LexicographicOptimizationSolver, CurrentAdaptiveOptimizationSolver, ConstrainedParetoOptimizationSolver, HierarchicalFamilyOptimizationSolver } from '@main/services/OptimizationSolver'
-import { activeOptimStreamSearchCatalogue, buildOptimStreamControlCatalogue, createOptimStreamControlVerification, bestInBudgetOptimStreamObservation, inBudgetOptimStreamTradeoffs, inBudgetOptimStreamChoices, buildMeasuredSearchCatalogue, nextOptimStreamProbeAsync, buildJointComparisonLadder, eligibleCalibrationSeeds, buildAvailableCandidateLadder, buildCandidateLadder, isCompleteCalibrationObservation, calibrationInventoryKey, candidateDeviceKey, candidateFamilyKey, candidateEncodingKey, buildValidatedCalibrationEntries, summarizeCalibrationCoverage, findLongestContinuousLowVmafRun, getImpossibleQualityReason, getNonDominatedMeasuredCandidates, isMeasuredCandidateValidForCalibration, isValidOptimizationCalibrationEntry, nextCandidateSearch, scopedCalibrationEntries, selectCalibrationRepresentatives, selectMeasuredCandidate, type CalibrationCandidateEvidence, type CandidateEncodingParameters, type MeasuredCandidate, type OptimizationCalibrationEntry } from '@main/services/MeasuredOptimizationPolicy'
+import { activeOptimStreamSearchCatalogue, buildOptimStreamControlCatalogue, createOptimStreamControlVerification, bestInBudgetOptimStreamObservation, inBudgetOptimStreamTradeoffs, inBudgetOptimStreamChoices, buildMeasuredSearchCatalogue, nextOptimStreamProbeAsync, buildJointComparisonLadder, eligibleCalibrationSeeds, buildAvailableCandidateLadder, buildCandidateLadder, isCompleteCalibrationObservation, calibrationInventoryKey, candidateDeviceKey, candidateFamilyKey, candidateEncodingKey, buildValidatedCalibrationEntries, summarizeCalibrationCoverage, findLongestContinuousLowVmafRun, getImpossibleQualityReason, getNonDominatedMeasuredCandidates, isMeasuredCandidateValidForCalibration, meetsConfiguredQualityGate, isValidOptimizationCalibrationEntry, nextCandidateSearch, scopedCalibrationEntries, selectCalibrationRepresentatives, selectMeasuredCandidate, type CalibrationCandidateEvidence, type CandidateEncodingParameters, type MeasuredCandidate, type OptimizationCalibrationEntry } from '@main/services/MeasuredOptimizationPolicy'
 
 describe('measurement cache scope', () => {
   const cacheKey = 'a'.repeat(64), sourceSha256 = 'b'.repeat(64)
@@ -239,8 +239,11 @@ describe('OptimStream search catalogue', () => {
       estimatedSavingsPercent: 15, estimatedEncodingSeconds: 2.5, candidate: { gpuId: 'gpu', quality: 20 } })
     expect(summarizeMeasuredOptimizationQualityChoices({ ...source, maximumVideoBytesPerSecond: 70, candidates: [candidate] })
       .every(choice => choice.status === 'no_positive_savings')).toBe(true)
-    expect(summarizeMeasuredOptimizationQualityChoices({ ...source, candidates: [{ ...candidate, encodingDurationMs: undefined }] })[2]
-      .estimatedEncodingSeconds).toBeUndefined()
+    const unavailableEffort = summarizeMeasuredOptimizationQualityChoices({ ...source,
+      candidates: [{ ...candidate, encodingDurationMs: undefined }] })[2]
+    expect(unavailableEffort.estimatedEncodingSeconds).toBeUndefined()
+    expect(unavailableEffort.estimatedEncodingSecondsUnavailableReason)
+      .toBe('compatible-sampled-encode-effort-unavailable')
     expect(summarizeMeasuredOptimizationQualityChoices({ ...source, nonVideoBytesPerSecond: undefined, candidates: [candidate] })
       .every(choice => choice.status === 'measurement_incomplete' && choice.estimatedSavingsBytes === undefined)).toBe(true)
     const oversized = summarizeMeasuredOptimizationQualityChoices({ ...source, candidates: [{ ...candidate, outputBytes: 91 }] })
@@ -464,6 +467,13 @@ describe('selectMeasuredCandidate', () => {
     expect(isMeasuredCandidateValidForCalibration(candidate({ vmafP5: 91 }))).toBe(false)
     expect(isMeasuredCandidateValidForCalibration(candidate({ incompleteMeasurement: true }))).toBe(false)
     expect(isMeasuredCandidateValidForCalibration(candidate({ playbackBlockers: ['incompatible'] }))).toBe(false)
+  })
+
+  it('applies the configured maximum-savings gate to ordinary measured evidence', () => {
+    expect(meetsConfiguredQualityGate(candidate({}), 'maximum_savings')).toBe(true)
+    expect(meetsConfiguredQualityGate(candidate({ vmafMean: 92 }), 'maximum_savings')).toBe(false)
+    expect(meetsConfiguredQualityGate(candidate({ vmafP5: 87 }), 'maximum_savings')).toBe(false)
+    expect(meetsConfiguredQualityGate(candidate({ qualityRejectedReason: 'review' }), 'maximum_savings')).toBe(false)
   })
 
   it('builds candidates only for the explicitly selected encoder policy', () => {
@@ -1138,6 +1148,14 @@ describe('VMAF v1 model-qualified evidence', () => {
     // an all-low-quality panel cannot establish absolute acceptability.
     expect(selectMeasuredCandidate('maximum_savings', rows, 25)).toEqual(smallest)
     expect(inBudgetOptimStreamTradeoffs(rows, 100)).toContainEqual(smallest)
+  })
+
+  it('uses the best feasible quality as the relative reference when the highest point is oversized', () => {
+    const oversized = { ...sdr, outputBytes: 120, sampledDurationSeconds: 1, vmafP5: 99, vmafMean: 99, quality: 18 }
+    const feasible = { ...sdr, outputBytes: 80, sampledDurationSeconds: 1, vmafP5: 96, vmafMean: 97, quality: 24 }
+    const smaller = { ...sdr, outputBytes: 60, sampledDurationSeconds: 1, vmafP5: 94, vmafMean: 95, quality: 28 }
+    const choices = inBudgetOptimStreamChoices([oversized, feasible, smaller], 100)
+    expect(choices[0].candidate).toMatchObject({ outputBytes: 80, vmafP5: 96, vmafMean: 97 })
   })
 
   it('does not hide conflicting model or duplicate evidence for attempted settings', async () => {

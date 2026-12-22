@@ -197,9 +197,27 @@ export function validateAnchoredDiscoveryReport(report,expectedSourceKey){
     String(report.sourceBytes)!==report.sourceIdentity.bytes||!positive(report.durationSeconds))fail('source identity or dimensions')
   if(!Array.isArray(report.recommendations)||report.recommendations.length>3)fail('recommendation cardinality')
   const profiles=['transparent','balanced','maximum_savings']
+  const choiceStatuses = new Set(['available','quality_threshold_unmet','no_positive_savings','incompatible','measurement_incomplete'])
   if(!Array.isArray(report.qualityChoices)||report.qualityChoices.length!==profiles.length||
-    report.qualityChoices.some((choice,i)=>choice?.profile!==profiles[i]||choice.status!=='measurement_incomplete'||
-      !nonempty(choice.reason)||choice.candidate!==undefined||choice.selectionReceipt!==undefined))fail('legacy profile exclusion')
+    report.qualityChoices.some((choice,i)=>{
+      if(choice?.profile!==profiles[i]||!choiceStatuses.has(choice.status))return true
+      if(choice.status!=='available')return !nonempty(choice.reason)||choice.candidate!==undefined||choice.selectionReceipt!==undefined
+      const candidate=choice.candidate
+      return choice.qualification!=='relative-sample-recommendation'||
+        !candidate||!isOptimizationMetricBasis(candidate.metricBasis)||
+        !sameOptimizationMetricContract(report.scoringEvidence,candidate.metricBasis)||
+        !nonempty(candidate.encoder)||!nonempty(candidate.preset)||
+        !positive(candidate.outputBytes)||!positive(candidate.sampledDurationSeconds)||
+        !quality(candidate.vmafMean)||!quality(candidate.vmafP5)||
+        !Number.isFinite(candidate.cambiMean)||candidate.cambiMean<0||
+        !Number.isSafeInteger(choice.estimatedOutputBytes)||choice.estimatedOutputBytes<=0||
+        !Number.isSafeInteger(choice.estimatedSavingsBytes)||choice.estimatedSavingsBytes<=0||
+        choice.estimatedOutputBytes+choice.estimatedSavingsBytes!==report.sourceBytes||
+        choice.estimatedSavingsPercent!==100*choice.estimatedSavingsBytes/report.sourceBytes||
+        (choice.estimatedEncodingSeconds===undefined
+          ? !nonempty(choice.estimatedEncodingSecondsUnavailableReason)
+          : !positive(choice.estimatedEncodingSeconds)||choice.estimatedEncodingSecondsUnavailableReason!==undefined)
+    }))fail('quality tier choices')
   const receipts=report.selectionReceipts??[]
   if(!Array.isArray(receipts)||receipts.length>3)fail('selection receipts')
   if(report.decision==='unsupported-scoring-domain'){
@@ -215,6 +233,7 @@ export function validateAnchoredDiscoveryReport(report,expectedSourceKey){
     !hash(report.hardwareSnapshotFingerprint)||!Number.isSafeInteger(report.measurementVersion)||report.measurementVersion<=0||
     !Number.isSafeInteger(report.searchVersion)||report.searchVersion<=0||!isOptimizationMetricBasis(report.scoringEvidence))
     fail('search or measurement scope')
+  if(!nonempty(report.stopReason)&&!nonempty(report.catalogueCoverage?.stop))fail('stop reason')
   const keys=new Set(),qualified=[]
   const allowed=['relative-sample-recommendation','research-prefix-relative-recommendation',
     'adaptively-audited-relative-recommendation','independently-measured-relative-recommendation','calibrated-full-file-recommendation','audited-staging-recommendation']

@@ -839,6 +839,7 @@ type OptimStreamProbeDecision = {
   concurrentPricing?: ReturnType<typeof import('./OptimStreamRecommendationSet.mjs').summarizeConcurrentActionDomain>
   /** Frozen candidate pair considered against other actions before dispatch. */
   concurrentProposal?: { costSeconds: number; gainPerSecond: number }
+  exploration?: { candidatesEvaluated: number; positiveGainFraction: number; largestExpectedGainPerSecond: number | null }
   restrictedNomination?: true
   resolution?: { unsupportedCount: number; unresolvedAttempted: Array<{ key: string; reason: string }> }
   selectionTiming?: { preparationMs: number; objectiveMs: number; totalMs: number; cooperativeYields: number; predictedNoFit: number }
@@ -847,6 +848,7 @@ type OptimStreamProbeDecision = {
   optimizerWallMs?: number
   hybridNominations?: Array<{ strategy: 'lexicographic' | 'size-bracket'; point?: CandidateEncodingParameters; wallMs: number;
     reason?: OptimStreamProbeDecision['reason']; allocation?: OptimStreamProbeDecision['lexicographicAllocation'] }>
+  monotonicity?: ReturnType<typeof import('./OptimizationSolver').summarizeLocalMonotonicity>
   acquisitionScope?: { stage: 'hardware-seed' | 'hardware-preset' | 'control-contrast' | 'software-reserve' | 'unrestricted'; eligible: number; pending: number; retriedUnrestricted: boolean; retriedSeedDomain?: boolean; hardwarePresets?: { total: number; attempted: number; pendingUnattempted: number };
     controlContrast?: { stage: 'awaiting-coverage' | 'evaluated'; ready: number; deferred: number } }
 }
@@ -866,6 +868,8 @@ export type OptimStreamProbeOptions = {
   sizeLowerBounds?: readonly OptimStreamSizeLowerBound[]
   feasibilityPolicy?: OptimStreamFeasibilityPolicy
   warmStarts?: readonly { candidateKey: string; probeWallMs: number; sameSource?: true }[]
+  /** Deterministic, low-rate checks of underrepresented configuration strata. */
+  stratifiedExploration?: { seed: string; interval: number }
   timeBudget?: OptimStreamTimeBudget
   onDecision?: (decision: OptimStreamProbeDecision) => void
 }
@@ -904,13 +908,13 @@ export async function nextOptimStreamProbeAsync(
   let recommendationPhase: OptimStreamRecommendationPhase | undefined
   let acquisitionScope: OptimStreamProbeDecision['acquisitionScope']
   const choose = (reason: OptimStreamProbeDecision['reason'], point?: CandidateEncodingParameters,
-    model?: { gainPerSecond?: number; completionProbability?: number; expectedProbeMs?: number; prediction?: OptimStreamProbePrediction }) => {
+    model?: { gainPerSecond?: number; completionProbability?: number; expectedProbeMs?: number; prediction?: OptimStreamProbePrediction; exploration?: OptimStreamProbeDecision['exploration'] }) => {
     const totalMs = performance.now() - selectionStartedAt
     const objectiveMs = objectiveStartedAt === undefined ? 0 : performance.now() - objectiveStartedAt
     options.onDecision?.({ reason, point, pending: pending.length, observations: observations.length,
       selectionTiming: { preparationMs: Math.max(0, totalMs - objectiveMs), objectiveMs, totalMs, cooperativeYields, predictedNoFit },
       priority: model?.gainPerSecond, completionProbability: model?.completionProbability, expectedProbeMs: model?.expectedProbeMs,
-      prediction: model?.prediction, economicAssessment, recommendationPhase, acquisitionScope, ...(reason === 'objective-economic-stop' ? { economicStop } : {}),
+      prediction: model?.prediction, exploration: model?.exploration, economicAssessment, recommendationPhase, acquisitionScope, ...(reason === 'objective-economic-stop' ? { economicStop } : {}),
       ...(reason === 'objective-certified-gap' ? {
         calibratedOptimalityGapUpperBound: calibratedGap,
         optimalityGapTolerance: options.feasibilityPolicy?.calibration?.toleranceParetoPercent,
@@ -1097,9 +1101,9 @@ export async function nextOptimStreamProbeAsync(
     if (now >= deadline) return choose('objective-no-time-fit')
     if (step.done) {
       const model = step.value
-      if (!model && calibratedGap !== undefined && feasibilityPolicy?.calibration &&
+      if (!model && feasibilityPolicy?.activateStopping === true && calibratedGap !== undefined && feasibilityPolicy?.calibration &&
         calibratedGap <= feasibilityPolicy.calibration.toleranceParetoPercent) return choose('objective-certified-gap')
-      if (!model && economicStop) return choose('objective-economic-stop')
+      if (!model && feasibilityPolicy?.activateStopping === true && economicStop) return choose('objective-economic-stop')
       // A midpoint is a nomination, not the only permissible cold-lane
       // coordinate. Exhaust the ordinary seed domain before lifting coverage.
       if (!model && retrySeedDomain) {
@@ -1482,7 +1486,13 @@ function measuredKnee(rows: readonly MeasuredCandidate[], quality: (row: Measure
 function measuredProfileWinners(rows: readonly MeasuredCandidate[], cap?: number, economics?: OptimStreamEconomics) {
   const structural = comparableStructuralVmaf(rows)
   const order = measuredCandidateOrder(structural)
-  const highest = [...rows].sort(order)[0]
+  // The quality reference must be drawn from the feasible domain whenever a
+  // size ceiling exists. An oversized tuning point can inform the posterior,
+  // but it cannot define the quality allowance for a releasable result.
+  const referenceRows = cap !== undefined && Number.isFinite(cap) && cap > 0
+    ? rows.filter(row => measuredBytesPerSecond(row) < cap)
+    : rows
+  const highest = [...(referenceRows.length ? referenceRows : rows)].sort(order)[0]
   if (!highest) return undefined
   if (cap === undefined || !Number.isFinite(cap) || cap <= 0)
     return { transparent: highest, balanced: highest, maximum_savings: highest }
@@ -1629,6 +1639,7 @@ export interface OptimizationQualityChoice {
   estimatedSavingsBytes?: number
   estimatedSavingsPercent?: number
   estimatedEncodingSeconds?: number
+  estimatedEncodingSecondsUnavailableReason?: string
   metricBasis?: OptimizationMetricBasis
   structuralVmaf?: { mean: number; worstSceneP5: number }
   candidate?: ReturnType<typeof qualityChoiceCandidate>
@@ -1675,7 +1686,9 @@ export function summarizeMeasuredOptimizationQualityChoices(options: {
       return {
         ...result, status: 'available', qualification: 'relative-sample-recommendation',
         estimatedOutputBytes, estimatedSavingsBytes, estimatedSavingsPercent: 100 * estimatedSavingsBytes / sourceSize,
-        ...(effort === undefined ? {} : { estimatedEncodingSeconds: effort * sourceDurationSeconds / 1000 }),
+        ...(effort === undefined
+          ? { estimatedEncodingSecondsUnavailableReason: 'compatible-sampled-encode-effort-unavailable' }
+          : { estimatedEncodingSeconds: effort * sourceDurationSeconds / 1000 }),
         ...(candidate.metricBasis ? { metricBasis: candidate.metricBasis } : {}),
         ...(structural ? { structuralVmaf: { mean: structural.mean, worstSceneP5: structural.worstSceneP5 } } : {}),
         candidate: qualityChoiceCandidate(candidate),
@@ -1717,4 +1730,15 @@ function supportsHoldoutSearchPrior(candidate: MeasuredCandidate): boolean {
 export function isMeasuredCandidateValidForCalibration(candidate: MeasuredCandidate, profile: OptimizationQualityProfile = 'balanced'): boolean {
   if (candidate.metricBasis?.qualityContract === 'uncalibrated') return false
   return candidate.measuredRateControlMode === undefined && evaluateMeasuredCandidates(profile, [candidate])[0].passed
+}
+
+/** Apply an existing configured tier gate to ordinary measured evidence.
+ * This is admission policy, not calibration and not a new threshold. */
+export function meetsConfiguredQualityGate(
+  candidate: MeasuredCandidate, profile: OptimizationQualityProfile,
+): boolean {
+  if (!isComparableOptimStreamObservation(candidate)) return false
+  const gates = QUALITY_GATES[profile]
+  return candidate.vmafMean >= gates.vmafMean && candidate.vmafP5 >= gates.vmafP5 &&
+    (vmafIncludesCambi(candidate.metricBasis?.model) || candidate.cambiMean <= gates.cambiMean)
 }

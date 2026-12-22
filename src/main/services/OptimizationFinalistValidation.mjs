@@ -1,6 +1,6 @@
 import { measuredRecommendationSet, isFeasibleAnchoredRecommendation, recommendationQuality, matchedRecommendationPanelEvidence, nominateAuditReplacementPool, estimateConcurrentBatchCost } from './OptimStreamRecommendationSet.mjs'
 import { candidateEncodingKey, optimStreamMeasurementKey } from './transcoding/OptimStreamSourceIdentity.mjs'
-import { OPTIMIZATION_DECISION_MARGINS, sameOptimizationMetricContract, vmafIncludesCambi } from './OptimizationMetricContract.mjs'
+import { sameOptimizationMetricContract } from './OptimizationMetricContract.mjs'
 
 /** Held-out panel and budget are identical in both live entry points. */
 export const FINALIST_VALIDATION_POSITIONS = Object.freeze([0.25, 0.65, 0.75])
@@ -8,6 +8,13 @@ export const FINALIST_VALIDATION_WINDOW_SECONDS = 1
 export const COMPLETED_OUTPUT_VALIDATION_POSITIONS = Object.freeze([0.20, 0.40, 0.80])
 export function finalistValidationReserveMs(searchBudgetMs) {
   return searchBudgetMs >= 30_000 ? Math.floor(searchBudgetMs * 0.2) : 0
+}
+
+/** A finalist panel may start only while the total operational deadline is
+ * still live. An expired run must return incomplete evidence, not begin new
+ * qualification work. */
+export function finalistPanelMayStart({ validationAborted, totalDeadline, now = performance.now() }) {
+  return validationAborted !== true && now < totalDeadline
 }
 
 /** Empirical planning estimate, not a runtime guarantee. Only completed,
@@ -44,7 +51,8 @@ export function createOptimizationTimeBudget(totalMs, { reserveFinalist = true, 
   if (totalMs === undefined) {
     const signal = parentSignal ?? new AbortController().signal
     return { reserveMs: 0, tuningDeadline: Infinity, totalDeadline: Infinity, tuningTimeout: undefined,
-      searchSignal: signal, validationSignal: signal, reserveForFinalists: () => false, reconcileFinalistReserve: () => false }
+      searchSignal: signal, validationSignal: signal, reserveForFinalists: () => false, reconcileFinalistReserve: () => false,
+      resumeTuningAfterAudit: () => false }
   }
   if (!Number.isSafeInteger(totalMs) || totalMs < 1) throw new RangeError('Optimization time budget must be positive integer milliseconds')
   const startedAt = performance.now()
@@ -53,9 +61,12 @@ export function createOptimizationTimeBudget(totalMs, { reserveFinalist = true, 
   const combine = timeout => parentSignal && timeout ? AbortSignal.any([parentSignal, timeout]) : timeout ?? parentSignal
   const validationSignal = combine(totalTimeout)
   // Capture and unbounded paths retain their existing single deadline.
-  const tuningController = enforceTuning && reserveFinalist ? new AbortController() : undefined
-  const tuningTimeout = enforceTuning ? tuningController?.signal ?? totalTimeout : undefined
-  const searchSignal = tuningTimeout === totalTimeout ? validationSignal : combine(tuningTimeout)
+  let tuningController = enforceTuning && reserveFinalist ? new AbortController() : undefined
+  let tuningTimeout = enforceTuning ? tuningController?.signal ?? totalTimeout : undefined
+  // With zero reserve both deadlines coincide. Clearing the tuning timer
+  // when validation aborts must not let in-flight tuning survive the job.
+  let searchSignal = tuningController ? AbortSignal.any([validationSignal, tuningController.signal])
+    : enforceTuning ? validationSignal : parentSignal
   let timer
   const clear = () => clearTimeout(timer)
   const arm = () => {
@@ -77,7 +88,22 @@ export function createOptimizationTimeBudget(totalMs, { reserveFinalist = true, 
   return {
     get reserveMs() { return reserveMs },
     get tuningDeadline() { return startedAt + totalMs - reserveMs },
-    totalDeadline: startedAt + totalMs, tuningTimeout, searchSignal, validationSignal,
+    totalDeadline: startedAt + totalMs, get tuningTimeout() { return tuningTimeout },
+    get searchSignal() { return searchSignal }, validationSignal,
+    // The caller must have settled its held-out panel. Only the tuning
+    // deadline is reopened; both passes share the original total deadline.
+    resumeTuningAfterAudit() {
+      if (!evidenceDrivenReserve || !reserveMs || !tuningController || validationSignal.aborted ||
+          performance.now() >= startedAt + totalMs) return false
+      clear()
+      reserveMs = 0
+      tuningController = new AbortController()
+      tuningTimeout = tuningController.signal
+      searchSignal = AbortSignal.any([validationSignal, tuningTimeout])
+      searchSignal.addEventListener('abort', clear, { once: true })
+      arm()
+      return !searchSignal.aborted
+    },
     reconcileFinalistReserve(estimatedMs) {
       if (!reserveFinalist || !evidenceDrivenReserve || !Number.isFinite(estimatedMs) || estimatedMs < 0 ||
           searchSignal?.aborted || validationSignal.aborted) return false
@@ -94,6 +120,21 @@ export function createOptimizationTimeBudget(totalMs, { reserveFinalist = true, 
       return true
     },
   }
+}
+
+/** Reopen the same tuning budget only after a complete panel. Further
+ * cycles require a strictly larger set of exact settled audit receipts;
+ * cache-only reranking or unproductive work cannot repeat the handoff. */
+export async function recycleProgressiveAuditReserve(budget,state,runCycle){
+  while(state.blockedByReserve&&state.panel?.status==='panel-observed'){
+    const releasedReserveMs=budget.reserveMs
+    if(!budget.resumeTuningAfterAudit())break
+    const next=await runCycle(state,{releasedReserveMs,remainingMs:Math.max(0,budget.tuningDeadline-performance.now())})
+    const newAuditEvidence=next.settledAudits>state.settledAudits
+    state=next
+    if(!newAuditEvidence)break
+  }
+  return state
 }
 
 /** Check only producer bindings here; never trust caller-supplied quality
@@ -156,6 +197,14 @@ export function evaluateFinalistMeasurement(policy, profile, maximumOutputBytesP
   const row = result.candidates[0]
   if (!row || row.incompleteMeasurement && !row.qualityRejectedReason && !row.playbackBlockers?.length) {
     return { status: 'insufficient', reason: 'no-comparable-audit-measurement' }
+  }
+  // Admission precedes relative ranking. A single low-quality finalist must
+  // not become its own quality reference merely because no better row is in
+  // the panel. Reuse the policy's existing tier gate when the policy exposes
+  // it; replay-only policy doubles may omit this optional hook.
+  if (typeof policy.meetsConfiguredQualityGate === 'function' &&
+      !policy.meetsConfiguredQualityGate(row, profile)) {
+    return { status: 'rejected', reason: 'quality_threshold_unmet', measurement: row }
   }
   try {
     policy.selectMeasuredCandidate(profile, [row], maximumOutputBytesPerSecond)
@@ -403,17 +452,10 @@ export function selectIndependentPanelFinalist(policy, profile, cap, economics, 
   const eligible = observations.filter(row => row.status === 'passed').map(row => row.measurement)
   if (!eligible.length) return { status: 'no-audited-qualifier', observations }
   try {
-    // Independent evidence is authoritative for finalist choice. A smaller
-    // candidate may win inside the quality margin, while a materially lower
-    // validated quality point cannot win solely because it is compact.
-    const includeBanding = !eligible.every(row => vmafIncludesCambi(row.metricBasis?.model))
-    const qualityLeader = [...eligible].sort((left, right) =>
-      right.vmafMean - left.vmafMean || right.vmafP5 - left.vmafP5 || (includeBanding ? left.cambiMean - right.cambiMean : 0))[0]
-    const withinDecisionMargin = eligible.filter(candidate =>
-      candidate.vmafMean >= qualityLeader.vmafMean - OPTIMIZATION_DECISION_MARGINS.vmafMean &&
-      candidate.vmafP5 >= qualityLeader.vmafP5 - OPTIMIZATION_DECISION_MARGINS.vmafP5 &&
-      (!includeBanding || candidate.cambiMean <= qualityLeader.cambiMean + OPTIMIZATION_DECISION_MARGINS.cambiMean))
-    const winner = policy.selectMeasuredCandidate(profile, withinDecisionMargin, cap, economics)
+    // Independent evidence is authoritative for finalist choice. Practical
+    // equivalence belongs to the calibrated recommendation projection and is
+    // never an implicit release gate here.
+    const winner = policy.selectMeasuredCandidate(profile, eligible, cap, economics)
     return { status: 'validated', winner, observations }
   } catch (error) {
     if (!(error instanceof policy.MeasuredQualityError)) throw error
@@ -501,6 +543,11 @@ export function createProgressiveAuditReceiptCache(measureBlock, readBlock, pool
         }
         return receipt
       }catch(error){receipts.delete(key);throw error}
+    },
+    settledCount(){
+      let count=0
+      for(const entry of receipts.values())if(entry.receipt)count++
+      return count
     },
     completedTimings(){
       return [...receipts.entries()].flatMap(([key,entry])=>{
@@ -618,10 +665,51 @@ export function planProgressiveReserve(roles,windows,{price,history,pipelinedPai
     reserveMs:blocks?Math.ceil(coldPreparationMs+elapsed*1000):0}
 }
 
+function auditReplacementKeys(nominationCandidates,projection,axes,excluded,admitted,nominationAdmission=()=>true){
+  if(!excluded.size)return []
+  const alternative=measuredRecommendationSet(nominationCandidates.filter(row=>nominationAdmission(row)&&!excluded.has(candidateEncodingKey(row))),projection)
+  return alternative?.keys.length&&JSON.stringify(alternative.axes)===JSON.stringify(axes)
+    ?alternative.keys.filter(key=>!admitted.has(key)):[]
+}
+
+/** Check the settled final-prefix nominations before restoring speculative
+ * reserve. A failed/incomplete prefix may still need earlier catch-up;
+ * when all blocks are present, use the actual final replacement selector. */
+export function progressiveAuditHasPendingWork({keys,nominationCandidates,tuningSet,options,progressForKey,nominationAdmission=()=>true}){
+  const projection={...options,effortReference:tuningSet.effortReference,includeEffort:tuningSet.axes.includes('encode-effort')}
+  const admitted=new Set(keys),excluded=new Set()
+  for(const key of admitted){
+    const progress=progressForKey(key)
+    if(!progress.complete)return true
+    if(!isFeasibleAnchoredRecommendation(progress.pooled,projection))excluded.add(key)
+  }
+  for(;;){
+    const replacements=auditReplacementKeys(nominationCandidates,projection,tuningSet.axes,excluded,admitted,nominationAdmission)
+    if(!replacements.length)return false
+    for(const key of replacements){
+      const progress=progressForKey(key)
+      if(!progress.complete)return true
+      if(!isFeasibleAnchoredRecommendation(progress.pooled,projection))excluded.add(key)
+      admitted.add(key)
+    }
+  }
+}
+
 export async function auditProgressiveRecommendationSet({tuningCandidates,nominationCandidates=tuningCandidates,tuningSet,options,
-  windows,signal,measureBlock,poolBlocks,includeReplacements=false,onPrefix,allowAdaptiveStop=false,selectBatch,measureBatch}) {
+  windows,signal,measureBlock,poolBlocks,includeReplacements=false,onPrefix,allowAdaptiveStop=false,selectBatch,measureBatch,
+  nominationAdmission=()=>true}) {
   const observations=[],prefixes=[],replacementEvents=[]
   let replacementPool
+  const admittedResult=result=>{
+    if(!result?.recommendations)return result
+    const recommendations=result.recommendations.filter(nominationAdmission)
+    if(!result.set)return {...result,recommendations}
+    const set=recommendations.length
+      ? measuredRecommendationSet(recommendations,{...options,effortReference:result.set.effortReference,
+          includeEffort:result.set.axes.includes('encode-effort')})
+      : {...result.set,keys:[],bounds:[]}
+    return {...result,recommendations,set:set??{...result.set,keys:[],bounds:[]}}
+  }
   const incomplete=(reason,status='panel-incomplete')=>({status,reason,observations,prefixes,
     recommendations:[],qualification:'insufficient-validation',statisticalCoverage:false,replacementPool,replacementEvents})
   if(!tuningSet?.keys.length)return incomplete('no-tuning-set','no-observed-recommendations')
@@ -635,7 +723,7 @@ export async function auditProgressiveRecommendationSet({tuningCandidates,nomina
     nominationCandidates.some(row=>!byKey.has(candidateEncodingKey(row))||
       !sameOptimizationMetricContract(byKey.get(candidateEncodingKey(row)).metricBasis,row.metricBasis))))
     throw new Error('Invalid fidelity nomination domain')
-  replacementPool=includeReplacements?nominateAuditReplacementPool(nominationCandidates,tuningSet,options):undefined
+  replacementPool=includeReplacements?nominateAuditReplacementPool(nominationCandidates.filter(nominationAdmission),tuningSet,options):undefined
   if(includeReplacements&&!replacementPool)return incomplete('unavailable-replacement-projection')
   const frozen=(replacementPool?.keys??tuningSet.keys).map(key=>{
     const candidate=byKey.get(key)
@@ -703,21 +791,15 @@ export async function auditProgressiveRecommendationSet({tuningCandidates,nomina
       if(index===windows.length-1) for(const row of rows){
         if(!isFeasibleAnchoredRecommendation(row,projection))excluded.add(candidateEncodingKey(row))
       }
-      if(excluded.size){
-        const remaining=nominationCandidates.filter(row=>!excluded.has(candidateEncodingKey(row)))
-        const alternative=measuredRecommendationSet(remaining,projection)
-        if(alternative?.keys.length&&JSON.stringify(alternative.axes)===JSON.stringify(tuningSet.axes)){
-          const additions=alternative.keys.filter(key=>!admitted.has(key))
-          if(additions.length){
-            for(const key of additions){
-              admitted.add(key)
-              frozen.push({key,candidate:byKey.get(key),blocks:[],rejected:false})
-            }
-            replacementEvents.push({blocks:index+1,excluded:[...excluded],nominated:additions,
-              evidence:'audit-feedback-tuning-counterfactual',statisticalCoverage:false})
-            continue
-          }
+      const additions=auditReplacementKeys(nominationCandidates,projection,tuningSet.axes,excluded,admitted,nominationAdmission)
+      if(additions.length){
+        for(const key of additions){
+          admitted.add(key)
+          frozen.push({key,candidate:byKey.get(key),blocks:[],rejected:false})
         }
+        replacementEvents.push({blocks:index+1,excluded:[...excluded],nominated:additions,
+          evidence:'audit-feedback-tuning-counterfactual',statisticalCoverage:false})
+        continue
       }
     }
     // Only a complete matched domain can contribute panel residuals. A
@@ -730,15 +812,16 @@ export async function auditProgressiveRecommendationSet({tuningCandidates,nomina
     if(onPrefix)prefix.calibratedDecision=await onPrefix({blocks:index+1,rows,set,rejectedKeys:frozen.filter(e=>e.rejected).map(e=>e.key)})
     prefixes.push(prefix)
     if(allowAdaptiveStop&&index+1<windows.length&&set.keys.length&&prefix.calibratedDecision?.auditStop?.stop===true){
-      return {status:'panel-prefix-observed',observations,prefixes,...last,replacementPool,replacementEvents,
+      return admittedResult({status:'panel-prefix-observed',observations,prefixes,...last,replacementPool,replacementEvents,
         qualification:'research-prefix-adequate',auditStop:prefix.calibratedDecision.auditStop,statisticalCoverage:false}
+      )
     }
     break
     }
     if(frozen.every(e=>e.rejected))break
   }
-  return {status:'panel-observed',observations,prefixes,...last,replacementPool,replacementEvents,
-    qualification:'independent-panel-measured',statisticalCoverage:false}
+  return admittedResult({status:'panel-observed',observations,prefixes,...last,replacementPool,replacementEvents,
+    qualification:'independent-panel-measured',statisticalCoverage:false})
 }
 
 

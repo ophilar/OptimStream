@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
+import { optimizationQualityReviewPolicyFor, parseOptimizationQualityReviewPolicy } from '../src/main/config/OptimizationQualityReviewPolicy.mjs'
+import { uncalibratedQualityReviewBand } from '../src/main/services/OptimizationMetricContract.mjs'
 import { vmafIncludesCambi, LEGACY_VMAF_MODEL, isOptimizationMetricBasis, sameOptimizationMetricContract, SDR_VMAF_V1_MODEL, HDR_VMAF_V1_MODEL } from '../src/main/services/OptimizationMetricContract.mjs'
 
 test('only the integrated metric versions remove separate CAMBI decisions', () => {
@@ -24,4 +26,37 @@ test('rejects missing, malformed and unsupported metric evidence even when both 
     assert.equal(sameOptimizationMetricContract(invalid, invalid), false)
     assert.equal(sameOptimizationMetricContract(basis, invalid), false)
   }
+})
+
+test('ordinary editable YAML boundaries control absolute mean/P5 review independently', () => {
+  const policy = optimizationQualityReviewPolicyFor(SDR_VMAF_V1_MODEL)
+  assert.equal(policy.intent, 'review-only')
+  const { lowPriorityBelow, inspectScenesAt } = policy.bands
+  assert.equal(uncalibratedQualityReviewBand(lowPriorityBelow / 2, policy.bands), 'low-priority')
+  assert.equal(uncalibratedQualityReviewBand(-lowPriorityBelow, policy.bands), 'inconclusive')
+  assert.equal(uncalibratedQualityReviewBand(-inspectScenesAt, policy.bands), 'inspect-scenes')
+  assert.equal(uncalibratedQualityReviewBand(NaN, policy.bands), 'unresolved')
+  assert.equal(uncalibratedQualityReviewBand(3, optimizationQualityReviewPolicyFor(HDR_VMAF_V1_MODEL)?.bands), 'unresolved')
+  const edited = parseOptimizationQualityReviewPolicy(editedBlockPolicy)
+  assert.equal(uncalibratedQualityReviewBand(3, edited.bands), 'inconclusive')
+  assert.equal(uncalibratedQualityReviewBand(-4, edited.bands), 'inspect-scenes')
+})
+
+const editedBlockPolicy = `# This is ordinary block YAML.
+version: 1
+intent: review-only
+model: ${SDR_VMAF_V1_MODEL}
+bands:
+  lowPriorityBelow: 1
+  inspectScenesAt: 4
+`
+
+test('rejects unknown schema versions, fields, duplicates and invalid boundaries', () => {
+  for (const invalid of [
+    editedBlockPolicy.replace('version: 1', 'version: 2'),
+    editedBlockPolicy + 'materiality: 2\n',
+    editedBlockPolicy.replace('inspectScenesAt: 4', 'inspectScenesAt: 1'),
+    editedBlockPolicy.replace('inspectScenesAt: 4', 'inspectScenesAt: .inf'),
+    editedBlockPolicy + '  inspectScenesAt: 5\n',
+  ]) assert.throws(() => parseOptimizationQualityReviewPolicy(invalid))
 })

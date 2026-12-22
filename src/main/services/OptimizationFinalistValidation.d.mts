@@ -8,6 +8,7 @@ export interface IndependentValidationPlan {
   overlaps: Array<{ windowIndex: number; with: string }>
   independent: boolean
 }
+export declare function finalistPanelMayStart(options: { validationAborted: boolean; totalDeadline: number; now?: number }): boolean
 export type FinalistMeasurement =
   | { status: 'passed'; measurement: MeasuredCandidate }
   | { status: 'rejected'; reason: string; measurement?: MeasuredCandidate; sampledSavingsRejection?: SampledSavingsRejection }
@@ -41,6 +42,7 @@ export function createOptimizationTimeBudget(totalMs: number | undefined, option
   searchSignal: AbortSignal | undefined; validationSignal: AbortSignal;
   reserveForFinalists(estimatedMs: number): boolean;
   reconcileFinalistReserve(estimatedMs: number): boolean;
+  resumeTuningAfterAudit(): boolean;
 }
 export function evaluateFinalistMeasurement(
   policy: Pick<typeof import('./MeasuredOptimizationPolicy'), 'selectMeasuredCandidate' | 'MeasuredQualityError'>,
@@ -91,6 +93,7 @@ export function auditProgressiveRecommendationSet(options: {
   measureBlock(candidate: MeasuredCandidate, index: number, window: SampleWindow): Promise<{
     candidate?: MeasuredCandidate; sample?: import('./MeasuredOptimizationPolicy').MeasuredCandidateSample } | undefined>;
   poolBlocks(blocks: readonly {candidate:MeasuredCandidate;sample:import('./MeasuredOptimizationPolicy').MeasuredCandidateSample}[]): MeasuredCandidate | undefined;
+  nominationAdmission?: (candidate: MeasuredCandidate) => boolean;
 }): Promise<{
   status:string;reason?:string;observations:unknown[];prefixes:unknown[];
   recommendations:MeasuredCandidate[];qualification:string;statisticalCoverage:false

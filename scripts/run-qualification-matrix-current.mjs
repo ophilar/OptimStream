@@ -6,7 +6,18 @@ import { assertMatrixSourcePin, loadMatrixSourcePins, readMatrixJson, requireMat
 const outputRoot = requireMatrixPath('OPTIMSTREAM_MATRIX_OUTPUT')
 const baselineRoot = requireMatrixPath('OPTIMSTREAM_MATRIX_BASELINE')
 const currentRoot = process.cwd()
+const qualityProfile = process.env.OPTIMSTREAM_MATRIX_QUALITY_PROFILE
+const timeoutSeconds = process.env.OPTIMSTREAM_MATRIX_TIMEOUT_SECONDS === undefined ? 180 : Number(process.env.OPTIMSTREAM_MATRIX_TIMEOUT_SECONDS)
+const requestedTitle = process.env.OPTIMSTREAM_MATRIX_TITLE
+if (!Number.isInteger(timeoutSeconds) || timeoutSeconds < 1 || timeoutSeconds > 86400) {
+  throw new Error('matrix timeout must be a positive bounded integer')
+}
+if (qualityProfile !== undefined && !['transparent', 'balanced', 'maximum_savings'].includes(qualityProfile)) {
+  throw new Error(`unsupported matrix quality profile: ${qualityProfile}`)
+}
 const roster = loadMatrixSourcePins(requireMatrixPath('OPTIMSTREAM_MATRIX_INPUTS'))
+  .filter(pin => requestedTitle === undefined || pin.label === requestedTitle)
+if (!roster.length) throw new Error(`matrix title not found: ${requestedTitle}`)
 for (const pin of roster) {
   assertMatrixSourcePin(pin)
   if (typeof pin.samplingPlanDatabase !== 'string' || !path.isAbsolute(pin.samplingPlanDatabase)
@@ -63,7 +74,8 @@ for (const [index, title] of roster.entries()) {
       const started = Date.now()
       append({ event: 'run-started', title: title.label, arm: arm.name, pass })
       assertMatrixSourcePin(title)
-      const code = run(arm.root, profile, { protocolVersion: 2, sourcePath: title.sourcePath, expectedSourceKey: identities[arm.name], timeoutSeconds: 180 }, target)
+      const code = run(arm.root, profile, { protocolVersion: 2, sourcePath: title.sourcePath, expectedSourceKey: identities[arm.name], timeoutSeconds,
+        ...(qualityProfile ? { qualityProfile } : {}) }, target)
       assertMatrixSourcePin(title)
       let summary = {}
       try {
@@ -71,7 +83,7 @@ for (const [index, title] of roster.entries()) {
         const report = response.report
         const plan = plans[arm.name], audit = report?.finalistValidation?.plan?.windows
         summary = { status: report?.searchCompleteness, decision: report?.decision,
-          stopReason: report?.catalogueCoverage?.stop, measurements: report?.measurements?.length,
+          stopReason: report?.stopReason ?? report?.catalogueCoverage?.stop, measurements: report?.measurements?.length,
           recommendations: report?.recommendations?.length, errorKind: response.error?.kind,
           plannedTuningMatches: report ? report.samplePlan?.samplingPlanKey === plan.samplingPlanKey
             && windowGeometry(report.samplePlan?.windows) === windowGeometry(plan.windows) : undefined,

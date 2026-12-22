@@ -13,13 +13,15 @@
   "scripts": {
     "setup": "node scripts/setup-fluxcommon.mjs && npm install",
     "start": "node scripts/optimization-replay.mjs",
+    "validate:vmafx-bundle": "node scripts/validate-vmafx-bundle.mjs",
     "test": "vitest run && npm run test:benchmark",
-    "test:benchmark": "node --test scripts/filesystem-identity.test.mjs scripts/optimstream-protocol.test.mjs scripts/metric-contract.test.mjs scripts/file-hash.test.mjs scripts/benchmark-resources.test.mjs scripts/benchmark-gpu-resources.test.mjs scripts/calibration-output-evaluation.test.mjs scripts/calibration-benchmark-cleanup.test.mjs scripts/optimization-replay.test.mjs scripts/optimstream-review-resume.test.mjs scripts/optimstream-recommendation-set.test.mjs scripts/qualification-matrix-inputs.test.mjs scripts/output-quality-shadow.test.mjs"
+    "test:benchmark": "node --test scripts/filesystem-identity.test.mjs scripts/optimstream-protocol.test.mjs scripts/metric-contract.test.mjs scripts/file-hash.test.mjs scripts/benchmark-resources.test.mjs scripts/benchmark-gpu-resources.test.mjs scripts/calibration-output-evaluation.test.mjs scripts/calibration-benchmark-cleanup.test.mjs scripts/optimization-replay.test.mjs scripts/optimstream-review-resume.test.mjs scripts/optimstream-recommendation-set.test.mjs scripts/optimization-outcome-resolution.test.mjs scripts/qualification-matrix-inputs.test.mjs scripts/output-quality-shadow.test.mjs scripts/optimstream-convergence-shadow.test.mjs scripts/validate-vmafx-bundle.test.mjs"
   },
   "dependencies": {
     "@fluxcommon/optimization": "file:vendor/fluxcommon/packages/optimization",
     "better-sqlite3": "^13.2.0",
     "vite": "^8.4.2",
+    "yaml": "2.9.1",
     "zod": "^4.6.7"
   },
   "devDependencies": {

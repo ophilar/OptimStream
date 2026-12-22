@@ -15,6 +15,7 @@ import { compareExternalOutputs } from './optimstream-external-comparison.mjs'
 import { buildAliases } from '../buildAliases.mts'
 import { codec, protocolVersion, productionRequest, requestErrorEnvelope, validateAnchoredDiscoveryReport, resolveProductionDiscoverySolver } from '../src/shared/optimstream-protocol.mjs'
 import { resolveOptimStreamStorage } from '../src/main/services/transcoding/OptimStreamDataDirectory.mjs'
+import { compareJointPosteriorPayoffReplay } from '../src/main/services/OptimStreamRecommendationSet.mjs'
 
 const root = path.resolve(import.meta.dirname, '..')
 async function verifyRequestedOutput(policy, measurement, modules, request, signal, onProgress) {
@@ -28,7 +29,7 @@ async function verifyRequestedOutput(policy, measurement, modules, request, sign
     if (before.some(file => !file.isFile()) || before[0].dev === before[1].dev && before[0].ino === before[1].ino)
       throw new Error('Verification requires distinct regular source and staged output files')
     const service = new measurement.MeasuredOptimizationService({ getFFmpegPath: () => modules.ffmpeg },
-      undefined, modules.measurementExperiment)
+      undefined, { frameMetricScorer: modules.configuredFrameMetricScorer })
     if (modules.scoringBackend) await service.getMeasurementFingerprint(signal)
     const { protocolVersion: _version, operation: _operation, measurementVersion: _measurementVersion,
       ffmpegPath: _ffmpeg, ffprobePath: _ffprobe, ...verification } = request
@@ -137,11 +138,12 @@ export async function withPolicy(run, measure = false, localFile = null, replayE
     const scorerBinary = configuredScorer ? realpathSync(configuredScorer) : undefined
     if (scorerBinary && !(await stat(scorerBinary)).isFile())
       throw new Error('OPTIMSTREAM_VMAFX_FFMPEG must point to a regular executable file')
-    const effectiveMeasurementExperiment = vmafxBackend
-      ? { ...(measurementExperiment ?? {}),
-          frameMetricScorer: new (await vite.ssrLoadModule('/src/main/services/transcoding/FrameMetricScorer.ts')).VmafxFrameMetricScorer(
-            new (await vite.ssrLoadModule('/src/main/services/MeasuredOptimizationService.ts')).ChildProcessMeasurementRunner(), vmafxBackend, scorerBinary) }
-      : measurementExperiment
+    // The built-in backend changes only frame scoring. Explicit sampling and
+    // injected measurement overrides remain experiments.
+    const configuredFrameMetricScorer = vmafxBackend
+      ? new (await vite.ssrLoadModule('/src/main/services/transcoding/FrameMetricScorer.ts')).VmafxFrameMetricScorer(
+          new (await vite.ssrLoadModule('/src/main/services/MeasuredOptimizationService.ts')).ChildProcessMeasurementRunner(), vmafxBackend, scorerBinary)
+      : undefined
     const solver = await vite.ssrLoadModule('/src/main/services/OptimizationSolver.ts')
     return await run(await vite.ssrLoadModule('/src/main/services/MeasuredOptimizationPolicy.ts'), measure
       ? await vite.ssrLoadModule('/src/main/services/MeasuredOptimizationService.ts') : undefined,
@@ -160,7 +162,7 @@ export async function withPolicy(run, measure = false, localFile = null, replayE
         registry: await vite.ssrLoadModule('/src/main/services/TranscodingCapabilities.ts'),
         config: (await vite.ssrLoadModule('/src/main/config/index.ts')).APP_CONFIG,
         options: localFile, ffmpeg, ffprobe, capabilities, capabilityQueries: () => capabilityQueries,
-        measurementExperiment: effectiveMeasurementExperiment, scoringBackend: vmafxBackend,
+        measurementExperiment, configuredFrameMetricScorer, scoringBackend: vmafxBackend,
         equalGapPlanner: localFile.compareSolvers ? new (await vite.ssrLoadModule('/src/main/services/transcoding/MeasuredSamplePlan.ts')).EqualGapTuningWindowPlanner() : undefined,
         toolSource: localFile.ffmpegPath ? 'explicit' : 'path', capabilityDiagnostics,
         observationStore: evidence.createCanonicalOptimStreamObservationStore(storage),
@@ -652,7 +654,7 @@ async function researchMain(args) {
     return
   }
   if (args.length === 1 && args[0] === '--help') {
-    console.log('Usage: node scripts/optimization-research.mjs --verify-affinity | --fixture | --fixture-input | --measure-synthetic | --measure-mixed | --benchmark-prefix | --calibrate-vmaf|--calibrate-vmaf-hdr <reference> <encoded> [start-seconds] | --assess-grain <reference> <encoded> [start-seconds|auto] | --assess-hdr-grain-removal <reference> <encoded> [start-seconds] | --assess-output <reference> <encoded> [preserve|remove] | --measure-file <absolute-path> [--expected-source-key HEX] [--timeout-seconds N] [--trace-search] [--replay-seed-only] [--experiment <manifest.json> | --full-file-reference-capture | --full-file-reference <report.json> [--reference-prior-sources <keys.json>] [--reference-seed-policy cold|cache] | --anchored-search [--capture-context-evidence [--resume-context-continuous] | --joint-panel-capture | --joint-reference <report.json> | --joint-calibration-shadow <receipt.json> | --joint-audit-stop <receipt.json> | --parallel-search]] [--compare-solvers [--matched-mux-order adaptive-first|anchored-first --comparison-seed cold|cache] [--comparison-checkpoint <new-absolute-jsonl>]] [--noise-diagnostics] [--libaom-noise-model <absolute-executable>] [--grain-policy preserve|remove] [--diagnose-qsv <manifest.json> | --benchmark-capture <plan.json> | --encode-to <new-absolute-output> [--encode-timeout-seconds N] [--verification-timeout-seconds N]] | --measure-folder <absolute-path> [--timeout-seconds N] [--trace-search] [--noise-diagnostics] [--libaom-noise-model <absolute-executable>] [--grain-policy preserve|remove] [--parallel-devices [--parallel-scoring]] [--file-limit N] [--throughput-capture <plan.json>] | --capabilities [--refresh-capabilities] | --benchmark-os-replay <json-file|-> | --replay-capture <report.json> <trace.jsonl> <budget.json> | --compare-external-outputs <manifest.json> | --replay-search <trace.jsonl> [--lookahead-refinement <options.json>] | --compare-search <trace.jsonl> <options.json> | --replay-stopping <report.json> <trace.jsonl> | --replay-joint-trajectory <json-file|-> | --assemble-joint-calibration <json-file|-> | --assemble-full-file-calibration <json-file|-> | --install-full-file-calibration <manifest.json|-> | --register-full-file-calibration-plan <manifest.json|-> | --replay-joint-decision <json-file|-> | --evidence <json-file|->')
+    console.log('Usage: node scripts/optimization-research.mjs --verify-affinity | --fixture | --fixture-input | --measure-synthetic | --measure-mixed | --benchmark-prefix | --calibrate-vmaf|--calibrate-vmaf-hdr <reference> <encoded> [start-seconds] | --assess-grain <reference> <encoded> [start-seconds|auto] | --assess-hdr-grain-removal <reference> <encoded> [start-seconds] | --assess-output <reference> <encoded> [preserve|remove] | --measure-file <absolute-path> [--expected-source-key HEX] [--outcome-topology-policy <policy.json>] [--timeout-seconds N] [--trace-search] [--replay-seed-only] [--experiment <manifest.json> | --full-file-reference-capture | --full-file-reference <report.json> [--reference-prior-sources <keys.json>] [--reference-seed-policy cold|cache] | --anchored-search [--parallel-scoring] [--joint-payoff-integration gauss-hermite|monte-carlo [--joint-payoff-mode shadow|acquisition] [--joint-payoff-samples N] [--joint-payoff-replicates N]] [--capture-context-evidence [--resume-context-continuous] | --joint-panel-capture | --joint-reference <report.json> | --joint-calibration-shadow <receipt.json> | --joint-audit-stop <receipt.json> | --parallel-search]] [--compare-solvers [--matched-mux-order adaptive-first|anchored-first --comparison-seed cold|cache] [--comparison-checkpoint <new-absolute-jsonl>]] [--noise-diagnostics] [--libaom-noise-model <absolute-executable>] [--grain-policy preserve|remove] [--diagnose-qsv <manifest.json> | --benchmark-capture <plan.json> | --encode-to <new-absolute-output> [--encode-timeout-seconds N] [--verification-timeout-seconds N]] | --measure-folder <absolute-path> [--outcome-topology-policy <policy.json>] [--timeout-seconds N] [--trace-search] [--noise-diagnostics] [--libaom-noise-model <absolute-executable>] [--parallel-devices [--parallel-scoring]] [--file-limit N] [--throughput-capture <plan.json>] | --capabilities [--refresh-capabilities] | --benchmark-os-replay <json-file|-> | --replay-capture <report.json> <trace.jsonl> <budget.json> | --compare-external-outputs <manifest.json> | --replay-search <trace.jsonl> [--lookahead-refinement <options.json>] | --compare-search <trace.jsonl> <options.json> | --replay-stopping <report.json> <trace.jsonl> | --replay-joint-trajectory <json-file|-> | --replay-joint-payoff <json-file|-> | --assemble-joint-calibration <json-file|-> | --assemble-full-file-calibration <json-file|-> | --install-full-file-calibration <manifest.json|-> | --register-full-file-calibration-plan <manifest.json|-> | --replay-joint-decision <json-file|-> | --evidence <json-file|->')
     return
   }
   if (args.length === 1 && args[0] === '--fixture-input') {
@@ -719,6 +721,23 @@ async function researchMain(args) {
       }
       else if (args[0] === '--measure-file' && args[index] === '--joint-calibration-shadow' && !options.jointCalibrationShadow && args[index+1]) options.jointCalibrationShadow = await readEvidence(args[++index],64 * 1024 * 1024)
       else if (args[0] === '--measure-file' && args[index] === '--parallel-search' && !options.parallelSearch) options.parallelSearch = true
+      else if (args[0] === '--measure-file' && args[index] === '--joint-payoff-integration' && !options.jointPayoffIntegration && args[index + 1]) {
+        const method = z.enum(['gauss-hermite', 'monte-carlo']).parse(args[++index])
+        options.jointPayoffIntegration = { method }
+      }
+      else if (args[0] === '--measure-file' && args[index] === '--joint-payoff-mode' && options.jointPayoffIntegration && options.jointPayoffIntegration.mode === undefined && args[index + 1]) {
+        options.jointPayoffIntegration.mode = z.enum(['shadow', 'acquisition']).parse(args[++index])
+      }
+      else if (args[0] === '--measure-file' && args[index] === '--joint-payoff-samples' && options.jointPayoffIntegration && options.jointPayoffIntegration.sampleCount === undefined) {
+        const value = args[++index]
+        if (!/^\d+$/.test(value ?? '') || !Number.isSafeInteger(Number(value)) || Number(value) < 1) throw new Error('--joint-payoff-samples requires a positive integer')
+        options.jointPayoffIntegration.sampleCount = Number(value)
+      }
+      else if (args[0] === '--measure-file' && args[index] === '--joint-payoff-replicates' && options.jointPayoffIntegration && options.jointPayoffIntegration.replicateCount === undefined) {
+        const value = args[++index]
+        if (!/^\d+$/.test(value ?? '') || !Number.isSafeInteger(Number(value)) || Number(value) < 2) throw new Error('--joint-payoff-replicates requires an integer of at least 2')
+        options.jointPayoffIntegration.replicateCount = Number(value)
+      }
       else if (args[0] === '--measure-file' && args[index] === '--joint-panel-capture' && !options.jointPanelCapture) options.jointPanelCapture = true
       else if (args[0] === '--measure-file' && args[index] === '--experiment' && !options.experiment && args[index + 1]) {
         options.experiment = z.strictObject({ sampling: z.enum(['native', 'equal-gap', 'content-aware']), workspace: z.enum(['auto', 'system']).optional() }).parse(await readEvidence(args[++index]))
@@ -732,6 +751,17 @@ async function researchMain(args) {
         }).parse(await readEvidence(args[++index]))
       }
       else if (args[0] === '--measure-file' && args[index] === '--compare-solvers' && !options.compareSolvers) options.compareSolvers = true
+      else if ((args[0] === '--measure-file' || args[0] === '--measure-folder') && args[index] === '--outcome-topology-policy' && !options.outcomeTopologyPolicy && args[index + 1]) {
+        options.outcomeTopologyPolicy = z.strictObject({
+          policyId: z.string().min(1),
+          qualityMean: z.number().finite().positive(),
+          qualityP5: z.number().finite().positive(),
+          savingsAbsoluteBytes: z.number().finite().positive().optional(),
+          savingsRelative: z.number().finite().positive().optional(),
+          encodeTimeAbsoluteSeconds: z.number().finite().positive().optional(),
+          encodeTimeRelative: z.number().finite().positive().optional(),
+        }).parse(await readEvidence(args[++index]))
+      }
       else if (args[0] === '--measure-file' && args[index] === '--matched-mux-order' && !options.matchedMuxOrder)
         options.matchedMuxOrder = z.enum(['adaptive-first','anchored-first']).parse(args[++index])
       else if (args[0] === '--measure-file' && args[index] === '--comparison-seed' && !options.comparisonSeedPolicy)
@@ -740,6 +770,7 @@ async function researchMain(args) {
           !options.comparisonCheckpoint && args[index + 1] && !args[index + 1].startsWith('--')) options.comparisonCheckpoint = args[++index]
       else if (args[0] === '--measure-folder' && args[index] === '--parallel-devices' && !options.parallelDevices) options.parallelDevices = true
       else if (args[0] === '--measure-folder' && args[index] === '--parallel-scoring' && !options.parallelScoring) options.parallelScoring = true
+      else if (args[0] === '--measure-file' && args[index] === '--parallel-scoring' && !options.parallelScoring) options.parallelScoring = true
       else if (args[0] === '--measure-folder' && args[index] === '--file-limit' && options.fileLimit === undefined) {
         const value = args[++index]
         if (!/^\d+$/.test(value ?? '') || !Number.isSafeInteger(Number(value)) || Number(value) < 1) throw new Error('--file-limit requires a positive integer')
@@ -799,7 +830,8 @@ async function researchMain(args) {
       throw new Error('--resume-context-continuous requires isolated context evidence capture without other execution modes')
     if(options.captureContextEvidence&&!Number.isSafeInteger(options.timeoutSeconds))
       throw new Error('--capture-context-evidence requires an explicit --timeout-seconds research ceiling')
-    if (options.parallelScoring && !options.parallelDevices) throw new Error('--parallel-scoring requires --parallel-devices')
+    if (args[0] === '--measure-folder' && options.parallelScoring && !options.parallelDevices) throw new Error('--parallel-scoring requires --parallel-devices')
+    if (args[0] === '--measure-file' && options.parallelScoring && !options.parallelSearch) throw new Error('--parallel-scoring requires --parallel-search')
     if(options.jointReference&&(!options.anchoredSearch||options.jointPanelCapture||options.parallelSearch||
       options.grainPolicy==='remove'||options.timeoutSeconds!==undefined||options.jointCalibrationShadow))
       throw new Error('--joint-reference requires an unbounded isolated anchored measurement-only run with preserved grain')
@@ -809,6 +841,16 @@ async function researchMain(args) {
       throw new Error('--joint-calibration-shadow requires standalone anchored search without panel capture')
     if (options.parallelSearch && (!options.anchoredSearch || options.jointPanelCapture))
       throw new Error('--parallel-search requires standalone anchored research without joint-panel capture')
+    if (options.jointPayoffIntegration && !options.anchoredSearch)
+      throw new Error('--joint-payoff-integration requires standalone anchored research')
+    if (options.jointPayoffIntegration?.method === 'monte-carlo' && options.jointPayoffIntegration.sampleCount === undefined)
+      throw new Error('--joint-payoff-integration monte-carlo requires --joint-payoff-samples')
+    if (options.jointPayoffIntegration?.method === 'gauss-hermite' && options.jointPayoffIntegration.sampleCount !== undefined)
+      throw new Error('--joint-payoff-samples is only valid with Monte Carlo integration')
+    if (options.jointPayoffIntegration?.method === 'gauss-hermite' && options.jointPayoffIntegration.replicateCount !== undefined)
+      throw new Error('--joint-payoff-replicates is only valid with Monte Carlo integration')
+    if (options.jointPayoffIntegration?.mode === 'acquisition' && options.jointPayoffIntegration.method !== 'monte-carlo')
+      throw new Error('--joint-payoff-mode acquisition requires Monte Carlo integration')
     if (options.jointPanelCapture && (!options.anchoredSearch || options.grainPolicy === 'remove'))
       throw new Error('--joint-panel-capture requires --anchored-search with preserved grain')
     if (options.anchoredSearch && (options.experiment || options.compareSolvers || options.capture ||
@@ -870,6 +912,67 @@ async function researchMain(args) {
   else if (args.length === 2 && args[0] === '--replay-joint-trajectory') {
     const report=await readEvidence(args[1],64*1024*1024)
     result=await withPolicy(policy=>replayJointCatalogueTrajectory(report,{nextProbe:(catalogue,rows,attempted,options)=>policy.nextOptimStreamProbeAsync(undefined,catalogue,rows,attempted,options),comparable:policy.isComparableOptimStreamObservation}))
+  }
+  else if (args.length === 2 && args[0] === '--replay-joint-payoff') {
+    const evidence=await readEvidence(args[1],64*1024*1024)
+    const source=evidence.checkpoints??evidence.events??evidence
+    const traceEvents=Array.isArray(source)&&source.every(row=>row?.event)
+    const checkpoints=traceEvents&&source.some(row=>row.event==='joint-payoff-shadow')
+      ? (() => {
+        const lane=row=>JSON.stringify([row.arm??null,row.file??null,row.scope??null])
+        const binding=row=>JSON.stringify([lane(row),row.checkpointId??null,row.candidateKey])
+        const batchBinding=row=>JSON.stringify([lane(row),row.batchId])
+        const append=(map,key,value)=>{const rows=map.get(key)??[];rows.push(value);map.set(key,rows)}
+        const observations=new Map(),shadows=new Map(),batches=new Map(),batchObservations=new Map(),legacyBatches=[]
+        const isBatch=row=>['concurrent-batch','concurrent-measured-action-batch','concurrent-probe-measured-action-batch'].includes(row.event)
+        for(const [index,row] of source.entries()){
+          if(row.event==='joint-payoff-shadow'&&typeof row.candidateKey==='string')append(shadows,binding(row),{row,index})
+          if(row.event==='joint-payoff-observed'&&typeof row.candidateKey==='string'){
+            append(observations,binding(row),{row,index})
+            if(row.batchId!==undefined)append(batchObservations,batchBinding(row),{row,index})
+          }
+          if(isBatch(row)){
+            const keys=row.completedKeys??row.keys
+            if(Array.isArray(keys)&&keys.length>1){
+              if(row.batchId!==undefined)append(batches,batchBinding(row),{row,index,keys})
+              else legacyBatches.push({row,index,keys})
+            }
+          }
+        }
+        // Every fresh observation belongs to one exact dispatch, never to
+        // an earlier suggestion of the same coordinate. Legacy events are
+        // usable only when the coordinate is unambiguous within its lane.
+        const unique=(map,key)=>map.get(key)?.length===1?map.get(key)[0]:undefined
+        return [...shadows.values()].flat().sort((a,b)=>a.index-b.index).map(({row,index})=>{
+          const key=binding(row)
+          const matched=unique(shadows,key)&&unique(observations,key)
+          const observed=matched&&matched.index>index?matched:undefined
+          let alternatives=[]
+          if(observed&&row.batchId!==undefined&&observed.row.batchId===row.batchId){
+            const batch=unique(batches,batchBinding(row))
+            if(batch&&batch.index>observed.index&&batch.keys.includes(row.candidateKey)){
+              const peers=batchObservations.get(batchBinding(row))??[]
+              alternatives=batch.keys.filter(key=>key!==row.candidateKey).flatMap(key=>{
+                const matches=peers.filter(peer=>peer.row.candidateKey===key&&peer.index<batch.index)
+                return matches.length===1&&matches[0].row.observedOutcome?[matches[0].row.observedOutcome]:[]
+              })
+            }
+          }else if(observed&&row.checkpointId===undefined){
+            const matching=legacyBatches.filter(batch=>lane(batch.row)===lane(row)&&batch.index>observed.index&&batch.keys.includes(row.candidateKey))
+            if(matching.length===1)alternatives=matching[0].keys.filter(key=>key!==row.candidateKey).flatMap(key=>{
+              const peer=unique(observations,binding({...row,candidateKey:key}))
+              return peer&&peer.index>index&&peer.index<matching[0].index&&peer.row.observedOutcome?[peer.row.observedOutcome]:[]
+            })
+          }
+          return {...(row.jointPayoff?.replayInputs??{}),checkpointId:row.checkpointId,
+            approximationExpectedGain:row.approximationExpectedGain,
+            ...(observed?.row.observedOutcome?{observedOutcome:observed.row.observedOutcome}:{}),
+            ...(alternatives.length?{observedAlternatives:alternatives}:{})}
+        })
+      })()
+      : source
+    result=compareJointPosteriorPayoffReplay(checkpoints,evidence.options??{})
+    if(!result) throw new Error('Joint payoff replay requires complete shadow replay inputs and approximation values')
   }
   else if (args.length === 2 && args[0] === '--assemble-joint-calibration') result=assembleJointReferenceCalibration(await readEvidence(args[1],64*1024*1024))
   else if (args.length === 2 && args[0] === '--evaluate-output-quality-shadow') {

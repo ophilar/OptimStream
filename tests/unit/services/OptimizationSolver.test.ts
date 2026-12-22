@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { createOptimizationSolver, optimizationSolverKinds } from '@main/services/OptimizationSolver'
+import { createOptimizationSolver, optimizationSolverKinds, selectStratifiedExplorationCandidate, summarizeLocalMonotonicity } from '@main/services/OptimizationSolver'
 import { candidateEncodingKey, selectMeasuredCandidate, indexCandidateSearch, nextCandidateSearch, type MeasuredCandidate, type OptimStreamProbeOptions } from '@main/services/MeasuredOptimizationPolicy'
 import type { OptimStreamEconomicAssessment } from '@main/services/OptimStreamObjective'
 
@@ -11,6 +11,59 @@ const observation = (quality: number, outputBytes: number): MeasuredCandidate =>
 const context = (measurements: MeasuredCandidate[]) => ({
   catalogue, measurements, attempted: new Set(measurements.map(candidateEncodingKey)),
   profile: 'balanced' as const, maximumOutputBytesPerSecond: 100,
+})
+
+it('selects deterministic checks from the least-observed configuration stratum', () => {
+  const medium = catalogue.map(point => ({ ...point, gpuId: 'gpu-a' }))
+  const slow = catalogue.map(point => ({ ...point, preset: 'slow', gpuId: 'gpu-a' }))
+  const all = [...medium, ...slow]
+  const attempted = new Set(medium.slice(0, 2).map(candidateEncodingKey))
+  const first = selectStratifiedExplorationCandidate(all, attempted, 'fixed-seed')
+  const second = selectStratifiedExplorationCandidate(all, attempted, 'fixed-seed')
+  expect(first).toEqual(second)
+  expect(first?.preset).toBe('slow')
+  expect(attempted.has(candidateEncodingKey(first!))).toBe(false)
+})
+
+it.each(['current-adaptive', 'anchored-replacement-experimental'] as const)(
+  '%s exploration respects the restricted legal domain and skips unavailable probes', async kind => {
+    const slow = catalogue.map(row => ({ ...row, preset: 'slow' }))
+    const state = { ...context([observation(25, 60), observation(26, 55)]), catalogue: [...catalogue, ...slow] }
+    const only = catalogue[8]
+    const picked = selectStratifiedExplorationCandidate(state.catalogue, state.attempted, 'fixed-seed')!
+    expect(picked.preset).toBe('slow')
+    const solver = createOptimizationSolver(kind)
+    const exploration = { seed: 'fixed-seed', interval: 1 }
+    const feasibilityPolicy = { history: [], metricModel: 'vmaf_v1.0.16_3d0h',
+      recommendationQualityBasis: 'primary-reference' as const,
+      recommendationSource: { sourceRate: 100, retainedRate: 0 }, economics: { sourceDurationSeconds: 10 } }
+    const probeWallMs = new Map(state.measurements.map(row => [candidateEncodingKey(row),100]))
+    const point = await solver.nextProbe(undefined, { ...state, probeOptions: {
+      stratifiedExploration: exploration, feasibilityPolicy, probeWallMs, candidateKeys: new Set([candidateEncodingKey(only)]),
+    } })
+    expect(point).toEqual(only)
+    const allowed = new Set([candidateEncodingKey(only), candidateEncodingKey(picked)])
+    expect(await solver.nextProbe(undefined, { ...state, probeOptions: {
+      stratifiedExploration: exploration, feasibilityPolicy, probeWallMs, candidateKeys: allowed, unsupportedKeys: new Set([candidateEncodingKey(picked)]),
+    } })).toEqual(only)
+    expect(await solver.nextProbe(undefined, { ...state, probeOptions: {
+      stratifiedExploration: exploration, feasibilityPolicy, probeWallMs, candidateKeys: allowed,
+      timeBudget: { remainingMs: 1000, candidateMs: p => candidateEncodingKey(p) === candidateEncodingKey(picked) ? 0 : 1000 },
+    } })).toEqual(only)
+    expect(await solver.nextProbe(undefined, { ...state, probeOptions: {
+      stratifiedExploration: exploration, feasibilityPolicy, probeWallMs, candidateKeys: allowed,
+      timeBudget: { remainingMs: 1000, enforceDispatchFit: true,
+        candidateMs: p => candidateEncodingKey(p) === candidateEncodingKey(picked) ? 1 : 1000 },
+    } })).toEqual(only)
+  })
+
+it('reports local monotonicity without excluding unresolved coordinates', () => {
+  const rows=[observation(20,100),observation(21,90),observation(22,80)]
+  const summary=summarizeLocalMonotonicity(catalogue,rows)
+  expect(summary.pairs).toBe(3)
+  expect(summary.sizeOrderedFraction).toBe(1)
+  expect(summary.qualityOrderedFraction).toBe(1)
+  expect(summary.unresolvedFamilies).toBe(0)
 })
 
 it('shares ordered grouping without changing nominations under different restrictions', () => {
@@ -307,8 +360,9 @@ it('Hybrid logs nomination origins and prices only future optimizer work', async
       onDecision: decision => decisions.push(decision) },
   })
   expect(decisions).toHaveLength(1)
-  expect(decisions[0].hybridNominations?.map(row => row.strategy)).toEqual(['lexicographic'])
+  expect(decisions[0].hybridNominations?.map(row => row.strategy)).toEqual(['lexicographic', 'size-bracket'])
   expect(decisions[0].hybridNominations?.every(row => row.wallMs >= 0)).toBe(true)
+  expect(decisions[0].monotonicity).toMatchObject({ families: expect.any(Number), pairs: expect.any(Number) })
   const allocation = decisions[0].economicAssessment?.lookahead?.allocation
   expect(allocation?.continuationDecisionCostBytes).toBe(.25)
   expect(allocation?.candidateCapacity).toBeGreaterThanOrEqual(2)
