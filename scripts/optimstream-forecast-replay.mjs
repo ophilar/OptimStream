@@ -5,7 +5,7 @@ import { solveOptimStreamProbe, createOptimStreamPosteriorCache } from '../src/m
 import { optimStreamReportBinding } from './optimization-measure-synthetic.mjs'
 import { calibrateAdaptiveForecastBound } from './optimstream-adaptive-calibration.mjs'
 
-import { candidateEncodingKey } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
+import { candidateEncodingKey, optimStreamSourceKey } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
 
 export function readForecastEvidence(report, events) {
   if (report.executionMode === 'throughput-capture' || report.executionMode === 'parallel-device-search') {
@@ -69,16 +69,22 @@ function validateTitleCaptures(captures) {
         contract(row) !== contract(baseline) || catalogueKeys(row) !== catalogueKeys(baseline))) {
     throw new Error('Require exactly bound v1 captures on one measurement/hardware/policy contract and pinned coordinate set')
   }
-  const identities = new Set()
+  const identities = new Set(), content = new Set()
   for (const [title, scenes] of groups) {
     const [a, b] = scenes
-    const identity = a.report.sourceIdentity.sha256
+    const identity = optimStreamSourceKey(a.report.sourceIdentity)
     const windows = scenes.map(row => row.start?.windows)
-    if (b.report.sourceIdentity.sha256 !== identity || identities.has(identity) ||
+    if (!identity || optimStreamSourceKey(b.report.sourceIdentity) !== identity || identities.has(identity) ||
         windows.some(value => value?.length !== 1 || !Number.isFinite(value[0].startSeconds))) {
       throw new Error('Title captures require the same source identity, distinct from other title labels, and one window each: ' + title)
     }
     identities.add(identity)
+    const digest = a.report.contentSha256
+    if (!/^[a-f0-9]{64}$/.test(digest ?? '') || content.has(digest) || scenes.some(row =>
+      row.report.contentSha256 !== digest || row.start?.contentSha256 !== digest)) {
+      throw new Error('Held-out title captures require distinct content hashes bound to both scenes: ' + title)
+    }
+    content.add(digest)
     const duration = a.report.samplePlan.sampleDurationSeconds
     if (!(Number.isFinite(duration) && duration > 0) ||
         Math.abs(windows[0][0].startSeconds - windows[1][0].startSeconds) < duration) {
@@ -120,15 +126,10 @@ export function calibratePinnedForecastBound(captures, trainingTitles, alpha) {
   const training = new Set(trainingTitles)
   if (training.size !== trainingTitles.length || training.size < 2 || [...training].some(title => !groups.has(title)) ||
       training.size >= groups.size) throw new Error('Require at least two fixed training titles and independent calibration titles')
-  const content = new Set()
   for (const [title, scenes] of groups) {
-    const digest = scenes[0].report.contentSha256
-    if (!/^[a-f0-9]{64}$/.test(digest ?? '') || content.has(digest) || scenes.some(row =>
-      row.report.contentSha256 !== digest || row.start?.contentSha256 !== digest ||
-      row.rows.length !== row.report.benchmarkCapture.length)) {
-      throw new Error('Conformal calibration requires distinct content hashes and complete pinned coverage: ' + title)
+    if (scenes.some(row => row.rows.length !== row.report.benchmarkCapture.length)) {
+      throw new Error('Conformal calibration requires complete pinned coverage: ' + title)
     }
-    content.add(digest)
   }
   const fit = captures.filter(row => training.has(row.title))
   if (fit.reduce((sum, row) => sum + row.rows.length, 0) > 256) throw new Error('Forecast training exceeds 256 observations')

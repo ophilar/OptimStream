@@ -1846,6 +1846,25 @@ test('held-out forecast replay separates titles and rejects overlapping scene ev
   assert.equal(result.folds[0].scenes[0].test, 2)
   assert.equal(result.folds[0].scenes[0].falseFeasible, 0)
   assert.throws(() => evaluateHeldOutTitles([captures[0], captures[0], ...captures.slice(2)]), /disjoint/)
+  const filesystemCaptures = structuredClone(captures)
+  for (const scene of filesystemCaptures) {
+    const identity = { kind: 'filesystem-v1', key: scene.report.sourceIdentity.sha256, bytes: scene.report.sourceIdentity.bytes }
+    scene.report.sourceIdentity = identity
+    scene.start.sourceIdentity = identity
+  }
+  assert.equal(evaluateHeldOutTitles(filesystemCaptures).folds.length, 3)
+  const duplicateContent = structuredClone(captures)
+  for (const scene of duplicateContent.filter(row => row.title === 'b')) {
+    scene.report.contentSha256 = 'a'.repeat(64)
+    scene.start.contentSha256 = scene.report.contentSha256
+  }
+  assert.throws(() => evaluateHeldOutTitles(duplicateContent), /distinct content hashes/)
+  const mismatchedContent = structuredClone(captures)
+  mismatchedContent[0].start.contentSha256 = 'f'.repeat(64)
+  assert.throws(() => evaluateHeldOutTitles(mismatchedContent), /distinct content hashes/)
+  const missingContent = structuredClone(captures)
+  delete missingContent[0].report.contentSha256
+  assert.throws(() => evaluateHeldOutTitles(missingContent), /distinct content hashes/)
   const insufficient = calibratePinnedForecastBound(captures, ['a', 'b'], .05)
   assert.equal(insufficient.status, 'insufficient-independent-titles')
   assert.equal(insufficient.upperResidualP5, null)
@@ -1853,6 +1872,45 @@ test('held-out forecast replay separates titles and rejects overlapping scene ev
   assert.equal(finite.upperResidualP5, 0)
   assert.equal(finite.productionStoppingAuthorized, false)
   assert.throws(() => calibratePinnedForecastBound(captures, ['a', 'a'], .05), /fixed training/)
+})
+
+test('explicit grouped capture binds stable filesystem identity and exact digest to both replay receipts', async () => {
+  const { groupedCaptureContentSha256 } = await import('./optimization-measure-synthetic.mjs')
+  const { readForecastEvidence, evaluateHeldOutTitles } = await import('./optimstream-forecast-replay.mjs')
+  const root = mkdtempSync(path.join(os.tmpdir(), 'optimstream-grouped-content-'))
+  try {
+    const points = [20, 22].map(quality => ({ encoder: 'x265', preset: 'medium', quality }))
+    const capture = { metric: 'v1', groupedQualification: true, positions: [0], durationSeconds: 1, points }
+    async function evidence(title, payload) {
+      const file = path.join(root, title + '.mkv')
+      writeFileSync(file, payload)
+      const input = statSync(file, { bigint: true })
+      const sourceIdentity = await resolveOptimStreamSourceIdentity(file, { expectedStat: input })
+      const digest = await groupedCaptureContentSha256(capture, file, sourceIdentity, input, sourceIdentity.key)
+      assert.equal(digest, (await hashOptimStreamSourceIdentity(file, input)).sha256)
+      assert.equal(await groupedCaptureContentSha256({ ...capture, groupedQualification: undefined }, file, sourceIdentity, input, sourceIdentity.key), undefined)
+      await assert.rejects(groupedCaptureContentSha256(capture, file, sourceIdentity, input, 'f'.repeat(64)), /explicitly selected/)
+      await assert.rejects(groupedCaptureContentSha256({ ...capture, positions: [0, 1] }, file, sourceIdentity, input, sourceIdentity.key), /single-window/)
+      const scenes = [0, 2].map(startSeconds => {
+        const measurementScope = optimStreamMeasurementKey([sourceIdentity.key, startSeconds])
+        const shared = { sourceIdentity, contentSha256: digest, measurementScope }
+        const report = { ...shared, maximumOutputBytesPerSecond: 100, measurementVersion: 24,
+          measurementFingerprint: 'ffmpeg', hardwareSnapshotFingerprint: 'host', grainPolicy: 'preserve',
+          benchmarkCaptureMetric: 'v1', benchmarkCapture: points, samplePlan: { sampleDurationSeconds: 1 } }
+        const events = [{ event: 'search-start', ...shared, model: 'vmaf-v1', windows: [{ startSeconds }] },
+          ...points.map(point => ({ event: 'probe-result', phase: 'tuning', probeWallMs: 1000,
+            scores: [{ ...point, vmafP5: 95, outputBytes: 80, sampledDurationSeconds: 1, encodingDurationMs: 500 }] }))]
+        return { title, ...readForecastEvidence(report, events) }
+      })
+      writeFileSync(file, payload + ' altered')
+      await assert.rejects(groupedCaptureContentSha256(capture, file, sourceIdentity, input, sourceIdentity.key), /Source changed/)
+      return scenes
+    }
+    const a = await evidence('a', 'same content'), b = await evidence('b', 'different content'), c = await evidence('c', 'third content')
+    assert.equal(evaluateHeldOutTitles([...a, ...b, ...c]).folds.length, 3)
+    const alias = await evidence('alias', 'same content')
+    assert.throws(() => evaluateHeldOutTitles([...a, ...alias, ...c]), /distinct content hashes/)
+  } finally { rmSync(root, { recursive: true, force: true }) }
 })
 
 test('real grain diagnostic compares aligned independent noise and self-control with symmetric denoising', {

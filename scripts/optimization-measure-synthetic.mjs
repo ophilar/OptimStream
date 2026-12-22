@@ -1730,6 +1730,20 @@ export function outputQualityPassesConfiguredGate(policy, selected, quality, qua
   }, qualityProfile)
 }
 
+/** Explicit grouped benchmark evidence only: one stable exact content read,
+ * separate from the usual filesystem identity and reusable in report and trace. */
+export async function groupedCaptureContentSha256(capture, sourcePath, sourceIdentity, input, expectedSourceKey, signal) {
+  if (capture?.groupedQualification !== true) return undefined
+  if (capture.metric !== 'v1' || capture.positions?.length !== 1 ||
+      sourceIdentity?.kind !== 'filesystem-v1' || !expectedSourceKey || optimStreamSourceKey(sourceIdentity) !== expectedSourceKey) {
+    throw new Error('Grouped qualification requires a single-window v1 capture of an explicitly selected filesystem source')
+  }
+  await resolveOptimStreamSourceIdentity(sourcePath, { expectedStat: input, expectedSourceKey, signal })
+  const receipt = await hashOptimStreamSourceIdentity(sourcePath, input, signal)
+  if (receipt.bytes !== sourceIdentity.bytes) throw new Error('Grouped qualification content byte count differs from filesystem identity')
+  return receipt.sha256
+}
+
 export async function measureLocalVideo(policy, measurement, modules, sourcePath) {
   const parentSignal = modules.options.signal
   if (modules.options.measurementVersion !== undefined && modules.options.measurementVersion !== policy.MEASUREMENT_VERSION)
@@ -1957,9 +1971,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     : modules.options.timeoutSeconds * 1_000
   const captureBudget = capture ? createOptimizationTimeBudget(searchBudgetMs, { reserveFinalist: false, parentSignal }) : undefined
   signal = captureBudget?.validationSignal ?? within(AbortSignal.timeout(10_000))
-  const contentSha256 = capture && !legacyCapture
-    ? sourceIdentity.sha256
-    : undefined
+  const contentSha256 = await groupedCaptureContentSha256(capture, sourcePath, sourceIdentity, input, modules.options.expectedSourceKey, signal)
   // Solver comparisons use a wider, fixed panel so a title-level result does
   // not depend on the production three-window sample. This is automatic for
   // comparisons and remains part of the measurement scope and cache key.

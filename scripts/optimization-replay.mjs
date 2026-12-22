@@ -807,7 +807,7 @@ async function researchMain(args) {
         options.capture = z.discriminatedUnion('metric', [
           z.strictObject({ metric: z.literal('legacy-audit'), points: z.array(point.omit({ measuredEncoderControl: true })).min(1).max(64),
             positions: z.array(z.number().min(0).max(1)).min(1).max(10), durationSeconds: z.number().min(1).max(30) }),
-          z.strictObject({ metric: z.literal('v1'), points: z.array(point).min(1).max(64),
+          z.strictObject({ metric: z.literal('v1'), groupedQualification: z.literal(true).optional(), points: z.array(point).min(1).max(64),
           positions: z.array(z.number().min(0).max(1)).min(1).max(10),
           durationSeconds: z.number().min(1).max(30) }),
         ]).parse(await readEvidence(args[++index]))
@@ -881,6 +881,10 @@ async function researchMain(args) {
         throw new Error('--replay-seed-only requires ordinary unbounded measurement mode')
       options.trace ??= event => process.stderr.write(JSON.stringify({ trace: 'optimstream', ...event }) + '\n')
     }
+    if (options.capture?.groupedQualification && (args[0] !== '--measure-file' || options.throughputCapture ||
+        options.capture.positions.length !== 1 || !options.expectedSourceKey || options.timeoutSeconds === undefined ||
+        options.parallelSearch || options.compareSolvers || options.experiment))
+      throw new Error('Grouped qualification requires a bounded single-window v1 file capture with --expected-source-key')
     if (options.throughputCapture && options.capture.metric !== 'v1') throw new Error('Throughput capture requires v1 measurement')
     if (options.libaomNoiseModel) options.noiseDiagnostics = true
     if (options.capture && options.encodeTo) throw new Error('Benchmark capture is measurement-only and cannot use --encode-to')
