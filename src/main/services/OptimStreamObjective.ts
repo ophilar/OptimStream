@@ -705,7 +705,8 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
   const channelNames: (keyof HierarchicalChannels)[] = ['rate', 'q', 'cost', 'mean']
   if (includeBanding) channelNames.push('banding')
   if (encodingEffort) channelNames.push('encode')
-  const candidateKeys = new Set(candidates.map(candidateEncodingKey))
+  const candidateKeys = new Set<string>()
+  for (const candidate of candidates) candidateKeys.add(candidateEncodingKey(candidate))
   const measuredCoordinates = measured.map(row => coordinate(row.point))
   const forecasts: OptimStreamAdaptiveForecast[] = []
   let economicForecastCount = 0

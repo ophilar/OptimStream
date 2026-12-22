@@ -407,13 +407,17 @@ export function createOptimizationEngine(deadline: number | (() => number), solv
           const nominateConcurrent = async () => {
             const first = proposed[0]
             if (!first) return proposed
-            batchDecisions.set(candidateEncodingKey(first), { decision: latestDecision, estimateMs: dispatchEstimateMs, selectionMs: previousSelectionMs })
+            const firstKey = candidateEncodingKey(first)
+            batchDecisions.set(firstKey, { decision: latestDecision, estimateMs: dispatchEstimateMs, selectionMs: previousSelectionMs })
             const firstAcquisition=latestDecision?.prediction?.recommendationAcquisition
             if (!concurrent || admission.firstProbe || (!pipelinedPairs&&first.gpuId === undefined) ||
                 latestDecision?.recommendationPhase?.phase!=='recommendation-search' || !firstAcquisition?.channels) return proposed
-            const allowed = new Set(catalogue.filter(p =>
-              (pipelinedPairs ? p.gpuId!==undefined||first.gpuId!==undefined : p.gpuId!==undefined&&p.gpuId!==first.gpuId) &&
-              candidateEncodingKey(p)!==candidateEncodingKey(first)&&!attempted.has(candidateEncodingKey(p))).map(candidateEncodingKey))
+            const allowed = new Set<string>()
+            for (const point of catalogue) {
+              if (!(pipelinedPairs ? point.gpuId !== undefined || first.gpuId !== undefined : point.gpuId !== undefined && point.gpuId !== first.gpuId)) continue
+              const key = candidateEncodingKey(point)
+              if (key !== firstKey && !attempted.has(key)) allowed.add(key)
+            }
             if (!allowed.size) return proposed
             // Nominate a second lane from the same revealed observations.
             // Restricted nomination is never evidence for global stopping.
@@ -421,7 +425,7 @@ export function createOptimizationEngine(deadline: number | (() => number), solv
               optimalityGapTolerance, dispatchEstimateMs, lastPrediction, lastRecommendationPhase, previousSelectionMs }
             let secondDecision: Decision | undefined
             const second = await engine.nextRound(signal, { catalogue, measurements,
-              attempted: new Set([...attempted, candidateEncodingKey(first)]), profile, maximumOutputBytesPerSecond,
+              attempted: new Set(attempted).add(firstKey), profile, maximumOutputBytesPerSecond,
               probeOptions: { candidateKeys: allowed, firstProbe: false, probeWallMs, warmStarts,
                 stratifiedExploration: options.stratifiedExploration,
                 sizeLowerBounds: options.sizeLowerBounds, feasibilityPolicy,
@@ -443,7 +447,7 @@ export function createOptimizationEngine(deadline: number | (() => number), solv
               !scope||cap===undefined||saved.dispatchEstimateMs===undefined||extraEstimate===undefined)return proposed
             const firstSeconds=saved.dispatchEstimateMs/1000,secondSeconds=extraEstimate/1000
             const points=recommendationPoints(measurements)
-            const firstAction={key:candidateEncodingKey(first),channels:firstAcquisition.channels}
+            const firstAction={key:firstKey,channels:firstAcquisition.channels}
             const secondAction={key:candidateEncodingKey(extra),channels:secondAcquisition.channels}
             const pairOptions={effortReference:firstAcquisition.effortReference,savingsScale:cap/scope.sourceRate}
             const pairStarted=performance.now()

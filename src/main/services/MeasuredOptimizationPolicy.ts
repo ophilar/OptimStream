@@ -471,12 +471,15 @@ export function activeOptimStreamSearchCatalogue(
     if (point.measuredBitDepth === undefined) implicitDepthRoots.add(root)
   }
   const activatedRoots = new Set(measured.map(familyRoot))
-  for (const point of catalogue) if (attempted?.has(candidateEncodingKey(point))) activatedRoots.add(familyRoot(point))
+  if (attempted?.size) {
+    for (const point of catalogue) if (attempted.has(candidateEncodingKey(point))) activatedRoots.add(familyRoot(point))
+  }
   return catalogue.filter(candidate => {
     const root = familyRoot(candidate)
-    return historical.has(candidateEncodingKey(candidate)) || activatedRoots.has(root) || !baselineRoots.has(root) ||
+    return activatedRoots.has(root) || !baselineRoots.has(root) ||
       candidate.measuredEncoderControl === undefined &&
-      (nativeBitDepth !== undefined || candidate.measuredBitDepth === undefined || !implicitDepthRoots.has(root))
+      (nativeBitDepth !== undefined || candidate.measuredBitDepth === undefined || !implicitDepthRoots.has(root)) ||
+      historical.size > 0 && historical.has(candidateEncodingKey(candidate))
   })
 }
 

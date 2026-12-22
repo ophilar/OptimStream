@@ -46,6 +46,21 @@ describe('OptimStream search catalogue', () => {
       .toEqual([{ ...native, measuredBitDepth: undefined }])
   })
 
+  it('keeps history eligibility coordinate-specific and attempted activation root-specific in catalogue order', () => {
+    const root: CandidateEncodingParameters = { encoder: 'nvenc_h265', gpuId: 'gpu-a', preset: 'p7', quality: 18 }
+    const depth: CandidateEncodingParameters = { ...root, measuredBitDepth: 10 }
+    const control: CandidateEncodingParameters = { ...root, measuredEncoderControl: 'spatial-aq-on' }
+    const otherControl = { ...control, quality: 20 }
+    const otherRoot = { ...root, gpuId: 'gpu-b' }
+    const catalogue = [control, depth, otherRoot, root, otherControl]
+    expect(activeOptimStreamSearchCatalogue(catalogue, [], undefined, new Set(), [])).toEqual([otherRoot, root])
+    const fromHistory = activeOptimStreamSearchCatalogue(catalogue, [], undefined, new Set(), [candidateEncodingKey(control)])
+    expect(fromHistory).toEqual([control, otherRoot, root])
+    expect(fromHistory[0]).toBe(control)
+    expect(activeOptimStreamSearchCatalogue(catalogue, [], undefined, new Set([candidateEncodingKey(root)]), []))
+      .toEqual(catalogue)
+  })
+
   it.each(optimizationSolverKinds)('delegates both the first and subsequent choices to the live %s solver', async solverKind => {
     const first: CandidateEncodingParameters = { encoder: 'nvenc_h265', gpuId: 'gpu', preset: 'p7', quality: 20 }
     const second = { ...first, quality: 24 }
