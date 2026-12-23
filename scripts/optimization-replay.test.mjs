@@ -2917,3 +2917,39 @@ test('catalogue family coverage reuses exact grouping instead of rescanning coor
   assert.equal(actual.explorationInterval,Math.max(1,Math.ceil(catalogue.length/new Set(catalogue.map(candidateFamilyKey)).size)))
   assert.deepEqual(summarizeCatalogueFamilies(new Map(),0,assert.fail),{codecs:new Set(),explorationInterval:1})
 })
+
+test('native-anchored replay requires explicit matching context and preserves weighted structural evidence',async()=>{
+  const point=quality=>({encoder:'x265',preset:'medium',quality,measuredBitDepth:8})
+  const metricBasis={model:'vmaf_v1.0.16_3d0h',domain:'sdr',qualityContract:'uncalibrated',vmafMaximum:100,colorEvidence:'embedded',rangeEvidence:'embedded'}
+  const row=(quality,rate,mean,p5)=>({...point(quality),metricBasis,outputBytes:120,sampledDurationSeconds:1,
+    encodingDurationMs:100,probeWallMs:100,vmafMean:80,vmafP5:70,cambiMean:1,incompleteMeasurement:false,
+    stratifiedPanelEvidence:{target:'declared-finite-panel',estimatedPopulationSeconds:10,statisticalCoverage:false,
+      videoBytesPerSecond:rate,encodeSecondsPerSampleSecond:.1,vmafMean:80,vmafP5:70,cambiMean:1,structural:{vmafMean:mean,vmafP5:p5}}})
+  const data={catalogue:[18,19,20].map(point),measurements:[row(18,90,99,98),row(19,80,97,95),row(20,70,95,93)],
+    qualityProfile:'transparent',maximumOutputBytesPerSecond:100,probeLimit:3,encodeBudgetMs:10000,costBasis:'probe-wall',
+    solverKinds:['anchored-replacement-experimental','current-adaptive']}
+  const nativeObjective={metricModel:metricBasis.model,qualityBasis:'symmetric-filtered',sourceRate:110,retainedRate:10,sourceDurationSeconds:10}
+  await assert.rejects(replayOptimStreamBenchmark({...data,objectiveMode:'native-anchored'}),/explicit native objective/)
+  await assert.rejects(replayOptimStreamBenchmark({...data,nativeObjective}),/legacy replay is non-production/)
+  await assert.rejects(replayOptimStreamBenchmark({...data,objectiveMode:'native-anchored',nativeObjective:{...nativeObjective,retainedRate:9}}),/matching metric and source geometry/)
+  await assert.rejects(replayOptimStreamBenchmark({...data,objectiveMode:'native-anchored',nativeObjective,costBasis:'encode'}),/recorded probe-wall costs/)
+  const unweighted={...data.measurements[0],stratifiedPanelEvidence:undefined,pooledStructuralVmaf:{frames:10,vmafMean:99,vmafP5:98}}
+  await assert.rejects(replayOptimStreamBenchmark({...data,measurements:[unweighted,...data.measurements.slice(1)],objectiveMode:'native-anchored',nativeObjective}),/matching scored structural or weighted projection/)
+  const missingStructural={...data.measurements[0],stratifiedPanelEvidence:{...data.measurements[0].stratifiedPanelEvidence,structural:undefined}}
+  await assert.rejects(replayOptimStreamBenchmark({...data,measurements:[missingStructural,...data.measurements.slice(1)],objectiveMode:'native-anchored',nativeObjective}),/matching scored structural or weighted projection/)
+  const old=await replayOptimStreamBenchmark(data)
+  assert.equal(old.objectiveMode,'legacy-non-production')
+  assert.equal(old.productionEngineReproduced,false)
+  const result=await replayOptimStreamBenchmark({...data,objectiveMode:'native-anchored',nativeObjective})
+  assert.equal(result.objectiveMode,'native-anchored')
+  assert.equal(result.productionEngineReproduced,false)
+  assert.equal(result.nativeOracle.feasible,3)
+  assert.ok(Math.abs(result.nativeOracle.qualityHypervolume-.99*.98)<1e-12)
+  for(const run of Object.values(result.strategies)){
+    assert.ok(run.trace.length)
+    assert.equal(run.nativeEvidence.feasible,run.trace.length)
+    assert.ok(run.nativeEvidence.qualityHypervolume>0)
+    assert.ok(run.lastDecision.reason)
+  }
+  assert.ok(result.strategies.anchoredReplacementExperimental.trace.some(row=>row.recommendationPhase?.phase==='quality-discovery'))
+})

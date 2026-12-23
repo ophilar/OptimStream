@@ -9,7 +9,7 @@ import { protocolVersion } from '../src/shared/optimstream-protocol.mjs'
 import { hashOptimStreamSourceIdentity, resolveOptimStreamSourceIdentity, optimStreamSourceKey, sameOptimStreamSourceStat, optimStreamMeasurementKey, optimStreamMeasurementScope, optimStreamCommandFingerprint, candidateEncodingKey } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
 import { createOptimizationOutcomeResolution, describeQualityOutcomeTopology } from '../src/main/services/OptimizationOutcomeResolution.mjs'
 import { optimizationQualityReviewPolicyFor } from '../src/main/config/OptimizationQualityReviewPolicy.mjs'
-import { sameOptimizationMetricContract } from '../src/main/services/OptimizationMetricContract.mjs'
+import { sameOptimizationMetricContract, vmafIncludesCambi } from '../src/main/services/OptimizationMetricContract.mjs'
 
 /** Nonpublishing research uses the same stat-bound packet identity as discovery. */
 export function isTemporalContextPacketStudy(sourceIdentity,options){
@@ -338,7 +338,38 @@ async function countCalibrationVideoFrames(measurement,binary,file,inputArgs,sig
 
 /** Replay two policies against the same measured points. No outcome is
  * invented for an unrecorded point, and an unavailable timer stays unknown. */
-export async function compareOptimStreamReplay(policy, { catalogue, measurements, sizeLowerBounds = [], qualityProfile, maximumOutputBytesPerSecond, probeLimit, encodeBudgetMs, costBasis = 'encode', solverModule, solverKinds }) {
+export async function compareOptimStreamReplay(policy, { catalogue, measurements, sizeLowerBounds = [], qualityProfile, maximumOutputBytesPerSecond, probeLimit, encodeBudgetMs, costBasis = 'encode', solverModule, solverKinds, objectiveMode = 'legacy-non-production', nativeObjective }) {
+  const native = objectiveMode === 'native-anchored'
+  if (!['legacy-non-production','native-anchored'].includes(objectiveMode) || native !== Boolean(nativeObjective))
+    throw new Error('Native-anchored replay requires explicit native objective and source geometry; legacy replay is non-production')
+  if(native){
+    const {metricModel,qualityBasis,sourceRate,retainedRate,sourceDurationSeconds}=nativeObjective
+    if(!vmafIncludesCambi(metricModel)||!['primary-reference','symmetric-filtered'].includes(qualityBasis)||
+      !Number.isFinite(sourceRate)||sourceRate<=0||!Number.isFinite(retainedRate)||retainedRate<0||
+      sourceRate-retainedRate!==maximumOutputBytesPerSecond||!Number.isFinite(sourceDurationSeconds)||sourceDurationSeconds<=0||
+      !Number.isFinite(sourceRate*sourceDurationSeconds))
+      throw new Error('Native-anchored replay requires matching metric and source geometry')
+    if(!solverModule||costBasis!=='probe-wall')throw new Error('Native-anchored replay requires registered solvers and recorded probe-wall costs')
+    if(sizeLowerBounds.length)throw new Error('Native-anchored replay requires scored observations, not censored sampled-rate bounds')
+    const comparable=measurements.filter(policy.isComparableOptimStreamObservation)
+    if(new Set(comparable.map(row=>row.stratifiedPanelEvidence!==undefined)).size>1||
+      measurements.some(row=>!policy.isOptimizationMetricBasis(row.metricBasis)||row.metricBasis.model!==metricModel||
+        !sameOptimizationMetricContract(measurements[0].metricBasis,row.metricBasis)||!Number.isFinite(row.probeWallMs)||row.probeWallMs<=0)||
+      comparable.some(row=>!recommendationQuality(row,qualityBasis)||!Number.isFinite(recommendationVideoRate(row))||
+        !Number.isFinite(recommendationEncodeEffort(row))||recommendationEncodeEffort(row)<=0))
+      throw new Error('Native-anchored replay requires matching scored structural or weighted projection and encode effort')
+  }
+  const nativeEvidence=rows=>{
+    if(!native)return undefined
+    const {qualityBasis,sourceRate,retainedRate,sourceDurationSeconds}=nativeObjective
+    const options={qualityBasis,sourceBytes:sourceRate*sourceDurationSeconds,durationSeconds:sourceDurationSeconds,
+      retainedBytesPerSecond:retainedRate,maximumVideoRate:maximumOutputBytesPerSecond,
+      candidateKey:policy.candidateEncodingKey,comparable:policy.isComparableOptimStreamObservation}
+    const points=measuredRecommendationPoints(rows,options)
+    const discovery=prepareJointQualityDiscovery(points)
+    return {feasible:points.length,qualityFrontier:discovery.frontier,qualityHypervolume:discovery.baseline,
+      recommendationSet:selectAnchoredRecommendationSet(points)}
+  }
   const kinds = solverKinds ?? solverModule?.optimizationSolverKinds ?? []
   if (solverKinds !== undefined && (!solverModule || !kinds.length ||
       new Set(kinds).size !== kinds.length || kinds.some(kind => !solverModule.optimizationSolverKinds.includes(kind))))
@@ -369,11 +400,14 @@ export async function compareOptimStreamReplay(policy, { catalogue, measurements
     let encodeMs = 0, selectionMs = 0
     let stop = 'probe-limit'
     let missing
-    let firstBestProbe
+    let firstBestProbe, lastDecision, lastPhase
     while (trace.length < probeLimit) {
       if (encodeMs >= encodeBudgetMs) { stop = budgetStop; break }
       const selectionStarted = performance.now()
-      const point = await propose(rows, seen, probeWallMs, encodeBudgetMs - encodeMs, bounds, candidateKeys)
+      lastDecision=undefined;lastPhase=undefined
+      const point = await propose(rows, seen, probeWallMs, encodeBudgetMs - encodeMs, bounds, candidateKeys,
+        decision=>{lastDecision={reason:decision.reason,pending:decision.pending}},
+        phase=>{lastPhase={phase:phase.phase,coverage:phase.coverage,blocking:phase.blocking,total:phase.total}})
       selectionMs += performance.now() - selectionStarted
       if (!point) { stop = budgetDeferred.size ? budgetStop : 'policy-stopped'; break }
       const key = policy.candidateEncodingKey(point)
@@ -402,24 +436,35 @@ export async function compareOptimStreamReplay(policy, { catalogue, measurements
       if (key === bestKey) firstBestProbe = trace.length + 1
       const leader = qualified(rows)
       trace.push({ candidateKey: key, encoder: point.encoder, preset: point.preset, quality: point.quality, encodeMs, selectionMs,
-        ...(bound ? { outcome: 'size-censored' } : {}), feasible: leader ? policy.candidateEncodingKey(leader) : undefined })
+        ...(bound ? { outcome: 'size-censored' } : {}), feasible: leader ? policy.candidateEncodingKey(leader) : undefined,
+        ...(lastDecision?{decision:lastDecision}:{}),...(lastPhase?{recommendationPhase:lastPhase}:{}) })
     }
-    return { stop, missing, encodeMs, selectionMs, firstBestProbe, trace, best: best(rows) }
+    return { stop, missing, encodeMs, selectionMs, firstBestProbe, trace, best: best(rows),
+      ...(lastDecision?{lastDecision}:{}),...(lastPhase?{lastPhase}:{}),
+      ...(native?{nativeEvidence:nativeEvidence(rows)}:{}) }
   }
   // A solver instance owns its whole trajectory, as in the live engine.
   // Proposal time is separate from the historical encode/probe cost.
   const runSolver = async kind => {
     const solver = solverModule.createOptimizationSolver(kind)
-    return run((rows, seen, probeWallMs, remainingMs, bounds, candidateKeys) => solver.nextProbe(undefined, {
+    return run((rows, seen, probeWallMs, remainingMs, bounds, candidateKeys, onDecision,onRecommendationPhase) => solver.nextProbe(undefined, {
       catalogue, measurements: rows, attempted: seen, profile: qualityProfile, maximumOutputBytesPerSecond,
-      probeOptions: { probeWallMs, sizeLowerBounds: bounds, candidateKeys, ...(costBasis === 'probe-wall' ? { timeBudget: { remainingMs } } : {}) },
+      probeOptions: { probeWallMs, sizeLowerBounds: bounds, candidateKeys,onDecision,
+        ...(native?{feasibilityPolicy:{history:[],activateStopping:false,metricModel:nativeObjective.metricModel,
+          recommendationQualityBasis:nativeObjective.qualityBasis,
+          recommendationSource:{sourceRate:nativeObjective.sourceRate,retainedRate:nativeObjective.retainedRate},
+          economics:policy.optimStreamEconomicSearch(nativeObjective.sourceDurationSeconds),
+          liveObservationOrder:new Map(rows.map((row,i)=>[policy.candidateEncodingKey(row),i])),onRecommendationPhase}}:{}),
+        ...(costBasis === 'probe-wall' ? { timeBudget: { remainingMs } } : {}) },
     }))
   }
   const result = {
     catalogueCount: catalogue.length, recordedCount: measurements.length, censoredCount: sizeLowerBounds.length,
     oracleScope: measurements.length + sizeLowerBounds.length === catalogue.length ? 'entire-pinned-catalogue' : 'recorded-points-only',
     probeLimit, encodeBudgetMs, costBasis, bestKnown, qualityAcceptanceEvaluated,
-    ...(solverKinds === undefined ? {
+    objectiveMode, productionEngineReproduced:false,
+    ...(native?{nativeObjective,nativeOracle:nativeEvidence(measurements),legacyProfileDiagnosticsOnly:true}:{}),
+    ...(solverKinds === undefined && !native ? {
       legacy: await run((rows, seen, _probeWallMs, _remainingMs, _bounds, candidateKeys) =>
         policy.nextCandidateSearch(catalogue, rows, qualityProfile, undefined, undefined, seen, undefined, candidateKeys)[0]),
       optimStream: await run((rows, seen, probeWallMs, remainingMs, bounds, candidateKeys) => policy.nextOptimStreamProbeAsync(

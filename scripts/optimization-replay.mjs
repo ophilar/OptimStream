@@ -331,7 +331,13 @@ const replayBound = replayCoordinate.extend({ reason: z.literal('sampled-project
   maximumSampleOutputBytesPerSecond: z.number().positive(), encodedWindows: z.number().int().positive(), scoredWindows: z.number().int().nonnegative(),
 })
 const replayCensored = replayBound.extend({ probeWallMs: z.number().nonnegative().optional() })
+const replayQualityPair = z.strictObject({vmafMean: z.number().min(0).max(100), vmafP5: z.number().min(0).max(100)})
 const replayRow = replayCoordinate.extend({
+    pooledStructuralVmaf: replayQualityPair.extend({frames: z.number().int().positive()}).optional(),
+    stratifiedPanelEvidence: replayQualityPair.extend({target: z.literal('declared-finite-panel'),
+      estimatedPopulationSeconds: z.number().positive(), statisticalCoverage: z.literal(false),
+      videoBytesPerSecond: z.number().positive(), encodeSecondsPerSampleSecond: z.number().positive(),
+      cambiMean: z.number().nonnegative(), structural: replayQualityPair.optional()}).nullable().optional(),
     grainDiagnostics: z.array(grainWindow).optional(),
     sourceSelfVmaf: grainVmaf.optional(), sourceCambiMean: z.number().nonnegative().optional(),
     outputBytes: z.number().positive(), sampledDurationSeconds: z.number().positive(), encodingDurationMs: z.number().nonnegative().optional(),
@@ -342,7 +348,14 @@ const replayRow = replayCoordinate.extend({
   })
 const replayBudget = z.strictObject({ probeLimit: z.number().int().min(1).max(2048), encodeBudgetMs: z.number().positive(),
   costBasis: z.enum(['encode', 'probe-wall']), solverKinds: z.array(z.string()).min(1).optional() })
+const replayNativeObjective = z.strictObject({
+  metricModel: z.enum(['vmaf_v1.0.16_3d0h','hdr_vmaf_v1.1.8_3d0h']),
+  qualityBasis: z.enum(['primary-reference','symmetric-filtered']),
+  sourceRate: z.number().positive(), retainedRate: z.number().nonnegative(), sourceDurationSeconds: z.number().positive(),
+})
 const replayManifest = z.strictObject({ catalogue: z.array(replayCoordinate).min(1).max(2048),
+    objectiveMode: z.enum(['legacy-non-production','native-anchored']).optional(),
+    nativeObjective: replayNativeObjective.optional(),
     measurements: z.array(replayRow).max(2048), sizeLowerBounds: z.array(replayCensored).max(2048).optional(), qualityProfile: replayQualityProfile, maximumOutputBytesPerSecond: z.number().positive(),
     ...replayBudget.shape, costBasis: replayBudget.shape.costBasis.optional() })
 
