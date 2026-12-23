@@ -284,6 +284,11 @@ export type OptimStreamTimeBudget = {
   onPredictedNoFit?: () => void
 }
 
+/** Apply the existing request and lane time limits without treating missing limits as zero. */
+export function availableOptimStreamProbeMs(point: CandidateEncodingParameters, budget?: OptimStreamTimeBudget): number {
+  return Math.min(budget?.remainingMs ?? Infinity, budget?.candidateMs?.(point) ?? Infinity)
+}
+
 function squaredDistance(a: Coordinate, b: Coordinate): number {
   let changedControls = 0
   for (const control of a.controls) if (!b.controls.has(control)) changedControls++
@@ -1244,7 +1249,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
       utilityMs += performance.now() - utilityStart
     }
     if (!candidateKeys.has(encodingKey)) continue
-    const available = budget ? Math.min(budget.remainingMs, budget.candidateMs?.(candidate) ?? budget.remainingMs) : Infinity
+    const available = availableOptimStreamProbeMs(candidate, budget)
     if (!(available > 0) || !Number.isFinite(rate.mean) || !Number.isFinite(rate.sd)) continue
     const logP = rate.sd < Number.EPSILON ? rate.mean <= 0 ? 0 : -Infinity : logNormalCdf(-rate.mean / rate.sd)
     const upperLogRate = rate.mean + 1.6448536269514722 * rate.sd
@@ -1936,8 +1941,9 @@ export function* optimStreamObjectiveSteps(
   // The coordinator still needs the frozen measured utility and coverage.
   if ((!pending.length && !feasibilityPolicy?.jointActionAcquisition) || budget && !(budget.remainingMs > 0)) return undefined
   const decisionDeadline = budget ? performance.now() + budget.remainingMs : Infinity
-  // Cached evidence may inform scoring, not waive the first live hardware probe.
-  const gpuFirst = firstProbe && pending.some(point => point.gpuId !== undefined)
+  // Cached evidence cannot waive a first live hardware probe with available dispatch time.
+  const gpuFirst = firstProbe && pending.some(point =>
+    point.gpuId !== undefined && availableOptimStreamProbeMs(point, budget) > 0)
   const candidates = gpuFirst ? pending.filter(point => point.gpuId !== undefined) : pending
   const range = new Map<string, [number, number]>()
   for (const p of catalogue) {
@@ -1997,7 +2003,7 @@ export function* optimStreamObjectiveSteps(
   }
   const censored = budget?.censored?.filter(entry => Number.isFinite(entry.waitedMs) && entry.waitedMs > 0 && range.has(entry.point.encoder))
     .map(entry => ({ point: coordinate(entry.point), waitedMs: entry.waitedMs })) ?? []
-  const availableMs = (point: Coordinate) => budget ? Math.min(budget.remainingMs, budget.candidateMs?.(point.point) ?? budget.remainingMs) : Infinity
+  const availableMs = (point: Coordinate) => availableOptimStreamProbeMs(point.point, budget)
   // A timeout says only that a similar probe didn't finish in the allotted time.
   // It must not enter the quality, size, or completed-duration training data.
   const survivalWeight = (point: Coordinate, available: number) => {

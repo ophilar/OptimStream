@@ -13,6 +13,7 @@ import {
   type MeasuredCandidate,
   type OptimStreamProbeOptions,
 } from './MeasuredOptimizationPolicy'
+import { availableOptimStreamProbeMs } from './OptimStreamObjective'
 import type { OptimizationQualityProfile } from '../../shared/optimizationQualityProfiles'
 
 export const optimizationSolverKinds = ['lexicographic', 'current-adaptive', 'constrained-pareto', 'hierarchical-family', 'size-bracket-linear', 'size-bracket-quadratic', 'hybrid-adaptive-lexicographic', 'anchored-replacement-experimental'] as const
@@ -130,8 +131,8 @@ async function proposeOrderedCoordinate(signal: AbortSignal | undefined, context
   const options = context.probeOptions
   const pending = pendingCoordinates(context)
   const budget = options?.timeBudget
-  const allowed = pending.filter(point => Math.min(budget?.remainingMs ?? Infinity, budget?.candidateMs?.(point) ?? Infinity) > 0)
-  const gpuFirst = (options?.firstProbe ?? context.attempted.size === 0) && pending.some(point => point.gpuId !== undefined)
+  const allowed = pending.filter(point => availableOptimStreamProbeMs(point, budget) > 0)
+  const gpuFirst = (options?.firstProbe ?? context.attempted.size === 0) && allowed.some(point => point.gpuId !== undefined)
   const choices = gpuFirst ? allowed.filter(point => point.gpuId !== undefined) : allowed
   const software = options?.reserveSoftwareProbe && !gpuFirst &&
     context.measurements.some(point => point.gpuId !== undefined) &&
@@ -141,7 +142,7 @@ async function proposeOrderedCoordinate(signal: AbortSignal | undefined, context
   const eligible = new Set(candidates.map(candidateEncodingKey))
   const warm = gpuFirst && options?.warmStarts ? selectWarmStart(options.warmStarts,
     new Map(candidates.map(point => [candidateEncodingKey(point), point])),
-    point => Math.min(budget?.remainingMs ?? Infinity, budget?.candidateMs?.(point) ?? Infinity), () => true) : undefined
+    point => availableOptimStreamProbeMs(point, budget), () => true) : undefined
 
   const propose = (keys: ReadonlySet<string>) =>
     nextCandidateSearch([...context.catalogue], [...context.measurements], context.profile,
@@ -232,7 +233,7 @@ async function proposeAdaptiveCoordinate(signal: AbortSignal | undefined, contex
     const started = performance.now()
     const point = selectStratifiedExplorationCandidate(context.catalogue, context.attempted, exploration.seed,
       (candidate,key) => isPendingCoordinate(key, context) &&
-        Math.min(options.timeBudget?.remainingMs ?? Infinity, options.timeBudget?.candidateMs?.(candidate) ?? Infinity) > 0)
+        availableOptimStreamProbeMs(candidate, options.timeBudget) > 0)
     if (point) {
       let decision: Parameters<NonNullable<OptimStreamProbeOptions['onDecision']>>[0] | undefined
       const budget = options.timeBudget
@@ -245,7 +246,7 @@ async function proposeAdaptiveCoordinate(signal: AbortSignal | undefined, contex
           decision?.reason === 'objective-economic-stop' || !context.catalogue.some(candidate => {
             const key = candidateEncodingKey(candidate)
             return key !== nominatedKey && isPendingCoordinate(key, context) &&
-              Math.min(rest?.remainingMs ?? Infinity, rest?.candidateMs?.(candidate) ?? Infinity) > 0
+              availableOptimStreamProbeMs(candidate, rest) > 0
           })) {
         if (decision) options.onDecision?.(decision)
         return chosen
@@ -326,23 +327,28 @@ export class HierarchicalFamilyOptimizationSolver extends MeasuredOptimizationSo
     signal?.throwIfAborted()
     const pending = pendingCoordinates(context)
     const hardwareFirst = (context.probeOptions?.firstProbe ?? context.attempted.size === 0) &&
-      pending.some(candidate => candidate.gpuId !== undefined)
+      pending.some(candidate => candidate.gpuId !== undefined &&
+        availableOptimStreamProbeMs(candidate, context.probeOptions?.timeBudget) > 0)
     const groups = new Map<string, Set<string>>()
+    const availableHardwareFamilies = new Set<string>()
     const counts = new Map<string, number>()
     for (const candidate of context.catalogue) if (context.attempted.has(candidateEncodingKey(candidate))) {
       const family = candidateFamilyKey(candidate)
       counts.set(family, (counts.get(family) ?? 0) + 1)
     }
     for (const candidate of pending) {
-      if (hardwareFirst && candidate.gpuId === undefined) continue
       const key = candidateFamilyKey(candidate)
+      if (hardwareFirst && candidate.gpuId !== undefined &&
+          availableOptimStreamProbeMs(candidate, context.probeOptions?.timeBudget) > 0) availableHardwareFamilies.add(key)
       const keys = groups.get(key) ?? new Set<string>()
       keys.add(candidateEncodingKey(candidate))
       groups.set(key, keys)
     }
     // Give the least-explored family the next opportunity. The shared objective
     // still chooses the coordinate using evidence from the entire catalogue.
-    const families = [...groups].sort(([a], [b]) => (counts.get(a) ?? 0) - (counts.get(b) ?? 0))
+    const families = [...groups].sort(([a], [b]) =>
+      Number(availableHardwareFamilies.has(b)) - Number(availableHardwareFamilies.has(a)) ||
+      (counts.get(a) ?? 0) - (counts.get(b) ?? 0))
     // Preserve the full coordinate domain and evidence. A failed family must not stop the whole search.
     let lastDecision: Parameters<NonNullable<OptimStreamProbeOptions['onDecision']>>[0] | undefined
     const started = performance.now()
@@ -416,7 +422,7 @@ export class SizeBracketOptimizationSolver extends MeasuredOptimizationSolver {
           if (Number.isFinite(rate)) observations.push({ index, margin: cap - rate })
         }
         if (!byKey.has(key) && isPendingCoordinate(key, context) &&
-            Math.min(options?.timeBudget?.remainingMs ?? Infinity, options?.timeBudget?.candidateMs?.(point) ?? Infinity) > 0) pending.push(index)
+            availableOptimStreamProbeMs(point, options?.timeBudget) > 0) pending.push(index)
       }
       if (!pending.length) continue
       const proposal = observations.length ? proposeThresholdProbe({

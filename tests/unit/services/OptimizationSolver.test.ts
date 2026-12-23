@@ -131,6 +131,37 @@ describe('experimental size boundary solvers', () => {
 })
 
 
+describe('first live probe hardware preference', () => {
+  it.each(optimizationSolverKinds)('%s prefers hardware only when its dispatch budget permits a probe', async kind => {
+    const software = catalogue[5]
+    const hardware = { ...software, encoder: 'nvenc_h265', preset: 'p5', gpuId: 'gpu' }
+    const solver = createOptimizationSolver(kind)
+    const state = { ...context([]), catalogue: [hardware, software] }
+    const configured = (hardwareBudget: number) => ({
+      ...state, probeOptions: { firstProbe: true,
+        timeBudget: { remainingMs: 10000, candidateMs: (candidate: typeof software) =>
+          candidateEncodingKey(candidate) === candidateEncodingKey(hardware) ? hardwareBudget : 10000 } },
+    })
+    expect(await solver.nextProbe(undefined, configured(10000))).toEqual(hardware)
+    expect(await solver.nextProbe(undefined, configured(0))).toEqual(software)
+  })
+})
+
+it.each(['current-adaptive', 'constrained-pareto', 'hierarchical-family', 'hybrid-adaptive-lexicographic', 'anchored-replacement-experimental'] as const)(
+  '%s considers a legal CPU probe when the first GPU prediction cannot fit its lane budget', async kind => {
+    const cached = observation(25, 80)
+    const software = catalogue[6]
+    const hardware = { ...software, encoder: 'nvenc_h265', preset: 'p5', gpuId: 'gpu' }
+    const cachedHardware = { ...cached, ...hardware, quality: cached.quality }
+    const state = { ...context([cached, cachedHardware]), catalogue: [cached, cachedHardware, hardware, software] }
+    const onDecision: OptimStreamProbeOptions['onDecision'] = decision => {
+      if (decision.point) expect(decision.point).toEqual(software)
+    }
+    expect(await createOptimizationSolver(kind).nextProbe(undefined, { ...state,
+      probeOptions: { firstProbe: true, probeWallMs: new Map([[candidateEncodingKey(cached), 250], [candidateEncodingKey(cachedHardware), 250]]), onDecision,
+        timeBudget: { remainingMs: 10000, enforceDispatchFit: true, candidateMs: p => p.gpuId === undefined ? 5000 : 1 } } })).toEqual(software)
+  })
+
 describe('shared measured solver contract', () => {
   it.each(optimizationSolverKinds)('%s applies the common final selection contract', kind => {
     const state = context([observation(30, 90), observation(20, 110), observation(27, 95)])

@@ -669,6 +669,12 @@ describe('objective-driven OptimStream proposals', () => {
     expect(solveOptimStreamProbe([a], [a], [], [], 100)?.point).toBe(a)
   })
 
+  it('does not hide the first CPU probe behind a hardware lane with no dispatch time', () => {
+    const a = { ...point('first', 20), gpuId: undefined }, b = point('second', 20)
+    const budget = { remainingMs: 10000, candidateMs: (candidate: typeof b) => candidate.gpuId === undefined ? 10000 : 0 }
+    expect(solveOptimStreamProbe([a, b], [a, b], [], [], 100, budget)?.point).toBe(a)
+  })
+
   it('changes the next proposal when observed probe costs reverse', () => {
     const a = point('one', 20), b = point('two', 20)
     const nextA = point('one', 21), nextB = point('two', 21)
@@ -836,7 +842,7 @@ describe('objective-driven probe deadlines', () => {
     expect(await nextOptimStreamProbeAsync(undefined, catalogue, [], new Set([candidateEncodingKey(warm)]), { warmStarts })).toEqual(middle)
   })
 
-  it('starts live probes on GPU even when cached software evidence warms the model', async () => {
+  it('starts live probes on budget-eligible GPU even when cached software evidence warms the model', async () => {
     const cached = { encoder: 'x265', preset: 'slow', quality: 18, outputBytes: 80, sampledDurationSeconds: 1,
       encodingDurationMs: 200, vmafMean: 98, vmafP5: 96, cambiMean: 0 }
     const software = { encoder: cached.encoder, preset: cached.preset, quality: 19 }
@@ -849,6 +855,13 @@ describe('objective-driven probe deadlines', () => {
     expect(await nextOptimStreamProbeAsync(undefined, [cached, software], [cached], new Set([cachedKey]), options)).toEqual(software)
     expect(await nextOptimStreamProbeAsync(undefined, catalogue, [cached], new Set([cachedKey]), {
       ...options, timeBudget: { ...options.timeBudget, candidateMs: point => point.gpuId === undefined ? 5_000 : 0 },
+    })).toEqual(software)
+    expect(await nextOptimStreamProbeAsync(undefined, catalogue, [cached], new Set([cachedKey]), {
+      ...options, timeBudget: { ...options.timeBudget, enforceDispatchFit: true,
+        candidateMs: point => point.gpuId === undefined ? 5_000 : 1 },
+    })).toEqual(software)
+    expect(await nextOptimStreamProbeAsync(undefined, catalogue, [cached], new Set([cachedKey]), {
+      ...options, timeBudget: { ...options.timeBudget, candidateMs: () => 0 },
     })).toBeUndefined()
   })
 

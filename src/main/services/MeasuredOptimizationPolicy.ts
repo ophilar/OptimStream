@@ -2,7 +2,7 @@ import { selectWarmStart } from '@fluxcommon/optimization'
 import { CandidateMeasurementError, UnsupportedEncoderControlError } from './transcoding/CandidateMeasurementError'
 import type { OptimizationStoppingDecision } from './OptimizationStoppingDecision'
 import { setImmediate } from 'node:timers/promises'
-import { hasOptimStreamObjective, optimStreamObjectiveSteps, type OptimStreamTimeBudget, type OptimStreamProbePrediction, type OptimStreamPosteriorCache, type OptimStreamSizeLowerBound, type OptimStreamFeasibilityPolicy, type OptimStreamEconomicStop, type OptimStreamEconomicAssessment, type OptimStreamRecommendationPhase } from './OptimStreamObjective'
+import { availableOptimStreamProbeMs, hasOptimStreamObjective, optimStreamObjectiveSteps, type OptimStreamTimeBudget, type OptimStreamProbePrediction, type OptimStreamPosteriorCache, type OptimStreamSizeLowerBound, type OptimStreamFeasibilityPolicy, type OptimStreamEconomicStop, type OptimStreamEconomicAssessment, type OptimStreamRecommendationPhase } from './OptimStreamObjective'
 import { vmafIncludesCambi } from './OptimizationMetricContract.mjs'
 import { isComparableOptimStreamObservation, isOptimizationMetricBasis, LEGACY_VMAF_MODEL, SDR_VMAF_V1_MODEL, type OptimizationMetricBasis } from './OptimizationMetricBasis'
 import type { OptimizationEncoderPolicy } from '../../shared/optimizationEncoderPolicies'
@@ -1012,11 +1012,11 @@ export async function nextOptimStreamProbeAsync(
       .map(point => [candidateEncodingKey(point), point]))
     // Same-title settings are remeasured. Cross-title seeds do not bypass the hierarchical model.
     const warm = selectWarmStart(options.warmStarts, legalHardware,
-      point => Math.min(budget?.remainingMs ?? Infinity, budget?.candidateMs?.(point) ?? Infinity),
+      point => availableOptimStreamProbeMs(point, budget),
       seed => Boolean(seed.sameSource || (!options.feasibilityPolicy && !evidence.some(({ point }) => point.gpuId !== undefined))))
     if (warm) return choose('objective-warm-start', warm.point, { expectedProbeMs: warm.expectedProbeMs })
   }
-  const timeAllowed = (point: CandidateEncodingParameters) => Math.min(budget?.remainingMs ?? Infinity, budget?.candidateMs?.(point) ?? Infinity) > 0
+  const timeAllowed = (point: CandidateEncodingParameters) => availableOptimStreamProbeMs(point, budget) > 0
   const hardwareSeed = !reservedSoftware.length && hardwareDeviceKeys.size > 1 && pending.find(point => point.gpuId !== undefined &&
     !attemptsByDevice.has(candidateDepthLaneKey(point)) && !point.measuredEncoderControl && !point.measuredRateControlMode && timeAllowed(point))
   if (hardwareSeed && !options.feasibilityPolicy) {
@@ -1111,12 +1111,17 @@ export async function nextOptimStreamProbeAsync(
       options.feasibilityPolicy?.onEconomicAssessment?.(assessment)
     },
   }
-  const objective = (choices: CandidateEncodingParameters[], coverageOnly = false) => {
+  // Hardware is a first-probe preference, not an exclusion certificate.
+  // Lift it only after the ordinary objective has found no admissible proposal.
+  let retryWithoutHardwarePreference = (options.firstProbe ?? explored.length === 0) &&
+    pending.some(point => point.gpuId !== undefined && timeAllowed(point)) &&
+    pending.some(point => point.gpuId === undefined && timeAllowed(point))
+  const objective = (choices: CandidateEncodingParameters[], coverageOnly = false, firstProbe = options.firstProbe) => {
     predictedNoFit = 0
     return optimStreamObjectiveSteps(catalogue, choices, explored, evidence, options.maximumOutputBytesPerSecond,
       budget && { ...budget, remainingMs: Math.max(0, deadline - performance.now()),
         onPredictedNoFit: () => { predictedNoFit++; budget.onPredictedNoFit?.() } },
-      options.firstProbe, options.posteriorCache, sizeLowerBounds, feasibilityPolicy && { ...feasibilityPolicy, coverageOnly,
+      firstProbe, options.posteriorCache, sizeLowerBounds, feasibilityPolicy && { ...feasibilityPolicy, coverageOnly,
         deferRestrictedForecasts: !coverageOnly && acquisitionScope?.stage === 'control-contrast' })
   }
   objectiveStartedAt = performance.now()
@@ -1144,6 +1149,13 @@ export async function nextOptimStreamProbeAsync(
         acquisitionScope = { ...acquisitionScope, stage: 'unrestricted', eligible: pending.length, pending: pending.length, retriedUnrestricted: true,
           retriedSeedDomain: acquisitionScope?.retriedSeedDomain }
         steps = objective(pending)
+        continue
+      }
+      if (!model && retryWithoutHardwarePreference) {
+        retryWithoutHardwarePreference = false
+        acquisitionScope = { ...acquisitionScope, stage: 'unrestricted', eligible: pending.length, pending: pending.length,
+          retriedUnrestricted: true }
+        steps = objective(pending, false, false)
         continue
       }
       if (!model && predictedNoFit > 0) return choose('objective-no-time-fit')
