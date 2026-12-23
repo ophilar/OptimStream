@@ -1,4 +1,5 @@
-import { access, lstat, mkdtemp, readdir, realpath, rm, stat, statfs } from 'node:fs/promises'
+import { access, lstat, mkdtemp, open, readdir, realpath, rename, rm, stat, statfs, writeFile } from 'node:fs/promises'
+import { randomUUID } from 'node:crypto'
 import { constants } from 'node:fs'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
@@ -12,6 +13,9 @@ import { configuredOptimStreamDataDirectory } from './OptimStreamDataDirectory.m
 const prefix = 'totality-optimstream-scratch-'
 const graceMs = 24 * 60 * 60 * 1000
 const pattern = /^totality-optimstream-scratch-([1-9]\d*)-[A-Za-z0-9]{6}$/
+const outputPrefix = '.totality-encode-'
+const outputPattern = /^\.totality-encode-([1-9]\d*)-[A-Za-z0-9]{6}$/
+const outputOwnerReceipt = '.optimstream-stage-owner.json'
 const lastPruned = new Map()
 const execute = promisify(execFile)
 const nativeTimeoutMs = 3000
@@ -143,25 +147,83 @@ export async function selectOptimStreamScratchRoot({ mode = 'auto', candidateRoo
   throw new Error('No writable scratch root meets the requested free-space requirement')
 }
 
-export async function pruneOptimStreamScratch(root = os.tmpdir(), now = Date.now()) {
+// Output stages must stay on the output volume for atomic hardlink publication.
+// Their receipt binds the exact created directory, not a user filename.
+function outputDirectoryIdentity(info) {
+  return [info.dev, info.ino, info.birthtimeNs].map(String)
+}
+function hasOutputDirectoryIdentity(info, identity) {
+  return info.isDirectory() && info.ino > 0n &&
+    JSON.stringify(outputDirectoryIdentity(info)) === JSON.stringify(identity)
+}
+// A caller may have placed unrelated data into a staging directory. Only
+// the files created by the actual output/assessment protocols are disposable.
+async function hasOnlyOutputStageArtifacts(directory) {
+  const receiptTemporary = /^\.optimstream-stage-owner\.json-[0-9a-f-]{36}$/
+  for (const entry of await readdir(directory, { withFileTypes: true })) {
+    if (entry.isFile() && (entry.name === outputOwnerReceipt || receiptTemporary.test(entry.name) ||
+        /^candidate\.(?:mkv|mp4)$/.test(entry.name))) continue
+    if (!entry.isDirectory() || !/^output-assessment-[A-Za-z0-9]{6}$/.test(entry.name)) return false
+    for (const log of await readdir(path.join(directory, entry.name), { withFileTypes: true })) {
+      if (!log.isFile() || !/^(?:window|structural)-\d+\.json$/.test(log.name)) return false
+    }
+  }
+  return true
+}
+async function quiescentOutputStage(directory, name, owner, info) {
+  try {
+    const receiptPath = path.join(directory, outputOwnerReceipt)
+    const receiptInfo = await lstat(receiptPath, { bigint: true })
+    if (!receiptInfo.isFile() || receiptInfo.size > 4096n) return false
+    const file = await open(receiptPath, 'r')
+    try {
+      const opened = await file.stat({ bigint: true })
+      if (opened.dev !== receiptInfo.dev || opened.ino !== receiptInfo.ino || !opened.isFile() || opened.size > 4096n) return false
+      const bytes = Buffer.alloc(4097)
+      const { bytesRead } = await file.read(bytes, 0, bytes.length, 0)
+      if (bytesRead > 4096) return false
+      const receipt = JSON.parse(bytes.subarray(0, bytesRead).toString('utf8'))
+      return receipt.schema === 'optimstream-output-stage-v1' && receipt.name === name &&
+        receipt.ownerPid === owner && Number.isFinite(receipt.ownerStartedAt) && receipt.ownerStartedAt > 0 &&
+        receipt.state === 'quiescent' && hasOutputDirectoryIdentity(info, receipt.directoryIdentity) &&
+        await hasOnlyOutputStageArtifacts(directory)
+    } finally { await file.close() }
+  } catch { return false } // Missing, malformed, or inaccessible evidence cannot authorize cleanup.
+}
+
+function scratchOwnerAbsent(owner) {
+  if (!Number.isSafeInteger(owner) || owner === process.pid) return false
+  try { process.kill(owner, 0); return false }
+  catch (error) { return error?.code === 'ESRCH' }
+}
+
+export async function pruneOptimStreamScratch(root = os.tmpdir(), now = Date.now(), purpose = 'measurement') {
+  if (purpose !== 'measurement' && purpose !== 'output') throw new Error('Invalid OptimStream scratch purpose')
+  const output = purpose === 'output'
   let removed = 0
   for (const entry of await readdir(root, { withFileTypes: true })) {
-    const match = pattern.exec(entry.name)
+    const match = (output ? outputPattern : pattern).exec(entry.name)
     if (!match || !entry.isDirectory()) continue
     const directory = path.join(root, entry.name)
     const owner = Number(match[1])
-    if (!Number.isSafeInteger(owner) || owner === process.pid) continue
-    try {
-      process.kill(owner, 0)
-      continue
-    } catch (error) {
-      if (error?.code !== 'ESRCH') continue
-    }
-    const info = await lstat(directory).catch(error => {
+    if (!scratchOwnerAbsent(owner)) continue
+    const info = await lstat(directory, { bigint: true }).catch(error => {
       if (error?.code === 'ENOENT') return undefined
       throw error
     })
-    if (!info?.isDirectory() || now - info.mtimeMs < graceMs) continue
+    if (!info?.isDirectory() || now - Number(info.mtimeMs) < graceMs) continue
+    if (output) {
+      // A filesystem without creation-time evidence cannot qualify automatic
+      // recovery after process death, even though live cleanup is usable.
+      if (info.birthtimeNs <= 0n || !await quiescentOutputStage(directory, entry.name, owner, info)) continue
+      // Recheck the identity immediately before removing. In particular a
+      // matching name copied to a newly created directory is not ownership.
+      const current = await lstat(directory, { bigint: true }).catch(error => {
+        if (error?.code === 'ENOENT') return undefined
+        throw error
+      })
+      if (!current || !hasOutputDirectoryIdentity(current, outputDirectoryIdentity(info)) || !scratchOwnerAbsent(owner)) continue
+    }
     await rm(directory, { recursive: true, force: true })
     removed++
   }
@@ -183,6 +245,64 @@ export async function createOptimStreamScratch(options) {
     if (configuredOptimStreamDataDirectory() || root === os.tmpdir() || !['EACCES', 'EPERM', 'ENOSPC', 'ENOENT', 'EROFS'].includes(error?.code)) throw error
     if (options?.minimumFreeBytes && !await writableRoot(os.tmpdir(), options.minimumFreeBytes)) throw error
     return create(os.tmpdir())
+  }
+}
+
+/** A full output stage is recoverable only when no media process can still
+ * own it. Persist quiescence before cleanup, and activity before media work.
+ * An abrupt crash during work, or an unconfirmed termination, stays protected. */
+export async function createOptimStreamOutputStage(outputDirectory) {
+  const root = await realpath(outputDirectory)
+  const directory = await mkdtemp(path.join(root, outputPrefix + process.pid + '-'))
+  const info = await lstat(directory, { bigint: true })
+  const receipt = { schema: 'optimstream-output-stage-v1', name: path.basename(directory),
+    ownerPid: process.pid, ownerStartedAt: performance.timeOrigin, directoryIdentity: outputDirectoryIdentity(info) }
+  let active = false
+  const setState = async state => {
+    if (!hasOutputDirectoryIdentity(await lstat(directory, { bigint: true }), receipt.directoryIdentity))
+      throw new Error('Output stage directory creation identity is not verified')
+    // A partial write never replaces a valid ownership receipt.
+    const pending = path.join(directory, outputOwnerReceipt + '-' + randomUUID())
+    await writeFile(pending, JSON.stringify({ ...receipt, state }), { flag: 'wx' })
+    await rename(pending, path.join(directory, outputOwnerReceipt))
+  }
+  try { await setState('quiescent') }
+  catch (error) {
+    // No child can have started during receipt initialization, but a
+    // replaced directory is not ours to remove.
+    const current = await lstat(directory, { bigint: true }).catch(() => undefined)
+    if (current && hasOutputDirectoryIdentity(current, receipt.directoryIdentity))
+      await cleanOptimStreamScratch(directory)
+    throw error
+  }
+  return {
+    directory,
+    async run(work, isTerminationUnconfirmed) {
+      if (active) throw new Error('Output stage media ownership has not been released')
+      active = true
+      await setState('active')
+      let confirmed = false
+      try {
+        const result = await work()
+        confirmed = true
+        return result
+      } catch (error) {
+        confirmed = !isTerminationUnconfirmed(error)
+        throw error
+      } finally {
+        if (confirmed) {
+          await setState('quiescent')
+          active = false
+        }
+      }
+    },
+    async cleanup() {
+      if (active) return false
+      const current = await lstat(directory, { bigint: true })
+      if (!await quiescentOutputStage(directory, receipt.name, receipt.ownerPid, current)) return false
+      await cleanOptimStreamScratch(directory)
+      return true
+    },
   }
 }
 

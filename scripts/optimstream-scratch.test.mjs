@@ -1,0 +1,110 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { execFile } from 'node:child_process'
+import { mkdtemp, mkdir, link, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
+import { promisify } from 'node:util'
+import { createOptimStreamOutputStage, pruneOptimStreamScratch } from '../src/main/services/transcoding/OptimStreamScratch.mjs'
+
+const execute = promisify(execFile)
+const owner = '.optimstream-stage-owner.json'
+const oldEnough = () => Date.now() + 48 * 60 * 60 * 1000
+const exists = file => stat(file).then(() => true, error => {
+  if (error.code === 'ENOENT') return false
+  throw error
+})
+async function fixture(t) {
+  const root = await mkdtemp(path.join(tmpdir(), 'optimstream-output-stage-test-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  return realpath(root)
+}
+async function abandonedStage(root, mode) {
+  const module = new URL('../src/main/services/transcoding/OptimStreamScratch.mjs', import.meta.url).href
+  const script = `
+    import { createOptimStreamOutputStage } from ${JSON.stringify(module)}
+    import { writeSync } from 'node:fs'
+    import { writeFile, link } from 'node:fs/promises'
+    import path from 'node:path'
+    const [root, mode] = process.argv.slice(1)
+    const stage = await createOptimStreamOutputStage(root)
+    writeSync(1, JSON.stringify(stage.directory))
+    const candidate = path.join(stage.directory, 'candidate.mkv')
+    try {
+      await stage.run(async () => {
+        await writeFile(candidate, 'synthetic-candidate')
+        if (mode === 'crash') process.exit(0)
+        if (mode === 'unconfirmed' || mode === 'confirmed-error') throw Error(mode)
+      }, error => error.message === 'unconfirmed')
+    } catch (error) {
+      if (error.message !== mode) throw error
+    }
+    if (mode === 'published') await link(candidate, path.join(root, 'verified-output.mkv'))
+    if (mode === 'unconfirmed' && await stage.cleanup()) throw Error('Unconfirmed stage was released')
+  `
+  const { stdout } = await execute(process.execPath, ['--input-type=module', '-e', script, root, mode], { timeout: 10000 })
+  return JSON.parse(stdout)
+}
+
+test('dead quiescent stage is reclaimed only after grace; named hardlink and original survive', async t => {
+  const root = await fixture(t)
+  await writeFile(path.join(root, 'original.mkv'), 'synthetic-original')
+  const stage = await abandonedStage(root, 'published')
+  assert.equal(path.dirname(stage), root)
+  assert.equal(await pruneOptimStreamScratch(root, Date.now(), 'output'), 0)
+  assert.equal(await exists(stage), true)
+  assert.equal(await pruneOptimStreamScratch(root, oldEnough(), 'output'), 1)
+  assert.equal(await exists(stage), false)
+  assert.equal(await readFile(path.join(root, 'verified-output.mkv'), 'utf8'), 'synthetic-candidate')
+  assert.equal(await readFile(path.join(root, 'original.mkv'), 'utf8'), 'synthetic-original')
+})
+
+test('dead owner with unconfirmed work is preserved; confirmed failure may be reclaimed', async t => {
+  const root = await fixture(t)
+  const crash = await abandonedStage(root, 'crash')
+  const unconfirmed = await abandonedStage(root, 'unconfirmed')
+  const confirmed = await abandonedStage(root, 'confirmed-error')
+  assert.equal(await pruneOptimStreamScratch(root, oldEnough(), 'output'), 1)
+  assert.equal(await exists(confirmed), false)
+  assert.equal(await readFile(path.join(crash, 'candidate.mkv'), 'utf8'), 'synthetic-candidate')
+  assert.equal(await readFile(path.join(unconfirmed, 'candidate.mkv'), 'utf8'), 'synthetic-candidate')
+})
+
+test('live owner and copied or absent receipts cannot authorize output staging cleanup', async t => {
+  const root = await fixture(t)
+  const live = await createOptimStreamOutputStage(root)
+  const previous = await abandonedStage(root, 'confirmed-error')
+  const previousReceipt = await readFile(path.join(previous, owner))
+  const moved = previous.slice(0, -6) + 'abc123'
+  await rename(previous, moved)
+  await mkdir(previous)
+  await writeFile(path.join(previous, owner), previousReceipt)
+  const noReceipt = previous.slice(0, -6) + 'def456'
+  const legacy = path.join(root, '.totality-encode-ghi789')
+  const otherScratch = path.join(root, path.basename(previous).replace('.totality-encode-', 'totality-optimstream-scratch-'))
+  await mkdir(noReceipt)
+  await mkdir(legacy)
+  await mkdir(otherScratch)
+  assert.equal(await pruneOptimStreamScratch(root, oldEnough(), 'output'), 0)
+  for (const directory of [live.directory, previous, moved, noReceipt, legacy, otherScratch]) assert.equal(await exists(directory), true)
+  assert.equal(await live.cleanup(), true)
+  assert.equal(await exists(live.directory), false)
+})
+
+test('an owner-bound stage with unexpected user files is not disposable', async t => {
+  const root = await fixture(t)
+  const stage = await abandonedStage(root, 'confirmed-error')
+  await writeFile(path.join(stage, 'user-output.mkv'), 'keep')
+  assert.equal(await pruneOptimStreamScratch(root, oldEnough(), 'output'), 0)
+  assert.equal(await readFile(path.join(stage, 'user-output.mkv'), 'utf8'), 'keep')
+})
+
+test('in-process stage cannot be reused or cleaned after unconfirmed media termination', async t => {
+  const root = await fixture(t)
+  const stage = await createOptimStreamOutputStage(root)
+  const error = new Error('termination unconfirmed')
+  await assert.rejects(stage.run(async () => { throw error }, value => value === error), error)
+  assert.equal(await stage.cleanup(), false)
+  await assert.rejects(stage.run(async () => {}, () => false), /ownership has not been released/)
+  assert.equal(await exists(stage.directory), true)
+})

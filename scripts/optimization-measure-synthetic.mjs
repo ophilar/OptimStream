@@ -2,7 +2,7 @@ import { measuredRecommendationSet, selectAnchoredRecommendationSet, prepareJoin
 import { independentComparisonPlan, independentValidationPlan, validateFrozenSamplingPlan, orderIndependentAuditPlan, isAbortFrom, createOptimizationTimeBudget, estimateFinalistPanelMs, planActionableFinalistReserve, approvedAuditScope, approvedTuningScope, coldAuditBlockSeconds, planProgressiveReserve, progressiveAuditHasPendingWork, recycleProgressiveAuditReserve, finalistPanelMayStart, FINALIST_VALIDATION_POSITIONS, FINALIST_VALIDATION_WINDOW_SECONDS, COMPLETED_OUTPUT_VALIDATION_POSITIONS, createIndependentFinalistPanel, selectIndependentPanelFinalist, evaluateFinalistMeasurement, validateSelectionBindings, selectionApprovalBinding, qualifiedObservationBinding, chooseProgressiveAuditBatch, auditProgressiveRecommendationSet, captureMatchedCataloguePanels, createProgressiveAuditReceiptCache } from '../src/main/services/OptimizationFinalistValidation.mjs'
 import { link, lstat, mkdir, mkdtemp, open, readFile, readdir, rmdir, stat, statfs, unlink } from 'node:fs/promises'
 import { randomInt, randomUUID } from 'node:crypto'
-import { createOptimStreamScratch, cleanOptimStreamScratch } from '../src/main/services/transcoding/OptimStreamScratch.mjs'
+import { createOptimStreamScratch, createOptimStreamOutputStage, pruneOptimStreamScratch, cleanOptimStreamScratch } from '../src/main/services/transcoding/OptimStreamScratch.mjs'
 import path from 'node:path'
 import { admitCompletedReviewCheckpoint } from './optimstream-review-resume.mjs'
 import { protocolVersion } from '../src/shared/optimstream-protocol.mjs'
@@ -4923,6 +4923,10 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         const outputDirectory = path.dirname(output)
         parentSignal?.throwIfAborted()
         progress?.('output-delivery-preflight')
+        // Reclaim only abandoned owner-bound quiescent staging, before
+        // deciding whether a new full-file candidate can fit on this volume.
+        const abandonedOutputStages = await pruneOptimStreamScratch(outputDirectory, Date.now(), 'output')
+        if (abandonedOutputStages) trace?.('export-abandoned-staging-reclaimed', { stages: abandonedOutputStages })
         await preflightOptimStreamOutputDelivery(outputDirectory)
         const space = await statfs(outputDirectory, { bigint: true })
         if (space.bavail * space.bsize < input.size) throw new Error('Not enough free space to stage a verified output')
@@ -4990,12 +4994,13 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
             reason, stage: 'size', completeness: censored ? 'censored-container-bytes' : 'completed-container-bytes',
             ...(censored ? { lowerBoundBytes: bytes } : { actualOutputBytes: bytes }),
           })
+          const outputStage = await createOptimStreamOutputStage(outputDirectory)
           const exportStage = (stage, work) => runLocalExportStage(stage, signal, (event, details) => {
             if (event === 'export-stage-end') stageTimes[stage] = details.wallMs
             if (event === 'export-stage-start') { activeStage=stage; progress?.(stage) }
             trace?.(event, { coordinate, ...details })
-          }, work)
-          const encodeScratch = await mkdtemp(path.join(outputDirectory, '.totality-encode-'))
+          }, () => outputStage.run(work, error => error instanceof measurement.OptimStreamTerminationError))
+          const encodeScratch = outputStage.directory
           const staged = path.join(encodeScratch, 'candidate' + outputExtension)
           trace?.('export-candidate-start', { coordinate })
           let sizeLimitBytes, selectedSizeEvidence, qualityRejection
@@ -5167,7 +5172,10 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
               break
             }
           } finally {
-            if (!terminationUnconfirmed) await cleanMeasurementDirectory(encodeScratch)
+            if (!terminationUnconfirmed && !await outputStage.cleanup()) {
+              terminationUnconfirmed = true
+              throw new Error('Output stage ownership cleanup could not be confirmed')
+            }
           }
           if (remaining.encoding < 1 || remaining.verification < 1) {
             encoding = { status: 'verification-incomplete', reason: 'job-budget-exhausted' }
