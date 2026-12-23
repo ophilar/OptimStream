@@ -10,7 +10,7 @@ import { APP_CONFIG } from '@main/config'
 import { getEncoderBitDepth } from './EncoderPixelFormat'
 import { ENCODER_PROBES } from '../TranscodingCapabilities'
 import { getOptimizationVideoCodec } from './OptimizationCodecPolicy'
-import { getSoftwareSourceRateLimitKbps, isMeasuredSoftwareEncoder } from './OptimizationEncoderPolicy'
+import { isMeasuredSoftwareEncoder } from './OptimizationEncoderPolicy'
 
 export class SoftwareCommandBuilder implements ITranscodeCommandBuilder {
   buildFFmpegArgs(input: string, output: string, options: TranscodeOptions, _analysis: FileAnalysisResult): string[] {
@@ -28,7 +28,7 @@ export class SoftwareCommandBuilder implements ITranscodeCommandBuilder {
     const totalCpus = availableParallelism()
     const softwareThreads = Math.min(OPTIMSTREAM_MAX_CPU_THREADS, Math.max(1, totalCpus > 4 ? totalCpus - 2 : totalCpus - 1))
 
-    const sourceBitrate = getSoftwareSourceRateLimitKbps(_analysis)
+    // Ordinary quality search has no internal source-rate cap. Explicit playback conversion owns its validated rate plan.
 
     const args: string[] = [
       '-y',
@@ -39,9 +39,8 @@ export class SoftwareCommandBuilder implements ITranscodeCommandBuilder {
       '-c:v', codec,
       '-crf', crf,
       ...(aom
-        ? ['-cpu-used', options.preset || '6', '-b:v', sourceBitrate ? `${sourceBitrate}k` : '0', '-threads:v', softwareThreads.toString()]
+        ? ['-cpu-used', options.preset || '6', '-b:v', '0', '-threads:v', softwareThreads.toString()]
         : ['-preset', options.preset || APP_CONFIG.transcoding.defaultSoftwarePreset]),
-      ...(sourceBitrate ? ['-maxrate', `${sourceBitrate}k`, '-bufsize', `${sourceBitrate * 2}k`] : []),
       '-pix_fmt', bitDepth === 10 ? 'yuv420p10le' : 'yuv420p'
     ]
 

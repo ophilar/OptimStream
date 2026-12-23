@@ -9,6 +9,7 @@ import { describe, expect, it, test, vi } from 'vitest'
 import { createOptimStreamObservationStore, optimStreamWarmSource, type OptimStreamObservation } from '@main/services/transcoding/OptimStreamObservationStore'
 import { SDR_VMAF_V1_MODEL, sameOptimizationMetricContract, type OptimizationMetricBasis } from '@main/services/OptimizationMetricBasis'
 import { sourcePacketMetricsCacheKey } from '@main/services/utils/ffprobePacketScanner'
+import { MEASUREMENT_VERSION } from '@main/services/MeasuredOptimizationPolicy'
 import { resolveOptimStreamSourceIdentity, optimStreamMeasurementKey } from '@main/services/transcoding/OptimStreamSourceIdentity.mjs'
 
 
@@ -1025,4 +1026,21 @@ it('preserves both approval observations when an ordinary tuning replicate chang
     expect((await read(tuningScope)).measurements[0].candidate.encodingDurationMs).toBe(40)
     expect((await read(auditScope)).measurements[0].candidate.encodingDurationMs).toBe(60)
   } finally { await rm(directory,{recursive:true,force:true}) }
+})
+
+it('does not transfer legacy source-capped measurements to pure software quality', async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), 'optimstream-rate-control-scope-'))
+  try {
+    const store = createOptimStreamObservationStore(directory)
+    const sourceVideo = { index: 0, codec: 'hevc', width: 1920, height: 1080, bitDepth: 10, hdrFormat: 'SDR' }
+    const scope = (id: string, version: number) => optimStreamWarmSource(id.repeat(64), sourceVideo,
+      [version, 'capability', 'measurement', candidate.metricBasis, '.mkv'], 500)!
+    const oldSource = scope('b', 33), pureSource = scope('c', MEASUREMENT_VERSION), pureTarget = scope('d', MEASUREMENT_VERSION)
+    const software = { ...candidate, encoder: 'libaom_av1', gpuId: undefined, preset: '8', measuredEncoderControl: undefined }
+    await store.upsert('1'.repeat(64), { ...observation, warmSource: oldSource, candidate: { ...software, quality: 18 } })
+    expect(await store.readWarmStarts(pureTarget)).toEqual([])
+    expect(await store.readTransferObservations(pureTarget)).toEqual([])
+    await store.upsert('2'.repeat(64), { ...observation, warmSource: pureSource, candidate: { ...software, quality: 24 } })
+    expect((await store.readTransferObservations(pureTarget)).map(row => row.point.quality)).toEqual([24])
+  } finally { await rm(directory, { recursive: true, force: true }) }
 })

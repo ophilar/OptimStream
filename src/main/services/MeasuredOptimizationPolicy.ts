@@ -26,7 +26,8 @@ export { createOptimStreamPosteriorCache } from './OptimStreamObjective'
 
 export { OPTIMIZATION_QUALITY_PROFILES, type OptimizationQualityProfile } from '../../shared/optimizationQualityProfiles'
 
-export const MEASUREMENT_VERSION = 33
+// Version 34 separates pure software quality responses from legacy source-capped responses.
+export const MEASUREMENT_VERSION = 34
 export const OPTIMIZATION_SEARCH_VERSION = 80
 export const OPTIMSTREAM_DEFAULT_SEARCH_BUDGET_MS = 5 * 60 * 1000
 /** Hard bound on expensive full-sample evaluations in each encoder/preset domain. */

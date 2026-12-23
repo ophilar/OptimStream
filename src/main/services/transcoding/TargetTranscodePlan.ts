@@ -108,7 +108,19 @@ export function applyTargetTranscodePlan(args: string[], options: Pick<Transcode
     while ((index = args.indexOf(flag)) >= 0) args.splice(index, 2)
   }
   args.unshift(...plan.inputArgs)
-  const bufferSize = Math.min(plan.maximumVideoBitrate * 2, MAIN_TIER_BITRATE_LIMITS[options.targetCodec!][plan.level])
+  const levelRateLimit = MAIN_TIER_BITRATE_LIMITS[options.targetCodec!]?.[plan.level]
+  if (!(Number.isFinite(plan.maximumVideoBitrate) && plan.maximumVideoBitrate > 0 &&
+      Number.isFinite(levelRateLimit) && plan.maximumVideoBitrate <= levelRateLimit)) {
+    throw new Error('Explicit playback conversion requires a valid video bitrate within the target level')
+  }
+  const bufferSize = Math.min(plan.maximumVideoBitrate * 2, levelRateLimit)
+  // libaom constrained-quality requires the requested target bitrate and CRF.
+  // Pure quality mode emits -b:v 0; only this explicit plan may replace it.
+  if (options.encoder === 'libaom_av1') {
+    const bitrate = args.indexOf('-b:v')
+    if (bitrate < 0 || args[bitrate + 1] !== '0') throw new Error('Expected canonical libaom pure quality command')
+    args[bitrate + 1] = String(plan.maximumVideoBitrate)
+  }
   args.splice(args.length - 1, 0, '-vf', plan.videoFilter, '-pix_fmt', plan.bitDepth === 10 ? 'yuv420p10le' : 'yuv420p', ...(options.encoder?.startsWith('qsv') ? [] : ['-maxrate', String(plan.maximumVideoBitrate), '-bufsize', String(bufferSize)]))
   if (options.targetCodec === 'hevc') args.splice(args.length - 1, 0, '-profile:v', plan.profile === 'Main 10' ? 'main10' : 'main')
   const encoderLevel = options.targetCodec === 'av1' && options.encoder?.startsWith('nvenc') ? (Math.floor(plan.level / 10) - 2) * 4 + plan.level % 10 : options.encoder?.startsWith('qsv') || options.encoder === 'svt_av1' ? plan.level : plan.level / 10
