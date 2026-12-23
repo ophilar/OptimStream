@@ -447,9 +447,10 @@ export async function compareOptimStreamReplay(policy, { catalogue, measurements
   // Proposal time is separate from the historical encode/probe cost.
   const runSolver = async kind => {
     const solver = solverModule.createOptimizationSolver(kind)
+    const posteriorCache = policy.createOptimStreamPosteriorCache()
     return run((rows, seen, probeWallMs, remainingMs, bounds, candidateKeys, onDecision,onRecommendationPhase) => solver.nextProbe(undefined, {
       catalogue, measurements: rows, attempted: seen, profile: qualityProfile, maximumOutputBytesPerSecond,
-      probeOptions: { probeWallMs, sizeLowerBounds: bounds, candidateKeys,onDecision,
+      probeOptions: { posteriorCache, probeWallMs, sizeLowerBounds: bounds, candidateKeys,onDecision,
         ...(native?{feasibilityPolicy:{history:[],activateStopping:false,metricModel:nativeObjective.metricModel,
           recommendationQualityBasis:nativeObjective.qualityBasis,
           recommendationSource:{sourceRate:nativeObjective.sourceRate,retainedRate:nativeObjective.retainedRate},
@@ -458,6 +459,7 @@ export async function compareOptimStreamReplay(policy, { catalogue, measurements
         ...(costBasis === 'probe-wall' ? { timeBudget: { remainingMs } } : {}) },
     }))
   }
+  const legacyAdaptiveCache = solverKinds === undefined && !native ? policy.createOptimStreamPosteriorCache() : undefined
   const result = {
     catalogueCount: catalogue.length, recordedCount: measurements.length, censoredCount: sizeLowerBounds.length,
     oracleScope: measurements.length + sizeLowerBounds.length === catalogue.length ? 'entire-pinned-catalogue' : 'recorded-points-only',
@@ -469,7 +471,7 @@ export async function compareOptimStreamReplay(policy, { catalogue, measurements
         policy.nextCandidateSearch(catalogue, rows, qualityProfile, undefined, undefined, seen, undefined, candidateKeys)[0]),
       optimStream: await run((rows, seen, probeWallMs, remainingMs, bounds, candidateKeys) => policy.nextOptimStreamProbeAsync(
         undefined, catalogue, rows, seen, {
-          maximumOutputBytesPerSecond, probeWallMs, sizeLowerBounds: bounds, candidateKeys,
+          maximumOutputBytesPerSecond, posteriorCache: legacyAdaptiveCache, probeWallMs, sizeLowerBounds: bounds, candidateKeys,
           ...(costBasis === 'probe-wall' ? { timeBudget: { remainingMs } } : {}),
         },
       )),

@@ -22,6 +22,7 @@ export { candidateDeviceKey, candidateFamilyKey, candidateEncodingKey } from './
 
 export { isOptimizationMetricBasis, sameOptimizationMetricContract } from './OptimizationMetricBasis'
 export { decideOptimizationStopping, isOptimizationSearchComplete, optimStreamDispatchBudgetBlock } from './OptimizationStoppingDecision'
+export { createOptimStreamPosteriorCache } from './OptimStreamObjective'
 
 export { OPTIMIZATION_QUALITY_PROFILES, type OptimizationQualityProfile } from '../../shared/optimizationQualityProfiles'
 

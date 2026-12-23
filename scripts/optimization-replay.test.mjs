@@ -2953,3 +2953,48 @@ test('native-anchored replay requires explicit matching context and preserves we
   }
   assert.ok(result.strategies.anchoredReplacementExperimental.trace.some(row=>row.recommendationPhase?.phase==='quality-discovery'))
 })
+test('native replay owns one posterior cache per trajectory and preserves guarded decisions',async()=>{
+  await withPolicy(async(policy,_measurement,_encoders,_modules,solverModule)=>{
+    const {compareOptimStreamReplay}=await import('./optimization-measure-synthetic.mjs')
+    const metricBasis={model:'vmaf_v1.0.16_3d0h',domain:'sdr',qualityContract:'uncalibrated',vmafMaximum:100,colorEvidence:'embedded',rangeEvidence:'embedded'}
+    const catalogue=[18,20,22,24,26,28].map(quality=>({encoder:'x265',preset:'medium',quality,measuredBitDepth:8}))
+    const measurements=catalogue.map((point,i)=>({...point,metricBasis,outputBytes:110+i*3,sampledDurationSeconds:1,
+      encodingDurationMs:100,probeWallMs:100,vmafMean:99-i*.2,vmafP5:97-i*.2,
+      pooledStructuralVmaf:{frames:10,vmafMean:99-i*.2,vmafP5:97-i*.2},cambiMean:1,incompleteMeasurement:false,playbackBlockers:[]}))
+    const history=['a','b'].map((id,i)=>({point:catalogue[i],sourceSha256:id.repeat(64),rateRatio:1.2+i*.1,
+      sourceRateRatio:1,p5:97,mean:99,structuralMean:99,structuralP5:97,cambi:1,probeSecondsPerSampleSecond:.1,encodeSecondsPerSampleSecond:.1}))
+    const caches=[]
+    for(const warm of [true,false,true]){
+      const reference=solverModule.createOptimizationSolver('anchored-replacement-experimental')
+      let cache, proposals=0
+      const observed={...solverModule,createOptimizationSolver(kind){
+        const solver=solverModule.createOptimizationSolver(kind)
+        return {async nextProbe(signal,context){
+          const options=context.probeOptions
+          if(!cache){
+            cache=options.posteriorCache
+            assert.ok(cache)
+            assert.equal(cache.transferScores.size,0)
+            assert.equal(cache.hierarchical.size,0)
+          }
+          assert.equal(options.posteriorCache,cache)
+          const next={...context,probeOptions:{...options,feasibilityPolicy:{...options.feasibilityPolicy,history:warm?history:[]}}}
+          const actual=await solver.nextProbe(signal,next)
+          const expected=await reference.nextProbe(signal,{...next,probeOptions:{...next.probeOptions,posteriorCache:policy.createOptimStreamPosteriorCache()}})
+          assert.deepEqual(actual,expected)
+          proposals++
+          return actual
+        }}
+      }}
+      const result=await compareOptimStreamReplay(policy,{catalogue,measurements,qualityProfile:'transparent',
+        maximumOutputBytesPerSecond:100,probeLimit:5,encodeBudgetMs:100000,costBasis:'probe-wall',objectiveMode:'native-anchored',
+        nativeObjective:{metricModel:metricBasis.model,qualityBasis:'symmetric-filtered',sourceRate:100,retainedRate:0,sourceDurationSeconds:10},
+        solverModule:observed,solverKinds:['anchored-replacement-experimental']})
+      assert.equal(result.strategies.anchoredReplacementExperimental.trace.length,5)
+      assert.equal(proposals,5)
+      assert.equal(cache.transferScores.size>0,warm)
+      caches.push(cache)
+    }
+    assert.equal(new Set(caches).size,3)
+  })
+})
