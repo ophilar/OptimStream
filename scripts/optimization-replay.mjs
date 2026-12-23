@@ -353,9 +353,21 @@ const replayNativeObjective = z.strictObject({
   qualityBasis: z.enum(['primary-reference','symmetric-filtered']),
   sourceRate: z.number().positive(), retainedRate: z.number().nonnegative(), sourceDurationSeconds: z.number().positive(),
 })
+const replayTransferSource = z.strictObject({sourceSha256:z.string().regex(/^[a-f0-9]{64}$/),group:z.string().min(1)})
+const replayTransferRow = z.strictObject({point:replayCoordinate,sourceSha256:replayTransferSource.shape.sourceSha256,
+  rateRatio:z.number().positive(),sourceRateRatio:z.number().positive(),censored:z.literal(true).optional(),
+  p5:grainVmaf.optional(),mean:grainVmaf.optional(),structuralP5:grainVmaf.optional(),structuralMean:grainVmaf.optional(),
+  cambi:z.number().nonnegative().optional(),probeSecondsPerSampleSecond:z.number().positive().optional(),
+  encodeSecondsPerSampleSecond:z.number().positive().optional()})
+const replayQualification = z.strictObject({
+  effortReference:z.number().positive(),referenceBasis:z.enum(['training-only','declared-source']),
+  checkpoints:z.array(z.number().int().positive()).min(1).max(2048),
+  transfer:z.strictObject({evidenceKind:z.literal('synthetic-fixture'),tier:z.enum(['none','cross-group','partial-same-group']),
+    target:replayTransferSource,trainingSources:z.array(replayTransferSource).max(2048),history:z.array(replayTransferRow).max(2048)}).optional()
+})
 const replayManifest = z.strictObject({ catalogue: z.array(replayCoordinate).min(1).max(2048),
     objectiveMode: z.enum(['legacy-non-production','native-anchored']).optional(),
-    nativeObjective: replayNativeObjective.optional(),
+    nativeObjective: replayNativeObjective.optional(), qualification: replayQualification.optional(),
     measurements: z.array(replayRow).max(2048), sizeLowerBounds: z.array(replayCensored).max(2048).optional(), qualityProfile: replayQualityProfile, maximumOutputBytesPerSecond: z.number().positive(),
     ...replayBudget.shape, costBasis: replayBudget.shape.costBasis.optional() })
 
@@ -371,7 +383,7 @@ export function replayOptimStreamBenchmark(input) {
         !(bases.length && bases.every(basis => basis?.domain === 'sdr' && basis.qualityContract === 'uncalibrated'))) {
       throw new Error('OptimStream replay requires one candidate-depth scoring scope; cross-depth evidence is not calibrated')
     }
-    for (const point of [...data.catalogue, ...data.measurements, ...(data.sizeLowerBounds ?? [])]) if (point.measuredEncoderControl) {
+    for (const point of [...data.catalogue, ...data.measurements, ...(data.sizeLowerBounds ?? []), ...(data.qualification?.transfer?.history.map(row=>row.point)??[])]) if (point.measuredEncoderControl) {
       encoders.parseMeasuredEncoderControl(point.measuredEncoderControl, point.encoder)
     }
     return compareOptimStreamReplay(policy, { ...data, solverModule: solver })

@@ -338,7 +338,59 @@ async function countCalibrationVideoFrames(measurement,binary,file,inputArgs,sig
 
 /** Replay two policies against the same measured points. No outcome is
  * invented for an unrecorded point, and an unavailable timer stays unknown. */
-export async function compareOptimStreamReplay(policy, { catalogue, measurements, sizeLowerBounds = [], qualityProfile, maximumOutputBytesPerSecond, probeLimit, encodeBudgetMs, costBasis = 'encode', solverModule, solverKinds, objectiveMode = 'legacy-non-production', nativeObjective }) {
+/** Qualification-only synthetic transfer and evaluator scope. The target
+ * oracle stays inside the evaluator; only allowlisted prior rows are admitted
+ * to proposal state. Real-media provenance belongs to bound capture replay. */
+const qualificationCoordinate=point=>Object.freeze(Object.fromEntries(
+  ['encoder','gpuId','preset','quality','measuredBitDepth','measuredRateControlMode','measuredEncoderControl']
+    .filter(name=>point[name]!==undefined).map(name=>[name,point[name]])))
+const denseArray=rows=>Array.isArray(rows)&&Array.from(rows,(_,i)=>Object.hasOwn(rows,i)).every(Boolean)
+function checkedReplayQualification(qualification, native, probeLimit, policy){
+  if(qualification===undefined)return undefined
+  const {effortReference,referenceBasis,checkpoints,transfer}=qualification
+  if(!native||!Number.isFinite(effortReference)||effortReference<=0||
+    !['training-only','declared-source'].includes(referenceBasis)||!denseArray(checkpoints)||!checkpoints.length||
+    new Set(checkpoints).size!==checkpoints.length||checkpoints.some(n=>!Number.isSafeInteger(n)||n<1||n>probeLimit))
+    throw new Error('Qualification requires native objective, frozen effort reference and distinct budget checkpoints')
+  if(!transfer)return {effortReference,referenceBasis,checkpoints:[...checkpoints],history:[]}
+  const {evidenceKind,tier,target,trainingSources,history}=transfer
+  const source=s=>s&&/^[a-f0-9]{64}$/.test(s.sourceSha256??'')&&typeof s.group==='string'&&s.group.length>0
+  if(evidenceKind!=='synthetic-fixture'||!['none','cross-group','partial-same-group'].includes(tier)||!source(target)||
+    !denseArray(trainingSources)||trainingSources.some(s=>!source(s))||!denseArray(history)||
+    new Set(trainingSources.map(s=>s.sourceSha256)).size!==trainingSources.length||
+    trainingSources.some(s=>s.sourceSha256===target.sourceSha256)||
+    tier==='none'&&(trainingSources.length||history.length)||
+    tier!=='none'&&!history.length||
+    tier==='cross-group'&&trainingSources.some(s=>s.group===target.group)||
+    tier==='partial-same-group'&&!trainingSources.some(s=>s.group===target.group))
+    throw new Error('Synthetic transfer requires an independent target and tier-compatible frozen training-source allowlist')
+  const allowed=new Set(trainingSources.map(s=>s.sourceSha256)),keys=new Set()
+  const rows=history.map(row=>{
+    if(!row||!allowed.has(row.sourceSha256)||!row.point||!Number.isFinite(row.rateRatio)||row.rateRatio<=0||
+      !Number.isFinite(row.sourceRateRatio)||row.sourceRateRatio<=0)throw new Error('Transfer observation outside qualified training scope')
+    const key=JSON.stringify([row.sourceSha256,policy.candidateEncodingKey(row.point)])
+    if(keys.has(key))throw new Error('Duplicate transfer observation')
+    keys.add(key)
+    // Only canonical model fields pass into the solver; an evaluator cannot
+    // accidentally embed sealed outcomes or extra metadata on a coordinate.
+    const point=qualificationCoordinate(row.point)
+
+    const quality=['p5','mean','structuralP5','structuralMean']
+    if(quality.some(name=>row[name]!==undefined&&!(Number.isFinite(row[name])&&row[name]>=0&&row[name]<=100))||
+      row.censored!==undefined&&row.censored!==true||row.cambi!==undefined&&!(Number.isFinite(row.cambi)&&row.cambi>=0)||
+      ['probeSecondsPerSampleSecond','encodeSecondsPerSampleSecond'].some(name=>row[name]!==undefined&&!(Number.isFinite(row[name])&&row[name]>0)))
+      throw new Error('Invalid synthetic transfer outcome')
+    const fields=['censored',...quality,'cambi','probeSecondsPerSampleSecond','encodeSecondsPerSampleSecond']
+    return {point,sourceSha256:row.sourceSha256,rateRatio:row.rateRatio,sourceRateRatio:row.sourceRateRatio,
+      ...Object.fromEntries(fields.filter(name=>row[name]!==undefined).map(name=>[name,row[name]]))}
+  })
+  if(tier==='partial-same-group'&&!history.some(row=>trainingSources.some(s=>s.sourceSha256===row.sourceSha256&&s.group===target.group)))
+    throw new Error('Partial transfer requires actual distinct-source same-group observations')
+  return {effortReference,referenceBasis,checkpoints:[...checkpoints],history:Object.freeze(rows.map(row=>Object.freeze(row))),
+    transfer:{evidenceKind,tier,target:{...target},trainingSources:trainingSources.map(s=>({...s})),observations:rows.length}}
+}
+
+export async function compareOptimStreamReplay(policy, { catalogue, measurements, sizeLowerBounds = [], qualityProfile, maximumOutputBytesPerSecond, probeLimit, encodeBudgetMs, costBasis = 'encode', solverModule, solverKinds, objectiveMode = 'legacy-non-production', nativeObjective, qualification }) {
   const native = objectiveMode === 'native-anchored'
   if (!['legacy-non-production','native-anchored'].includes(objectiveMode) || native !== Boolean(nativeObjective))
     throw new Error('Native-anchored replay requires explicit native objective and source geometry; legacy replay is non-production')
@@ -359,22 +411,38 @@ export async function compareOptimStreamReplay(policy, { catalogue, measurements
         !Number.isFinite(recommendationEncodeEffort(row))||recommendationEncodeEffort(row)<=0))
       throw new Error('Native-anchored replay requires matching scored structural or weighted projection and encode effort')
   }
-  const nativeEvidence=rows=>{
+  const qualificationScope=checkedReplayQualification(qualification,native,probeLimit,policy)
+  const evaluateFrozenSet=(points,selection,effortReference)=>{
+    const selected=new Set(selection.keys)
+    const measured=selectAnchoredRecommendationSet(points.filter(point=>selected.has(point.key)),{effortReference})
+    return {axes:['mean','p5','savings','encode-effort'],effortReference,
+      selectedKeys:selection.keys,utility:measured.bounds.at(-1)?.lower??0}
+  }
+  const nativeProjection=native?{
+    qualityBasis:nativeObjective.qualityBasis,sourceBytes:nativeObjective.sourceRate*nativeObjective.sourceDurationSeconds,
+    durationSeconds:nativeObjective.sourceDurationSeconds,retainedBytesPerSecond:nativeObjective.retainedRate,
+    maximumVideoRate:maximumOutputBytesPerSecond,candidateKey:policy.candidateEncodingKey,comparable:policy.isComparableOptimStreamObservation}:undefined
+  const nativeEvidence=(rows,oracle=false)=>{
     if(!native)return undefined
-    const {qualityBasis,sourceRate,retainedRate,sourceDurationSeconds}=nativeObjective
-    const options={qualityBasis,sourceBytes:sourceRate*sourceDurationSeconds,durationSeconds:sourceDurationSeconds,
-      retainedBytesPerSecond:retainedRate,maximumVideoRate:maximumOutputBytesPerSecond,
-      candidateKey:policy.candidateEncodingKey,comparable:policy.isComparableOptimStreamObservation}
-    const points=measuredRecommendationPoints(rows,options)
+    const points=measuredRecommendationPoints(rows,nativeProjection)
     const discovery=prepareJointQualityDiscovery(points)
+    const recommendationSet=selectAnchoredRecommendationSet(points)
+    const commonEvaluation=qualificationScope?evaluateFrozenSet(points,oracle?
+      selectAnchoredRecommendationSet(points,{effortReference:qualificationScope.effortReference}):recommendationSet,
+      qualificationScope.effortReference):undefined
     return {feasible:points.length,qualityFrontier:discovery.frontier,qualityHypervolume:discovery.baseline,
-      recommendationSet:selectAnchoredRecommendationSet(points)}
+      recommendationSet,...(commonEvaluation?{commonEvaluation}:{})}
   }
   const kinds = solverKinds ?? solverModule?.optimizationSolverKinds ?? []
   if (solverKinds !== undefined && (!solverModule || !kinds.length ||
       new Set(kinds).size !== kinds.length || kinds.some(kind => !solverModule.optimizationSolverKinds.includes(kind))))
     throw new Error('Replay requires distinct registered solver kinds')
+  // Qualification candidate inputs contain coordinates only, never oracle
+  // scores embedded on a point by a synthetic fixture generator.
+  if(qualificationScope)catalogue=Object.freeze(catalogue.map(qualificationCoordinate))
   const byKey = new Map(catalogue.map(point => [policy.candidateEncodingKey(point), point]))
+  if(qualificationScope?.history.some(row=>!byKey.has(policy.candidateEncodingKey(row.point))))
+    throw new Error('Synthetic transfer coordinates must belong to the pinned catalogue')
   const observed = new Map(measurements.map(point => [policy.candidateEncodingKey(point), point]))
   const censored = new Map(sizeLowerBounds.map(point => [policy.candidateEncodingKey(point), point]))
   if (!catalogue.length || byKey.size !== catalogue.length || observed.size !== measurements.length || censored.size !== sizeLowerBounds.length ||
@@ -400,13 +468,22 @@ export async function compareOptimStreamReplay(policy, { catalogue, measurements
     let encodeMs = 0, selectionMs = 0
     let stop = 'probe-limit'
     let missing
-    let firstBestProbe, lastDecision, lastPhase
+    let firstBestProbe, firstFeasibleProbe, lastDecision, lastPhase, lastForecast; const checkpoints=[]
+    const forecastScores={scored:0,missing:0,positive:0,negative:0,brier:0,logLoss:0,infiniteLosses:0}
+    const forecastReport=()=>({scope:'prequential-dispatched-rate-feasibility',scored:forecastScores.scored,missing:forecastScores.missing,
+      positive:forecastScores.positive,negative:forecastScores.negative,
+      brier:forecastScores.scored?forecastScores.brier/forecastScores.scored:null,
+      logLoss:forecastScores.scored&&!forecastScores.infiniteLosses?forecastScores.logLoss/forecastScores.scored:null,
+      infiniteLosses:forecastScores.infiniteLosses,calibration:'unvalidated'})
     while (trace.length < probeLimit) {
       if (encodeMs >= encodeBudgetMs) { stop = budgetStop; break }
       const selectionStarted = performance.now()
-      lastDecision=undefined;lastPhase=undefined
+      lastDecision=undefined;lastPhase=undefined;lastForecast=undefined
       const point = await propose(rows, seen, probeWallMs, encodeBudgetMs - encodeMs, bounds, candidateKeys,
-        decision=>{lastDecision={reason:decision.reason,pending:decision.pending}},
+        decision=>{lastDecision={reason:decision.reason,pending:decision.pending}
+          const p=decision.prediction?.sizeFeasibility
+          if(qualificationScope&&decision.point&&Number.isFinite(p)&&p>=0&&p<=1)
+            lastForecast={key:policy.candidateEncodingKey(decision.point),probability:p}},
         phase=>{lastPhase={phase:phase.phase,coverage:phase.coverage,blocking:phase.blocking,total:phase.total}})
       selectionMs += performance.now() - selectionStarted
       if (!point) { stop = budgetDeferred.size ? budgetStop : 'policy-stopped'; break }
@@ -430,16 +507,28 @@ export async function compareOptimStreamReplay(policy, { catalogue, measurements
       }
       seen.add(key)
       if (Number.isFinite(outcome.probeWallMs) && outcome.probeWallMs > 0) probeWallMs.set(key, outcome.probeWallMs)
-      if (measured) rows.push(measured)
+      if (measured) rows.push(qualificationScope?structuredClone(measured):measured)
       else bounds.push(bound)
       encodeMs += work
       if (key === bestKey) firstBestProbe = trace.length + 1
+      if(native&&measured&&firstFeasibleProbe===undefined&&isFeasibleAnchoredRecommendation(measured,nativeProjection))firstFeasibleProbe=trace.length+1
+      if(qualificationScope){
+        const rate=measured&&recommendationVideoRate(measured)
+        if(lastForecast?.key===key&&Number.isFinite(rate)&&rate>0){
+          const actual=Number(rate<maximumOutputBytesPerSecond),p=lastForecast.probability
+          forecastScores.scored++;forecastScores[actual?'positive':'negative']++
+          forecastScores.brier+=(p-actual)**2
+          const loss=actual?-Math.log(p):-Math.log1p(-p)
+          if(Number.isFinite(loss))forecastScores.logLoss+=loss;else forecastScores.infiniteLosses++
+        }else forecastScores.missing++
+      }
       const leader = qualified(rows)
       trace.push({ candidateKey: key, encoder: point.encoder, preset: point.preset, quality: point.quality, encodeMs, selectionMs,
         ...(bound ? { outcome: 'size-censored' } : {}), feasible: leader ? policy.candidateEncodingKey(leader) : undefined,
         ...(lastDecision?{decision:lastDecision}:{}),...(lastPhase?{recommendationPhase:lastPhase}:{}) })
+      if(qualificationScope?.checkpoints.includes(trace.length))checkpoints.push({probes:trace.length,probeMs:encodeMs,selectionMs,evidence:nativeEvidence(rows),forecast:forecastReport()})
     }
-    return { stop, missing, encodeMs, selectionMs, firstBestProbe, trace, best: best(rows),
+    return { stop, missing, encodeMs, selectionMs, firstBestProbe, firstFeasibleProbe, trace, best: best(rows),...(qualificationScope?{checkpoints,forecast:forecastReport()}:{}),
       ...(lastDecision?{lastDecision}:{}),...(lastPhase?{lastPhase}:{}),
       ...(native?{nativeEvidence:nativeEvidence(rows)}:{}) }
   }
@@ -451,7 +540,7 @@ export async function compareOptimStreamReplay(policy, { catalogue, measurements
     return run((rows, seen, probeWallMs, remainingMs, bounds, candidateKeys, onDecision,onRecommendationPhase) => solver.nextProbe(undefined, {
       catalogue, measurements: rows, attempted: seen, profile: qualityProfile, maximumOutputBytesPerSecond,
       probeOptions: { posteriorCache, probeWallMs, sizeLowerBounds: bounds, candidateKeys,onDecision,
-        ...(native?{feasibilityPolicy:{history:[],activateStopping:false,metricModel:nativeObjective.metricModel,
+        ...(native?{feasibilityPolicy:{history:qualificationScope?.history??[],activateStopping:false,metricModel:nativeObjective.metricModel,
           recommendationQualityBasis:nativeObjective.qualityBasis,
           recommendationSource:{sourceRate:nativeObjective.sourceRate,retainedRate:nativeObjective.retainedRate},
           economics:policy.optimStreamEconomicSearch(nativeObjective.sourceDurationSeconds),
@@ -465,7 +554,9 @@ export async function compareOptimStreamReplay(policy, { catalogue, measurements
     oracleScope: measurements.length + sizeLowerBounds.length === catalogue.length ? 'entire-pinned-catalogue' : 'recorded-points-only',
     probeLimit, encodeBudgetMs, costBasis, bestKnown, qualityAcceptanceEvaluated,
     objectiveMode, productionEngineReproduced:false,
-    ...(native?{nativeObjective,nativeOracle:nativeEvidence(measurements),legacyProfileDiagnosticsOnly:true}:{}),
+    ...(native?{nativeObjective,nativeOracle:nativeEvidence(measurements,true),legacyProfileDiagnosticsOnly:true}:{}),
+    ...(qualificationScope?{qualification:{effortReference:qualificationScope.effortReference,referenceBasis:qualificationScope.referenceBasis,
+      checkpoints:qualificationScope.checkpoints,transfer:qualificationScope.transfer}}:{}),
     ...(solverKinds === undefined && !native ? {
       legacy: await run((rows, seen, _probeWallMs, _remainingMs, _bounds, candidateKeys) =>
         policy.nextCandidateSearch(catalogue, rows, qualityProfile, undefined, undefined, seen, undefined, candidateKeys)[0]),

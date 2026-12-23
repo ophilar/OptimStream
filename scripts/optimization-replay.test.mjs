@@ -2998,3 +2998,70 @@ test('native replay owns one posterior cache per trajectory and preserves guarde
     assert.equal(new Set(caches).size,3)
   })
 })
+test('native qualification seals oracle, validates transfer scope and freezes common four-axis evaluation',async()=>{
+  const point=quality=>({encoder:'x265',preset:'medium',quality,measuredBitDepth:8})
+  const metricBasis={model:'vmaf_v1.0.16_3d0h',domain:'sdr',qualityContract:'uncalibrated',vmafMaximum:100,colorEvidence:'embedded',rangeEvidence:'embedded'}
+  const catalogue=[18,20,22].map(point)
+  const measurements=catalogue.map((p,i)=>({...p,metricBasis,outputBytes:i===0?120:70-i*5,sampledDurationSeconds:1,
+    encodingDurationMs:100+100*i,probeWallMs:100,vmafMean:97-i,vmafP5:95-i,
+    pooledStructuralVmaf:{frames:10,vmafMean:97-i,vmafP5:95-i},cambiMean:1,incompleteMeasurement:false,playbackBlockers:[]}))
+  const nativeObjective={metricModel:metricBasis.model,qualityBasis:'symmetric-filtered',sourceRate:100,retainedRate:0,sourceDurationSeconds:10}
+  const target={sourceSha256:'a'.repeat(64),group:'test'},training={sourceSha256:'b'.repeat(64),group:'train'}
+  const history=[{point:catalogue[0],sourceSha256:training.sourceSha256,rateRatio:.8,sourceRateRatio:1,
+    structuralP5:90,structuralMean:95,encodeSecondsPerSampleSecond:.3,probeSecondsPerSampleSecond:.1}]
+  const transfer={evidenceKind:'synthetic-fixture',tier:'cross-group',target,trainingSources:[training],history}
+  const qualification={effortReference:1,referenceBasis:'training-only',checkpoints:[1,2,3],transfer}
+  const data={catalogue,measurements,qualityProfile:'transparent',maximumOutputBytesPerSecond:100,
+    probeLimit:3,encodeBudgetMs:10000,costBasis:'probe-wall',objectiveMode:'native-anchored',nativeObjective,
+    solverKinds:['anchored-replacement-experimental'],qualification}
+  await assert.rejects(replayOptimStreamBenchmark({...data,qualification:{...qualification,transfer:{...transfer,target:training}}}),/independent target/)
+  await assert.rejects(replayOptimStreamBenchmark({...data,qualification:{...qualification,transfer:{...transfer,trainingSources:[{...training,group:target.group}]}}}),/tier-compatible/)
+  await assert.rejects(replayOptimStreamBenchmark({...data,qualification:{...qualification,transfer:{...transfer,history:[...history,...history]}}}),/Duplicate transfer/)
+  await assert.rejects(replayOptimStreamBenchmark({...data,qualification:{...qualification,transfer:{...transfer,history:[{...history[0],sourceSha256:target.sourceSha256}]}}}),/outside qualified training/)
+  await assert.rejects(replayOptimStreamBenchmark({...data,qualification:{...qualification,transfer:{...transfer,tier:'cross-group',history:[]}}}),/tier-compatible/)
+  await assert.rejects(replayOptimStreamBenchmark({...data,qualification:{...qualification,transfer:{...transfer,tier:'none'}}}),/tier-compatible/)
+  const partial=await replayOptimStreamBenchmark({...data,qualification:{...qualification,
+    transfer:{...transfer,tier:'partial-same-group',trainingSources:[{...training,group:target.group}]}}})
+  assert.equal(partial.qualification.transfer.tier,'partial-same-group')
+  assert.equal(partial.qualification.transfer.observations,1)
+  await assert.rejects(replayOptimStreamBenchmark({...data,qualification:{...qualification,transfer:{...transfer,
+    tier:'partial-same-group',trainingSources:[target],history:[{...history[0],sourceSha256:target.sourceSha256}]}}}),/independent target/)
+  const actual=await replayOptimStreamBenchmark(data)
+  assert.equal(actual.nativeOracle.commonEvaluation.effortReference,1)
+  assert.deepEqual(actual.nativeOracle.commonEvaluation.axes,['mean','p5','savings','encode-effort'])
+  await withPolicy(async(policy,_m,_e,_l,registry)=>{
+    const {compareOptimStreamReplay}=await import('./optimization-measure-synthetic.mjs')
+    let probes=0
+    const solverModule={...registry,createOptimizationSolver(){
+      return {nextProbe(_signal,context){
+        assert.equal(context.measurements.length,probes)
+        assert.equal(context.catalogue[0].vmafMean,undefined)
+        assert.equal(context.probeOptions.feasibilityPolicy.history[0].point.outputBytes,undefined)
+        assert.equal(context.probeOptions.feasibilityPolicy.history[0].sourceSha256,training.sourceSha256)
+        assert.equal(context.probeOptions.feasibilityPolicy.effortReference,undefined)
+        assert.equal(context.qualification,undefined)
+        const point=context.catalogue[probes]
+        const p=[.25,0,1][probes++]
+        context.probeOptions.onDecision({point,reason:'objective-improvement',pending:3-probes,prediction:{sizeFeasibility:p}})
+        return point
+      }}
+    }}
+    const result=await compareOptimStreamReplay(policy,{...data,solverModule,
+      catalogue:catalogue.map(p=>({...p,vmafMean:99})),
+      qualification:{...qualification,transfer:{...transfer,history:[{...history[0],point:{...history[0].point,outputBytes:1}}]}}})
+    const run=result.strategies.anchoredReplacementExperimental
+    assert.equal(run.firstFeasibleProbe,2)
+    assert.equal(run.forecast.scored,3)
+    assert.equal(run.forecast.missing,0)
+    assert.equal(run.forecast.positive,2)
+    assert.equal(run.forecast.brier,(.25**2+1)/3)
+    assert.equal(run.forecast.infiniteLosses,1)
+    assert.equal(run.forecast.logLoss,null)
+    assert.deepEqual(run.checkpoints.map(c=>c.probes),[1,2,3])
+    assert.equal(run.checkpoints[0].evidence.commonEvaluation.utility,0)
+    assert.ok(run.checkpoints[1].evidence.commonEvaluation.utility>0)
+    assert.ok(run.checkpoints.every(c=>c.evidence.commonEvaluation.effortReference===1))
+    assert.equal(run.nativeEvidence.commonEvaluation.effortReference,1)
+    assert.equal(result.nativeOracle.commonEvaluation.effortReference,1)
+  })
+})
