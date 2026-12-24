@@ -105,7 +105,7 @@ describe('measured HEVC recompression route', () => {
   it('prevents legacy source-capped measurement reuse under the pure-quality scope', () => {
     const scope = { sourceSha256: 'a'.repeat(64), capabilityFingerprint: 'b'.repeat(64), measurementFingerprint: 'c'.repeat(64),
       metricBasis: { model: 'vmaf_v1.0.16_3d0h' }, windows: [{ startSeconds: 0, durationSeconds: 1 }], outputExtension: '.mkv', grainPolicy: 'preserve' }
-    expect(MEASUREMENT_VERSION).toBe(35)
+    expect(MEASUREMENT_VERSION).toBe(37)
     expect(optimStreamMeasurementScope({ ...scope, measurementVersion: MEASUREMENT_VERSION })).not.toBe(
       optimStreamMeasurementScope({ ...scope, measurementVersion: 33 }))
   })

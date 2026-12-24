@@ -22,7 +22,7 @@ describe('native HDR VMAF diagnostic contract', () => {
       async run(_binary, args, _signal, cwd) {
         if (args.includes('-vf')) return showinfo()
         filter = args[args.indexOf('-filter_complex') + 1]
-        const cambi = 'cambi_ceot_pq_hrs_1080_cmxv_17_vlt_0.06'
+        const cambi = 'cambi_ceot_pq_hrs_1080_encw_320_ench_180_encbd_10_cmxv_17_vlt_0.06'
         expect(cwd).toBe(directory)
         expect(filter).toContain('log_path=' + "'" + path.basename(log) + "'")
         expect(args.filter((_, index) => args[index - 1] === '-i').every(file => path.isAbsolute(file))).toBe(true)
@@ -37,7 +37,7 @@ describe('native HDR VMAF diagnostic contract', () => {
       const service = new MeasuredOptimizationService({ getFFmpegPath: () => 'ffmpeg' }, runner)
       const result = await service.measureHdrVmaf('ffmpeg', path.resolve('reference.mkv'), path.resolve('sample.mkv'), directory, 0)
       expect(result).toMatchObject({ model: HDR_VMAF_MODEL_VERSION, frames: 2, vmafMean: 98, vmafP5: 97, cambiMean: 1.25, acceptanceEvaluated: false })
-      expect(filter).toContain('libvmaf=model=version=' + HDR_VMAF_MODEL_VERSION)
+      expect(filter).toContain("libvmaf=model='version=" + HDR_VMAF_MODEL_VERSION)
       expect(filter).not.toContain('feature=name=cambi')
       await expect(readFile(log)).rejects.toMatchObject({ code: 'ENOENT' })
     } finally {
@@ -47,6 +47,7 @@ describe('native HDR VMAF diagnostic contract', () => {
 
   it('uses the native denoised HDR reference for read-only grain reduction assessment', async () => {
     const directory = await mkdtemp(path.join(os.tmpdir(), 'ttl-hdr-grain-'))
+    const cambi = 'cambi_ceot_pq_hrs_1080_encw_320_ench_180_encbd_10_cmxv_17_vlt_0.06'
     const graphs: string[] = []
     const service = new MeasuredOptimizationService({ getFFmpegPath: () => 'ffmpeg' }, {
       async run(_binary, args, _signal, cwd) {
@@ -57,8 +58,8 @@ describe('native HDR VMAF diagnostic contract', () => {
         }
         graphs.push(args[args.indexOf('-filter_complex') + 1])
         await writeFile(path.join(cwd!, HDR_VMAF_MODEL_VERSION + '.json'), JSON.stringify({
-          pooled_metrics: { vmaf: { mean: 98 }, cambi_hdr: { mean: 1 } },
-          frames: [{ metrics: { vmaf: 97, cambi_hdr: 1 } }, { metrics: { vmaf: 99, cambi_hdr: 1 } }],
+          pooled_metrics: { vmaf: { mean: 98 }, [cambi]: { mean: 1 } },
+          frames: [{ metrics: { vmaf: 97, [cambi]: 1 } }, { metrics: { vmaf: 99, [cambi]: 1 } }],
         }))
         return ''
       },
@@ -68,7 +69,7 @@ describe('native HDR VMAF diagnostic contract', () => {
       expect(result).toMatchObject({ model: HDR_VMAF_MODEL_VERSION, grainPolicy: 'remove', acceptanceEvaluated: false })
       expect(graphs[2]).toContain('vaguedenoiser=threshold=4:method=soft:nsteps=4')
       expect(graphs[3]).toContain('vaguedenoiser=threshold=4:method=soft:nsteps=4')
-      expect(graphs[3]).toContain('libvmaf=model=version=' + HDR_VMAF_MODEL_VERSION)
+      expect(graphs[3]).toContain("libvmaf=model='version=" + HDR_VMAF_MODEL_VERSION)
     } finally { await rm(directory, { recursive: true, force: true }) }
   })
 
@@ -76,7 +77,7 @@ describe('native HDR VMAF diagnostic contract', () => {
     const root = await mkdtemp(path.join(os.tmpdir(), 'ttl-deep-metric-'))
     const directory = path.join(root, 'a'.repeat(110), 'b'.repeat(125))
     const deepLog = path.join(directory, HDR_VMAF_MODEL_VERSION + '.json')
-    const feature = 'cambi_ceot_pq_hrs_1080_cmxv_17_vlt_0.06'
+    const feature = 'cambi_ceot_pq_hrs_1080_encw_320_ench_180_encbd_10_cmxv_17_vlt_0.06'
     let privateDirectory: string | undefined
     try {
       await mkdir(directory, { recursive: true })

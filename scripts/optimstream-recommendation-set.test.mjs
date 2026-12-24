@@ -3454,6 +3454,31 @@ test('progressive reserve charges remaining blocks and only measured overlap',()
   assert.equal(planProgressiveReserve([a],windows,{...options,price:()=>undefined}).status,'unpriced-finalist')
 })
 
+test('normal reserve hydration prices only the missing compatible audit block',async()=>{
+  const candidate={encoder:'x265',preset:'medium',quality:20}
+  const result={candidate,sample:{vmafScores:[90]}}
+  const windows=Array.from({length:12},()=>({durationSeconds:1}))
+  const reads=[],dispatches=[]
+  const cache=createProgressiveAuditReceiptCache(async(row,index)=>{
+    dispatches.push(index)
+    return {candidate:row,sample:{vmafScores:[90]}}
+  },async(_,index)=>{
+    reads.push(index)
+    return index<11?{result,elapsedMs:10}:undefined
+  },blocks=>blocks.length?candidate:undefined)
+  await cache.hydratePrefix(candidate,windows.length)
+  const progress=cache.progress(candidate,windows.length,blocks=>blocks.length?candidate:undefined)
+  assert.equal(progress.nextBlock,11)
+  const reserve=planProgressiveReserve([{key:'candidate',candidate,nextBlock:progress.nextBlock}],windows,
+    {price:action=>action.window.durationSeconds,coldPreparationMs:0})
+  assert.deepEqual(reserve,{status:'eligible-finalists',nomineeCount:1,blocks:1,pairs:0,reserveMs:1_000})
+  await cache.hydratePrefix(candidate,windows.length)
+  assert.deepEqual(reads,Array.from({length:12},(_,index)=>index))
+  const cold=await cache.measure(candidate,11)
+  assert.equal(cold.reused,false)
+  assert.deepEqual(dispatches,[11])
+})
+
 test('recycled reserve does not budget an omitted replacement until the actual audit selector needs it',()=>{
   const basis={model:'vmaf_v1.0.16_3d0h',domain:'sdr',vmafMaximum:100}
   const point=(quality,vmafMean,outputBytes)=>({encoder:'x265',preset:'medium',quality,metricBasis:basis,
