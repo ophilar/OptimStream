@@ -3530,3 +3530,18 @@ test('prospective audit reserve admits no probe at recorded expansion deadline',
  assert.equal(prospectiveFinalistReserveAdmission({...base,dispatchMs:undefined}).status,'defer-to-finalists')
  assert.equal(prospectiveFinalistReserveAdmission({...base,remainingMs:180000}).status,'defer-to-finalists')
 })
+
+test('prospective expansion preserves a fully cached panel and prices only the new finalist',()=>{
+  const windows=Array.from({length:3},()=>({durationSeconds:1}))
+  const cached={key:'cached',candidate:{},nextBlock:3,probeMs:1000,tuningWindows:windows}
+  const fresh={key:'fresh',candidate:{},nextBlock:0,probeMs:1000,tuningWindows:windows}
+  const options={coldPreparationMs:0,price:action=>coldAuditBlockSeconds(action.probeMs,action.tuningWindows,action.window.durationSeconds)}
+  const plan=prospectiveFinalistReserveAdmission({roles:[cached],prospective:[fresh],windows,
+    remainingMs:2_000,dispatchMs:1_000,retainedMs:0,options})
+  assert.equal(plan.plan.status,'eligible-finalists')
+  assert.equal(plan.plan.nomineeCount,2)
+  assert.equal(plan.plan.blocks,3)
+  assert.equal(plan.reserveMs,1_000)
+  assert.equal(prospectiveFinalistReserveAdmission({roles:[cached],prospective:[fresh],windows,
+    remainingMs:999,dispatchMs:1_000,retainedMs:0,options}).status,'defer-to-finalists')
+})

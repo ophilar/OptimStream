@@ -4389,11 +4389,11 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         const admittedRows = rows.filter(nominationAdmission)
         const auditPool = tuningSet ? nominateAuditReplacementPool(admittedRows, tuningSet, recommendationOptions,
           {includeOmittedKeys:stagingDiscovery}) : undefined
-        const nominatedKeys=auditPool?.keys ?? tuningSet?.keys ?? []
+         const nominatedKeys=auditPool?.keys ?? tuningSet?.keys ?? []
         const progressForKey=key=>auditProgressFor(byKey.get(key))
-        keys = nominatedKeys.filter(key=>{
+         keys = nominatedKeys.filter(key=>{
           const state=progressForKey(key)
-          return !state.complete&&!state.rejected
+           return !state.rejected
         })
         if (auditPool?.omittedKeys?.length && (!reenteringAfterPanel || progressiveAuditHasPendingWork({
           keys:nominatedKeys,nominationCandidates:admittedRows,tuningSet,options:recommendationOptions,progressForKey,nominationAdmission
@@ -4456,9 +4456,9 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         trace?.('finalist-reserve-protected',lastFinalistReserve)
         return
       }
-      if(stagingDiscovery&&tuningSet&&plan.status==='eligible-finalists'&&plan.reserveMs<=remainingMs)
+       if(stagingDiscovery&&tuningSet&&['eligible-finalists','no-eligible-finalist'].includes(plan.status)&&plan.reserveMs<=remainingMs&&roles.length)
         committedAuditPanel={rows:[...rows],tuningRows:[...measured],tuningSet,roles,plan,reserveOptions}
-      else if(stagingDiscovery&&plan.status==='no-eligible-finalist')committedAuditPanel=undefined
+       else if(stagingDiscovery&&plan.status==='no-eligible-finalist'&&!roles.length)committedAuditPanel=undefined
       pendingAuditExpansion=undefined
       // If the only actionable finalist has no measured price, spend the
       // actual remaining operational budget on its audit, not a fictional
