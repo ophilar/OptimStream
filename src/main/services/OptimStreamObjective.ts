@@ -1762,7 +1762,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
     // area numerically with a four-dimensional recommendation volume.
     // If no four-axis action is supported, retain quality discovery; the
     // quality anchor, full-domain coverage and stopping gates are unchanged.
-    const estimatedQualityStop = !covered && full && qualityBlockers === 0 &&
+    const estimatedQualityStop = !covered && recommendationPoints.length > 0 && replacement !== undefined && full && qualityBlockers === 0 &&
       candidateKeys.size === forecastPoints.length &&
       pricedRecommendationForecasts === forecastPoints.length &&
       (!Number.isFinite(bestQualityRate) || bestQualityRate <= 0)

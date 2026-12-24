@@ -200,13 +200,9 @@ export function evaluateFinalistMeasurement(policy, profile, maximumOutputBytesP
   }
   // Admission precedes relative ranking. A single low-quality finalist must
   // not become its own quality reference merely because no better row is in
-  // the panel. Reuse the policy's existing tier gate when the policy exposes
-  // it; replay-only policy doubles may omit this optional hook.
-  if (typeof policy.isEligibleOptimStreamRecommendation === 'function' &&
-      !policy.isEligibleOptimStreamRecommendation(row, profile, maximumOutputBytesPerSecond) ||
-      typeof policy.isEligibleOptimStreamRecommendation !== 'function' &&
-      typeof policy.meetsConfiguredQualityGate === 'function' &&
-      !policy.meetsConfiguredQualityGate(row, profile)) {
+  // the panel. Use the same authoritative measured recommendation policy as
+  // discovery, replay, and engine nomination.
+  if (!policy.isEligibleOptimStreamRecommendation(row, profile, maximumOutputBytesPerSecond)) {
     return { status: 'rejected', reason: 'quality_threshold_unmet', measurement: row }
   }
   try {

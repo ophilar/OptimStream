@@ -12,6 +12,10 @@ import path from 'node:path'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { withPolicy, replayOptimizationEvidence, replayOptimizationFixture, replayOptimStreamBenchmark, replayOptimStreamCapture, replaySingleFamilyBenchmark, replayOptimStreamStopping, replayOptimStreamSeed, compareOptimStreamSeedPolicies, boundedConsumerQualityChoices, optimizationResultExitCode } from './optimization-replay.mjs'
+
+const isEligibleOptimStreamRecommendation = (row, profile, cap) =>
+  profile === 'balanced' && row.vmafMean >= 95 && row.vmafP5 >= 90 && row.cambiMean <= 0.3 &&
+  row.outputBytes > 0 && row.sampledDurationSeconds > 0 && row.outputBytes / row.sampledDurationSeconds < cap
 test('built-in CUDA scorer preserves ordinary packet accounting and observation scope, explicit sampling experiments do not', async () => {
   const previous = process.env.OPTIMSTREAM_VMAFX_BACKEND
   process.env.OPTIMSTREAM_VMAFX_BACKEND = 'cuda'
@@ -1635,12 +1639,14 @@ test('shared finalist budget reserves time and classifies only comparable eviden
   assert.equal(capture.tuningDeadline, capture.totalDeadline)
   assert.equal(capture.searchSignal, capture.validationSignal)
   class MeasuredQualityError extends Error { decisionStatus = 'no_positive_savings' }
-  const policy = { MeasuredQualityError, selectMeasuredCandidate: () => { throw new MeasuredQualityError() } }
+  const policy = { MeasuredQualityError, isEligibleOptimStreamRecommendation,
+    selectMeasuredCandidate: () => { throw new MeasuredQualityError() } }
+  const eligible = { outputBytes: 1, sampledDurationSeconds: 1, vmafMean: 96, vmafP5: 95, cambiMean: 0 }
   assert.equal(evaluateFinalistMeasurement(policy, 'balanced', 100, undefined).status, 'insufficient')
   assert.equal(evaluateFinalistMeasurement(policy, 'balanced', 100, { candidates: [{ incompleteMeasurement: true }] }).status, 'insufficient')
-  assert.equal(evaluateFinalistMeasurement(policy, 'balanced', 100, { candidates: [{}] }).reason, 'no_positive_savings')
-  assert.equal(evaluateFinalistMeasurement({ ...policy, meetsConfiguredQualityGate: () => false }, 'balanced', 100,
-    { candidates: [{ outputBytes: 1, sampledDurationSeconds: 1, vmafMean: 1, vmafP5: 1, cambiMean: 1 }] }).reason,
+  assert.equal(evaluateFinalistMeasurement(policy, 'balanced', 100, { candidates: [eligible] }).reason, 'no_positive_savings')
+  assert.equal(evaluateFinalistMeasurement({ ...policy }, 'balanced', 100,
+    { candidates: [{ ...eligible, vmafMean: 1, vmafP5: 1 }] }).reason,
     'quality_threshold_unmet')
   assert.equal(evaluateFinalistMeasurement(policy, 'balanced', 100, { candidates: [], sampledSavingsRejections: [{}] }).reason, 'sampled-projection-proven-no-savings')
 })
@@ -2209,7 +2215,9 @@ test('independent panel re-ranks finalists and never promotes a winner from an i
   const choices = [{ candidate: a, objectives: ['highest-quality'], qualification: 'diagnostic-only' },
     { candidate: b, objectives: ['balanced', 'smallest-file'], qualification: 'diagnostic-only' }]
   class MeasuredQualityError extends Error {}
-  const policy = { MeasuredQualityError, selectMeasuredCandidate: (_profile, rows) =>
+  const policy = { MeasuredQualityError, isEligibleOptimStreamRecommendation: row =>
+    row.vmafMean >= 90 && row.vmafP5 >= 90 && row.outputBytes > 0 && row.sampledDurationSeconds > 0 && row.outputBytes / row.sampledDurationSeconds < 100,
+    selectMeasuredCandidate: (_profile, rows) =>
     [...rows].sort((a,b)=>b.vmafP5-a.vmafP5)[0] }
   const panel = createIndependentFinalistPanel(new AbortController().signal, async point => ({
     candidates: [{ ...point, outputBytes: 50, sampledDurationSeconds: 1, vmafMean: point === a ? 90 : 97,
@@ -2239,7 +2247,9 @@ test('shared finalist qualification preserves incomplete panels and reuses previ
   class MeasuredQualityError extends Error {
     decisionStatus = 'no_positive_savings'
   }
-  const policy = { MeasuredQualityError, selectMeasuredCandidate: (_profile, rows) => {
+  const policy = { MeasuredQualityError, isEligibleOptimStreamRecommendation: row =>
+    row.vmafMean >= 90 && row.vmafP5 >= 90 && row.outputBytes > 0 && row.sampledDurationSeconds > 0 && row.outputBytes / row.sampledDurationSeconds < 100,
+    selectMeasuredCandidate: (_profile, rows) => {
     const row = rows.find(point => point.outputBytes < 100)
     if (!row) throw new MeasuredQualityError()
     return row

@@ -456,9 +456,7 @@ export async function compareOptimStreamReplay(policy, { catalogue, measurements
   }
   const qualityAcceptanceEvaluated = measurements.length > 0 && !measurements.some(row => row.metricBasis?.qualityContract === 'uncalibrated')
   const qualified = rows => qualityAcceptanceEvaluated
-    ? select(rows.filter(row => policy.isEligibleOptimStreamRecommendation
-      ? policy.isEligibleOptimStreamRecommendation(row, qualityProfile, maximumOutputBytesPerSecond)
-      : policy.meetsConfiguredQualityGate(row, qualityProfile))) : undefined
+    ? select(rows.filter(row => policy.isEligibleOptimStreamRecommendation(row, qualityProfile, maximumOutputBytesPerSecond))) : undefined
   const budgetStop = costBasis === 'probe-wall' ? 'recorded-probe-wall-budget' : 'recorded-encode-budget'
   const best = rows => qualityAcceptanceEvaluated ? select(rows) : policy.bestInBudgetOptimStreamObservation(rows, maximumOutputBytesPerSecond)
   const bestKnown = best(measurements)
@@ -4349,7 +4347,8 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       await settleAuditReveal(capture,[receipt],capture?.joint?performance.now()-started:receipt.elapsedMs)
       return receipt
     }
-    const nominationAdmission = row => policy.meetsConfiguredQualityGate(row, 'maximum_savings')
+    const nominationAdmission = row => policy.isEligibleOptimStreamRecommendation(
+      row, qualityProfile, maximumOutputBytesPerSecond)
     const buildTuningRecommendationSet = rows => {
       const admittedRows = rows.filter(nominationAdmission)
       const initial = !capture && isNativeVmafModel(metricBasis?.model)
@@ -4644,9 +4643,8 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
           traceDispatchedForecasts: Boolean(trace),
           fidelityDiscrepancies,auditDiscrepancies,completedOutputDiscrepancies:outputFeedback,matchedOutputErrors,recommendationRefinement,
           recommendationEvidence:rows=>fidelityProgress.project(rows),
-          recommendationAdmission:row => policy.isEligibleOptimStreamRecommendation
-            ? policy.isEligibleOptimStreamRecommendation(row, qualityProfile, maximumOutputBytesPerSecond)
-            : policy.meetsConfiguredQualityGate(row, qualityProfile),
+          recommendationAdmission:row => policy.isEligibleOptimStreamRecommendation(
+            row, qualityProfile, maximumOutputBytesPerSecond),
           recommendationQualityBasis: grainPolicy === 'remove' ? 'primary-reference' : 'symmetric-filtered',
           recommendationSource: { sourceRate: Number(input.size) * 1000 / analysis.durationMs, retainedRate: retainedBytesPerSecond,
             effortReference: frozenEffortReference },
