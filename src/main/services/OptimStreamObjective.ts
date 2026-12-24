@@ -1754,13 +1754,10 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
     const full = resolvedTrajectory && !policy.coverageOnly && missingMeasuredQuality === 0 && qualityForecasts === forecastPoints.length
     const covered = Boolean(jointQuality && recommendationPoints.length && full && qualityBlockers === 0)
     // Coverage is a statement about unresolved quality space, not an action
-    // admission gate. Once the measured feasible anchor set has a compatible
-    // effort axis, every forecastable coordinate is already ranked against
-    // that same anchored four-axis replacement geometry above. Let its best
-    // positive action compete now: never compare a two-dimensional quality
-    // area numerically with a four-dimensional recommendation volume.
-    // If no four-axis action is supported, retain quality discovery; the
-    // quality anchor, full-domain coverage and stopping gates are unchanged.
+    // admission gate. Only supported full-domain coverage may activate the
+    // anchored four-axis replacement geometry above. Until then, keep quality
+    // discovery active and never compare a two-dimensional quality area with a
+    // four-dimensional recommendation volume.
     const qualityCompletion = covered ? 'supported' as const : 'incomplete' as const
     const recommendationChoice = covered ? bestReplacement : undefined
     const qualityChoice = !covered && !recommendationChoice && bestQualityRate > 0 ? bestQuality : undefined
