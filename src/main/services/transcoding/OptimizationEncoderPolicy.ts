@@ -150,7 +150,8 @@ export function applyMeasuredEncoderControl(args: string[], encoder: string | un
   }
 }
 
-export type MeasuredRateControlMode = 'nvenc-hevc-constqp'
+export type MeasuredRateControlMode = 'nvenc-hevc-constqp' | 'libaom-constrained-quality'
+export { validMeasuredRateControl, LIBAOM_CONSTRAINED_RATE_MAX_KBPS } from './OptimStreamSourceIdentity.mjs'
 
 // Only native positive QPs actually exercised by the measurement host NVENC p6 controls.
 export const NVENC_HEVC_CONSTQP = { preset: 'p6', qualities: [14, 18, 20, 22] } as const
@@ -162,7 +163,7 @@ export function optimStreamUsesNvenc(encoder: string): boolean {
 }
 
 export function optimStreamQualityStep(encoder: string, mode?: MeasuredRateControlMode): number {
-  if (mode) return 1
+  if (mode === 'nvenc-hevc-constqp') return 1
   return encoder === getOptimizationVideoCodec('hevc').softwareEncoder || optimStreamUsesNvenc(encoder) ? 0.5 : 1
 }
 

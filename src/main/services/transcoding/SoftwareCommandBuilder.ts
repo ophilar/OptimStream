@@ -10,7 +10,7 @@ import { APP_CONFIG } from '@main/config'
 import { getEncoderBitDepth } from './EncoderPixelFormat'
 import { ENCODER_PROBES } from '../TranscodingCapabilities'
 import { getOptimizationVideoCodec } from './OptimizationCodecPolicy'
-import { isMeasuredSoftwareEncoder } from './OptimizationEncoderPolicy'
+import { isMeasuredSoftwareEncoder, validMeasuredRateControl } from './OptimizationEncoderPolicy'
 
 export class SoftwareCommandBuilder implements ITranscodeCommandBuilder {
   buildFFmpegArgs(input: string, output: string, options: TranscodeOptions, _analysis: FileAnalysisResult): string[] {
@@ -22,7 +22,9 @@ export class SoftwareCommandBuilder implements ITranscodeCommandBuilder {
     if (!probe || !isMeasuredSoftwareEncoder(encoder) || probe.codec !== target) throw new Error('Invalid software encoder for target codec')
     const codec = probe.ffmpegName
     const aom = encoder === 'libaom_av1'
-    const crf = (options.crf ?? APP_CONFIG.transcoding.defaultSoftwareCrf).toString()
+    const quality = options.crf ?? APP_CONFIG.transcoding.defaultSoftwareCrf
+    if (!validMeasuredRateControl({ ...options, encoder, quality })) throw new Error('Invalid software rate-control coordinate')
+    const crf = quality.toString()
 
     // Generic CPU reserve: leave at least 1-2 cores for UI and OS responsiveness
     const totalCpus = availableParallelism()
@@ -39,7 +41,7 @@ export class SoftwareCommandBuilder implements ITranscodeCommandBuilder {
       '-c:v', codec,
       '-crf', crf,
       ...(aom
-        ? ['-cpu-used', options.preset || '6', '-b:v', '0', '-threads:v', softwareThreads.toString()]
+        ? ['-cpu-used', options.preset || '6', '-b:v', options.measuredRateControlMode === 'libaom-constrained-quality' ? String(options.measuredTargetRateKbps! * 1000) : '0', '-threads:v', softwareThreads.toString()]
         : ['-preset', options.preset || APP_CONFIG.transcoding.defaultSoftwarePreset]),
       '-pix_fmt', bitDepth === 10 ? 'yuv420p10le' : 'yuv420p'
     ]

@@ -160,6 +160,8 @@ export async function withPolicy(run, measure = false, localFile = null, replayE
       ? new (await vite.ssrLoadModule('/src/main/services/transcoding/FrameMetricScorer.ts')).VmafxFrameMetricScorer(
           new (await vite.ssrLoadModule('/src/main/services/MeasuredOptimizationService.ts')).ChildProcessMeasurementRunner(), vmafxBackend, scorerBinary)
       : undefined
+    const scoringResources = localFile && vmafxBackend === 'cuda' && storage ?
+      (await vite.ssrLoadModule('/src/main/services/transcoding/EncoderCapabilityProbe.ts')).createScoringResourceOwner(storage.directory) : undefined
     const solver = await vite.ssrLoadModule('/src/main/services/OptimizationSolver.ts')
     return await run(await vite.ssrLoadModule('/src/main/services/MeasuredOptimizationPolicy.ts'), measure
       ? await vite.ssrLoadModule('/src/main/services/MeasuredOptimizationService.ts') : undefined,
@@ -178,7 +180,7 @@ export async function withPolicy(run, measure = false, localFile = null, replayE
         registry: await vite.ssrLoadModule('/src/main/services/TranscodingCapabilities.ts'),
         config: (await vite.ssrLoadModule('/src/main/config/index.ts')).APP_CONFIG,
         options: localFile, ffmpeg, ffprobe, capabilities, capabilityQueries: () => capabilityQueries,
-        measurementExperiment, configuredFrameMetricScorer, scoringBackend: vmafxBackend,
+        measurementExperiment, configuredFrameMetricScorer, scoringBackend: vmafxBackend, scoringResources,
         equalGapPlanner: localFile.compareSolvers ? new (await vite.ssrLoadModule('/src/main/services/transcoding/MeasuredSamplePlan.ts')).EqualGapTuningWindowPlanner() : undefined,
         toolSource: localFile.ffmpegPath ? 'explicit' : 'path', capabilityDiagnostics,
         observationStore: evidence.createCanonicalOptimStreamObservationStore(storage),
@@ -311,7 +313,7 @@ export function replayOptimizationFixture() {
 
 const replayQualityProfile = z.enum(['balanced', 'transparent', 'maximum_savings'])
 const replayPoint = candidate.pick({ encoder: true, gpuId: true, preset: true, quality: true }).extend({ quality: z.number() })
-const replayCoordinate = replayPoint.extend({ measuredRateControlMode: z.literal('nvenc-hevc-constqp').optional(),
+const replayCoordinate = replayPoint.extend({ measuredRateControlMode: z.enum(['nvenc-hevc-constqp','libaom-constrained-quality']).optional(), measuredTargetRateKbps: z.number().int().positive().optional(),
     measuredBitDepth: z.union([z.literal(8), z.literal(10)]).optional(), measuredEncoderControl: z.string().optional() })
 const grainSourceFields = { signalledFrames: z.number().int().nonnegative().optional(), nativeNoise: z.unknown().optional() }
 const grainFrameCount = z.number().int().positive()
@@ -349,7 +351,7 @@ const replayRow = replayCoordinate.extend({
 const replayBudget = z.strictObject({ probeLimit: z.number().int().min(1).max(2048), encodeBudgetMs: z.number().positive(),
   costBasis: z.enum(['encode', 'probe-wall']), solverKinds: z.array(z.string()).min(1).optional() })
 const replayNativeObjective = z.strictObject({
-  metricModel: z.enum(['vmaf_v1.0.16_3d0h','hdr_vmaf_v1.1.8_3d0h']),
+  metricModel: z.enum(['vmaf_v1.0.16_3d0h','vmaf_v1.0.16_1d5h_2160','hdr_vmaf_v1.1.8_3d0h','hdr_vmaf_v1.1.8_1d5h_2160']),
   qualityBasis: z.enum(['primary-reference','symmetric-filtered']),
   sourceRate: z.number().positive(), retainedRate: z.number().nonnegative(), sourceDurationSeconds: z.number().positive(),
 })
@@ -841,7 +843,7 @@ async function researchMain(args) {
       }
       else if (((args[0] === '--measure-file' && args[index] === '--benchmark-capture') || (args[0] === '--measure-folder' && args[index] === '--throughput-capture')) && args[index + 1]) {
         const point = z.strictObject({ encoder: z.string().min(1), preset: z.string().min(1), quality: z.number().finite(),
-          gpuId: z.string().min(1).optional(), measuredRateControlMode: z.literal('nvenc-hevc-constqp').optional(), measuredBitDepth: z.union([z.literal(8), z.literal(10)]).optional(),
+          gpuId: z.string().min(1).optional(), measuredRateControlMode: z.enum(['nvenc-hevc-constqp','libaom-constrained-quality']).optional(), measuredTargetRateKbps: z.number().int().positive().optional(), measuredBitDepth: z.union([z.literal(8), z.literal(10)]).optional(),
           measuredEncoderControl: z.string().min(1).optional() })
         if (options.capture) throw new Error('Specify one capture plan')
         if (args[index] === '--throughput-capture') options.throughputCapture = true

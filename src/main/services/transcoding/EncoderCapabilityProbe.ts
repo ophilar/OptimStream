@@ -1,12 +1,57 @@
 import { MediaProcessExitError, runOptimStreamMediaProcess } from './OptimStreamMediaProcess'
 import { createHash } from 'node:crypto'
 import * as os from 'node:os'
+import * as path from 'node:path'
+import { readFile } from 'node:fs/promises'
+import { createScoringDemandSnapshotStore } from './EncoderCapabilitySnapshotStore'
+import type { ScoringBatchResourceOwner, ScoringBatchResources } from '../OptimizationEngine'
 import { APP_CONFIG } from '@main/config'
 import { PathUtils } from '../utils/PathUtils'
 import { GpuDetector, type GpuInfo } from '../utils/GpuDetector'
 import { getErrorMessage } from '../utils/errorUtils'
 import { ENCODER_PROBES, encoderDeviceInitializationArgs, type EncoderProbeDefinition } from '../TranscodingCapabilities'
 import type { EncoderCapabilityEnvironment } from './EncoderCapabilityService'
+
+/** The same platform hardware-probe boundary reads live scoring headroom.
+ * No background monitor or guessed commit limit. Missing measured demand or
+ * unavailable native platform evidence admits a single score partition. */
+export function createScoringResourceOwner(directory: string): ScoringBatchResourceOwner {
+  const store = createScoringDemandSnapshotStore(directory)
+  type Demand = Extract<ScoringBatchResources, { status: 'available' }>['demand'] & { observedSavingMs: number; exactParity: true; helperSha256: string; resourceEvidence: 'sampled-process-peak-v1' }
+  let demands: Promise<Demand[]> | undefined
+  let helperIdentity: Promise<string> | undefined
+  const unavailable = (reason: string): ScoringBatchResources => ({ status: 'unavailable', reason })
+  return async (identity, signal) => {
+    if (process.platform !== 'win32') return unavailable('platform-current-commit-evidence-unavailable')
+    demands ??= store.read().then(raw => {
+      if (!raw) return []
+      const value = JSON.parse(raw)
+      return Array.isArray(value) ? value.filter(row => row && row.exactParity === true && typeof row.identity === 'string' &&
+        Number.isFinite(row.observedSavingMs) && row.observedSavingMs > 0 && row.resourceEvidence === 'sampled-process-peak-v1' && /^[a-f0-9]{64}$/.test(row.helperSha256)) : []
+    })
+    const matches = (await demands).filter(row => row.identity === identity)
+    if (matches.length !== 1) return unavailable('no-exact-measured-pair-demand')
+    const demand = matches[0]
+    const started = performance.now()
+    const helper = path.join(directory, 'optimstream-host-headroom.exe')
+    helperIdentity ??= readFile(helper).then(bytes => createHash('sha256').update(bytes).digest('hex'))
+    if (await helperIdentity !== demand.helperSha256) return unavailable('unverified-native-headroom-helper')
+    const requestSignal = signal ? AbortSignal.any([signal, AbortSignal.timeout(3000)]) : AbortSignal.timeout(3000)
+    // The one-shot native helper calls the Windows OS commit/physical API;
+    // NVIDIA inventory is the existing platform GPU query, with exact UUID.
+    const [host, gpu] = await Promise.all([
+      runOptimStreamMediaProcess(helper, [], requestSignal),
+      runOptimStreamMediaProcess(PathUtils.resolveExecutablePath('nvidia-smi'), ['--query-gpu=uuid,memory.free','--format=csv,noheader,nounits'], requestSignal),
+    ])
+    const hostFields = host.stdout.trim().split(',')
+    const devices = gpu.stdout.trim().split(/\r?\n/).filter(Boolean).map(line => line.split(',').map(value => value.trim()))
+    if (hostFields.length !== 2 || hostFields.some(value => !/^\d+$/.test(value)) || devices.length !== 1 || devices[0].length !== 2 ||
+        devices[0][0] !== demand.deviceId || !/^\d+$/.test(devices[0][1])) return unavailable('unverified-current-device-or-host-headroom')
+    if (performance.now() - started >= demand.observedSavingMs) return unavailable('admission-cost-exceeds-observed-saving')
+    return { status: 'available', demand, headroom: { deviceId: devices[0][0], commitBytes: Number(hostFields[0]),
+      physicalBytes: Number(hostFields[1]), videoBytes: Number(devices[0][1]) * 1048576 } }
+  }
+}
 
 export interface EncoderProbeOptions {
   refresh?: boolean

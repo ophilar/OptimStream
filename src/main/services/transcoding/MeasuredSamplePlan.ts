@@ -23,7 +23,7 @@ export interface TuningWindowPlanner {
 export function planMeasuredSampleWindows(durationMs: number, positions: readonly number[], requestedWindowSeconds: number): SampleWindow[] {
   if (!Number.isFinite(durationMs) || durationMs <= 0 || !positions.length ||
       !Number.isFinite(requestedWindowSeconds) || requestedWindowSeconds <= 0 ||
-      positions.some(position => !Number.isFinite(position) || position < 0 || position > 1)) {
+      Array.from(positions).some(position => !Number.isFinite(position) || position < 0 || position > 1)) {
     throw new Error('Invalid measured sample window plan')
   }
   const durationSeconds = durationMs / 1000
@@ -59,8 +59,8 @@ export function resolveMeasuredSampleWindows(durationMs: number, positions: read
   const standard = planMeasuredSampleWindows(durationMs, positions, requestedWindowSeconds)
   if (proposed === undefined) return standard
   const duration = standard[0].durationSeconds
-  if (proposed.length !== standard.length || proposed.some(window =>
-    !Number.isFinite(window.startSeconds) || window.startSeconds < 0 ||
+  if (proposed.length !== standard.length || Array.from(proposed).some(window =>
+    !window || !Number.isFinite(window.startSeconds) || window.startSeconds < 0 ||
     window.startSeconds > durationMs / 1000 - duration || window.durationSeconds !== duration)) {
     throw new Error('Alternative tuning windows must stay within the source and match the declared sample count and duration')
   }
@@ -222,7 +222,7 @@ export function parseContentWindowFeatures(output: string): number[] | undefined
  * grid slots have equal weight; no probabilistic inclusion claim. */
 export function selectContentRepresentatives(features: readonly (readonly number[])[], count: number): number[] {
   if (!Number.isSafeInteger(count) || count < 1 || count > features.length ||
-      features.some(row => row.length !== 3 || row.some(v=>!Number.isFinite(v)||v<0||v>1)))
+      Array.from(features).some(row => !row || row.length !== 3 || Array.from(row).some(v=>!Number.isFinite(v)||v<0||v>1)))
     throw new Error('Invalid content representative panel')
   const n=features.length
   const scales=Array.from({length:3},(_,j)=>{
@@ -284,7 +284,11 @@ type WeightedPanelSample = {
 export function summarizeStratifiedPanel(samples: readonly WeightedPanelSample[], inclusionProbabilities: readonly number[]) {
   if(!samples.length||samples.length!==inclusionProbabilities.length||
     Array.from(inclusionProbabilities).some(p=>!Number.isFinite(p)||p<=0||p>1))return undefined
-  const validScores=(values: readonly number[],upper: number)=>values.length>0&&values.every(v=>Number.isFinite(v)&&v>=0&&v<=upper)
+  const validScores=(values: readonly number[],upper: number)=>{
+    if(!values.length)return false
+    for(const v of values)if(!Number.isFinite(v)||v<0||v>upper)return false
+    return true
+  }
   if(Array.from(samples).some(row=>!row||row.screeningOnly||!Number.isFinite(row.sampledDurationSeconds)||row.sampledDurationSeconds<=0||
     !Number.isFinite(row.outputBytes)||row.outputBytes<=0||!Number.isFinite(row.encodingDurationMs)||row.encodingDurationMs<=0||
     !validScores(row.vmafScores,100)||row.cambiScores.length!==row.vmafScores.length||!validScores(row.cambiScores,Infinity)))return undefined
@@ -322,12 +326,12 @@ export function isSourceContentDescriptor(value: unknown): value is SourceConten
   const row = value as Partial<SourceContentDescriptor>
   return row.version === 1 && typeof row.contract === 'string' && row.contract.length > 0 &&
     Array.isArray(row.values) && row.values.length === 6 &&
-    row.values.every(v => Number.isFinite(v) && v >= 0 && v <= 1)
+    Array.from(row.values).every(v => Number.isFinite(v) && v >= 0 && v <= 1)
 }
 
 export function summarizeSourceContent(features: readonly (readonly number[])[], contract: string): SourceContentDescriptor | undefined {
-  if (!contract || !features.length || features.some(row => row.length !== 3 ||
-      row.some(v => !Number.isFinite(v) || v < 0 || v > 1))) return undefined
+  if (!contract || !features.length || Array.from(features).some(row => !row || row.length !== 3 ||
+      Array.from(row).some(v => !Number.isFinite(v) || v < 0 || v > 1))) return undefined
   const means = Array.from({length:3},(_,j)=>features.reduce((sum,row)=>sum+row[j],0)/features.length)
   const spreads = means.map((mean,j)=>Math.sqrt(features.reduce((sum,row)=>sum+(row[j]-mean)**2,0)/features.length))
   return {version:1,contract,values:[...means,...spreads]}

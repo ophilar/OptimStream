@@ -1,5 +1,5 @@
 import path from 'node:path'
-import { measuredSampleStem, type MeasurementSourcePreparation } from '../MeasuredOptimizationService'
+import { measuredSampleStem, sourceReferenceFrameCountsMatch, poolSourceControlMetrics, type MeasurementSourcePreparation } from '../MeasuredOptimizationService'
 import { candidateEncodingKey, matchesCurrentMeasurementCacheScope, type CachedMeasurement, type CandidateEncodingParameters } from '../MeasuredOptimizationPolicy'
 import { hasValidMeasuredCandidateMetrics, resolveOptimizationMetricBasis, sameOptimizationMetricContract } from '../OptimizationMetricBasis'
 
@@ -55,7 +55,7 @@ export function assertCurrentMeasurementCacheEvidence(
   }
   const windows = preparation.samples
   for (const window of windows) {
-    if (!sameBasis(basis, resolveOptimizationMetricBasis(window.source)) ||
+    if (!sourceReferenceFrameCountsMatch(window.source, window.reference) || !sameBasis(basis, resolveOptimizationMetricBasis(window.source)) ||
         !sameBasis(basis, resolveOptimizationMetricBasis(window.reference)) ||
         !bounded(window.sourceSelfVmaf, basis.vmafMaximum) || !nonnegative(window.sourceCambiMean)) {
       throw new Error('Measured cache source-window evidence differs from its model')
@@ -66,12 +66,14 @@ export function assertCurrentMeasurementCacheEvidence(
     const paths = candidate.samplePaths!
     const key = candidateEncodingKey(candidate)
     const count = paths.length
+    const usedWindows = windows.slice(0, count)
+    const sourceControl = poolSourceControlMetrics(usedWindows.map(window => ({ ...window, frames: window.source.frames })))
     if (seen.has(key) || !sameBasis(candidate.metricBasis, basis) ||
         !hasValidMeasuredCandidateMetrics(candidate) ||
-        (candidate.sourceSelfVmaf !== undefined && !bounded(candidate.sourceSelfVmaf, basis.vmafMaximum)) ||
-        (candidate.sourceCambiMean !== undefined && !nonnegative(candidate.sourceCambiMean)) ||
+        (candidate.sourceSelfVmaf !== undefined && candidate.sourceSelfVmaf !== sourceControl.sourceSelfVmaf) ||
+        (candidate.sourceCambiMean !== undefined && candidate.sourceCambiMean !== sourceControl.sourceCambiMean) ||
         count < 1 || count > plannedWindows || (candidate.incompleteMeasurement !== true && count !== plannedWindows) ||
-        candidate.sampledDurationSeconds !== windows.slice(0, count).reduce((total, window) => total + window.source.durationSeconds, 0) ||
+        candidate.sampledDurationSeconds !== usedWindows.reduce((total, window) => total + window.source.durationSeconds, 0) ||
         !isDigest(candidate.sampleResponseFingerprint) || !cached.sampleHashes[candidateIndex].every(isDigest) ||
         !paths.every((file, index) => matchesSampleFilename(file, candidate, index))) {
       throw new Error('Measured cache candidate differs from its model or planned sample receipt')
@@ -86,7 +88,7 @@ export function assertCurrentMeasurementCacheEvidence(
         sample.screeningOnly === true || sample.sampledDurationSeconds !== window.source.durationSeconds ||
         sample.vmafScores.length !== window.reference.frames || sample.cambiScores.length !== window.reference.frames ||
         !sample.vmafScores.every(score => bounded(score, basis.vmafMaximum)) || !sample.cambiScores.every(nonnegative) ||
-        !bounded(sample.sourceSelfVmaf, basis.vmafMaximum) || !nonnegative(sample.sourceCambiMean) ||
+        sample.sourceSelfVmaf !== window.sourceSelfVmaf || sample.sourceCambiMean !== window.sourceCambiMean ||
         !isDigest(cached.partialSampleHashes[index]) || !matchesSampleFilename(sample.samplePath, sample, sample.sampleIndex)) {
       throw new Error('Measured cache partial sample differs from its planned window')
     }

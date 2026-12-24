@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { approvedAuditScope, coldAuditBlockSeconds, planProgressiveReserve, progressiveAuditHasPendingWork, validateFrozenSamplingPlan, chooseProgressiveAuditBatch, createIndependentFinalistPanel, auditProgressiveRecommendationSet, captureMatchedCataloguePanels, createProgressiveAuditReceiptCache, orderIndependentAuditPlan, selectionApprovalBinding, qualifiedObservationBinding } from '../src/main/services/OptimizationFinalistValidation.mjs'
+import { approvedAuditScope, coldAuditBlockSeconds, planProgressiveReserve, prospectiveFinalistReserveAdmission, progressiveAuditHasPendingWork, validateFrozenSamplingPlan, chooseProgressiveAuditBatch, createIndependentFinalistPanel, auditProgressiveRecommendationSet, captureMatchedCataloguePanels, createProgressiveAuditReceiptCache, orderIndependentAuditPlan, selectionApprovalBinding, qualifiedObservationBinding } from '../src/main/services/OptimizationFinalistValidation.mjs'
 import { candidateEncodingKey } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
 import { test } from 'node:test'
 import { evaluateJointGaussianPayoff } from '@fluxcommon/optimization'
@@ -2153,6 +2153,12 @@ test('frozen sampling plans bind disjoint windows, complete strata and exact pro
       candidateWindows:pool,strata:[{medoid:0,selected:1,members:[0,1,2],inclusionProbability:1/3}]}}
   const contract={durationSeconds:12,count:1,poolCount:3,auditCount:1,reservedOutputWindows:[{startSeconds:9,durationSeconds:1}]}
   assert.deepEqual(validateFrozenSamplingPlan(plan,contract),plan)
+  const sparsePositions=structuredClone(plan);delete sparsePositions.auditPlan.positions[0]
+  assert.throws(()=>validateFrozenSamplingPlan(sparsePositions,contract),/Invalid frozen/)
+  const sparseDescriptor=structuredClone(plan);delete sparseDescriptor.sourceContent.values[3]
+  assert.throws(()=>validateFrozenSamplingPlan(sparseDescriptor,contract),/Invalid frozen/)
+  const nonArrayPositions=structuredClone(plan);nonArrayPositions.auditPlan.positions='x'
+  assert.throws(()=>validateFrozenSamplingPlan(nonArrayPositions,contract),/Invalid frozen/)
   const changed=structuredClone(plan);changed.contentSampling.strata[0].inclusionProbability=.5
   assert.throws(()=>validateFrozenSamplingPlan(changed,contract),/Invalid frozen/)
   assert.throws(()=>validateFrozenSamplingPlan({...plan,windows:[pool[0]]},contract),/Invalid frozen/)
@@ -3479,4 +3485,23 @@ test('progressive reserve includes a late replacement catch-up without pricing s
     replacementCount:1,replacementBlocks:3,reserveMs:142_000})
   assert.equal(planProgressiveReserve(roles,windows,{...options,replacements:[replacement],
     price:action=>action.key===6?undefined:7}).status,'unpriced-finalist')
+})
+
+
+test('prospective audit reserve admits no probe at recorded expansion deadline',()=>{
+ const windows=Array.from({length:3},()=>({durationSeconds:1}))
+ const roles=[0,1,2].map(i=>({key:'existing-'+i,candidate:{},nextBlock:0,probeMs:131804/3,tuningWindows:windows}))
+ const next={key:'possible-new-finalist',candidate:{},nextBlock:0,probeMs:48703,tuningWindows:windows}
+ const options={coldPreparationMs:0,price:a=>coldAuditBlockSeconds(a.probeMs,a.tuningWindows,a.window.durationSeconds)}
+ const base={roles,prospective:[next],windows,remainingMs:211047,dispatchMs:48703,retainedMs:131804,options}
+ const blocked=prospectiveFinalistReserveAdmission(base)
+ assert.equal(blocked.status,'defer-to-finalists');assert.equal(blocked.reason,'prospective-audit-reserve-no-fit')
+ assert.equal(blocked.plan.blocks,12);assert.ok(Math.abs(blocked.requiredMs-229210)<=1)
+ const fits=prospectiveFinalistReserveAdmission({...base,remainingMs:230000})
+ assert.equal(fits.status,'admitted');assert.equal(fits.reserveMs,blocked.reserveMs)
+ const noExpansion=prospectiveFinalistReserveAdmission({...base,prospective:[roles[0]]})
+ assert.equal(noExpansion.status,'admitted');assert.equal(noExpansion.plan.blocks,9)
+ assert.equal(prospectiveFinalistReserveAdmission({...base,prospective:[{...next,probeMs:undefined}]}).reason,'unpriced-prospective-audit-or-dispatch')
+ assert.equal(prospectiveFinalistReserveAdmission({...base,dispatchMs:undefined}).status,'defer-to-finalists')
+ assert.equal(prospectiveFinalistReserveAdmission({...base,remainingMs:180000}).status,'defer-to-finalists')
 })

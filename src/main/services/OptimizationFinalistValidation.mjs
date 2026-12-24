@@ -274,8 +274,8 @@ export function validateFrozenSamplingPlan(plan,{durationSeconds,count,poolCount
     panel?.probabilitySampling!==true||panel.featureVersion!==1||panel.inferenceTarget!=='declared-finite-panel'||
     !Array.isArray(pool)||pool.length!==poolCount||!Array.isArray(strata)||strata.length!==count||
     audit?.independent!==true||audit.overlaps?.length!==0||
-    !Array.isArray(audit.windows)||audit.windows.length!==auditCount||audit.positions?.length!==auditCount||
-    !audit.positions.every(p=>Number.isFinite(p)&&p>=0&&p<=1))fail()
+    !Array.isArray(audit.windows)||audit.windows.length!==auditCount||!Array.isArray(audit.positions)||audit.positions.length!==auditCount||
+    !Array.from(audit.positions).every(p=>Number.isFinite(p)&&p>=0&&p<=1))fail()
   const windows=[...pool,...audit.windows,...reservedOutputWindows].sort((a,b)=>a.startSeconds-b.startSeconds)
   if(!windows.every(validWindow)||windows.some((w,i)=>i>0&&w.startSeconds<windows[i-1].startSeconds+windows[i-1].durationSeconds))fail()
   const members=new Set()
@@ -291,7 +291,7 @@ export function validateFrozenSamplingPlan(plan,{durationSeconds,count,poolCount
   const descriptor=plan.sourceContent
   if(descriptor?.version!==1||typeof descriptor.contract!=='string'||!descriptor.contract||
     !Array.isArray(descriptor.values)||descriptor.values.length!==6||
-    !descriptor.values.every(v=>Number.isFinite(v)&&v>=0&&v<=1))fail()
+    !Array.from(descriptor.values).every(v=>Number.isFinite(v)&&v>=0&&v<=1))fail()
   return plan
 }
 
@@ -327,8 +327,8 @@ export function isAbortFrom(error, signal) {
 }
 
 function auditCoordinate(candidate) {
-  const { encoder, preset, quality, gpuId, measuredRateControlMode, measuredBitDepth, measuredEncoderControl } = candidate
-  return { encoder, preset, quality, gpuId, measuredRateControlMode, measuredBitDepth, measuredEncoderControl }
+  const { encoder, preset, quality, gpuId, measuredRateControlMode, measuredTargetRateKbps, measuredBitDepth, measuredEncoderControl } = candidate
+  return { encoder, preset, quality, gpuId, measuredRateControlMode, ...(measuredTargetRateKbps === undefined ? {} : { measuredTargetRateKbps }), measuredBitDepth, measuredEncoderControl }
 }
 
 /** Fixed audit panel, canonical order; insufficient evidence never promotes a lower rank. */
@@ -663,6 +663,21 @@ export function planProgressiveReserve(roles,windows,{price,history,pipelinedPai
   return {status:blocks?'eligible-finalists':'no-eligible-finalist',nomineeCount,blocks,pairs,
     ...(recourse.length?{replacementCount:recourse.length,replacementBlocks}:{}),
     reserveMs:blocks?Math.ceil(coldPreparationMs+elapsed*1000):0}
+}
+
+/** Price possible expansion of an already committed audit pool before dispatch.
+ * This does not nominate, reject or resolve the speculative coordinates. */
+export function prospectiveFinalistReserveAdmission({roles,prospective,windows,remainingMs,dispatchMs,retainedMs,options}) {
+  const committed = new Set(roles.map(role=>role.key))
+  const additions = prospective.filter(role=>!committed.has(role.key))
+  const plan=planProgressiveReserve([...roles,...additions],windows,options)
+  if(!Number.isFinite(dispatchMs)||dispatchMs<=0||!Number.isFinite(remainingMs)||remainingMs<0||
+    !Number.isFinite(retainedMs)||retainedMs<0||plan.status==='unpriced-finalist'||!Number.isFinite(plan.reserveMs))
+    return {status:'defer-to-finalists',reason:'unpriced-prospective-audit-or-dispatch',plan}
+  const reserveMs=Math.max(retainedMs,plan.reserveMs)
+  const requiredMs=reserveMs+dispatchMs
+  return {status:requiredMs<=remainingMs?'admitted':'defer-to-finalists',
+    reason:requiredMs<=remainingMs?'prospective-audit-fits':'prospective-audit-reserve-no-fit',plan,reserveMs,dispatchMs,requiredMs,remainingMs}
 }
 
 function auditReplacementKeys(nominationCandidates,projection,axes,excluded,admitted,nominationAdmission=()=>true){

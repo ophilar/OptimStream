@@ -3065,3 +3065,40 @@ test('native qualification seals oracle, validates transfer scope and freezes co
     assert.equal(result.nativeOracle.commonEvaluation.effortReference,1)
   })
 })
+test('native constrained-rate capture and replay preserve active targets, legal commands and one evaluator', async () => {
+  const pure={encoder:'libaom_av1',preset:'8',quality:18,measuredBitDepth:10}
+  const constrained={...pure,measuredRateControlMode:'libaom-constrained-quality',measuredTargetRateKbps:1000}
+  const higher={...constrained,measuredTargetRateKbps:2000}
+  const catalogue=[pure,constrained,higher]
+  assert.equal(new Set(catalogue.map(candidateEncodingKey)).size,3)
+  assert.equal(new Set(catalogue.map(candidateFamilyKey)).size,3)
+  assert.deepEqual(unpackReplayCatalogue(packReplayCatalogue(catalogue)),catalogue)
+  for(const point of [{...pure,measuredTargetRateKbps:1000},{...constrained,measuredTargetRateKbps:0},{...constrained,encoder:'x265'}, {...constrained,quality:1.5}])
+    assert.throws(()=>candidateEncodingKey(point),/Invalid measured rate-control identity/)
+  await withPolicy(async policy=>{
+    const modules={eligibility:{verifiedOptimizationDevices:()=>[{encoder:'libaom_av1'}]},grain:{supportsGrainPolicyEncoder:()=>true}}
+    const options={targetCodecs:['av1'],snapshot:{},fingerprint:'fixture',encoderPolicy:'software',nativeBitDepth:10,metricDomain:'sdr',grainPolicy:'preserve',legacyCapture:false,capturePoints:catalogue}
+    const legal=buildLocalSearchCatalogue(policy,modules,options)
+    assert.deepEqual(resolveBenchmarkCapturePoints(policy,legal,catalogue,10).map(candidateEncodingKey),catalogue.map(candidateEncodingKey))
+    assert.throws(()=>buildLocalSearchCatalogue(policy,modules,{...options,capturePoints:[{...constrained,measuredBitDepth:8}]}),/outside the verified native encoder catalogue/)
+    const ordinary=buildLocalSearchCatalogue(policy,modules,{...options,capturePoints:undefined})
+    assert.ok(ordinary.length>0&&ordinary.every(p=>p.measuredTargetRateKbps===undefined))
+  })
+  const metricBasis={model:'vmaf_v1.0.16_3d0h',domain:'sdr',qualityContract:'uncalibrated',vmafMaximum:100,colorEvidence:'embedded',rangeEvidence:'embedded'}
+  const measurements=catalogue.map((p,i)=>({...p,metricBasis,outputBytes:[240000,75000,160000][i],sampledDurationSeconds:1,
+    encodingDurationMs:[300,190,230][i],probeWallMs:100,vmafMean:[98,90,96][i],vmafP5:[96,85,94][i],
+    pooledStructuralVmaf:{frames:10,vmafMean:[98,90,96][i],vmafP5:[96,85,94][i]},cambiMean:1,incompleteMeasurement:false,playbackBlockers:[]}))
+  const nativeObjective={metricModel:metricBasis.model,qualityBasis:'symmetric-filtered',sourceRate:200000,retainedRate:0,sourceDurationSeconds:10}
+  const target={sourceSha256:'a'.repeat(64),group:'target'},training={sourceSha256:'b'.repeat(64),group:'training'}
+  const history=[{point:{...constrained},sourceSha256:training.sourceSha256,rateRatio:.6,sourceRateRatio:2,structuralP5:90,structuralMean:95,encodeSecondsPerSampleSecond:.3,probeSecondsPerSampleSecond:.1}]
+  const qualification={effortReference:1,referenceBasis:'training-only',checkpoints:[1,2,3],transfer:{evidenceKind:'synthetic-fixture',tier:'cross-group',target,trainingSources:[training],history}}
+  const result=await replayOptimStreamBenchmark({catalogue,measurements,qualityProfile:'transparent',maximumOutputBytesPerSecond:200000,probeLimit:3,encodeBudgetMs:10000,costBasis:'probe-wall',objectiveMode:'native-anchored',nativeObjective,solverKinds:['anchored-replacement-experimental'],qualification})
+  assert.equal(result.nativeOracle.feasible,2)
+  assert.equal(result.qualification.transfer.observations,1)
+  const run=result.strategies.anchoredReplacementExperimental
+  assert.equal(run.trace.length,3)
+  assert.equal(new Set(run.trace.map(r=>r.candidateKey)).size,3)
+  assert.ok(run.trace.some(row=>row.candidateKey===candidateEncodingKey(constrained)))
+  assert.ok(run.trace.some(row=>row.candidateKey===candidateEncodingKey(higher)))
+  assert.equal(run.nativeEvidence.commonEvaluation.utility,result.nativeOracle.commonEvaluation.utility)
+})

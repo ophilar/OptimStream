@@ -1,3 +1,4 @@
+import {isCambiEncoding,sameCambiEncoding} from '../OptimizationMetricContract.mjs'
 import { createHash } from 'node:crypto'
 import { access as fsAccess, mkdir, readFile, readdir } from 'node:fs/promises'
 import Database from 'better-sqlite3'
@@ -9,8 +10,8 @@ import type { OptimizationStageTiming } from '../OptimizationEngine'
 import { recommendationQuality, recommendationVideoRate, recommendationEncodeEffort, type MarginalUtilityTrajectory } from '../OptimStreamRecommendationSet.mjs'
 import type { OptimStreamSizeLowerBound, OptimStreamTransferObservation } from '../OptimStreamObjective'
 import type { FileAnalysisResult } from '../MediaFileAnalyzer'
-import { samplePanelResponseFingerprint } from './SamplePanelResponse'
-import { parseMeasuredEncoderControl } from './OptimizationEncoderPolicy'
+import { samplePanelResponseFingerprint, summarizeFrameScores, isValidFrameScoreVector } from './SamplePanelResponse'
+import { validMeasuredRateControl, parseMeasuredEncoderControl } from './OptimizationEncoderPolicy'
 import { hasValidMeasuredCandidateMetrics, isOptimizationMetricBasis, sameOptimizationMetricContract, type OptimizationMetricBasis, VMAF_SCORE_MAXIMUM } from '../OptimizationMetricBasis'
 import { optimStreamCommandFingerprint, optimStreamMeasurementKey, optimStreamObservationMatches } from './OptimStreamSourceIdentity.mjs'
 import { isSourceContentDescriptor, type SourceContentDescriptor } from './MeasuredSamplePlan'
@@ -139,6 +140,7 @@ function assertIdentity(identity: string): void {
 function censoredSizeRateRatio(source: OptimStreamWarmSource, bound: OptimStreamSizeLowerBound): number {
   assertIdentity(source.sourceSha256)
   assertIdentity(source.compatibility)
+  if (!validMeasuredRateControl(bound)) throw new Error('Invalid rate-control size coordinate')
   const ratio = bound.prefixOutputBytes / bound.plannedSampleDurationSeconds / source.maximumVideoRate
   if (!isFinitePositive(source.maximumVideoRate) || !isFinitePositive(bound.plannedSampleDurationSeconds) ||
       !Number.isSafeInteger(bound.prefixOutputBytes) || !Number.isFinite(ratio) || ratio <= 1) {
@@ -182,8 +184,11 @@ function validateCandidate(value: unknown): value is CachedOptimStreamCandidate 
       (candidate.gpuId !== undefined && !isString(candidate.gpuId)) ||
       !isString(candidate.preset) || !candidate.preset || !Number.isFinite(candidate.quality) ||
       !hasValidMeasuredCandidateMetrics(candidate) || (candidate.metricBasis !== undefined && !isOptimizationMetricBasis(candidate.metricBasis))) return false
+  if ((candidate.cambiEncoding!==undefined|| (candidate.metricBasis as OptimizationMetricBasis|undefined)?.cambiContract!==undefined) &&
+      !isCambiEncoding(candidate.cambiEncoding))return false
+  if(isCambiEncoding(candidate.cambiEncoding)&&candidate.measuredBitDepth!==undefined&&candidate.cambiEncoding.bitDepth!==candidate.measuredBitDepth)return false
   if (candidate.measuredBitDepth !== undefined && candidate.measuredBitDepth !== 8 && candidate.measuredBitDepth !== 10) return false
-  if (candidate.measuredRateControlMode !== undefined && candidate.measuredRateControlMode !== 'nvenc-hevc-constqp') return false
+  if (!validMeasuredRateControl(candidate)) return false
   if (candidate.measuredEncoderControl !== undefined) {
     if (!isString(candidate.measuredEncoderControl) || candidate.measuredRateControlMode !== undefined) return false
     try { parseMeasuredEncoderControl(candidate.measuredEncoderControl, candidate.encoder) } catch { return false }
@@ -245,18 +250,24 @@ function validateStageTiming(value: unknown): value is OptimizationStageTiming {
 function validateAuditSample(candidate: CachedOptimStreamCandidate, value: unknown): boolean {
   if (!value || typeof value !== 'object') return false
   const sample = value as NonNullable<OptimStreamObservation['auditSample']>
-  const scores = (rows: unknown, maximum: number = Infinity): rows is number[] =>
-    Array.isArray(rows) && rows.length > 0 && rows.every(v => typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= maximum)
   if (sample.sampleIndex !== 0 || sample.screeningOnly || 'samplePath' in sample || 'grainDiagnostic' in sample ||
       'fidelityReference' in sample || candidateEncodingKey(candidate) !== candidateEncodingKey(sample) ||
       !sameOptimizationMetricContract(candidate.metricBasis, sample.metricBasis) ||
+      !sameCambiEncoding(candidate.cambiEncoding,sample.cambiEncoding) ||
       sample.outputBytes !== candidate.outputBytes || sample.sampledDurationSeconds !== candidate.sampledDurationSeconds ||
       sample.encodingDurationMs !== candidate.encodingDurationMs ||
       !isFiniteNonnegative(sample.sourceSelfVmaf) || sample.sourceSelfVmaf > VMAF_SCORE_MAXIMUM ||
-      !isFiniteNonnegative(sample.sourceCambiMean) || !scores(sample.vmafScores, VMAF_SCORE_MAXIMUM) ||
-      !scores(sample.cambiScores) || sample.cambiScores.length !== sample.vmafScores.length) return false
+      !isFiniteNonnegative(sample.sourceCambiMean) || !Array.isArray(sample.vmafScores) ||
+      !Array.isArray(sample.cambiScores)) return false
   if (sample.structuralVmafScores !== undefined &&
-      (!scores(sample.structuralVmafScores, VMAF_SCORE_MAXIMUM) || sample.structuralVmafScores.length !== sample.vmafScores.length)) return false
+      (!isValidFrameScoreVector(sample.structuralVmafScores, VMAF_SCORE_MAXIMUM) || sample.structuralVmafScores.length !== sample.vmafScores.length)) return false
+  // The raw fingerprint attests to the vector, not the independently stored
+  // candidate summary. Recompute using the original measurement contract.
+  let summary
+  try { summary = summarizeFrameScores(sample.vmafScores, sample.cambiScores) }
+  catch { return false }
+  if (candidate.vmafMean !== summary.vmafMean || candidate.vmafP5 !== summary.vmafP5 ||
+      candidate.cambiMean !== summary.cambiMean) return false
   if (candidate.pooledStructuralVmaf) {
     const q=sample.structuralVmafScores
     if(!q || q.length!==candidate.pooledStructuralVmaf.frames ||

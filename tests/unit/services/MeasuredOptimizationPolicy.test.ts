@@ -160,7 +160,7 @@ describe('OptimStream search catalogue', () => {
       ordered: false, enforceBudget: true, probeWallMs: new Map(),
       refineBeforeProbe: async (decision, nomination) => {
         expect(decision?.point).toEqual(point)
-        expect(nomination).toEqual({ points: [point], scoreCapacity: 1 })
+        expect(nomination).toEqual({ points: [point], scoreCapacity: 1, dispatchEstimates: [decision?.prediction?.probeWallMs ?? decision?.expectedProbeMs] })
         events.push('declined')
         return events.length === 1 ? 'defer-to-finalists' : false
       },
@@ -663,8 +663,8 @@ describe('selectMeasuredCandidate', () => {
       .toEqual([higherFidelity, smaller])
   })
 
-  it('uses symmetric VMAF only for comparable native source grain and keeps raw rejection', () => {
-    const basis = { model: 'vmaf_v1.0.16_3d0h', domain: 'sdr', vmafMaximum: 100,
+  it.each(['vmaf_v1.0.16_3d0h','vmaf_v1.0.16_1d5h_2160'] as const)('uses symmetric VMAF only for comparable native source grain and keeps raw rejection: %s', (model) => {
+    const basis = { model, domain: 'sdr', vmafMaximum: 100,
       qualityContract: 'calibrated', colorEvidence: 'embedded', rangeEvidence: 'embedded' } as const
     const window = (vmafP5: number, signalledFrames?: number) => ({
       sampleIndex: 0,

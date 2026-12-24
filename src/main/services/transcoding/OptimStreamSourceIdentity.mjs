@@ -49,11 +49,26 @@ export const optimStreamObservationMatches = (fingerprint, command) =>
 /** Stable persisted candidate identity, shared by live search and offline replay.
  * Preserve the existing tuple order and omission rules for observation caches. */
 const candidateDevice = candidate => [candidate.encoder, candidate.gpuId ?? null]
-const candidateControls = candidate => [
+// libaom receives integer kbit/s; zero selects pure quality in FFmpeg. The
+// upstream encoder rejects values above 2,000,000 kbit/s. Actual admission
+// of a legal coordinate is still performed by the existing encoder runner.
+export const LIBAOM_CONSTRAINED_RATE_MAX_KBPS = 2_000_000
+export function validMeasuredRateControl(point) {
+  if (point.measuredRateControlMode === undefined) return point.measuredTargetRateKbps === undefined
+  if (point.measuredRateControlMode === 'nvenc-hevc-constqp') return point.encoder === 'nvenc_h265' && point.measuredTargetRateKbps === undefined
+  return point.measuredRateControlMode === 'libaom-constrained-quality' && point.encoder === 'libaom_av1' && point.gpuId === undefined &&
+    point.measuredEncoderControl === undefined && (point.quality === undefined || Number.isInteger(point.quality) && point.quality >= 0 && point.quality <= 63) && typeof point.measuredTargetRateKbps === 'number' &&
+    Number.isSafeInteger(point.measuredTargetRateKbps) && point.measuredTargetRateKbps > 0 && point.measuredTargetRateKbps <= LIBAOM_CONSTRAINED_RATE_MAX_KBPS
+}
+const candidateControls = candidate => {
+  if (!validMeasuredRateControl(candidate)) throw new Error('Invalid measured rate-control identity')
+  return [
   ...(candidate.measuredRateControlMode ? [candidate.measuredRateControlMode] : []),
+  ...(candidate.measuredTargetRateKbps === undefined ? [] : [{ targetRateKbps: candidate.measuredTargetRateKbps }]),
   ...(candidate.measuredBitDepth === undefined ? [] : [candidate.measuredBitDepth]),
   ...(candidate.measuredEncoderControl ? [candidate.measuredEncoderControl] : []),
-]
+  ]
+}
 
 export const candidateDeviceKey = candidate => JSON.stringify(candidateDevice(candidate))
 export const candidateFamilyKey = candidate => JSON.stringify([...candidateDevice(candidate), candidate.preset, ...candidateControls(candidate)])

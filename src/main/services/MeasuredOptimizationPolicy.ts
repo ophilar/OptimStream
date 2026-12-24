@@ -4,9 +4,10 @@ import type { OptimizationStoppingDecision } from './OptimizationStoppingDecisio
 import { setImmediate } from 'node:timers/promises'
 import { availableOptimStreamProbeMs, hasOptimStreamObjective, optimStreamObjectiveSteps, type OptimStreamTimeBudget, type OptimStreamProbePrediction, type OptimStreamPosteriorCache, type OptimStreamSizeLowerBound, type OptimStreamFeasibilityPolicy, type OptimStreamEconomicStop, type OptimStreamEconomicAssessment, type OptimStreamRecommendationPhase } from './OptimStreamObjective'
 import { vmafIncludesCambi } from './OptimizationMetricContract.mjs'
-import { isComparableOptimStreamObservation, isOptimizationMetricBasis, LEGACY_VMAF_MODEL, SDR_VMAF_V1_MODEL, type OptimizationMetricBasis } from './OptimizationMetricBasis'
+import { isComparableOptimStreamObservation, isOptimizationMetricBasis, LEGACY_VMAF_MODEL, type OptimizationMetricBasis } from './OptimizationMetricBasis'
+import { isSdrVmafV1Model, type CambiEncoding } from './OptimizationMetricContract.mjs'
 import type { OptimizationEncoderPolicy } from '../../shared/optimizationEncoderPolicies'
-import { isNativeGrainControl, isMeasuredSoftwareEncoder, candidateControlApplies, parseMeasuredEncoderControl, enumerateMeasuredEncoderControlCombinations, measuredEncoderControlNeedsProbe, optimStreamQualityStep, optimStreamUsesNvenc, measuredOptimizationEncoderSpec, NVENC_HEVC_CONSTQP, type MeasuredRateControlMode, type MeasuredEncoderControl } from './transcoding/OptimizationEncoderPolicy'
+import { isNativeGrainControl, isMeasuredSoftwareEncoder, candidateControlApplies, parseMeasuredEncoderControl, enumerateMeasuredEncoderControlCombinations, measuredEncoderControlNeedsProbe, optimStreamQualityStep, optimStreamUsesNvenc, measuredOptimizationEncoderSpec, validMeasuredRateControl, NVENC_HEVC_CONSTQP, type MeasuredRateControlMode, type MeasuredEncoderControl } from './transcoding/OptimizationEncoderPolicy'
 
 import { APP_CONFIG } from '@main/config'
 import type { GrainPolicy } from './transcoding/GrainPolicy'
@@ -27,7 +28,9 @@ export { createOptimStreamPosteriorCache } from './OptimStreamObjective'
 export { OPTIMIZATION_QUALITY_PROFILES, type OptimizationQualityProfile } from '../../shared/optimizationQualityProfiles'
 
 // Version 34 separates pure software quality responses from legacy source-capped responses.
-export const MEASUREMENT_VERSION = 34
+// Version 35 adds explicitly identified constrained-rate measurements and source-normalized covariance.
+// Version 36 binds model-aware active-picture geometry; version 37 binds encoded-side integrated CAMBI.
+export const MEASUREMENT_VERSION = 37
 export const OPTIMIZATION_SEARCH_VERSION = 80
 export const OPTIMSTREAM_DEFAULT_SEARCH_BUDGET_MS = 5 * 60 * 1000
 /** Hard bound on expensive full-sample evaluations in each encoder/preset domain. */
@@ -346,8 +349,10 @@ export interface MeasuredCandidateSample {
   /** Reference frame identifiers for an explicitly requested fidelity comparison. */
   fidelityReference?: { checksums: string[]; timestamps: number[]; precision: number }
   metricBasis?: OptimizationMetricBasis
+  cambiEncoding?: CambiEncoding
   measuredBitDepth?: 8 | 10
   measuredRateControlMode?: MeasuredRateControlMode
+  measuredTargetRateKbps?: number
   measuredEncoderControl?: MeasuredEncoderControl
   screeningOnly?: boolean
   encoder: string
@@ -384,8 +389,10 @@ export interface MeasuredCandidate {
   /** Compact per-scene evidence for independent finalists, not tuning probes. */
   qualityWindows?: MeasuredQualityWindow[]
   metricBasis?: OptimizationMetricBasis
+  cambiEncoding?: CambiEncoding
   measuredBitDepth?: 8 | 10
   measuredRateControlMode?: MeasuredRateControlMode
+  measuredTargetRateKbps?: number
   measuredEncoderControl?: MeasuredEncoderControl
   encoder: string
   gpuId?: string
@@ -415,6 +422,7 @@ export interface MeasuredCandidate {
 export interface CandidateEncodingParameters {
   measuredBitDepth?: 8 | 10
   measuredRateControlMode?: MeasuredRateControlMode
+  measuredTargetRateKbps?: number
   measuredEncoderControl?: MeasuredEncoderControl
   encoder: string
   gpuId?: string
@@ -614,7 +622,7 @@ export function nextCandidateSearch(
     const untested = (values: number[]) => values.filter(quality => !tested.has(quality) && (!attempted || qualitySet.has(quality)))
       .map(quality => ({ ...presetCandidate, quality })).filter(point => !candidateKeys || candidateKeys.has(candidateEncodingKey(point)))
     if (tested.size >= maxCandidatesPerPreset || ((attempted || candidateKeys) && !untested(qualities).length)) continue
-    if (presetCandidate.measuredRateControlMode) {
+    if (presetCandidate.measuredRateControlMode === 'nvenc-hevc-constqp') {
       // Only documented native QPs, with the near-fit observed center first.
       // Seek a stronger setting after a miss, or a cheaper setting after a pass.
       // Untested neighbors remain unknown even when both endpoints fail.
@@ -738,7 +746,10 @@ export function isOptimStreamCatalogueCoordinate(
   targetCodec: OptimizationVideoCodec,
   point: CandidateEncodingParameters,
 ): boolean {
-  const key = candidateEncodingKey({ ...point, measuredBitDepth: undefined, measuredEncoderControl: undefined })
+  if (!validMeasuredRateControl(point)) return false
+  const constrained = point.measuredRateControlMode === 'libaom-constrained-quality'
+  const key = candidateEncodingKey({ ...point, measuredBitDepth: undefined, measuredEncoderControl: undefined,
+    ...(constrained ? { measuredRateControlMode: undefined, measuredTargetRateKbps: undefined } : {}) })
   const base = buildMeasuredSearchCatalogue(buildJointComparisonLadder(targetCodec, [point], true))
   if (!base.some(row => candidateEncodingKey(row) === key)) return false
   return !point.measuredEncoderControl || candidateControlApplies(point.encoder, point.measuredEncoderControl)
@@ -1327,7 +1338,7 @@ function compareMeasuredCandidateQualityThenSize(left: MeasuredCandidate, right:
 
 export function structuralVmafForRanking(row: MeasuredCandidate) {
   const windows = row.grainDiagnostics
-  if (row.incompleteMeasurement || row.metricBasis?.model !== SDR_VMAF_V1_MODEL || !windows?.length) return
+  if (row.incompleteMeasurement || !isSdrVmafV1Model(row.metricBasis?.model) || !windows?.length) return
   let frames = 0, mean = 0, worstSceneP5 = 100
   const plan: number[][] = []
   for (const [index, window] of windows.entries()) {
@@ -1657,10 +1668,11 @@ export function rankAlternativeMeasuredFinalists(candidates: MeasuredCandidate[]
 }
 
 function qualityChoiceCandidate(candidate: MeasuredCandidate) {
-  const { encoder, gpuId, preset, quality, measuredBitDepth, measuredEncoderControl, measuredRateControlMode,
+  const { encoder, gpuId, preset, quality, measuredBitDepth, measuredEncoderControl, measuredRateControlMode, measuredTargetRateKbps,
     outputBytes, sampledDurationSeconds, vmafMean, vmafP5, cambiMean, encodingDurationMs,
     sourceSelfVmaf, sourceCambiMean, searchSummary } = candidate
   return { encoder, gpuId, preset, quality, measuredBitDepth, measuredEncoderControl, measuredRateControlMode,
+    ...(measuredTargetRateKbps === undefined ? {} : { measuredTargetRateKbps }),
     outputBytes, sampledDurationSeconds, vmafMean, vmafP5, cambiMean, encodingDurationMs,
     sourceSelfVmaf, sourceCambiMean, searchSummary }
 }

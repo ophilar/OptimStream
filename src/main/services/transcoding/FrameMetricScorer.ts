@@ -2,7 +2,8 @@ import * as fs from 'node:fs/promises'
 import * as path from 'node:path'
 import { tmpdir } from 'node:os'
 import type { MeasurementProcessRunner, SampleWindow } from '../MeasuredOptimizationService'
-import { HDR_VMAF_V1_MODEL, type OptimizationMetricBasis } from '../OptimizationMetricBasis'
+import { type OptimizationMetricBasis } from '../OptimizationMetricBasis'
+import { isHdrVmafV1Model, isNativeVmafModel, isCambiEncoding, integratedCambiReceiptKey, type CambiEncoding } from '../OptimizationMetricContract.mjs'
 import { PathUtils } from '../utils/PathUtils'
 import { getErrorMessage } from '../utils/errorUtils'
 import { OptimStreamTerminationError } from './OptimStreamMediaProcess'
@@ -13,6 +14,8 @@ export interface VmafScoringOptions {
   preprocessing?: 'format=yuv420p10le'
   scaling?: string
   threads?: 1
+  /** Actual pre-scoring distorted/encoded representation, not display dimensions. */
+  cambiEncoding?: CambiEncoding
 }
 
 export interface FrameMetricRequest {
@@ -83,11 +86,23 @@ export class FfmpegFrameMetricScorer implements FrameMetricScorer {
     return (await this.scoreMany([request]))[0]
   }
 
+  /** One scoring pipeline, partitioned into the resource owner's admitted
+   * batch size. Every request is scored; an execution error propagates. */
+  async scorePartitioned(requests: readonly FrameMetricRequest[], capacity: 1 | 2) {
+    if (!requests.length || (capacity !== 1 && capacity !== 2)) throw new Error('Invalid frame scoring batch')
+    const results: Awaited<ReturnType<FfmpegFrameMetricScorer['scoreMany']>> = []
+    for (let index = 0; index < requests.length; index += capacity)
+      results.push(...await this.scoreMany(requests.slice(index, index + capacity)))
+    return results
+  }
+
   /** Shared decode experiment. Split native decoded frames before each
    * branch's existing trim, filter, scaling and metric chain. Keep separate
    * libvmaf instances and receipts; never pool primary and structural scores. */
   async scoreMany(requests: readonly FrameMetricRequest[]) {
     if (!requests.length) throw new Error('At least one metric request is required')
+    if(requests.some(({metric})=>isNativeVmafModel(metric.model)&&!isCambiEncoding(metric.cambiEncoding)))
+      throw new Error('Native VMAF requires verified CAMBI encoded dimensions and bit depth')
     const { binary, distortedPath, referencePath, window, signal, distortedStartSeconds,
       referenceInputArgs, distortedInputArgs } = requests[0]
     const inputScope = (request: FrameMetricRequest) => JSON.stringify([
@@ -117,11 +132,15 @@ export class FfmpegFrameMetricScorer implements FrameMetricScorer {
       const branch = (input: string, filter: string | undefined, output: string) =>
         input + prefix + (filter ? filter + ',' : '') + scaling + normalize + limit + 'settb=AVTB,setpts=N[' + output + ']'
       const d = shared ? 'd' + i : 'd', r = shared ? 'r' + i : 'r'
-      const model = this.filterName === 'vmafx'
-        ? `model='version=${metric.model}\\:name=vmaf'${this.backend ? `:backend=${this.backend}` : ''}`
+      const native=isNativeVmafModel(metric.model)
+      const encoded=metric.cambiEncoding
+      const overrides=native&&encoded?`\\:cambi.enc_width=${encoded.width}\\:cambi.enc_height=${encoded.height}\\:cambi.enc_bitdepth=${encoded.bitDepth}`:''
+      const model = native||this.filterName==='vmafx'
+        ? `model='version=${metric.model}\\:name=vmaf${overrides}'${this.backend ? `:backend=${this.backend}` : ''}`
         : `model=version=${metric.model}`
-      const feature = metric.model === HDR_VMAF_V1_MODEL ? '' :
-        (this.filterName === 'vmafx' ? ':feature=cambi' : ':feature=name=cambi')
+      // Native v1 already registers CAMBI with its model-specific options.
+      // A standalone CAMBI would measure a different quantity and waste work.
+      const feature = native ? '' : (this.filterName === 'vmafx' ? ':feature=cambi' : ':feature=name=cambi')
       const workerOptions = metric.threads ? (this.filterName === 'vmafx' ? ':threads=' + metric.threads : ':n_threads=' + metric.threads) : ''
       return [branch(shared ? '[di' + i + ']' : '[0:v]', distortedFilter, d),
         branch(shared ? '[ri' + i + ']' : '[1:v]', referenceFilter, r),
@@ -146,7 +165,7 @@ export class FfmpegFrameMetricScorer implements FrameMetricScorer {
       terminationUnconfirmed = error instanceof OptimStreamTerminationError
       if (terminationUnconfirmed) throw error
       signal?.throwIfAborted()
-      if (requests.some(request => request.metric.model === HDR_VMAF_V1_MODEL) && /source colorimetry|model (?:could not|cannot|can.t) be loaded|could not load.*model|zimg.*(?:disabled|not enabled|not built)/i.test(getErrorMessage(error))) {
+      if (requests.some(request => isHdrVmafV1Model(request.metric.model)) && /source colorimetry|model (?:could not|cannot|can.t) be loaded|could not load.*model|zimg.*(?:disabled|not enabled|not built)/i.test(getErrorMessage(error))) {
         throw new Error('HDR VMAF is unavailable in this FFmpeg/libvmaf build. It needs the native HDR model, zimg, and per-frame colorimetry forwarding; no SDR fallback was used.', { cause: error })
       }
       throw error
@@ -168,9 +187,12 @@ export class FfmpegFrameMetricScorer implements FrameMetricScorer {
            log.feature_backends.some(feature => !feature?.extractor || feature.backend !== this.backend))) {
         throw new Error(`VMAFx backend receipt did not prove exclusive ${this.backend} execution`)
       }
-      const bandingKeys = metric.model === HDR_VMAF_V1_MODEL ? Object.keys(log.pooled_metrics).filter(name => /^cambi(?:_|$)/.test(name)) : ['cambi']
-      const [banding] = bandingKeys
-      if (bandingKeys.length !== 1 || !Number.isFinite(log.pooled_metrics.vmaf?.mean) || !Number.isFinite(log.pooled_metrics[banding]?.mean)) {
+      const integratedKey=isNativeVmafModel(metric.model)?integratedCambiReceiptKey(Object.keys(log.pooled_metrics),metric.cambiEncoding):'cambi'
+      if(!integratedKey)throw new Error('Native VMAF receipt did not prove exact encoded CAMBI options')
+      if (isNativeVmafModel(metric.model) && this.backend && log.feature_backends?.filter(feature=>/^cambi(?:_|$)/.test(feature.extractor??'')).length!==1)
+        throw new Error('Native backend receipt must contain exactly one integrated CAMBI extractor')
+      const banding = integratedKey
+      if ( !Number.isFinite(log.pooled_metrics.vmaf?.mean) || !Number.isFinite(log.pooled_metrics[banding]?.mean)) {
         throw new Error('VMAF/CAMBI measurements are incomplete')
       }
       if (!Array.isArray(log.frames)) throw new Error('VMAF frame receipt is malformed')

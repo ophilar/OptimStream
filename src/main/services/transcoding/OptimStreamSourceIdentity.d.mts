@@ -21,6 +21,12 @@ export function optimStreamCommandFingerprint(command: readonly string[]): strin
 export function optimStreamObservationMatches(fingerprint: unknown, command: readonly string[]): boolean
 
 import type { CandidateEncodingParameters } from '../MeasuredOptimizationPolicy'
+export const LIBAOM_CONSTRAINED_RATE_MAX_KBPS: number
+export type ValidMeasuredRateControl =
+  | { measuredRateControlMode?: undefined; measuredTargetRateKbps?: never }
+  | { encoder: 'nvenc_h265'; measuredRateControlMode: 'nvenc-hevc-constqp'; measuredTargetRateKbps?: never }
+  | { encoder: 'libaom_av1'; gpuId?: undefined; measuredRateControlMode: 'libaom-constrained-quality'; measuredTargetRateKbps: number; measuredEncoderControl?: undefined }
+export function validMeasuredRateControl(point: { encoder?: unknown; gpuId?: unknown; quality?: unknown; measuredRateControlMode?: unknown; measuredTargetRateKbps?: unknown; measuredEncoderControl?: unknown }): point is ValidMeasuredRateControl
 export function candidateDeviceKey(candidate: Pick<CandidateEncodingParameters, 'encoder' | 'gpuId'>): string
 export function candidateFamilyKey(candidate: Omit<CandidateEncodingParameters, 'quality'>): string
 export function candidateEncodingKey(candidate: CandidateEncodingParameters): string

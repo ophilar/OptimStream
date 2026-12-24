@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { FileAnalysisResult } from '@main/services/MediaFileAnalyzer'
 import { assertVideoCodecConversion, measuredOptimizationTargetCodecs } from '@main/services/transcoding/OptimizationCodecPolicy'
 import { TranscodeCommandFactory } from '@main/services/transcoding/TranscodeCommandFactory'
-import { verifyPlannedStreams } from '@main/services/transcoding/VerifyPlannedStreams'
+import { verifyCompletedOutputStreams, verifyPlannedStreams } from '@main/services/transcoding/VerifyPlannedStreams'
 import { encoderDeviceInitializationArgs } from '@main/services/TranscodingCapabilities'
 import { optimStreamCommandFingerprint, optimStreamMeasurementScope } from '@main/services/transcoding/OptimStreamSourceIdentity.mjs'
 import { MEASUREMENT_VERSION } from '@main/services/MeasuredOptimizationPolicy'
@@ -105,7 +105,7 @@ describe('measured HEVC recompression route', () => {
   it('prevents legacy source-capped measurement reuse under the pure-quality scope', () => {
     const scope = { sourceSha256: 'a'.repeat(64), capabilityFingerprint: 'b'.repeat(64), measurementFingerprint: 'c'.repeat(64),
       metricBasis: { model: 'vmaf_v1.0.16_3d0h' }, windows: [{ startSeconds: 0, durationSeconds: 1 }], outputExtension: '.mkv', grainPolicy: 'preserve' }
-    expect(MEASUREMENT_VERSION).toBe(34)
+    expect(MEASUREMENT_VERSION).toBe(35)
     expect(optimStreamMeasurementScope({ ...scope, measurementVersion: MEASUREMENT_VERSION })).not.toBe(
       optimStreamMeasurementScope({ ...scope, measurementVersion: 33 }))
   })
@@ -131,4 +131,62 @@ describe('measured HEVC recompression route', () => {
       ...streamCounts, encoder: 'copy',
     })).toThrow(/Stream-copy output changed/)
   })
+})
+
+
+it('executes a declared libaom constrained target separately from pure and rejects malformed active coordinates', () => {
+  const source = analysis('hevc')
+  const pure = { encoder: 'libaom_av1', preset: '8', quality: 18, measuredBitDepth: 10 as const }
+  const constrained = { ...pure, measuredRateControlMode: 'libaom-constrained-quality' as const, measuredTargetRateKbps: 1000 }
+  const command = (point: typeof constrained | typeof pure) => TranscodeCommandFactory.buildMeasuredCandidateTemplate(
+    TranscodeCommandFactory.resolveMeasuredCandidateOptions(point, [], { optimizationMode: 'transcode' }), source, '.mkv')
+  const args = command(constrained), other = command({ ...constrained, measuredTargetRateKbps: 2000 })
+  expect(args[args.indexOf('-b:v') + 1]).toBe('1000000')
+  expect(other[other.indexOf('-b:v') + 1]).toBe('2000000')
+  expect(args[args.indexOf('-crf') + 1]).toBe('18')
+  expect(args).not.toContain('-maxrate')
+  expect(args).not.toContain('-bufsize')
+  expect(command(pure)).not.toEqual(args)
+  expect(optimStreamCommandFingerprint(args)).not.toBe(optimStreamCommandFingerprint(other))
+  for (const point of [{ ...constrained, measuredTargetRateKbps: 0 }, { ...constrained, measuredTargetRateKbps: 1.5 },
+    { ...constrained, measuredTargetRateKbps: 2000001 }, { ...pure, measuredTargetRateKbps: 1000 },
+    { ...constrained, encoder: 'svt_av1' }, { ...constrained, quality: 1.5 }]) {
+    expect(() => command(point)).toThrow(/rate-control coordinate/)
+  }
+})
+
+it('rejects extra output streams against the approved selection even when declared counts agree with the extra tracks',()=>{
+  const source=analysis('HEVC')
+  const audio={index:1,codec:'aac',channels:2,language:'eng',isDefault:true,hasObjectAudio:false}
+  const subtitle={index:2,codec:'subrip',language:'eng',isDefault:false,isForced:false}
+  const options={optimizationMode:'remux_only' as const}
+  const output={...analysis('HEVC'),audioTracks:[audio],subtitleTracks:[subtitle]}
+  expect(()=>verifyPlannedStreams(source,output,options,{encoder:'copy'})).toThrow(/expected 0 audio/)
+  expect(()=>verifyPlannedStreams(source,output,options,{encoder:'copy',expectedAudioCount:1,expectedSubtitleCount:1})).toThrow()
+  expect(()=>verifyPlannedStreams(source,{...output,audioTracks:[]},options,{encoder:'copy'})).toThrow(/expected 0 subtitle/)
+  const original={...source,audioTracks:[audio,{...audio,index:3,language:'heb'}],subtitleTracks:[subtitle]}
+  const selection={...options,streamSelection:{audio:'explicit' as const,audioIndexes:[3],subtitle:'all' as const}}
+  expect(verifyPlannedStreams(original,{...output,audioTracks:[original.audioTracks[1]]},selection,{encoder:'copy'}).audioStreamIndexes).toEqual([3])
+  expect(()=>verifyPlannedStreams(original,{...output,audioTracks:original.audioTracks},selection,{encoder:'copy'})).toThrow(/expected 1 audio/)
+})
+
+it('rejects invalid duration evidence before invoking the full-file decode boundary',async()=>{
+  const source=analysis('HEVC')
+  source.video={...source.video!,durationMs:100_000,timestampPrecisionMs:1}
+  const output={...source,video:{...source.video,durationMs:90_000}}
+  let decodeRuns=0
+  const request={sourceAnalysis:source,timingAnalysis:source,outputAnalysis:output,
+    options:{optimizationMode:'remux_only' as const},params:{encoder:'copy'},binary:'ffmpeg',outputPath:'unused.mkv',
+    runner:{run:async()=>{decodeRuns++;return ''}}}
+  await expect(verifyCompletedOutputStreams(request)).rejects.toThrow(/duration/)
+  expect(decodeRuns).toBe(0)
+  await expect(verifyCompletedOutputStreams({...request,outputAnalysis:{...output,video:{...output.video,durationMs:NaN}}})).rejects.toThrow(/timestamp/)
+  expect(decodeRuns).toBe(0)
+  await expect(verifyCompletedOutputStreams({...request,outputAnalysis:source})).resolves.toEqual({sourceVideoDurationMs:100_000})
+  expect(decodeRuns).toBe(1)
+  const audio={index:1,codec:'aac',channels:2,language:'eng',isDefault:true,hasObjectAudio:false,durationMs:100_000,timestampPrecisionMs:1}
+  const withAudio={...source,audioTracks:[audio]}
+  await expect(verifyCompletedOutputStreams({...request,sourceAnalysis:withAudio,timingAnalysis:withAudio,
+    outputAnalysis:{...withAudio,audioTracks:[{...audio,durationMs:90_000}]}})).rejects.toThrow(/Audio stream 1 duration/)
+  expect(decodeRuns).toBe(1)
 })

@@ -15,7 +15,7 @@ const packetArgs = (options: PacketScanOptions) => ['-v', 'error', ...options.in
 
 /** Packet evidence depends on the source, pinned probe and scanner, not on VMAF or an encoder. */
 export function sourcePacketMetricsCacheKey(sourceKey: string, probe: { key: string; version: string }, options: PacketScanOptions = {}) {
-  return optimStreamMeasurementKey(['source-packet-accounting-v2', sourceKey, probe.key, probe.version,
+  return optimStreamMeasurementKey(['source-packet-accounting-v3', sourceKey, probe.key, probe.version,
     packetArgs(options), options.videoStreamIndex ?? null])
 }
 

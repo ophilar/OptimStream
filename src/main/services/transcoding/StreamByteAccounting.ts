@@ -34,9 +34,8 @@ export function parsePacketByteLine(line: string): PacketByteRecord | null {
   if (!Number.isSafeInteger(streamIndex) || streamIndex < 0) {
     throw new Error(`Invalid packet byte stream index: ${normalizedLine}`)
   }
-  if (rawBytes === undefined || rawBytes === 'N/A' || rawBytes === '') return { streamIndex, bytes: null }
-  const bytes = Number(rawBytes)
-  if (!Number.isSafeInteger(bytes) || bytes < 0) {
+  const bytes = rawBytes === undefined || rawBytes === 'N/A' || rawBytes === '' ? null : Number(rawBytes)
+  if (bytes !== null && (!Number.isSafeInteger(bytes) || bytes < 0)) {
     throw new Error(`Invalid packet byte value: ${normalizedLine}`)
   }
   const timing: Pick<PacketByteRecord, 'ptsTicks' | 'durationTicks'> = {}
@@ -111,10 +110,19 @@ class PacketBitrateAccumulator {
   private sumBitrates = 0
   private sumSquaredBitrates = 0
   private packetCount = 0
+  private complete = true
 
   add(record: PacketByteRecord): void {
+    if (!this.complete) return
     this.packetCount++
-    if (record.bytes === null || record.durationSeconds === undefined) return
+    // An incomplete rate window cannot support a playback peak assertion.
+    // Release the old queue once coverage is lost; byte and PTS evidence
+    // continue independently through StreamByteAccumulator.
+    if (record.bytes === null || record.durationSeconds === undefined || record.durationSeconds <= 0) {
+      this.complete = false
+      this.windowQueue.length = 0
+      return
+    }
 
     const { bytes, durationSeconds: duration } = record
     this.totalBytes += bytes
@@ -139,7 +147,7 @@ class PacketBitrateAccumulator {
   }
 
   finish(): PacketBitrateMetrics | undefined {
-    if (this.packetCount < 10 || this.totalDuration <= 0 || this.sampleCount === 0) {
+    if (!this.complete || this.packetCount < 10 || this.totalDuration <= 0 || this.sampleCount === 0) {
       return undefined
     }
 

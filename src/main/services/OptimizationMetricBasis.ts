@@ -1,13 +1,13 @@
 import { nativeOptimizationBitDepth, normalizeFfmpegPixelEvidence } from './utils/ffprobeMetadata'
-import { LEGACY_VMAF_MODEL, SDR_VMAF_V1_MODEL, HDR_VMAF_V1_MODEL, VMAF_SCORE_MAXIMUM } from './OptimizationMetricContract.mjs'
-export { LEGACY_VMAF_MODEL, SDR_VMAF_V1_MODEL, HDR_VMAF_V1_MODEL, VMAF_SCORE_MAXIMUM, isOptimizationMetricBasis, sameOptimizationMetricContract } from './OptimizationMetricContract.mjs'
+import { LEGACY_VMAF_MODEL, SDR_VMAF_V1_MODEL, HDR_VMAF_V1_MODEL, SDR_VMAF_V1_4K_MODEL, HDR_VMAF_V1_4K_MODEL, VMAF_SCORE_MAXIMUM, scoringViewingGeometry, normalizeScoringSar, CAMBI_ENCODING_CONTRACT, type ViewingGeometry } from './OptimizationMetricContract.mjs'
+export { LEGACY_VMAF_MODEL, SDR_VMAF_V1_MODEL, HDR_VMAF_V1_MODEL, SDR_VMAF_V1_4K_MODEL, HDR_VMAF_V1_4K_MODEL, VMAF_SCORE_MAXIMUM, isOptimizationMetricBasis, sameOptimizationMetricContract } from './OptimizationMetricContract.mjs'
 
 export { hasValidMeasuredCandidateMetrics, isComparableOptimStreamObservation } from './OptimizationMetricContract.mjs'
 
-export type OptimizationMetricBasis =
+export type OptimizationMetricBasis = ({ viewingGeometry?:ViewingGeometry;cambiContract?:typeof CAMBI_ENCODING_CONTRACT } & (
   | { model: typeof LEGACY_VMAF_MODEL; domain: 'sdr'; vmafMaximum: 100; qualityContract: 'legacy-audit'; colorEvidence: 'embedded' | 'inferred' | 'ambiguous'; rangeEvidence: 'embedded' | 'measured' | 'unknown' }
-  | { model: typeof SDR_VMAF_V1_MODEL; domain: 'sdr'; vmafMaximum: 100; qualityContract: 'uncalibrated' | 'calibrated'; colorEvidence: 'embedded' | 'inferred' | 'ambiguous'; rangeEvidence: 'embedded' | 'measured' | 'unknown' }
-  | { model: typeof HDR_VMAF_V1_MODEL; domain: 'hdr10'; vmafMaximum: 100; qualityContract: 'uncalibrated' | 'calibrated'; colorEvidence: 'embedded' | 'inferred' | 'ambiguous'; rangeEvidence: 'embedded' | 'measured' | 'unknown' }
+  | { model: typeof SDR_VMAF_V1_MODEL | typeof SDR_VMAF_V1_4K_MODEL; domain: 'sdr'; vmafMaximum: 100; qualityContract: 'uncalibrated' | 'calibrated'; colorEvidence: 'embedded' | 'inferred' | 'ambiguous'; rangeEvidence: 'embedded' | 'measured' | 'unknown' }
+  | { model: typeof HDR_VMAF_V1_MODEL | typeof HDR_VMAF_V1_4K_MODEL; domain: 'hdr10'; vmafMaximum: 100; qualityContract: 'uncalibrated' | 'calibrated'; colorEvidence: 'embedded' | 'inferred' | 'ambiguous'; rangeEvidence: 'embedded' | 'measured' | 'unknown' }))
 
 export const LEGACY_VMAF_AUDIT: OptimizationMetricBasis =
   { model: LEGACY_VMAF_MODEL, domain: 'sdr', vmafMaximum: VMAF_SCORE_MAXIMUM, qualityContract: 'legacy-audit', colorEvidence: 'embedded', rangeEvidence: 'embedded' }
@@ -15,6 +15,7 @@ export const LEGACY_VMAF_AUDIT: OptimizationMetricBasis =
 interface MetricFrameEvidence {
   width?: number
   height?: number
+  sampleAspectRatio?: string
   pixelFormat?: string
   colorTransfer?: string
   colorPrimaries?: string
@@ -43,12 +44,14 @@ export class OptimizationMetricEligibilityError extends Error {
 
 export function assessOptimizationMetricBasis(frame: MetricFrameEvidence): OptimizationMetricEligibility {
   const { width, height, colorTransfer, colorPrimaries, colorSpace, unsupportedHdrMetadata } = frame
+  const validGeometry = Number.isSafeInteger(width) && Number(width) >= 2 && Number.isSafeInteger(height) && Number(height) >= 2
   const { pixelFormat, colorRange } = normalizeFfmpegPixelEvidence(frame.pixelFormat, frame.colorRange)
   const bitDepth = nativeOptimizationBitDepth(pixelFormat)
   const domain = unsupportedHdrMetadata ? 'dynamic-hdr' : colorTransfer === 'smpte2084' ? 'hdr10'
     : colorTransfer === 'arib-std-b67' ? 'hlg' : colorTransfer === 'bt709' ? 'sdr' : 'unknown'
   const unsupported = (code: OptimizationMetricIneligibility['code'], message: string): OptimizationMetricEligibility =>
     ({ status: 'unsupported', reason: { domain, code, message } })
+  try { normalizeScoringSar(frame.sampleAspectRatio) } catch { return unsupported('missing-frame-evidence','Invalid sample aspect ratio') }
   if (unsupportedHdrMetadata) return unsupported('dynamic-hdr', 'Dolby Vision, HDR10+ and dynamic HDR are outside the SDR VMAF measurement domain')
   const hasSdrTag = [colorTransfer, colorPrimaries, colorSpace].includes('bt709')
   const hasHdrTag = [colorTransfer, colorPrimaries, colorSpace].some(tag => ['smpte2084', 'arib-std-b67', 'bt2020', 'bt2020nc'].includes(tag ?? ''))
@@ -57,15 +60,16 @@ export function assessOptimizationMetricBasis(frame: MetricFrameEvidence): Optim
   // coherent, explicitly ranged 10-bit PQ evidence; never reinterpret HDR
   // as SDR, infer missing HDR tags, or admit dynamic metadata.
   if (colorTransfer === 'smpte2084' && colorPrimaries === 'bt2020' && colorSpace === 'bt2020nc' &&
-      Number.isSafeInteger(width) && Number(width)>0 && Number.isSafeInteger(height) && Number(height)>0 &&
+      validGeometry &&
       bitDepth === 10 && ['tv','pc'].includes(colorRange ?? '')) {
-    return {status:'supported',metricBasis:{model:HDR_VMAF_V1_MODEL,domain:'hdr10',vmafMaximum:VMAF_SCORE_MAXIMUM,
+    const {model,geometry}=scoringViewingGeometry(width!,height!,frame.sampleAspectRatio,'hdr10')
+    return {status:'supported',metricBasis:{model,viewingGeometry:geometry,cambiContract:CAMBI_ENCODING_CONTRACT,domain:'hdr10',vmafMaximum:VMAF_SCORE_MAXIMUM,
       qualityContract:'uncalibrated',colorEvidence:'embedded',rangeEvidence:'embedded'}}
   }
   if (colorTransfer === 'smpte2084' || colorTransfer === 'arib-std-b67' || colorPrimaries === 'bt2020' || colorSpace === 'bt2020nc') {
     return unsupported(colorTransfer === 'arib-std-b67' ? 'unsupported-hlg' : 'unsupported-hdr10-domain', 'Unsupported HDR evidence is outside the SDR and native HDR10 optimization measurement domains')
   }
-  if (!width || !height || !pixelFormat || (!['tv', 'pc'].includes(colorRange ?? '') && !(pixelFormat === 'yuv420p' &&
+  if (!validGeometry || !pixelFormat || (!['tv', 'pc'].includes(colorRange ?? '') && !(pixelFormat === 'yuv420p' &&
       [colorTransfer, colorPrimaries, colorSpace].every(tag => !tag || tag === 'unknown' || tag === 'unspecified')))) {
     return unsupported('missing-frame-evidence', 'VMAF v1 requires verified geometry, pixel format and color range')
   }
@@ -76,7 +80,8 @@ export function assessOptimizationMetricBasis(frame: MetricFrameEvidence): Optim
   }
   const colorEvidence = explicitSdr ? 'embedded' : 'inferred'
   const rangeEvidence = colorRange === 'tv' || colorRange === 'pc' ? 'embedded' : 'unknown'
-  return { status: 'supported', metricBasis: { model: SDR_VMAF_V1_MODEL, domain: 'sdr', vmafMaximum: VMAF_SCORE_MAXIMUM,
+  const {model,geometry}=scoringViewingGeometry(width!,height!,frame.sampleAspectRatio,'sdr')
+  return { status: 'supported', metricBasis: { model,viewingGeometry:geometry,cambiContract:CAMBI_ENCODING_CONTRACT, domain: 'sdr', vmafMaximum: VMAF_SCORE_MAXIMUM,
     // Model eligibility and geometry do not establish a subjective acceptance floor.
     qualityContract: 'uncalibrated', colorEvidence, rangeEvidence } }
 }

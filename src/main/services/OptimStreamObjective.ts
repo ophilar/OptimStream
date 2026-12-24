@@ -5,14 +5,14 @@ import { vmafIncludesCambi, isComparableOptimStreamObservation } from './Optimiz
 import { minimumMeaningfulSavingsBytes, minimumMeaningfulEncodeSeconds, type OptimizationOutcomeResolution } from './OptimizationOutcomeResolution.mjs'
 import { isSourceContentDescriptor, type SourceContentDescriptor } from './transcoding/MeasuredSamplePlan.ts'
 import type { CandidateEncodingParameters, MeasuredCandidate } from './MeasuredOptimizationPolicy'
-import { candidateDeviceKey, candidateEncodingKey } from './transcoding/OptimStreamSourceIdentity.mjs'
+import { candidateDeviceKey, candidateEncodingKey, validMeasuredRateControl } from './transcoding/OptimStreamSourceIdentity.mjs'
 
 export function solveOptimStreamProbe(...args: Parameters<typeof optimStreamObjectiveSteps>) {
   const steps = optimStreamObjectiveSteps(...args)
   for (let step = steps.next(); ; step = steps.next()) if (step.done) return step.value
 }
 
-type Coordinate = { point: CandidateEncodingParameters; numeric: number; categorical: readonly unknown[]; controls: ReadonlySet<string> }
+type Coordinate = { point: CandidateEncodingParameters; numeric: number; logTargetRate?: number; categorical: readonly unknown[]; controls: ReadonlySet<string> }
 type Observation = { point: MeasuredCandidate; probeMs?: number; rankingP5?: number }
 export type OptimStreamSizeLowerBound = CandidateEncodingParameters & {
   prefixOutputBytes: number
@@ -289,11 +289,36 @@ export function availableOptimStreamProbeMs(point: CandidateEncodingParameters, 
   return Math.min(budget?.remainingMs ?? Infinity, budget?.candidateMs?.(point) ?? Infinity)
 }
 
+/** Source-specific active rate coordinate in natural-log units. The reference
+ * is source video/container rate in bytes/s, not the requested bitrate. */
+export function normalizedTargetLogRate(point: CandidateEncodingParameters, sourceReferenceRate?: number): number | undefined {
+  if (!validMeasuredRateControl(point)) throw new Error('Invalid constrained rate coordinate')
+  if (point.measuredRateControlMode !== 'libaom-constrained-quality') return undefined
+  if (!(Number.isFinite(sourceReferenceRate) && sourceReferenceRate! > 0))
+    throw new Error('Constrained-rate model requires a finite source reference rate')
+  return Math.log(point.measuredTargetRateKbps! * 1000 / (8 * sourceReferenceRate!))
+}
+
+/** Block-diagonal active-rate kernel. Pure/fixed-QP covariance remains exactly
+ * as before; unknown cross-mode covariance is not silently manufactured. */
+export function constrainedRateDistanceSquared(a?: number, b?: number): number {
+  if ((a === undefined) !== (b === undefined)) return Infinity
+  return a === undefined ? 0 : (a - b!) ** 2
+}
+
+/** Distinct control law has its own fitted marginal scale and cache. Keep
+ * title-level priors learned across lanes, without pooling rate-response rows. */
+function conditionalModelLaneKey(point: CandidateEncodingParameters): string {
+  const device = candidateDeviceKey(point)
+  return point.measuredRateControlMode === 'libaom-constrained-quality' ? JSON.stringify([device, point.measuredRateControlMode]) : device
+}
+
 function squaredDistance(a: Coordinate, b: Coordinate): number {
+  const rateDistance = constrainedRateDistanceSquared(a.logTargetRate, b.logTargetRate)
   let changedControls = 0
   for (const control of a.controls) if (!b.controls.has(control)) changedControls++
   for (const control of b.controls) if (!a.controls.has(control)) changedControls++
-  return (a.numeric - b.numeric) ** 2 + changedControls +
+  return (a.numeric - b.numeric) ** 2 + rateDistance + changedControls +
     a.categorical.reduce<number>((total, x, i) => total + Number(x !== b.categorical[i]), 0)
 }
 
@@ -430,7 +455,7 @@ function* fitHierarchicalChannel(rows: HierarchicalRow[], channel: 'rate' | 'qua
   const center = exact.length ? exact.reduce((sum, row) => sum + row.coordinate.numeric, 0) / exact.length : 0.5
   const intercept = exact.length ? exact.reduce((sum, row) => sum + row.value, 0) / exact.length :
     prior?.mean ?? (channel === 'quality' || channel === 'mean' ? 0.5 : 0)
-  const slopeRows = exact.map(row => ({ family: JSON.stringify([row.source, ...row.coordinate.categorical,
+  const slopeRows = exact.map(row => ({ family: JSON.stringify([row.source, ...row.coordinate.categorical, row.coordinate.logTargetRate,
     [...row.coordinate.controls].sort()]), compression: row.coordinate.numeric, value: row.value }))
   const fitted = channel === 'time' || channel === 'banding' || channel === 'encode' ? 0 : softCompressionSlope(slopeRows, -1)
   // With no within-family contrast, log-rate has a weak negative
@@ -510,7 +535,7 @@ export function mixTransferPrediction(target: Gaussian, transfer: Gaussian, weig
 }
 
 function transferRowSignature(row: HierarchicalRow) {
-  return JSON.stringify([row.source,row.logCapRatio,row.sourceContent,row.coordinate.numeric,
+  return JSON.stringify([row.source,row.logCapRatio,row.sourceContent,row.coordinate.numeric, row.coordinate.logTargetRate,
     row.coordinate.categorical,[...row.coordinate.controls].sort(),row.value,Boolean(row.censored),row.revealedAt])
 }
 
@@ -606,7 +631,7 @@ function* learnedHierarchicalChannel(rows: HierarchicalRow[], channel: 'rate' | 
       return Math.sqrt(titleFeatures.reduce((sum,row)=>sum+(row.values[i]-mean)**2,0)/titleFeatures.length)
     }) : undefined
   const useContent = contentScales?.some(v=>v>0)
-  const key = JSON.stringify([channel, targetContent, history.map(row => [row.source, row.logCapRatio, row.sourceContent, row.coordinate.numeric,
+  const key = JSON.stringify([channel, targetContent, history.map(row => [row.source, row.logCapRatio, row.sourceContent, row.coordinate.numeric, row.coordinate.logTargetRate,
     row.coordinate.categorical, [...row.coordinate.controls].sort(), row.value])])
   let parameters = cache.transferKernels.get(key)
   if (!parameters) {
@@ -635,7 +660,7 @@ type HierarchicalPrediction = { point: CandidateEncodingParameters; gainPerSecon
 
 function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParameters[],
   measured: readonly Observation[], bounds: readonly OptimStreamSizeLowerBound[],
-  coordinate: (point: CandidateEncodingParameters) => Coordinate, numericCoordinate: (point: CandidateEncodingParameters) => number,
+  coordinate: (point: CandidateEncodingParameters, sourceReferenceRate?: number) => Coordinate, numericCoordinate: (point: CandidateEncodingParameters) => number,
   history: readonly OptimStreamTransferObservation[],
   cap: number, budget: OptimStreamTimeBudget | undefined, cache: OptimStreamPosteriorCache,
   forecastPoints: readonly CandidateEncodingParameters[], policy: OptimStreamFeasibilityPolicy,
@@ -673,8 +698,8 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
   const sampleSeconds = measured.length ? measured.reduce((sum, row) => sum + row.point.sampledDurationSeconds, 0) / measured.length : undefined
   // Historical rows are never current-file observations or incumbents.
   for (const row of useContentHistory ? compatibleContentHistory : history) {
-    const g = group(candidateDeviceKey(row.point))
-    const x = { coordinate: coordinate(row.point), source: row.sourceSha256, logCapRatio: Math.log(row.sourceRateRatio),
+    const g = group(conditionalModelLaneKey(row.point))
+    const x = { coordinate: coordinate(row.point, cap * row.sourceRateRatio), source: row.sourceSha256, logCapRatio: Math.log(row.sourceRateRatio),
       sourceContent: useContentHistory ? row.sourceContent : undefined }
     g.rate.push({ ...x, value: Math.log(row.rateRatio), censored: row.censored })
     if (row.censored) continue
@@ -691,7 +716,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
   const frontier: { x: number; y: number }[] = []
   for (const row of measured) {
     const { point, probeMs, rankingP5 } = row
-    const g = group(candidateDeviceKey(point)), x = { ...current(point), revealedAt: policy.liveObservationOrder?.get(candidateEncodingKey(point)) }
+    const g = group(conditionalModelLaneKey(point)), x = { ...current(point), revealedAt: policy.liveObservationOrder?.get(candidateEncodingKey(point)) }
     const ratio = (recommendationBasis ? recommendationVideoRate(point) : point.outputBytes / point.sampledDurationSeconds) / cap
     if (!(ratio > 0 && Number.isFinite(ratio))) continue
     g.rate.push({ ...x, value: Math.log(ratio) })
@@ -713,7 +738,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
   }
   for (const row of bounds) {
     const ratio = row.prefixOutputBytes / row.plannedSampleDurationSeconds / cap
-    if (Number.isFinite(ratio) && ratio > 1) group(candidateDeviceKey(row)).rate.push({ ...current(row), revealedAt: policy.liveObservationOrder?.get(candidateEncodingKey(row)), value: Math.log(ratio), censored: true })
+    if (Number.isFinite(ratio) && ratio > 1) group(conditionalModelLaneKey(row)).rate.push({ ...current(row), revealedAt: policy.liveObservationOrder?.get(candidateEncodingKey(row)), value: Math.log(ratio), censored: true })
   }
   type Fit = { rate: HierarchicalFit; quality?: HierarchicalFit; mean?: HierarchicalFit;
     banding?: HierarchicalFit; time?: HierarchicalFit; encode?: HierarchicalFit }
@@ -1006,7 +1031,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
   for (const candidate of nominationForecasts()) {
     yield
     candidatesVisited++
-    const key = candidateDeviceKey(candidate), encodingKey = candidateEncodingKey(candidate)
+    const key = conditionalModelLaneKey(candidate), encodingKey = candidateEncodingKey(candidate)
     const numeric = numericCoordinate(candidate)
     let cached = laneCache.get(key)
     if (!cached) {
@@ -1015,7 +1040,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
       // diagnostics, output fingerprints and unrelated channels cannot
       // change this channel's fitted posterior.
       const signature = (rows: HierarchicalRow[], prior?: Gaussian) => JSON.stringify([
-        rows.map(row => [row.source, row.logCapRatio, row.sourceContent, row.coordinate.numeric,
+        rows.map(row => [row.source, row.logCapRatio, row.sourceContent, row.coordinate.numeric, row.coordinate.logTargetRate,
           row.coordinate.categorical, [...row.coordinate.controls].sort(), row.value, Boolean(row.censored), row.revealedAt]), prior, useContentHistory ? targetContent : undefined, Boolean(policy.recommendationAcquisition),
       ])
       const signatures = { rate: signature(g.rate, priors.rate), q: signature(g.quality, priors.quality),
@@ -1073,8 +1098,8 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
     const cambiLower = includeBanding && banding ? Math.max(0, banding.mean - z * banding.sd) : undefined
     const qualityResidual = policy.recommendationAcquisition
       ? widenWithPairedDiscrepancy(modelEconomics?.observedResiduals,
-        policy.fidelityDiscrepancies?.get(candidateDeviceKey(candidate)), policy.auditDiscrepancies?.get(candidateDeviceKey(candidate)),
-        policy.completedOutputDiscrepancies?.get(candidateDeviceKey(candidate)))
+        policy.fidelityDiscrepancies?.get(key), policy.auditDiscrepancies?.get(key),
+        policy.completedOutputDiscrepancies?.get(key))
       : modelEconomics?.observedResiduals
     // Apply only to isolated experimental acquisition. Concurrent prices
     // still use the original shared Gaussian scenario contract.
@@ -1082,7 +1107,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
       ? policy.matchedOutputErrors?.get(encodingKey) : undefined
     const acquisitionResidual = matchedOutputError
       ? widenWithPairedDiscrepancy(modelEconomics?.observedResiduals,
-        policy.fidelityDiscrepancies?.get(candidateDeviceKey(candidate)), policy.auditDiscrepancies?.get(candidateDeviceKey(candidate)))
+        policy.fidelityDiscrepancies?.get(key), policy.auditDiscrepancies?.get(key))
       : qualityResidual
     let devicePrice: { gpuId: string | null; pending: number; priced: number; minimumCostSeconds?: number } | undefined
     if (policy.concurrentAcquisition && (candidate.gpuId !== undefined||policy.pipelinedPairs)) {
@@ -1955,8 +1980,9 @@ export function* optimStreamObjectiveSteps(
     const [min, max] = range.get(point.encoder)!
     return max === min ? 0.5 : (point.quality - min) / (max - min)
   }
-  const coordinate = (point: CandidateEncodingParameters): Coordinate => {
-    return { point, numeric: numericCoordinate(point),
+  const coordinate = (point: CandidateEncodingParameters, sourceReferenceRate = feasibilityPolicy?.recommendationSource?.sourceRate ?? byteRateCap): Coordinate => {
+    const logTargetRate = normalizedTargetLogRate(point, sourceReferenceRate)
+    return { point, numeric: numericCoordinate(point), ...(logTargetRate === undefined ? {} : { logTargetRate }),
       categorical: [point.encoder, point.gpuId, point.preset, point.measuredBitDepth, point.measuredRateControlMode],
       controls: new Set(point.measuredEncoderControl?.split('+')) }
   }
@@ -1980,7 +2006,7 @@ export function* optimStreamObjectiveSteps(
     return yield* hierarchicalObjectiveSteps(candidates, measured, bounds, coordinate, numericCoordinate, history, byteRateCap, budget,
       posteriorCache, forecastPoints, feasibilityPolicy, resolvedTrajectory, decisionDeadline)
   }
-  const explored = attempted.map(coordinate)
+  const explored = attempted.map(point => coordinate(point))
   // A censored prefix proves only that the eventual sampled rate exceeds
   // the ceiling. Never train quality or exact rate regression on that prefix.
   const cap = byteRateCap
@@ -1988,7 +2014,7 @@ export function* optimStreamObjectiveSteps(
     ? sizeLowerBounds.filter(row => range.has(row.encoder) &&
         Number.isFinite(row.prefixOutputBytes) && Number.isFinite(row.plannedSampleDurationSeconds) &&
         row.plannedSampleDurationSeconds > 0 && row.prefixOutputBytes / row.plannedSampleDurationSeconds > cap)
-      .map(coordinate) : []
+      .map(point => coordinate(point)) : []
   const feasibleEvidence = rejected.length ? measured.filter(({ point }) =>
     point.outputBytes / point.sampledDurationSeconds < cap!).map(({ point }) => coordinate(point)) : []
   // Local kernel-weighted binary evidence discounts acquisition near known

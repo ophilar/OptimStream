@@ -72,7 +72,7 @@ it.skipIf(!process.env.OPTIMSTREAM_VMAFX_FFMPEG || !process.env.OPTIMSTREAM_VMAF
       distortedPath: resolve(input, 'src01_hrc01_576x324.yuv'), referencePath: resolve(input, 'src01_hrc00_576x324.yuv'),
       expectedFrames: 48, window: { startSeconds: 0, durationSeconds: 2 },
       distortedInputArgs: rawArgs, referenceInputArgs: rawArgs,
-      metric: { model: SDR_VMAF_V1_MODEL, threads: 1 as const },
+      metric: { model: SDR_VMAF_V1_MODEL, threads: 1 as const,cambiEncoding:{width:576,height:324,bitDepth:8 as const} },
     }
     const runner = new ChildProcessMeasurementRunner()
     const scorerPath = process.env.OPTIMSTREAM_VMAFX_FFMPEG!
@@ -103,7 +103,7 @@ it.skipIf(process.env.TOTALITY_FFMPEG_SMOKE !== '1')('matches independent primar
     const primary = { binary: 'ffmpeg', distortedPath: distorted, referencePath: source,
       logPath: resolve(directory, 'primary.json'), expectedFrames: 4, window: { startSeconds: 0, durationSeconds: 1 },
       distortedStartSeconds: 0, distortedInputArgs: [], referenceInputArgs: [],
-      metric: { model: SDR_VMAF_V1_MODEL, preprocessing: 'format=yuv420p10le' as const, threads: 1 as const } }
+      metric: { model: SDR_VMAF_V1_MODEL, preprocessing: 'format=yuv420p10le' as const, threads: 1 as const,cambiEncoding:{width:320,height:1080,bitDepth:8 as const} } }
     const structural = { ...primary, logPath: resolve(directory, 'structural.json'),
       distortedFilter: GRAIN_REMOVAL_FILTER, referenceFilter: GRAIN_REMOVAL_FILTER }
     const separate = [await scorer.score(primary), await scorer.score(structural)]
@@ -179,7 +179,7 @@ it.skipIf(process.env.TOTALITY_FFMPEG_SMOKE !== '1')('preserves decoded full-ran
     const residual = await service['measureNativeResidual']('ffmpeg', source, window, sourceTiming, [], [])
     expect(residual).toEqual({ frames: sourceTiming.frames, bitDepth: 8, normalizedRms: { y: 0, u: 0, v: 0 } })
     const scorer = new FfmpegFrameMetricScorer(runner)
-    const metric = fullWindowScorer(resolveOptimizationMetricBasis(sourceTiming), sourceTiming)
+    const metric = fullWindowScorer(resolveOptimizationMetricBasis(sourceTiming), sourceTiming,sourceTiming)
     const common = { binary: 'ffmpeg', distortedPath: source, distortedStartSeconds: window.startSeconds,
       distortedInputArgs: [], referenceInputArgs: [], expectedFrames: sourceTiming.frames, metric }
     const direct = await scorer.score({ ...common, referencePath: source, window, logPath: resolve(directory, 'direct.json') })
@@ -537,6 +537,16 @@ describe('findReusableMeasuredSample', () => {
     expect(measuredSampleStem(cq, 0)).not.toEqual(measuredSampleStem(qp, 0))
   })
 
+  it('does not reuse a pure or different constrained target-rate sample', () => {
+    const pure = { ...candidate, encoder: 'libaom_av1', gpuId: undefined, preset: '8', quality: 18 }
+    const constrained = { ...pure, measuredRateControlMode: 'libaom-constrained-quality' as const, measuredTargetRateKbps: 1000 }
+    const other = { ...constrained, measuredTargetRateKbps: 2000 }
+    const pureSample = { ...sample, ...pure }, constrainedSample = { ...sample, ...constrained }
+    expect(findReusableMeasuredSample([pureSample], constrained, 0)).toBeUndefined()
+    expect(findReusableMeasuredSample([constrainedSample], other, 0)).toBeUndefined()
+    expect(findReusableMeasuredSample([pureSample, constrainedSample], constrained, 0)).toBe(constrainedSample)
+    expect(new Set([pure, constrained, other].map(point => measuredSampleStem(point, 0))).size).toBe(3)
+  })
   it('does not reuse 8-bit evidence for an explicitly measured 10-bit candidate', () => {
     const original = { ...sample, measuredBitDepth: 8 as const }
     const ten = { ...candidate, measuredBitDepth: 10 as const }
@@ -741,7 +751,7 @@ describe('automatic decoded VMAF basis', () => {
     colorPrimaries: 'bt2020', colorSpace: 'bt2020nc' }
 
   it('selects distinct SDR v1 and HDR models with explicit contracts', () => {
-    expect(resolveOptimizationMetricBasis(sdr)).toEqual({ model: 'vmaf_v1.0.16_3d0h', domain: 'sdr', qualityContract: 'uncalibrated', colorEvidence: 'embedded', rangeEvidence: 'embedded', vmafMaximum: 100 })
+    expect(resolveOptimizationMetricBasis(sdr)).toMatchObject({ model: 'vmaf_v1.0.16_3d0h', domain: 'sdr', qualityContract: 'uncalibrated', colorEvidence: 'embedded', rangeEvidence: 'embedded', vmafMaximum: 100 })
     expect(resolveOptimizationMetricBasis({ ...sdr, pixelFormat: 'yuv420p10le' }).domain).toBe('sdr')
     expect(resolveOptimizationMetricBasis(hdr)).toMatchObject({ model: 'hdr_vmaf_v1.1.8_3d0h', domain: 'hdr10', qualityContract: 'uncalibrated' })
   })
@@ -995,6 +1005,40 @@ it('binds reusable source preparation to exact measurement identity and window c
   expect(matchesMeasurementSourcePreparation({ ...preparation, identity: undefined }, 'reference-a', 1, false)).toBe(false)
 })
 
+it('binds retained review samples to the exact prepared source control and frame domain', async()=>{
+  const {assertCurrentMeasurementCacheEvidence}=await import('@main/services/transcoding/MeasuredCacheEvidence')
+  const {MEASUREMENT_VERSION,OPTIMIZATION_SEARCH_VERSION}=await import('@main/services/MeasuredOptimizationPolicy')
+  const video={frames:2,timestamps:[0,.5],timestampPrecisionSeconds:.001,durationSeconds:1,
+    width:1920,height:1080,pixelFormat:'yuv420p',colorRange:'tv',colorSpace:'bt709',
+    colorTransfer:'bt709',colorPrimaries:'bt709'}
+  const basis=resolveOptimizationMetricBasis(video)
+  const sourceWindow={source:video,reference:video,sourceSelfVmaf:99,sourceCambiMean:1}
+  const preparation={identity:'reference-a',metricBasis:basis,samples:[sourceWindow]}
+  const point={encoder:'x265',preset:'medium',quality:23}
+  const directory=resolve(tmpdir(),'optimstream-cache-semantic-fixture')
+  const partial={...point,metricBasis:basis,sampleIndex:0,outputBytes:100,sampledDurationSeconds:1,
+    encodingDurationMs:50,vmafScores:[94,96],cambiScores:[1,2],sourceSelfVmaf:99,sourceCambiMean:1,
+    samplePath:resolve(directory,measuredSampleStem(point,0)+'.mkv')}
+  const cache={version:MEASUREMENT_VERSION,searchVersion:OPTIMIZATION_SEARCH_VERSION,cacheKey:'cache',sourceSha256:'a'.repeat(64),
+    complete:false,candidates:[],sampleHashes:[],sourcePreparation:preparation,partialSamples:[partial],partialSampleHashes:['b'.repeat(64)]}
+  const validate=(receipt:import('@main/services/MeasuredOptimizationPolicy').CachedMeasurement)=>assertCurrentMeasurementCacheEvidence(receipt,1,directory,cache.cacheKey,cache.sourceSha256)
+  expect(()=>validate(cache)).not.toThrow()
+  const completeCandidate={...point,metricBasis:basis,outputBytes:100,sampledDurationSeconds:1,
+    encodingDurationMs:50,vmafMean:95,vmafP5:94,cambiMean:1.5,sourceSelfVmaf:99,sourceCambiMean:1,
+    sampleResponseFingerprint:'c'.repeat(64),samplePaths:[partial.samplePath],incompleteMeasurement:false}
+  const complete={...cache,complete:true,candidates:[completeCandidate],sampleHashes:[cache.partialSampleHashes],
+    partialSamples:[],partialSampleHashes:[]}
+  expect(()=>validate(complete)).not.toThrow()
+  expect(()=>validate({...complete,candidates:[{...completeCandidate,sourceCambiMean:2}]})).toThrow(/candidate differs/)
+  const short={...video,frames:1,timestamps:[0]}
+  const mismatched={...cache,sourcePreparation:{...preparation,samples:[{...sourceWindow,source:short}]}}
+  expect(()=>validate(mismatched)).toThrow(/source-window evidence/)
+  expect(matchesMeasurementSourcePreparation(mismatched.sourcePreparation,'reference-a',1,false)).toBe(false)
+  for(const changed of [{sourceSelfVmaf:100},{sourceCambiMean:2}]){
+    expect(()=>validate({...cache,partialSamples:[{...partial,...changed}]})).toThrow(/partial sample differs/)
+  }
+})
+
 it('measures symmetric filtered structure for a non-AV1 encode without inventing synthesis evidence', async () => {
   const directory = await mkdtemp(resolve(tmpdir(), 'optimstream-structural-vmaf-'))
   const video = { frames: 2, timestamps: [0, 0.5], timestampPrecisionSeconds: 0.001, durationSeconds: 1,
@@ -1062,7 +1106,7 @@ it('uses one score aggregation rule for full, partial and diagnostic frame evide
   const scores = [100, 80, 90, 98]
   expect(summarizeFrameScores(scores, [0, 2, 4, 6])).toEqual({ vmafMean: 92, vmafP5: 80, cambiMean: 3 })
   expect(scores).toEqual([100, 80, 90, 98])
-  for (const [vmaf, cambi] of [[[], []], [[90], []], [[101], [0]], [[90], [-1]], [[NaN], [0]]]) {
+  for (const [vmaf, cambi] of [[[], []], [[90], []], [[101], [0]], [[90], [-1]], [[NaN], [0]], [Array(1), [0]], [[90], Array(1)]]) {
     expect(() => summarizeFrameScores(vmaf, cambi)).toThrow('outside the model range')
   }
 })
@@ -1371,6 +1415,24 @@ it('stratifies every finite panel slot with known positive inclusion probabiliti
   expect(strata.flatMap(row=>row.members).sort((a,b)=>a-b)).toEqual([0,1,2,3])
   expect(()=>stratifyContentPanel(features,2,size=>size)).toThrow('Invalid uniform stratum draw')
 })
+it('rejects sparse sample plans and content representative coordinates',()=>{
+  expect(()=>planMeasuredSampleWindows(10000,Array(2),1)).toThrow('Invalid measured sample window plan')
+  expect(()=>resolveMeasuredSampleWindows(10000,[.25,.75],1,Array(2))).toThrow('Alternative tuning windows')
+  const sparse=Array<number>(3)
+  sparse[0]=.5
+  expect(()=>selectContentRepresentatives([sparse],1)).toThrow('Invalid content representative panel')
+  expect(()=>selectContentRepresentatives(Array(2),1)).toThrow('Invalid content representative panel')
+})
+
+it('does not award weighted quality to missing frame scores',()=>{
+  const complete={sampledDurationSeconds:1,outputBytes:100,encodingDurationMs:1000,vmafScores:[90,90],cambiScores:[1,1],structuralVmafScores:[80,80]}
+  const sparse=Array<number>(2)
+  sparse[0]=90
+  expect(summarizeStratifiedPanel([{...complete,vmafScores:sparse}],[1])).toBeUndefined()
+  expect(summarizeStratifiedPanel([{...complete,cambiScores:sparse}],[1])).toBeUndefined()
+  expect(summarizeStratifiedPanel([{...complete,structuralVmafScores:sparse}],[1])?.structural).toBeUndefined()
+})
+
 it('weights pooled frame quality, rate and effort without changing raw receipts',()=>{
   const samples=[{sampledDurationSeconds:1,outputBytes:100,encodingDurationMs:1000,vmafScores:[80],cambiScores:[1],structuralVmafScores:[70]},
     {sampledDurationSeconds:1,outputBytes:200,encodingDurationMs:2000,vmafScores:Array(20).fill(100),cambiScores:Array(20).fill(3),structuralVmafScores:Array(20).fill(90)}]
@@ -1503,4 +1565,57 @@ it('checks exact configured VMAFx decoder listing without implying bitstream qua
     ['configured-scorer', ['-hide_banner', '-decoders'], signal],
     ['configured-scorer', ['-hide_banner', '-decoders'], signal],
   ])
+})
+
+
+it('uses one no-padding SDR active geometry and leaves native HDR model conversion intact',()=>{
+  const basic={frames:2,timestamps:[0,1],timestampPrecisionSeconds:0.01,width:640,height:480,pixelFormat:'yuv420p',sampleAspectRatio:'1/1'}
+  const b=resolveOptimizationMetricBasis(basic)
+  expect(fullWindowScorer(b,basic,basic).scaling).toBe('scale=1440:1080:flags=lanczos:reset_sar=1')
+  const tagged={...basic,colorTransfer:'bt709',colorPrimaries:'bt709',colorSpace:'bt709',colorRange:'tv'}
+  expect(fullWindowScorer(resolveOptimizationMetricBasis(tagged),tagged,tagged)).toEqual(fullWindowScorer(b,basic,basic))
+  const native={...tagged,width:1920,height:1080}
+  expect(fullWindowScorer(resolveOptimizationMetricBasis(native),native,native).scaling).toBeUndefined()
+  const four={...native,width:3840,height:2160}
+  expect(fullWindowScorer(resolveOptimizationMetricBasis(four),four,four)).toMatchObject({model:'vmaf_v1.0.16_1d5h_2160'})
+  expect(fullWindowScorer(resolveOptimizationMetricBasis(four),four,four).scaling).toBeUndefined()
+  const hdr={...four,pixelFormat:'yuv420p10le',colorTransfer:'smpte2084',colorPrimaries:'bt2020',colorSpace:'bt2020nc'}
+  expect(fullWindowScorer(resolveOptimizationMetricBasis(hdr),hdr,hdr)).toEqual({model:'hdr_vmaf_v1.1.8_1d5h_2160',cambiEncoding:{width:3840,height:2160,bitDepth:10}})
+  expect(()=>fullWindowScorer(b,native,native)).toThrow(/geometry differs/)
+  expect(()=>verifySampleFrameAlignment(tagged,{...tagged,sampleAspectRatio:'4/3'})).toThrow(/aspect ratio/)
+})
+
+
+it('binds actual CAMBI source-self and candidate encode metadata before display scaling',()=>{
+  const source={frames:2,timestamps:[0,.04],timestampPrecisionSeconds:.001,width:640,height:480,pixelFormat:'yuv420p',sampleAspectRatio:'1/1'}
+  const basis=resolveOptimizationMetricBasis(source)
+  const self=fullWindowScorer(basis,source,source)
+  const candidate=fullWindowScorer(basis,source,{...source,pixelFormat:'yuv420p10le'})
+  expect(self.scaling).toEqual(candidate.scaling)
+  expect(self.cambiEncoding).toEqual({width:640,height:480,bitDepth:8})
+  expect(candidate.cambiEncoding).toEqual({width:640,height:480,bitDepth:10})
+  expect(()=>fullWindowScorer(basis,source,{...source,pixelFormat:undefined})).toThrow(/CAMBI/)
+  expect(()=>fullWindowScorer(basis,source,{...source,width:0})).toThrow(/CAMBI/)
+})
+
+it('ordinary VMAFx score partition consumes one scheduler lease and preserves both results',async()=>{
+  const scorer = new VmafxFrameMetricScorer({run:vi.fn()},'cuda')
+  const raw={binary:'ffmpeg',distortedPath:'candidate',referencePath:'reference',logPath:'raw.json',expectedFrames:2,
+    window:{startSeconds:0,durationSeconds:1},referenceInputArgs:[],distortedInputArgs:[],metric:{model:SDR_VMAF_V1_MODEL,cambiEncoding:{width:1920,height:1080,bitDepth:8 as const}}}
+  const structural={...raw,logPath:'structural.json',referenceFilter:GRAIN_REMOVAL_FILTER,distortedFilter:GRAIN_REMOVAL_FILTER}
+  const scores=[{vmafScores:[99,98],cambiScores:[1,2]},{vmafScores:[97,96],cambiScores:[3,4]}]
+  const dispatch=vi.spyOn(scorer,'scoreMany').mockImplementation(async requests=>requests.map(r=>r.logPath==='raw.json'?scores[0]:scores[1]))
+  const timings: import('@main/services/OptimizationEngine').OptimizationStageTiming[]=[]
+  const identity='exact-measurement-workload',demand={identity,deviceId:'GPU-a',privateBytes:30,residentBytes:20,videoBytes:10}
+  const admitted=createOptimizationDeviceScheduler(1,async()=>({status:'available',demand,headroom:{deviceId:'GPU-a',commitBytes:30,physicalBytes:20,videoBytes:10}}))
+  const measure=(scheduler:ReturnType<typeof createOptimizationDeviceScheduler>)=>scheduler.runScoringBatch(identity,undefined,a=>scorer.scorePartitioned([raw,structural],a.capacity),t=>timings.push(t))
+  expect(await measure(admitted)).toEqual(scores);expect(dispatch).toHaveBeenCalledExactlyOnceWith([raw,structural]);expect(timings[0].scoringBatch).toEqual({capacity:2,reason:'measured-headroom-admitted'})
+  dispatch.mockClear();expect(await measure(createOptimizationDeviceScheduler())).toEqual(scores);expect(dispatch.mock.calls.map(c=>c[0])).toEqual([[raw],[structural]])
+  expect(timings[1].scoringBatch).toEqual({capacity:1,reason:'resource-owner-unavailable'})
+  const insufficient=createOptimizationDeviceScheduler(1,async()=>({status:'available',demand,headroom:{deviceId:'GPU-a',commitBytes:29,physicalBytes:20,videoBytes:10}}))
+  dispatch.mockClear();expect(await measure(insufficient)).toEqual(scores);expect(dispatch).toHaveBeenCalledTimes(2);expect(timings[2].scoringBatch?.reason).toBe('insufficient-measured-headroom')
+  const mismatched=createOptimizationDeviceScheduler(1,async()=>({status:'available',demand:{...demand,identity:'other'},headroom:{deviceId:'GPU-a',commitBytes:300,physicalBytes:200,videoBytes:100}}))
+  dispatch.mockClear();expect(await measure(mismatched)).toEqual(scores);expect(dispatch).toHaveBeenCalledTimes(2);expect(timings[3].scoringBatch?.reason).toBe('unqualified-demand-or-headroom')
+  dispatch.mockRejectedValueOnce(new Error('metric failure'));await expect(measure(admitted)).rejects.toThrow('metric failure')
+  expect(await admitted.runStage('decode',undefined,undefined,async()=>42)).toBe(42)
 })

@@ -11,16 +11,19 @@ import { isMediaDecodeFailure, MediaProcessExitError, OptimStreamTerminationErro
 export { runOptimStreamMediaProcess, withSingleThreadX265Pool }
 export { isMediaDecodeFailure } from './transcoding/OptimStreamMediaProcess'
 export { OptimStreamTerminationError, MediaProcessExitError }
-import { LEGACY_VMAF_AUDIT, LEGACY_VMAF_MODEL, SDR_VMAF_V1_MODEL, HDR_VMAF_V1_MODEL, VMAF_SCORE_MAXIMUM, resolveOptimizationMetricBasis, assessOptimizationMetricBasis, OptimizationMetricEligibilityError, sameOptimizationMetricContract, type OptimizationMetricBasis } from './OptimizationMetricBasis'
+import { isNativeVmafModel, isSdrVmafV1Model, normalizeScoringSar, scoringViewingGeometry, isCambiEncoding, sameCambiEncoding, type CambiEncoding } from './OptimizationMetricContract.mjs'
+import { LEGACY_VMAF_AUDIT, LEGACY_VMAF_MODEL, SDR_VMAF_V1_MODEL, HDR_VMAF_V1_MODEL, SDR_VMAF_V1_4K_MODEL, HDR_VMAF_V1_4K_MODEL, VMAF_SCORE_MAXIMUM, resolveOptimizationMetricBasis, assessOptimizationMetricBasis, OptimizationMetricEligibilityError, sameOptimizationMetricContract, type OptimizationMetricBasis } from './OptimizationMetricBasis'
 export { resolveOptimizationMetricBasis, type OptimizationMetricBasis } from './OptimizationMetricBasis'
 
 import { fullRangePlanar420Filter, nativeOptimizationBitDepth, normalizeFfmpegPixelEvidence } from './utils/ffprobeMetadata'
 export { nativeOptimizationBitDepth } from './utils/ffprobeMetadata'
 
-import { samplePanelResponseFingerprint } from './transcoding/SamplePanelResponse'
+import { samplePanelResponseFingerprint, summarizeFrameScores } from './transcoding/SamplePanelResponse'
+export { summarizeFrameScores } from './transcoding/SamplePanelResponse'
 import { CandidateMeasurementError } from './transcoding/CandidateMeasurementError'
+import { ENCODER_PROBES } from './TranscodingCapabilities'
 import { buildMeasuredCandidateArgs, FfmpegMeasuredSampleEncoder, type MeasuredSampleEncoder } from './transcoding/MeasuredSampleEncoder'
-import { FfmpegFrameMetricScorer, type FrameMetricScorer, type VmafScoringOptions } from './transcoding/FrameMetricScorer'
+import { FfmpegFrameMetricScorer, VmafxFrameMetricScorer, type FrameMetricScorer, type VmafScoringOptions } from './transcoding/FrameMetricScorer'
 export { buildMeasuredCandidateArgs, verifyOptimStreamEncoderFrameProduction, verifyQsvQualityMode } from './transcoding/MeasuredSampleEncoder'
 import { sameOptimStreamSourceStat } from './transcoding/OptimStreamSourceIdentity.mjs'
 import { fileStatIdentity } from './utils/FilesystemIdentity.mjs'
@@ -140,7 +143,7 @@ export function createMeasurementReferenceCache(root: string) {
 }
 
 export interface MeasuredSampleRequest {
-  stageScheduler?: Pick<import('./OptimizationEngine').OptimizationDeviceScheduler, 'runStage'>
+  stageScheduler?: Pick<import('./OptimizationEngine').OptimizationDeviceScheduler, 'runStage'> & Partial<Pick<import('./OptimizationEngine').OptimizationDeviceScheduler, 'runScoringBatch'>>
   onStageTiming?: (receipt: import('./OptimizationEngine').OptimizationStageTiming) => void
   referenceClips?: ReturnType<typeof createMeasurementReferenceCache>
   metricMode?: 'automatic' | 'legacy-audit'
@@ -209,7 +212,7 @@ export function isSampledSavingsImpossible(prefixOutputBytes: number, plannedSam
 
 export function findReusableMeasuredSample(
   samples: MeasuredCandidateSample[],
-  candidate: Pick<MeasuredCandidate, 'encoder' | 'gpuId' | 'preset' | 'quality' | 'measuredRateControlMode' | 'measuredBitDepth' | 'measuredEncoderControl'>,
+  candidate: Pick<MeasuredCandidate, 'encoder' | 'gpuId' | 'preset' | 'quality' | 'measuredRateControlMode' | 'measuredTargetRateKbps' | 'measuredBitDepth' | 'measuredEncoderControl'>,
   sampleIndex: number,
   expectedFrames?: number,
 ): MeasuredCandidateSample | undefined {
@@ -218,7 +221,7 @@ export function findReusableMeasuredSample(
 }
 
 /** A fixed-width, filesystem-safe identity for samples and their metric logs. */
-export function measuredSampleStem(candidate: Pick<MeasuredCandidate, 'encoder' | 'gpuId' | 'preset' | 'quality' | 'measuredRateControlMode' | 'measuredBitDepth' | 'measuredEncoderControl'>, sampleIndex: number): string {
+export function measuredSampleStem(candidate: Pick<MeasuredCandidate, 'encoder' | 'gpuId' | 'preset' | 'quality' | 'measuredRateControlMode' | 'measuredTargetRateKbps' | 'measuredBitDepth' | 'measuredEncoderControl'>, sampleIndex: number): string {
   return `${createHash('sha256').update(candidateEncodingKey(candidate)).digest('hex')}-${sampleIndex}`
 }
 
@@ -238,17 +241,6 @@ export interface OutputQualityVerificationRequest {
   referenceInputArgs?: string[]
   signal?: AbortSignal
   onProgress?: (phase: string) => Promise<void> | void
-}
-
-export function summarizeFrameScores(vmafScores: readonly number[], cambiScores: readonly number[]) {
-  if (!vmafScores.length || vmafScores.length !== cambiScores.length ||
-      vmafScores.some(score => !Number.isFinite(score) || score < 0 || score > VMAF_MAXIMUM) ||
-      cambiScores.some(score => !Number.isFinite(score) || score < 0)) {
-    throw new Error('Measured frame scores are incomplete or outside the model range')
-  }
-  return { vmafMean: vmafScores.reduce((sum, score) => sum + score, 0) / vmafScores.length,
-    vmafP5: [...vmafScores].sort((a, b) => a - b)[Math.floor(vmafScores.length * VMAF_LOW_PERCENTILE)],
-    cambiMean: cambiScores.reduce((sum, score) => sum + score, 0) / cambiScores.length }
 }
 
 /** Exact pooled structural order statistic; frame vectors are ephemeral. */
@@ -298,6 +290,7 @@ export function poolProgressiveAuditCandidate(blocks: readonly { candidate: Meas
   if (blocks.some(({candidate:row,sample})=>candidateEncodingKey(row)!==key ||
       candidateEncodingKey(sample)!==key || !sameOptimizationMetricContract(first.metricBasis,row.metricBasis) ||
       !sameOptimizationMetricContract(row.metricBasis,sample.metricBasis) ||
+      !sameCambiEncoding(first.cambiEncoding,row.cambiEncoding)||!sameCambiEncoding(row.cambiEncoding,sample.cambiEncoding) ||
       row.incompleteMeasurement || row.qualityRejectedReason || row.playbackBlockers?.length || sample.screeningOnly ||
       row.outputBytes!==sample.outputBytes || row.sampledDurationSeconds!==sample.sampledDurationSeconds ||
       row.encodingDurationMs!==sample.encodingDurationMs || !sample.vmafScores.length)) return undefined
@@ -387,7 +380,7 @@ function planDisjointAssessmentWindows(durationMs: number, positions: readonly n
 export function createShowinfoInspection(filePath: string, grainDiagnostic = false) {
   const timestamps: number[] = [], frameChecksums: string[] = []
   const tag = (line: string, name: string) => line.match(new RegExp('\\b' + name + ':\\s*([^\\s]+)'))?.[1]
-  const frameFields = ['fmt', 's'] as const
+  const frameFields = ['fmt', 's', 'sar'] as const
   const colorFields = ['color_range', 'color_space', 'color_primaries', 'color_trc'] as const
   const tags = (line: string, fields: readonly string[]) => fields.map(field => tag(line, field))
   let partial = '', firstFrame: string | undefined, firstColor: string | undefined
@@ -452,7 +445,7 @@ export function createShowinfoInspection(filePath: string, grainDiagnostic = fal
       if (grainDiagnostic&&colourGrainRecords>timestamps.length) throw new Error('Grain diagnostic returned ambiguous frame side data')
       return {frames:timestamps.length,durationSeconds:last-first+duration,
         timestamps:timestamps.map(value=>value-first),timestampPrecisionSeconds:numerator/denominator,
-        ...(!missingChecksum?{frameChecksums}:{}),width:size?Number(size[1]):undefined,height:size?Number(size[2]):undefined,
+        ...(!missingChecksum?{frameChecksums}:{}),width:size?Number(size[1]):undefined,height:size?Number(size[2]):undefined,sampleAspectRatio:metadata('sar'),
         ...normalizeFfmpegPixelEvidence(metadata('fmt'),metadata('color_range')),
         colorSpace:metadata('color_space'),colorPrimaries:metadata('color_primaries'),colorTransfer:metadata('color_trc'),unsupportedHdrMetadata,
         ...(colourGrainRecords>0&&colourGrainRecords<=timestamps.length?{signalledGrainFrames:colourGrainRecords}:{}),
@@ -536,6 +529,7 @@ export interface SampleTimingEvidence {
   frameChecksums?: string[]
   width?: number
   height?: number
+  sampleAspectRatio?: string
   pixelFormat?: string
   colorRange?: string
   colorSpace?: string
@@ -584,10 +578,17 @@ export function measurementSourcePreparationIdentity(request: {
   })).digest('hex')
 }
 
+/** The prepared reference must preserve the source frame population. */
+export function sourceReferenceFrameCountsMatch(source: SampleTimingEvidence, reference: SampleTimingEvidence): boolean {
+  return Number.isSafeInteger(source.frames) && source.frames > 0 && source.frames === reference.frames
+}
+
 export function matchesMeasurementSourcePreparation(
   preparation: MeasurementSourcePreparation | undefined, identity: string | undefined, windowCount: number, legacyAudit: boolean,
 ): preparation is MeasurementSourcePreparation & { metricBasis: OptimizationMetricBasis } {
-  return Boolean(identity && preparation?.identity === identity && preparation.samples.length === windowCount &&
+  return Boolean(identity && preparation?.identity === identity && Array.isArray(preparation.samples) && preparation.samples.length === windowCount &&
+    Array.from(preparation.samples).every(sample => sample?.source && sample.reference &&
+      sourceReferenceFrameCountsMatch(sample.source, sample.reference)) &&
     preparation.metricBasis && (preparation.metricBasis.qualityContract === 'legacy-audit') === legacyAudit)
 }
 
@@ -614,13 +615,31 @@ function assertSdrV1Domain(video: SampleTimingEvidence): void {
   }
 }
 
-function scorerForBasis(basis: OptimizationMetricBasis) {
-  return { model: basis.model, ...(basis.model === SDR_VMAF_V1_MODEL ? { preprocessing: 'format=yuv420p10le' as const } : {}) }
+function scorerForBasis(basis: OptimizationMetricBasis):VmafScoringOptions {
+  return { model: basis.model, ...(isSdrVmafV1Model(basis.model) ? { preprocessing: 'format=yuv420p10le' as const } : {}) }
 }
 
-export function fullWindowScorer(basis: OptimizationMetricBasis, reference: SampleTimingEvidence) {
-  const needsUpscale = basis.domain === 'sdr' && basis.colorEvidence === 'inferred' && (reference.height ?? 1080) < 1080
-  return { ...scorerForBasis(basis), ...(needsUpscale ? { scaling: 'scale=1920:1080:force_original_aspect_ratio=decrease:flags=lanczos,pad=1920:1080:(ow-iw)/2:(oh-ih)/2:color=black' } : {}) }
+/** Derive actual encoded-side metadata before display conversion. */
+export function measuredCambiEncoding(timing: Pick<SampleTimingEvidence,'width'|'height'|'pixelFormat'>):CambiEncoding {
+  const normalized=normalizeFfmpegPixelEvidence(timing.pixelFormat,undefined).pixelFormat
+  const bitDepth=normalized==='yuv420p'?8:Number(/^yuv420p(10|12|16)le$/.exec(normalized??'')?.[1])
+  const value={width:timing.width,height:timing.height,bitDepth}
+  if(!isCambiEncoding(value))throw new Error('Missing or invalid actual CAMBI encode dimensions/bit depth')
+  return value
+}
+export function fullWindowScorer(basis: OptimizationMetricBasis, reference: SampleTimingEvidence, encoded: Pick<SampleTimingEvidence,'width'|'height'|'pixelFormat'>):VmafScoringOptions {
+  if(!isNativeVmafModel(basis.model))return scorerForBasis(basis)
+  if(!reference.width||!reference.height)throw new Error('Scoring requires decoded source dimensions')
+  const current=basis.domain==='sdr'?scoringViewingGeometry(reference.width,reference.height,reference.sampleAspectRatio,'sdr'):
+    scoringViewingGeometry(reference.width,reference.height,reference.sampleAspectRatio,'hdr10')
+  if(current.model!==basis.model||basis.viewingGeometry&&Object.entries(current.geometry).some(([key,value])=>basis.viewingGeometry?.[key as keyof typeof current.geometry]!==value))
+    throw new Error('Scoring geometry differs from declared model contract')
+  const g=current.geometry
+  // HDR model owns display conversion, including resize. Only correct a
+  // genuinely non-square source SAR before passing native color evidence.
+  const resize=basis.domain==='hdr10'?g.sarNumerator!==g.sarDenominator:
+    g.width!==reference.width||g.height!==reference.height||g.sarNumerator!==g.sarDenominator
+  return {...scorerForBasis(basis),cambiEncoding:measuredCambiEncoding(encoded),...(resize?{scaling:`scale=${g.width}:${g.height}:flags=lanczos:reset_sar=1`}:{})}
 }
 
 export function verifySampleFrameAlignment(source: SampleTimingEvidence, output: SampleTimingEvidence, allowBitDepthChange = false,
@@ -638,6 +657,8 @@ export function verifySampleFrameAlignment(source: SampleTimingEvidence, output:
   const timestampTolerance = source.timestampPrecisionSeconds + output.timestampPrecisionSeconds
   const mismatchedTimestamp = output.timestamps.findIndex((timestamp, frame) => Math.abs(timestamp - source.timestamps[frame]) > timestampTolerance)
   if (mismatchedTimestamp !== -1) throw new Error(`Encoded sample frame timing differs from its source (frame ${mismatchedTimestamp}, ${output.timestamps[mismatchedTimestamp]} != ${source.timestamps[mismatchedTimestamp]}; tolerance ${timestampTolerance}s)`)
+  if(JSON.stringify(normalizeScoringSar(source.sampleAspectRatio))!==JSON.stringify(normalizeScoringSar(output.sampleAspectRatio)))
+    throw new Error('Encoded sample display aspect ratio differs from its transformed reference')
   const sourceLayout = { ...source, ...normalizeFfmpegPixelEvidence(source.pixelFormat, source.colorRange) }
   const outputLayout = { ...output, ...normalizeFfmpegPixelEvidence(output.pixelFormat, output.colorRange) }
   for (const property of ['width', 'height', 'pixelFormat', 'colorRange', 'colorSpace', 'colorTransfer', 'colorPrimaries'] as const) {
@@ -877,7 +898,7 @@ export class MeasuredOptimizationService {
       if (this.experiment.frameMetricScorer && !filterHelp.trim()) throw new Error('Experimental frame scorer requires an executable/configuration fingerprint')
       const encoderFingerprint = this.experiment.sampleEncoder ? await this.sampleEncoder.fingerprint(binary, budget) : undefined
       if (this.experiment.sampleEncoder && !encoderFingerprint?.trim()) throw new Error('Experimental sample encoder requires an executable/configuration fingerprint')
-      return { ffmpegVersion, fingerprint: createHash('sha256').update(JSON.stringify({ version, filterHelp, models: [SDR_VMAF_V1_MODEL, HDR_VMAF_V1_MODEL, LEGACY_VMAF_MODEL], maximum: VMAF_MAXIMUM, colorDomain: 'automatic-vmaf-v1',
+      return { ffmpegVersion, fingerprint: createHash('sha256').update(JSON.stringify({ version, filterHelp, models: [SDR_VMAF_V1_MODEL, SDR_VMAF_V1_4K_MODEL, HDR_VMAF_V1_MODEL, HDR_VMAF_V1_4K_MODEL, LEGACY_VMAF_MODEL], viewingGeometryVersion:1,cambiEncodingContract:'encoded-side-v1', maximum: VMAF_MAXIMUM, colorDomain: 'automatic-vmaf-v1',
         ...(encoderFingerprint === undefined ? {} : { encoderFingerprint }),
         ...(this.experiment.frameMetricScorer ? { experimentalFrameScorer: true } : {}) })).digest('hex') }
     })().catch(error => {
@@ -1043,7 +1064,7 @@ export class MeasuredOptimizationService {
       const logPath = path.join(directory, model + '.json')
       const { vmafScores, cambiScores } = await this.measureFrameMetrics(
         binary, distorted, reference, logPath, source.frames, window, signal, undefined, start, undefined, [],
-        { model, ...(model === modelV1 ? { preprocessing: 'format=yuv420p10le' as const } : {}), threads: 1 },
+        { ...(model===modelV1?fullWindowScorer(resolveOptimizationMetricBasis(source),source,sample):{model}), threads: 1 },
       )
       scores.push({ model, ...summarizeFrameScores(vmafScores, cambiScores) })
     }
@@ -1131,7 +1152,7 @@ export class MeasuredOptimizationService {
     for (const video of [denoised, displayed, filtered, ...(base ? [base] : [])]) {
       if (resolveOptimizationMetricBasis(video).model !== metricBasis.model) throw new Error('Grain assessment requires one SDR VMAF v1 scoring domain')
     }
-    const scorer = { ...fullWindowScorer(metricBasis, original), threads: 1 as const }
+    const scorer = { ...fullWindowScorer(metricBasis, original, displayed), threads: 1 as const }
     verifySampleFrameAlignment(original, denoised)
     verifySampleFrameAlignment(original, displayed, true)
     verifySampleFrameAlignment(displayed, filtered)
@@ -1165,7 +1186,7 @@ export class MeasuredOptimizationService {
       } : {}),
       displayedRemoved: await this.measureNativeResidual(binary, distorted, window, displayed, displayedArgs, displayedArgs, GRAIN_REMOVAL_FILTER, signal),
     }
-    return { evidenceKind: av1 ? 'av1-grain-vmaf-diagnostic' : 'grain-vmaf-diagnostic', model: SDR_VMAF_V1_MODEL, metricBasis, scorer,
+    return { evidenceKind: av1 ? 'av1-grain-vmaf-diagnostic' : 'grain-vmaf-diagnostic', model: metricBasis.model, metricBasis, scorer,
       ...(av1 ? { decoder: 'libdav1d' } : {}), residualEnergy,
       referenceFilter: GRAIN_REMOVAL_FILTER, structuralFilter: GRAIN_REMOVAL_FILTER,
       frames: original.frames, startSeconds: start, durationSeconds: window.durationSeconds,
@@ -1199,14 +1220,16 @@ export class MeasuredOptimizationService {
     }
     verifySampleFrameAlignment(source, sample)
     if (removeGrain) verifySampleFrameAlignment(source, transformed)
-    const logPath = path.join(directory, HDR_VMAF_MODEL_VERSION + '.json')
+    const {model,geometry}=scoringViewingGeometry(source.width!,source.height!,source.sampleAspectRatio,'hdr10')
+    const metricBasis={model,viewingGeometry:geometry,domain:'hdr10',vmafMaximum:100,qualityContract:'uncalibrated',colorEvidence:'embedded',rangeEvidence:'embedded'} as const
+    const logPath = path.join(directory, metricBasis.model + '.json')
     try {
       const { vmafScores, cambiScores } = await this.measureFrameMetrics(
         binary, distorted, reference, logPath, source.frames, window, signal, undefined, start, referenceFilter, [],
-        { model: HDR_VMAF_MODEL_VERSION, threads: 1 },
+        { ...fullWindowScorer(metricBasis, source, sample), threads: 1 },
       )
       return {
-        model: HDR_VMAF_MODEL_VERSION, vmafMaximum: VMAF_MAXIMUM, preprocessing: 'native-pq-bt2020-ictcp-16bit' as const,
+        model: metricBasis.model, vmafMaximum: VMAF_MAXIMUM, preprocessing: 'native-pq-bt2020-ictcp-16bit' as const,
         ...(referenceFilter ? { referenceFilter, grainPolicy: 'remove' as const } : {}),
         width: source.width, height: source.height, frames: source.frames, startSeconds: start, durationSeconds: window.durationSeconds,
         ...summarizeFrameScores(vmafScores, cambiScores), acceptanceEvaluated: false as const,
@@ -1265,7 +1288,7 @@ export class MeasuredOptimizationService {
         if(raw){
           const scores = await this.measureFrameMetrics(binary, request.outputPath, request.sourcePath, path.join(directory, `window-${index}.json`),
             reference.frames, window, request.signal, undefined, window.startSeconds, request.referenceFilter, request.referenceInputArgs,
-            fullWindowScorer(current, reference))
+            fullWindowScorer(current, reference, output))
           if (scores.vmafScores.length !== reference.frames || scores.cambiScores.length !== reference.frames) {
             throw new Error('Completed-output assessment requires one score per aligned frame')
           }
@@ -1277,7 +1300,7 @@ export class MeasuredOptimizationService {
         if (structural) {
           const filtered = await this.measureFrameMetrics(binary, request.outputPath, request.sourcePath, path.join(directory, `structural-${index}.json`),
             reference.frames, window, request.signal, undefined, window.startSeconds, GRAIN_REMOVAL_FILTER, [],
-            fullWindowScorer(current, reference), [], GRAIN_REMOVAL_FILTER)
+            fullWindowScorer(current, reference, output), [], GRAIN_REMOVAL_FILTER)
           if(filtered.vmafScores.length!==reference.frames||filtered.cambiScores.length!==reference.frames)
             throw new Error('Structural output assessment requires one score per aligned frame')
           for (const score of filtered.vmafScores) structuralScores.push(score)
@@ -1303,7 +1326,7 @@ export class MeasuredOptimizationService {
     if (!approved?.plan.independent || !approved.plan.windows.length ||
         approved.measurement.incompleteMeasurement || approved.measurement.qualityRejectedReason ||
         approved.measurement.playbackBlockers?.length ||
-        !approved.measurement.metricBasis || ![SDR_VMAF_V1_MODEL,HDR_VMAF_V1_MODEL].some(model=>model===approved.measurement.metricBasis?.model) ||
+        !approved.measurement.metricBasis || !isNativeVmafModel(approved.measurement.metricBasis?.model) ||
         ![approved.measurement.vmafMean, approved.measurement.vmafP5].every(v => Number.isFinite(v) && v >= 0 && v <= 100) ||
         !Number.isFinite(approved.measurement.cambiMean) || approved.measurement.cambiMean < 0) {
       throw new Error('Missing complete independent approved native finalist; refusing output activation')
@@ -1557,7 +1580,7 @@ export class MeasuredOptimizationService {
           : source
         establishReferenceBasis(source, reference)
         if (legacyAudit && request.includeSdrV1Diagnostic) assertSdrV1Domain(reference)
-        if (reference.frames !== source.frames) throw new Error('Reference transform changed the source frame count')
+        if (!sourceReferenceFrameCountsMatch(source, reference)) throw new Error('Reference transform changed the source frame count')
         sourceSamples.push(source)
         referenceSamples.push(reference)
         // Automatically collect a source-only residual once per exact sample plan.
@@ -1588,7 +1611,7 @@ export class MeasuredOptimizationService {
         const controlInputArgs = controlFilter ? request.referenceInputArgs ?? [] : []
         const control = await this.measureFrameMetrics(binary, request.inputPath, request.inputPath, sourceControlLogPath,
           reference.frames, window, request.signal, undefined, start, controlFilter, controlInputArgs,
-          fullWindowScorer(metricBasis!, controlFilter ? reference : source), controlInputArgs, controlFilter)
+          fullWindowScorer(metricBasis!, controlFilter ? reference : source,source), controlInputArgs, controlFilter)
         sourceSelfVmafs.push(control.vmafScores.reduce((sum, score) => sum + score, 0) / control.vmafScores.length)
         sourceCambiMeans.push(control.cambiScores.reduce((sum, score) => sum + score, 0) / control.cambiScores.length)
         this.environment.log?.debug('[MeasuredOptimization]', 'Source sample control', { sampleIndex: index, window, source: sampleTimingSummary(source), reference: sampleTimingSummary(reference), selfVmaf: sourceSelfVmafs[index], cambiMean: sourceCambiMeans[index] })
@@ -1651,7 +1674,7 @@ export class MeasuredOptimizationService {
           const outputPath = path.join(request.outputDirectory, `${stem}${request.outputExtension ?? '.mkv'}`)
           let decodeReceipt: { sampleIndex: number; status: 'passed' | 'failed'; wallMs: number; blocker?: string; identity: import('node:fs').BigIntStats } | undefined
           let sample = request.onSampleSoftwareDecode ? undefined : findReusableMeasuredSample(measuredSamples, candidate, index, referenceSamples[index].frames)
-          if (sample && !sample.grainDiagnostic) sample = undefined
+          if (sample && (!sample.grainDiagnostic||sample.metricBasis?.cambiContract&&!isCambiEncoding(sample.cambiEncoding))) sample = undefined
           if (!sample) {
             await request.onProgress?.(`Encoding sample ${index + 1} of ${starts.length} with ${candidate.encoder} (${candidate.quality})`)
             ownedPaths.add(outputPath)
@@ -1701,9 +1724,9 @@ export class MeasuredOptimizationService {
             const outputBytes = (await fs.stat(outputPath)).size
             const maxBytesPerSecond = request.maximumSampleOutputBytesPerSecond
             if (maxBytesPerSecond !== undefined && isSampledSavingsImpossible(observedSampleBytes + outputBytes, plannedSampleDurationSeconds, maxBytesPerSecond)) {
-              const { encoder, gpuId, preset, quality, measuredRateControlMode, measuredBitDepth, measuredEncoderControl } = candidate
+              const { encoder, gpuId, preset, quality, measuredRateControlMode, measuredTargetRateKbps, measuredBitDepth, measuredEncoderControl } = candidate
               const rejection: SampledSavingsRejection = {
-                encoder, gpuId, preset, quality, measuredRateControlMode, measuredBitDepth, measuredEncoderControl,
+                encoder, gpuId, preset, quality, measuredRateControlMode, measuredTargetRateKbps, measuredBitDepth, measuredEncoderControl,
                 reason: 'sampled-projection-proven-no-savings',
                 prefixOutputBytes: observedSampleBytes + outputBytes, plannedSampleDurationSeconds,
                 maximumSampleOutputBytesPerSecond: maxBytesPerSecond,
@@ -1754,13 +1777,14 @@ export class MeasuredOptimizationService {
             const grainSource = grainSources[index]
             const grainLog = path.join(request.outputDirectory, stem + '.structural.json')
             const expectedFrames = referenceSamples[index].frames
-            const metric = fullWindowScorer(metricBasis!, referenceSamples[index])
+            const metric = fullWindowScorer(metricBasis!, referenceSamples[index],outputSample)
+            if(metric.cambiEncoding&&candidate.measuredBitDepth!==undefined&&metric.cambiEncoding.bitDepth!==candidate.measuredBitDepth)throw new Error('Actual encoded bit depth differs from candidate CAMBI identity')
             const scorerKey = scoreCache ? JSON.stringify([sourcePreparationKey, index, scoringWindow,
               expectedFrames, metric, validationFilter, request.referenceInputArgs]) : undefined
             const scoreWindow = async <K extends keyof MeasurementScoreKinds>(kind: K, metricLogPaths: readonly string[],
-              measure: () => Promise<MeasurementScoreKinds[K]>) => {
+              measure: () => Promise<MeasurementScoreKinds[K]>, alreadyScheduled = false) => {
               const fresh = async () => {
-                const scores = await stage('score', undefined, measure)
+                const scores = alreadyScheduled ? await measure() : await stage('score', undefined, measure)
                 request.signal?.throwIfAborted()
                 for (const metricLogPath of metricLogPaths) await fs.unlink(metricLogPath)
                 return scores
@@ -1774,31 +1798,42 @@ export class MeasuredOptimizationService {
               return receipt.scores
             }
             let pairedStructural: FrameScores | undefined
+            let pairedScoringCapacity: 1 | 2 = 1
             let primary = metrics
+            // Only the exact built-in VMAFx class, not injected subclasses or
+            // arbitrary experimental scorers, enters canonical batch admission.
+            const vmafxBatch = this.frameMetricScorer.constructor === VmafxFrameMetricScorer && request.stageScheduler?.runScoringBatch
             // A combined scoring dispatch produces two inseparable cache
             // results. Claim both before dispatch, so a follower cannot
             // recompute the structural branch while the producer resumes.
             if (!primary && !legacyAudit && !screeningOnly && grainSource.status === 'measured' &&
                 !validationFilter && !request.referenceInputArgs?.length &&
-                !this.experiment.frameMetricScorer && this.frameMetricScorer instanceof FfmpegFrameMetricScorer) {
+                (!this.experiment.frameMetricScorer || vmafxBatch) && this.frameMetricScorer instanceof FfmpegFrameMetricScorer) {
               ownedPaths.add(grainLog)
               const scorer = this.frameMetricScorer
               const primaryRequest = { binary, distortedPath: outputPath, referencePath: scoringReference,
                 logPath, expectedFrames, window: scoringWindow, signal: request.signal, distortedStartSeconds: 0,
                 referenceInputArgs: [], distortedInputArgs: [], metric }
+              const requests = [primaryRequest, { ...primaryRequest, logPath: grainLog, referenceFilter: GRAIN_REMOVAL_FILTER, distortedFilter: GRAIN_REMOVAL_FILTER }]
               const pair = await scoreWindow('paired', [logPath, grainLog], async () => {
                 const started = performance.now()
-                const [raw, structural] = await scorer.scoreMany([primaryRequest, {
-                  ...primaryRequest, logPath: grainLog, referenceFilter: GRAIN_REMOVAL_FILTER, distortedFilter: GRAIN_REMOVAL_FILTER,
-                }])
+                const score = async (capacity: 1 | 2) => {
+                  pairedScoringCapacity = capacity
+                  return scorer.scorePartitioned(requests, capacity)
+                }
+                const [raw, structural] = vmafxBatch ? await request.stageScheduler!.runScoringBatch!(
+                  JSON.stringify([await this.getMeasurementFingerprint(request.signal), metric, referenceSamples[index].width,referenceSamples[index].height,
+                    referenceSamples[index].pixelFormat,outputSample.width,outputSample.height,outputSample.pixelFormat,expectedFrames,scoringWindow.durationSeconds,GRAIN_REMOVAL_FILTER,
+                    scoringReferences[index] ? 'ffv1' : 'unverified-reference-decoder', ENCODER_PROBES[candidate.encoder]?.codec]),
+                  request.signal, admission => score(admission.capacity), request.onStageTiming) : await score(2)
                 const validated = { primary: this.validateFrameScores(raw, expectedFrames),
                   structural: this.validateFrameScores(structural, expectedFrames) }
-                this.environment.log?.debug('[MeasuredOptimization]', 'Combined primary and structural scoring timing', {
+                this.environment.log?.debug('[MeasuredOptimization]', 'Primary and structural scoring batch timing', {
                   encoder: candidate.encoder, gpuId: candidate.gpuId, preset: candidate.preset, quality: candidate.quality,
-                  sampleIndex: index, wallMs: Math.round(performance.now() - started),
+                  sampleIndex: index, batchCapacity: pairedScoringCapacity, wallMs: Math.round(performance.now() - started),
                 })
                 return validated
-              })
+              }, Boolean(vmafxBatch))
               primary = pair.primary
               pairedStructural = pair.structural
             }
@@ -1807,7 +1842,7 @@ export class MeasuredOptimizationService {
                 request.signal, undefined, 0, validationFilter, request.referenceInputArgs, metric))
             this.environment.log?.debug('[MeasuredOptimization]', 'Primary scoring timing', {
               encoder: candidate.encoder, gpuId: candidate.gpuId, preset: candidate.preset, quality: candidate.quality,
-              sampleIndex: index, screeningOnly, combined: pairedStructural !== undefined, referenceClip: Boolean(scoringReferences[index]),
+              sampleIndex: index, screeningOnly, combined: pairedScoringCapacity === 2, referenceClip: Boolean(scoringReferences[index]),
               wallMs: Math.round(performance.now() - scoringStartedAt),
             })
             let grainDiagnostic: GrainWindowEvidence | undefined
@@ -1821,10 +1856,10 @@ export class MeasuredOptimizationService {
                 this.measureFrameMetrics(binary, outputPath, scoringReference, grainLog,
                   referenceSamples[index].frames, scoringWindow,
                   request.signal, undefined, 0, GRAIN_REMOVAL_FILTER, [],
-                  fullWindowScorer(metricBasis!, referenceSamples[index]), [], GRAIN_REMOVAL_FILTER))
+                  fullWindowScorer(metricBasis!, referenceSamples[index],outputSample), [], GRAIN_REMOVAL_FILTER))
               this.environment.log?.debug('[MeasuredOptimization]', 'Structural scoring timing', {
                 encoder: candidate.encoder, gpuId: candidate.gpuId, preset: candidate.preset, quality: candidate.quality,
-                sampleIndex: index, combined: pairedStructural !== undefined, wallMs: Math.round(performance.now() - structuralStartedAt),
+                sampleIndex: index, combined: pairedScoringCapacity === 2, wallMs: Math.round(performance.now() - structuralStartedAt),
               })
               structuralVmafScores = structural.vmafScores
               const synthesis = candidate.measuredEncoderControl && isNativeGrainControl(candidate.measuredEncoderControl)
@@ -1850,6 +1885,7 @@ export class MeasuredOptimizationService {
             this.environment.log?.info('[MeasuredOptimization]', `stage=scoring encoder=${candidate.encoder} preset=${candidate.preset} quality=${candidate.quality} sample=${index} durationMs=${Math.round(performance.now() - scoringStartedAt)}`)
               sample = {
               metricBasis,
+              ...(metric.cambiEncoding?{cambiEncoding:metric.cambiEncoding}:{}),
               ...(grainDiagnostic ? { grainDiagnostic } : {}),
               ...(structuralVmafScores ? { structuralVmafScores } : {}),
               ...(request.captureFidelityFrames && referenceSamples[index].frameChecksums ? {
@@ -1869,7 +1905,7 @@ export class MeasuredOptimizationService {
               sourceSelfVmaf: sourceSelfVmafs[index],
               sourceCambiMean: sourceCambiMeans[index],
               samplePath: outputPath,
-              ...(candidate.measuredRateControlMode ? { measuredRateControlMode: candidate.measuredRateControlMode } : {}),
+              ...(candidate.measuredRateControlMode ? { measuredRateControlMode: candidate.measuredRateControlMode } : {}), ...(candidate.measuredTargetRateKbps === undefined ? {} : { measuredTargetRateKbps: candidate.measuredTargetRateKbps }),
               ...(candidate.measuredBitDepth === undefined ? {} : { measuredBitDepth: candidate.measuredBitDepth }),
               ...(candidate.measuredEncoderControl ? { measuredEncoderControl: candidate.measuredEncoderControl } : {}),
               screeningOnly,
@@ -1907,11 +1943,12 @@ export class MeasuredOptimizationService {
             const index = sample.sampleIndex
             const logPath = path.join(request.outputDirectory, measuredSampleStem(candidate, index) + '.sdr-v1.json')
             ownedPaths.add(logPath)
+            const encoded=await stage('decode',undefined,()=>this.inspectWindow(binary,sample.samplePath,{startSeconds:0,durationSeconds:length},request.signal))
             const { vmafScores, cambiScores } = await stage('score', undefined, () => this.measureFrameMetrics(
               binary, sample.samplePath, request.inputPath, logPath, referenceSamples[index].frames,
               { startSeconds: starts[index], durationSeconds: length }, request.signal, undefined, undefined,
               request.referenceFilter, request.referenceInputArgs,
-              { model: SDR_VMAF_V1_MODEL_VERSION, preprocessing: 'format=yuv420p10le', threads: 1 },
+              {...fullWindowScorer(resolveOptimizationMetricBasis(referenceSamples[index]),referenceSamples[index],encoded),threads:1},
             ))
             sdrV1Diagnostics.push({ candidateKey: candidateEncodingKey(candidate), sampleIndex: index, frames: vmafScores.length,
               model: SDR_VMAF_V1_MODEL_VERSION, ...summarizeFrameScores(vmafScores, cambiScores), acceptanceEvaluated: false })
@@ -1922,13 +1959,15 @@ export class MeasuredOptimizationService {
         const banding = candidateSamples.flatMap(sample => sample.cambiScores)
         const pooledScores = summarizeFrameScores(scores, banding)
         const sampleResponseFingerprint = samplePanelResponseFingerprint(candidateSamples,metricBasis?.model)
+        const cambiEncoding=candidateSamples[0]?.cambiEncoding
+        if(metricBasis?.cambiContract&&(!isCambiEncoding(cambiEncoding)||candidateSamples.some(row=>!sameCambiEncoding(row.cambiEncoding,cambiEncoding))))throw new Error('Candidate windows disagree on actual encoded CAMBI metadata')
         const grainDiagnostics = candidateSamples.flatMap(sample => sample.grainDiagnostic ? [sample.grainDiagnostic] : [])
         const pooledStructuralVmaf = poolMeasuredStructuralVmaf(candidateSamples, referenceSamples.map(sample => sample.frames))
         const qualityWindows = request.captureQualityWindows ? candidateSamples.filter(sample => !sample.screeningOnly).map(sample => ({
           startSeconds: starts[sample.sampleIndex], durationSeconds: length, frames: sample.vmafScores.length,
           ...summarizeFrameScores(sample.vmafScores, sample.cambiScores),
         })) : undefined
-        measured.push({ metricBasis, grainDiagnostics, ...(pooledStructuralVmaf ? { pooledStructuralVmaf } : {}), ...(qualityWindows ? { qualityWindows } : {}), ...(candidate.measuredEncoderControl ? { measuredEncoderControl: candidate.measuredEncoderControl } : {}), ...(candidate.measuredBitDepth === undefined ? {} : { measuredBitDepth: candidate.measuredBitDepth }), ...(candidate.measuredRateControlMode ? { measuredRateControlMode: candidate.measuredRateControlMode } : {}), sampleResponseFingerprint, incompleteMeasurement: candidateSamples.reduce((sum, sample) => sum + sample.vmafScores.length, 0) < referenceSamples.reduce((sum, sample) => sum + sample.frames, 0), qualityRejectedReason, encoder: candidate.encoder, gpuId: candidate.gpuId, quality: candidate.quality, preset: candidate.preset, outputBytes: candidateSamples.reduce((sum, sample) => sum + sample.outputBytes, 0), sampledDurationSeconds: candidateSamples.reduce((sum, sample) => sum + sample.sampledDurationSeconds, 0), encodingDurationMs: candidateSamples.reduce((sum, sample) => sum + sample.encodingDurationMs, 0), ...pooledScores, ...poolSourceControlMetrics(candidateSamples.map(sample => ({ frames: sourceSamples[sample.sampleIndex].frames, sourceSelfVmaf: sample.sourceSelfVmaf, sourceCambiMean: sample.sourceCambiMean }))), samplePaths: request.retainSamples === false ? undefined : candidateSamples.map(sample => sample.samplePath), playbackBlockers: [...playbackBlockers] })
+        measured.push({ metricBasis, ...(cambiEncoding?{cambiEncoding}:{}), grainDiagnostics, ...(pooledStructuralVmaf ? { pooledStructuralVmaf } : {}), ...(qualityWindows ? { qualityWindows } : {}), ...(candidate.measuredEncoderControl ? { measuredEncoderControl: candidate.measuredEncoderControl } : {}), ...(candidate.measuredBitDepth === undefined ? {} : { measuredBitDepth: candidate.measuredBitDepth }), ...(candidate.measuredRateControlMode ? { measuredRateControlMode: candidate.measuredRateControlMode } : {}), ...(candidate.measuredTargetRateKbps === undefined ? {} : { measuredTargetRateKbps: candidate.measuredTargetRateKbps }), sampleResponseFingerprint, incompleteMeasurement: candidateSamples.reduce((sum, sample) => sum + sample.vmafScores.length, 0) < referenceSamples.reduce((sum, sample) => sum + sample.frames, 0), qualityRejectedReason, encoder: candidate.encoder, gpuId: candidate.gpuId, quality: candidate.quality, preset: candidate.preset, outputBytes: candidateSamples.reduce((sum, sample) => sum + sample.outputBytes, 0), sampledDurationSeconds: candidateSamples.reduce((sum, sample) => sum + sample.sampledDurationSeconds, 0), encodingDurationMs: candidateSamples.reduce((sum, sample) => sum + sample.encodingDurationMs, 0), ...pooledScores, ...poolSourceControlMetrics(candidateSamples.map(sample => ({ frames: sourceSamples[sample.sampleIndex].frames, sourceSelfVmaf: sample.sourceSelfVmaf, sourceCambiMean: sample.sourceCambiMean }))), samplePaths: request.retainSamples === false ? undefined : candidateSamples.map(sample => sample.samplePath), playbackBlockers: [...playbackBlockers] })
         await request.onCandidateMeasured?.(structuredClone(measured), measured.length === request.candidates.length)
         if (request.retainSamples === false) {
           for (const sample of candidateSamples) {

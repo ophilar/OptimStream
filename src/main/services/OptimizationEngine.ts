@@ -16,18 +16,30 @@ export interface OptimizationStageTiming {
   peakScores: number
   scoreCapacity?: number
   status: 'completed' | 'failed' | 'cancelled'
+  scoringBatch?: ScoringBatchAdmission
 }
+
+/** A measured demand receipt and current headroom must refer to the exact
+ * scoring workload and actual scoring device, not the candidate encoder. */
+export type ScoringBatchAdmission = { capacity: 1 | 2; reason: string }
+export type ScoringBatchResources = { status: 'unavailable'; reason: string } | { status: 'available';
+  demand: { identity: string; deviceId: string; privateBytes: number; residentBytes: number; videoBytes: number };
+  headroom: { deviceId: string; commitBytes: number; physicalBytes: number; videoBytes: number } }
+export type ScoringBatchResourceOwner = (identity: string, signal?: AbortSignal) => Promise<ScoringBatchResources>
 
 /** Shared stage admission: bounded concurrent scoring, exclusive host
  * preparation/decode/playback, physical GPU encode lanes and exclusive CPU encoding.
  * Additional score capacity is an explicit research configuration. */
-export function createOptimizationDeviceScheduler(maxScoreCapacity = 1) {
+export function createOptimizationDeviceScheduler(maxScoreCapacity = 1, scoringResources?: ScoringBatchResourceOwner) {
   if (!Number.isSafeInteger(maxScoreCapacity) || maxScoreCapacity < 1 || maxScoreCapacity > 2)
     throw new RangeError('Experimental score capacity must be one or two')
   let scoreCapacity = maxScoreCapacity
   const hostLane = Symbol('host-media-stage')
   const scoreLane = Symbol('host-scoring-stage')
   let activeScores = 0
+  // Exclusive measured batch lease prevents another OS stage consuming its
+  // admitted headroom. External workloads remain outside this scheduler.
+  let scoringBatchLease = false
   type Lane = string | symbol | undefined
   const active = new Set<Lane>()
   const trackers = new Set<{ peakStages: number; peakScores: number }>()
@@ -38,10 +50,10 @@ export function createOptimizationDeviceScheduler(maxScoreCapacity = 1) {
       const job = waiting[index]
       if (job.signal?.aborted) { waiting.splice(index, 1); job.cancel(); continue }
       const hostBlocked = job.gpuId === scoreLane && waiting.slice(0,index).some(row => row.gpuId === hostLane)
-      const available = job.gpuId === undefined ? active.size === 0 && activeScores === 0 :
+      const available = !scoringBatchLease && (job.gpuId === undefined ? active.size === 0 && activeScores === 0 :
         !active.has(undefined) && (job.gpuId === scoreLane
           ? !hostBlocked && !active.has(hostLane) && activeScores < scoreCapacity
-          : !active.has(job.gpuId) && (job.gpuId !== hostLane || activeScores === 0))
+          : !active.has(job.gpuId) && (job.gpuId !== hostLane || activeScores === 0)))
       if (!available) {
         // Do not starve a CPU-only probe by admitting more GPU work ahead of it.
         if (job.gpuId === undefined) break
@@ -121,6 +133,35 @@ export function createOptimizationDeviceScheduler(maxScoreCapacity = 1) {
     run<T>(gpuId: string | undefined, signal: AbortSignal | undefined, work: () => Promise<T>): Promise<T> {
       return runLane(gpuId, signal, work)
     },
+    async runScoringBatch<T>(identity: string, signal: AbortSignal | undefined, work: (admission: ScoringBatchAdmission) => Promise<T>,
+      onTiming?: (receipt: OptimizationStageTiming) => void): Promise<T> {
+      let admission: ScoringBatchAdmission = { capacity: 1, reason: 'resource-owner-unavailable' }
+      return runLane(scoreLane, signal, async () => {
+        signal?.throwIfAborted()
+        if (scoringResources && activeScores === 1 && !active.size) {
+          scoringBatchLease = true
+          try {
+            let resources: ScoringBatchResources
+            try { resources = await scoringResources(identity, signal) }
+            catch { resources = { status: 'unavailable', reason: 'resource-query-failed' } }
+            signal?.throwIfAborted()
+            if (resources.status === 'unavailable') admission = { capacity: 1, reason: resources.reason }
+            else {
+              const { demand, headroom } = resources
+              const bytes = [demand.privateBytes, demand.residentBytes, demand.videoBytes, headroom.commitBytes, headroom.physicalBytes, headroom.videoBytes]
+              if (!identity || demand.identity !== identity || !demand.deviceId || demand.deviceId !== headroom.deviceId ||
+                  bytes.some(value => !Number.isSafeInteger(value) || value < 0) || !demand.privateBytes || !demand.residentBytes || !demand.videoBytes)
+                admission = { capacity: 1, reason: 'unqualified-demand-or-headroom' }
+              else if (demand.privateBytes > headroom.commitBytes || demand.residentBytes > headroom.physicalBytes || demand.videoBytes > headroom.videoBytes)
+                admission = { capacity: 1, reason: 'insufficient-measured-headroom' }
+              else admission = { capacity: 2, reason: 'measured-headroom-admitted' }
+            }
+            if (admission.capacity === 2) return await work(admission)
+          } finally { scoringBatchLease = false; pump() }
+        } else if (scoringResources) admission = { capacity: 1, reason: 'other-stage-active' }
+        return work(admission)
+      }, onTiming ? { stage: 'score', emit: receipt => onTiming({ ...receipt, scoringBatch: admission }) } : undefined)
+    },
     runStage<T>(stage: OptimizationMeasurementStage, gpuId: string | undefined,
       signal: AbortSignal | undefined, work: () => Promise<T>, onTiming?: (receipt: OptimizationStageTiming) => void): Promise<T> {
       return runLane(stage === 'encode' ? gpuId : stage === 'score' ? scoreLane : hostLane, signal, work,
@@ -177,7 +218,7 @@ export interface OptimizationEngineRun {
   measure: (point: CandidateEncodingParameters, dispatchStartedAt: number, dispatchDecision?: Parameters<NonNullable<OptimStreamProbeOptions['onDecision']>>[0]) => Promise<void>
   /** One alternative measurement action, or an explicit end to tuning without a whole-domain stopping claim. */
   refineBeforeProbe?: (decision: Parameters<NonNullable<OptimStreamProbeOptions['onDecision']>>[0] | undefined,
-    probeNomination: { points: readonly CandidateEncodingParameters[]; scoreCapacity: number }) => Promise<boolean | MixedProbeCompanion | 'defer-to-finalists' | 'return-audited-finalists'>
+    probeNomination: { points: readonly CandidateEncodingParameters[]; scoreCapacity: number; dispatchEstimates: readonly (number | undefined)[] }) => Promise<boolean | MixedProbeCompanion | 'defer-to-finalists' | 'return-audited-finalists'>
   /** Whole-action-domain economic receipt from the current decision epoch. */
   jointEconomicStop?: () => NonNullable<Parameters<NonNullable<OptimStreamProbeOptions['onDecision']>>[0]['economicStop']> | undefined
   initialConcurrentBatchCosts?: ReadonlyMap<string, readonly { elapsedMs: number; predictedMaxMs: number; scoreCapacity: number }[]>
@@ -486,7 +527,8 @@ export function createOptimizationEngine(deadline: number | (() => number), solv
           }
           const dispatchPoints = await nominateConcurrent()
           const alternative=solver.kind==='anchored-replacement-experimental'&&options.refineBeforeProbe?
-            await options.refineBeforeProbe(latestDecision,{points:dispatchPoints,scoreCapacity:nextScoreCapacity}):false
+            await options.refineBeforeProbe(latestDecision,{points:dispatchPoints,scoreCapacity:nextScoreCapacity,
+              dispatchEstimates:dispatchPoints.map(point=>batchDecisions.get(candidateEncodingKey(point))?.estimateMs)}):false
           if(typeof alternative==='object'){
             if(!concurrent||!proposed[0]||alternative.probeKey!==candidateEncodingKey(proposed[0]))
               throw new Error('Mixed action lost its admitted probe nomination')

@@ -12,12 +12,27 @@ describe('optimization metric eligibility', () => {
   it.each([
     [sdr, 'sdr', 'vmaf_v1.0.16_3d0h'],
     [{ ...sdr, pixelFormat: 'yuv420p10le' }, 'sdr', 'vmaf_v1.0.16_3d0h'],
-    [hdr, 'hdr10', 'hdr_vmaf_v1.1.8_3d0h'],
+    [hdr, 'hdr10', 'hdr_vmaf_v1.1.8_1d5h_2160'],
+    [{...hdr,width:1920,height:1080}, 'hdr10', 'hdr_vmaf_v1.1.8_3d0h'],
+    [{...sdr,width:3840,height:2160}, 'sdr', 'vmaf_v1.0.16_1d5h_2160'],
   ] as const)('returns the official model route for %o', (frame, domain, model) => {
     const metricBasis = { domain, model, vmafMaximum: 100, qualityContract: 'uncalibrated', colorEvidence: 'embedded', rangeEvidence: 'embedded' }
-    expect(assessOptimizationMetricBasis(frame)).toEqual({ status: 'supported', metricBasis })
-    expect(resolveOptimizationMetricBasis(frame)).toEqual(metricBasis)
+    expect(assessOptimizationMetricBasis(frame)).toMatchObject({ status: 'supported', metricBasis })
+    expect(resolveOptimizationMetricBasis(frame)).toMatchObject(metricBasis)
   })
+
+  it.each([undefined, 0, -1, 1.5, NaN, Infinity, Number.MAX_SAFE_INTEGER + 1])(
+    'rejects non-positive or non-integral frame geometry: %s', dimension => {
+      const metadataFree = { width: 640, height: 480, pixelFormat: 'yuv420p' }
+      for (const axis of ['width', 'height'] as const) {
+        for (const source of [sdr, metadataFree, hdr]) {
+          const frame = { ...source, [axis]: dimension }
+          expect(assessOptimizationMetricBasis(frame).status).toBe('unsupported')
+          expect(() => resolveOptimizationMetricBasis(frame)).toThrow(OptimizationMetricEligibilityError)
+        }
+      }
+    },
+  )
 
   it.each([
     [{ ...hdr, unsupportedHdrMetadata: true }, 'dynamic-hdr', 'dynamic-hdr', 'outside the SDR'],
@@ -69,4 +84,20 @@ it('keeps native HDR evidence separate from SDR and rejects inferred HDR metadat
   expect(isOptimizationMetricBasis({...pq,rangeEvidence:'unknown'})).toBe(false)
   expect(assessOptimizationMetricBasis({...hdr,colorSpace:'bt2020c'}).status).toBe('unsupported')
   expect(assessOptimizationMetricBasis({...hdr,unsupportedHdrMetadata:true}).status).toBe('unsupported')
+})
+
+
+it('binds active-picture viewing geometry independently of color-tag provenance and legacy receipts',()=>{
+  const low={width:640,height:480,pixelFormat:'yuv420p',sampleAspectRatio:'1:1'}
+  const inferred=resolveOptimizationMetricBasis(low)
+  const tagged=resolveOptimizationMetricBasis({...sdr,...low})
+  expect(tagged.viewingGeometry).toMatchObject({version:1,width:1440,height:1080,displayWidth:1920,displayHeight:1080})
+  expect(sameOptimizationMetricContract(inferred,tagged)).toBe(true)
+  expect(sameOptimizationMetricContract(inferred,{...inferred,viewingGeometry:undefined})).toBe(false)
+  expect(sameOptimizationMetricContract(inferred,{...inferred,cambiContract:undefined})).toBe(false)
+  expect(isOptimizationMetricBasis({...inferred,viewingGeometry:{...inferred.viewingGeometry,width:1920}})).toBe(false)
+  expect(resolveOptimizationMetricBasis({...sdr,width:720,height:480,sampleAspectRatio:'8/9'}).viewingGeometry).toMatchObject({width:1440,height:1080})
+  expect(resolveOptimizationMetricBasis({...sdr,width:1080,height:1920}).viewingGeometry).toMatchObject({width:1080,height:1920})
+  expect(resolveOptimizationMetricBasis({...hdr}).viewingGeometry).toMatchObject({transform:'model-conversion-target',displayWidth:3840,displayHeight:2160,width:3840,height:2160})
+  expect(assessOptimizationMetricBasis({...sdr,sampleAspectRatio:'1/0'}).status).toBe('unsupported')
 })

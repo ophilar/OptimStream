@@ -21,6 +21,7 @@ export interface TranscodeOptions {
   encoder?: string
   crf?: number
   measuredRateControlMode?: import('./OptimizationEncoderPolicy').MeasuredRateControlMode
+  measuredTargetRateKbps?: number
   measuredEncoderControl?: import('./OptimizationEncoderPolicy').MeasuredEncoderControl
   measuredBitDepth?: 8 | 10
   preset?: string

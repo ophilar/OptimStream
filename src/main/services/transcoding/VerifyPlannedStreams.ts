@@ -18,12 +18,21 @@ export function verifyPlannedVideo(outputAnalysis: FileAnalysisResult, options: 
 
 export function verifyPlannedStreams(sourceAnalysis: FileAnalysisResult, outputAnalysis: FileAnalysisResult, options: TranscodeOptions, params: Pick<TranscodingParams, 'encoder' | 'expectedAudioCount' | 'expectedSubtitleCount' | 'audioTracks' | 'subtitleTracks'>): StreamSelectionPlan {
     if (!outputAnalysis.success || !outputAnalysis.video) throw new Error(outputAnalysis.error || 'Verified output has no video stream')
-    const expectedAudioCount = params.expectedAudioCount !== undefined ? params.expectedAudioCount : params.audioTracks?.length
-    const expectedSubtitleCount = params.expectedSubtitleCount !== undefined ? params.expectedSubtitleCount : params.subtitleTracks?.length
-    if (expectedAudioCount !== undefined && outputAnalysis.audioTracks.length !== expectedAudioCount) {
+    const streamPlan = buildStreamSelectionPlan(sourceAnalysis, options)
+    const expectedAudioCount = streamPlan.audioStreamIndexes.length
+    const expectedSubtitleCount = streamPlan.subtitleStreamIndexes.length
+    const declaredAudioCount = params.expectedAudioCount ?? params.audioTracks?.length
+    const declaredSubtitleCount = params.expectedSubtitleCount ?? params.subtitleTracks?.length
+    if (declaredAudioCount !== undefined && declaredAudioCount !== expectedAudioCount) {
+      throw new Error(`Transcoded output verification failed: caller expected ${declaredAudioCount} audio streams, approved plan requires ${expectedAudioCount}`)
+    }
+    if (declaredSubtitleCount !== undefined && declaredSubtitleCount !== expectedSubtitleCount) {
+      throw new Error(`Transcoded output verification failed: caller expected ${declaredSubtitleCount} subtitle streams, approved plan requires ${expectedSubtitleCount}`)
+    }
+    if (outputAnalysis.audioTracks.length !== expectedAudioCount) {
       throw new Error(`Transcoded output verification failed: expected ${expectedAudioCount} audio streams, found ${outputAnalysis.audioTracks.length}`)
     }
-    if (expectedSubtitleCount !== undefined && outputAnalysis.subtitleTracks.length !== expectedSubtitleCount) {
+    if (outputAnalysis.subtitleTracks.length !== expectedSubtitleCount) {
       throw new Error(`Transcoded output verification failed: expected ${expectedSubtitleCount} subtitle streams, found ${outputAnalysis.subtitleTracks.length}`)
     }
     verifyPlannedVideo(outputAnalysis, options)
@@ -33,7 +42,6 @@ export function verifyPlannedStreams(sourceAnalysis: FileAnalysisResult, outputA
         !allowsMeasuredVideoConversion(sourceAnalysis.video?.codec, options.targetCodec))) {
       throw new Error('Same-codec output does not match a supported approved recompression')
     }
-    const streamPlan = buildStreamSelectionPlan(sourceAnalysis, options)
     for (const [index, sourceIndex] of streamPlan.audioStreamIndexes.entries()) {
       const source = sourceAnalysis.audioTracks.find(track => track.index === sourceIndex)!
       const output = outputAnalysis.audioTracks[index]
@@ -52,6 +60,15 @@ export function verifyPlannedStreams(sourceAnalysis: FileAnalysisResult, outputA
     }
     return streamPlan
   }
+
+function hasCompleteStreamTiming<T extends { durationMs?: number; timestampPrecisionMs?: number }>(
+  stream: T | undefined,
+): stream is T & { durationMs: number; timestampPrecisionMs: number } {
+  return stream !== undefined && typeof stream.durationMs === 'number' &&
+    Number.isFinite(stream.durationMs) && stream.durationMs > 0 &&
+    typeof stream.timestampPrecisionMs === 'number' &&
+    Number.isFinite(stream.timestampPrecisionMs) && stream.timestampPrecisionMs > 0
+}
 
 /** The complete-stream qualification gate shared by CLI and desktop. Extra
  * reviewed playback checks, exact copy receipts and publication stay with the caller. */
@@ -72,19 +89,19 @@ export async function verifyCompletedOutputStreams(request: {
       outputAnalysis.video?.hdrFormat?.toLowerCase() !== 'hdr10') {
     throw new Error('Transcoded output verification failed: HDR10 metadata was not preserved')
   }
-  await request.runner.run(request.binary, ['-v', 'error', '-xerror', '-err_detect', 'explode', '-i', request.outputPath,
-    '-map', '0:v:0', '-map', '0:a?', '-f', 'null', '-'], request.signal)
   const sourceVideo = timingAnalysis.video, outputVideo = outputAnalysis.video!
-  if (!sourceVideo || sourceVideo.durationMs === undefined || outputVideo.durationMs === undefined || sourceVideo.timestampPrecisionMs === undefined || outputVideo.timestampPrecisionMs === undefined) throw new Error('Complete video stream timestamps are required before activation')
+  if (!hasCompleteStreamTiming(sourceVideo) || !hasCompleteStreamTiming(outputVideo)) throw new Error('Complete video stream timestamps are required before activation')
   const precisionMs = Math.max(sourceVideo.timestampPrecisionMs, outputVideo.timestampPrecisionMs)
   if (Math.abs(sourceVideo.durationMs - outputVideo.durationMs) > precisionMs) throw new Error('Output video duration does not match the source within stream timestamp precision')
   for (const [index, sourceIndex] of streamPlan.audioStreamIndexes.entries()) {
     const source = timingAnalysis.audioTracks.find(track => track.index === sourceIndex), output = outputAnalysis.audioTracks[index]
-    if (!source || source.durationMs === undefined || output.durationMs === undefined || source.timestampPrecisionMs === undefined || output.timestampPrecisionMs === undefined) throw new Error(`Audio stream ${sourceIndex} has no complete duration evidence`)
+    if (!hasCompleteStreamTiming(source) || !hasCompleteStreamTiming(output)) throw new Error(`Audio stream ${sourceIndex} has no complete duration evidence`)
     const converted = (options.targetConversion?.audio.find(track => track.sourceIndex === sourceIndex)?.bitrateKbps ?? options.audioConversions?.find(track => track.sourceIndex === sourceIndex)?.bitrateKbps) !== undefined
-    if (converted && (!output.sampleRate || output.sampleRate <= 0)) throw new Error(`Converted audio stream ${sourceIndex} has no sample-rate evidence`)
+    if (converted && (!Number.isFinite(output.sampleRate) || output.sampleRate! <= 0)) throw new Error(`Converted audio stream ${sourceIndex} has no sample-rate evidence`)
     const toleranceMs = converted ? 2 * (output.codec === 'aac' ? 1024 : 1536) * 1000 / output.sampleRate! : Math.max(source.timestampPrecisionMs, output.timestampPrecisionMs)
     if (Math.abs(source.durationMs - output.durationMs) > toleranceMs) throw new Error(`Audio stream ${sourceIndex} duration changed beyond its timestamp or coded sample precision`)
   }
+  await request.runner.run(request.binary, ['-v', 'error', '-xerror', '-err_detect', 'explode', '-i', request.outputPath,
+    '-map', '0:v:0', '-map', '0:a?', '-f', 'null', '-'], request.signal)
   return { sourceVideoDurationMs: sourceVideo.durationMs }
 }

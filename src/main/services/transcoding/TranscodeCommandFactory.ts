@@ -11,7 +11,7 @@ import { SoftwareCommandBuilder } from './SoftwareCommandBuilder'
 import { StreamRemuxCommandBuilder } from './StreamRemuxCommandBuilder'
 import { assertVideoCodecConversion, type OptimizationVideoCodec } from './OptimizationCodecPolicy'
 import { ENCODER_PROBES } from '../TranscodingCapabilities'
-import { applyMeasuredEncoderControl, measuredOptimizationEncoderSpec } from './OptimizationEncoderPolicy'
+import { applyMeasuredEncoderControl, measuredOptimizationEncoderSpec, validMeasuredRateControl } from './OptimizationEncoderPolicy'
 import { applyGrainPolicy } from './GrainPolicy'
 
 export class TranscodeCommandFactory {
@@ -33,6 +33,7 @@ export class TranscodeCommandFactory {
       throw new Error('Measured candidate has no matching target encoder')
     }
     measuredOptimizationEncoderSpec(candidate.encoder, probe.codec)
+    if (!validMeasuredRateControl(candidate)) throw new Error('Invalid measured rate-control coordinate')
     const gpu = candidate.gpuId === undefined ? undefined : gpus.find(entry => entry.id === candidate.gpuId)
     if (probe.vendor ? (!gpu?.encoderDeviceSelector || gpu.vendor !== probe.vendor) : candidate.gpuId !== undefined) {
       throw new Error(`Measured candidate ${candidate.encoder} has no matching verified device assignment.`)
@@ -42,6 +43,7 @@ export class TranscodeCommandFactory {
       useGpu: Boolean(probe.vendor), gpuId: gpu?.id, gpuDeviceSelector: gpu?.encoderDeviceSelector,
       encoder: candidate.encoder, crf: candidate.quality, preset: candidate.preset,
       measuredRateControlMode: candidate.measuredRateControlMode,
+      measuredTargetRateKbps: candidate.measuredTargetRateKbps,
       measuredBitDepth: candidate.measuredBitDepth,
       measuredEncoderControl: candidate.measuredEncoderControl,
     }
@@ -82,7 +84,9 @@ export class TranscodeCommandFactory {
   /** Build the exact reviewed command using the actual container extension. */
   static buildCommandTemplate(vendor: string | undefined, options: TranscodeOptions, analysis: FileAnalysisResult, outputExtension: string): string[] {
     const remux = options.optimizationMode === 'remux_only' || options.encoder === 'remux' || options.encoder === 'copy'
-    if (options.measuredRateControlMode && (remux || vendor !== 'NVIDIA' || !(options.useGpu || options.gpuId) ||
+    if (!validMeasuredRateControl(options) || (options.measuredRateControlMode && options.targetConversion))
+      throw new Error('Invalid measured rate-control coordinate or conflicting explicit playback plan')
+    if (options.measuredRateControlMode === 'nvenc-hevc-constqp' && (remux || vendor !== 'NVIDIA' || !(options.useGpu || options.gpuId) ||
         options.encoder !== 'nvenc_h265' || options.targetCodec !== 'hevc')) {
       throw new Error('Measured constant QP requires the verified NVIDIA HEVC encoder')
     }

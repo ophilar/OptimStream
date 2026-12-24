@@ -937,6 +937,9 @@ it('uses compatible learned content distances without fabricating missing descri
   expect(sourceContentSimilarity(a,b,[1,1,1,1,1,1],.25)).toBeLessThan(sourceContentSimilarity(a,b,[1,1,1,1,1,1],1))
   expect(sourceContentSimilarity(a,{...b,contract:'other'},[1,1,1,1,1,1],1)).toBe(0)
   expect(summarizeSourceContent([[NaN,0,0]],'panel')).toBeUndefined()
+  expect(isSourceContentDescriptor({version:1,contract:'panel',values:Array(6)})).toBe(false)
+  expect(summarizeSourceContent([Array(3)],'panel')).toBeUndefined()
+  expect(summarizeSourceContent(Array(2),'panel')).toBeUndefined()
 })
 
 it('learns transfer odds from predictive scores and retains disagreement variance', async () => {
@@ -1348,4 +1351,66 @@ it('skips only excluded forecasts once a restricted quality blocker proves nonco
   const noBlocker=run([measured(a,{vmafMean:100,vmafP5:100})],true)
   expect(noBlocker.phase.objectiveTiming.candidatesVisited).toBe(3)
   expect(noBlocker.phase.objectiveTiming.deferredForecasts).toBeUndefined()
+})
+
+
+it('normalizes constrained target to its own source and masks inactive rate coordinates', async () => {
+  const { normalizedTargetLogRate, constrainedRateDistanceSquared } = await import('@main/services/OptimStreamObjective')
+  const pure = { encoder: 'libaom_av1', preset: '8', quality: 18 }
+  const constrained = { ...pure, measuredRateControlMode: 'libaom-constrained-quality' as const, measuredTargetRateKbps: 1000 }
+  expect(normalizedTargetLogRate(pure)).toBeUndefined()
+  expect(normalizedTargetLogRate(constrained, 125000)).toBe(0)
+  expect(normalizedTargetLogRate({ ...constrained, measuredTargetRateKbps: 2000 }, 250000)).toBe(0)
+  expect(normalizedTargetLogRate(constrained, 250000)).toBeCloseTo(-Math.log(2))
+  expect(constrainedRateDistanceSquared(0, Math.log(2))).toBeCloseTo(Math.log(2) ** 2)
+  expect(constrainedRateDistanceSquared(undefined, 0)).toBe(Infinity)
+  expect(constrainedRateDistanceSquared(undefined, undefined)).toBe(0)
+  expect(() => normalizedTargetLogRate(constrained)).toThrow(/finite source reference rate/)
+})
+
+it('invalidates constrained posterior cache when only the revealed target bitrate changes', () => {
+  const c = (rate: number) => ({ encoder: 'libaom_av1', preset: '8', quality: 18,
+    measuredRateControlMode: 'libaom-constrained-quality' as const, measuredTargetRateKbps: rate })
+  const a = c(1000), b = c(2000), pending = c(3000), catalogue = [a,b,pending]
+  const policy = { history: [], recommendationSource: { sourceRate: 200000, retainedRate: 0 }, economics: { sourceDurationSeconds: 100 } }
+  const cache = createOptimStreamPosteriorCache()
+  const run = (point: typeof a, posteriorCache = cache) => solveOptimStreamProbe(catalogue, [pending], [point],
+    [{ point: measured(point,{outputBytes: 100000, vmafP5: 95, vmafMean: 97}), probeMs: 1000 }], 200000, undefined, false, posteriorCache, [], policy)
+  expect(run(a)).toEqual(run(a, createOptimStreamPosteriorCache()))
+  const changed = run(b)
+  expect(changed).toEqual(run(b, createOptimStreamPosteriorCache()))
+})
+
+it('keeps the full-domain acquisition phase and exact rate score under restricted nominations', () => {
+  const c = (rate:number) => ({ encoder:'libaom_av1',preset:'8',quality:18,measuredBitDepth:10,
+    measuredRateControlMode:'libaom-constrained-quality' as const,measuredTargetRateKbps:rate })
+  const catalogue=Array.from({length:51},(_,i)=>c(500+i*50))
+  const known=[500,1000,2000,3000], cap=250000
+  const pending=catalogue.filter(point=>!known.includes(point.measuredTargetRateKbps))
+  const rows=known.map((rate,i)=>{
+    const q=rate===2000?98:85+10*Math.sqrt((rate-500)/2500)
+    return measured(c(rate),{vmafMean:q,vmafP5:rate===2000?95:q-5,
+      outputBytes:rate===2000?220000:50000+rate*70,sampledDurationSeconds:1,
+      encodingDurationMs:1000+i*100})
+  })
+  const run=(domain:typeof catalogue, eligible:typeof pending, deferRestrictedForecasts=false)=>{
+    const onRecommendationPhase=vi.fn()
+    const result=solveOptimStreamProbe(domain,eligible,rows,rows.map((point,i)=>({point,probeMs:1000+i*100})),cap,
+      undefined,false,createOptimStreamPosteriorCache(),[],{
+        history:[],metricModel:'vmaf_v1.0.16_3d0h',recommendationQualityBasis:'primary-reference',
+        recommendationAcquisition:true,recommendationSource:{sourceRate:cap,retainedRate:0},
+        economics:{sourceDurationSeconds:10},deferRestrictedForecasts,onRecommendationPhase})
+    return {result,phase:onRecommendationPhase.mock.lastCall![0]}
+  }
+  const exhaustive=run(catalogue,pending)
+  const winner=exhaustive.result!.point.measuredTargetRateKbps
+  const selected=pending.filter(point=>point.measuredTargetRateKbps===winner)
+  expect(selected).toHaveLength(1)
+  const restricted=run(catalogue,selected,true)
+  expect(restricted.result!.point).toEqual(exhaustive.result!.point)
+  expect(restricted.result!.gainPerSecond).toBe(exhaustive.result!.gainPerSecond)
+  expect(restricted.phase.phase).toBe(exhaustive.phase.phase)
+  expect(restricted.phase.optimalityCertified).toBe(false)
+  expect(restricted.phase.total).toBe(pending.length)
+  expect(restricted.phase.remainingUtility).toBeUndefined()
 })

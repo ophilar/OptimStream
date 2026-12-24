@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { optimizationQualityReviewPolicyFor, parseOptimizationQualityReviewPolicy } from '../src/main/config/OptimizationQualityReviewPolicy.mjs'
 import { uncalibratedQualityReviewBand } from '../src/main/services/OptimizationMetricContract.mjs'
-import { vmafIncludesCambi, LEGACY_VMAF_MODEL, isOptimizationMetricBasis, sameOptimizationMetricContract, SDR_VMAF_V1_MODEL, HDR_VMAF_V1_MODEL } from '../src/main/services/OptimizationMetricContract.mjs'
+import { integratedCambiReceiptKey, sameCambiEncoding, vmafIncludesCambi, LEGACY_VMAF_MODEL, isOptimizationMetricBasis, sameOptimizationMetricContract, SDR_VMAF_V1_MODEL, HDR_VMAF_V1_MODEL } from '../src/main/services/OptimizationMetricContract.mjs'
 
 test('only the integrated metric versions remove separate CAMBI decisions', () => {
   assert.equal(vmafIncludesCambi(SDR_VMAF_V1_MODEL), true)
@@ -59,4 +59,16 @@ test('rejects unknown schema versions, fields, duplicates and invalid boundaries
     editedBlockPolicy.replace('inspectScenesAt: 4', 'inspectScenesAt: .inf'),
     editedBlockPolicy + '  inspectScenesAt: 5\n',
   ]) assert.throws(() => parseOptimizationQualityReviewPolicy(invalid))
+})
+
+
+test('requires one integrated CAMBI receipt with exact pre-scale encoded parameters',()=>{
+  const encoded={width:640,height:480,bitDepth:10},key='cambi_hrs_1080_cmxv_17_vlt_0.06_encbd_10_ench_480_encw_640'
+  assert.equal(integratedCambiReceiptKey(['vmaf',key],encoded),key)
+  assert.equal(integratedCambiReceiptKey(['vmaf',key,'cambi'],encoded),undefined)
+  assert.equal(integratedCambiReceiptKey(['vmaf','cambi'],encoded),undefined)
+  assert.equal(integratedCambiReceiptKey([key],{...encoded,bitDepth:8}),undefined)
+  assert.equal(integratedCambiReceiptKey([key],{...encoded,width:1440}),undefined)
+  assert.equal(sameCambiEncoding(encoded,{...encoded}),true)
+  assert.equal(sameCambiEncoding(encoded,{...encoded,bitDepth:8}),false)
 })

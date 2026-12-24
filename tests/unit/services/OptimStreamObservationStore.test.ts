@@ -199,6 +199,12 @@ describe('OptimStreamObservationStore', () => {
       expect(await reopened.readProgressiveAuditBlock(identity,row,row.metricBasis,'parallel-devices',command)).toBeUndefined()
       expect(await reopened.readProgressiveAuditBlock(identity,row,row.metricBasis,'isolated',['other'])).toBeUndefined()
       await expect(store.upsertMeasured(identity,row,{probeWallMs:42,auditSample:{...sample,vmafScores:[1,2]}},()=>command)).rejects.toThrow(/Invalid or oversized/)
+      // A valid raw-frame fingerprint alone cannot authenticate a separate summary.
+      for(const incorrect of [{vmafMean:100},{vmafP5:100},{cambiMean:0}]){
+        await expect(store.upsertMeasured(identity,{...row,...incorrect},{probeWallMs:42,auditSample:sample},()=>command)).rejects.toThrow(/Invalid or oversized/)
+      }
+      expect((await reopened.readProgressiveAuditBlock(identity,row,row.metricBasis,'isolated',command))?.result.candidate)
+        .toMatchObject({vmafMean:97,vmafP5:94,cambiMean:2})
     } finally { await rm(directory,{recursive:true,force:true}) }
   })
 
@@ -723,6 +729,8 @@ test('source-only packet metrics hit across scorers and miss on binary, source, 
       sourcePacketMetricsCacheKey(cuda.source, cuda.tool, { ...scan, videoStreamIndex: 'first' }),
       sourcePacketMetricsCacheKey(cuda.source, cuda.tool, { ...scan, videoStreamIndex: 0 }),
       optimStreamMeasurementKey(['source-packet-accounting-v1', cuda.source, 'old-scorer-fingerprint', probe, 1000, []]),
+      optimStreamMeasurementKey(['source-packet-accounting-v2', cuda.source, cuda.tool.key, cuda.tool.version,
+        ['-v','error',...scan.inputArgs,'-show_entries','packet=stream_index,size,pts,duration,duration_time:packet_side_data=','-of','compact=p=1:nk=0'],null]),
     ]
     for (const key of changedKeys) {
       expect(key).not.toEqual(packetKey(cpu))
@@ -1043,4 +1051,49 @@ it('does not transfer legacy source-capped measurements to pure software quality
     await store.upsert('2'.repeat(64), { ...observation, warmSource: pureSource, candidate: { ...software, quality: 24 } })
     expect((await store.readTransferObservations(pureTarget)).map(row => row.point.quality)).toEqual([24])
   } finally { await rm(directory, { recursive: true, force: true }) }
+})
+
+
+it('round-trips constrained rates independently of pure and retains exact source-relative transfer scale', async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), 'optimstream-constrained-rate-'))
+  try {
+    const store = createOptimStreamObservationStore(directory)
+    const sourceVideo = { index: 0, codec: 'hevc', width: 1920, height: 1080, bitDepth: 10, hdrFormat: 'SDR' }
+    const source = optimStreamWarmSource('b'.repeat(64), sourceVideo, [MEASUREMENT_VERSION, 'scope'], 250000)!
+    const target = optimStreamWarmSource('c'.repeat(64), sourceVideo, [MEASUREMENT_VERSION, 'scope'], 125000)!
+    const pure = { ...candidate, encoder: 'libaom_av1', gpuId: undefined, preset: '8', measuredEncoderControl: undefined }
+    const constrained = { ...pure, measuredRateControlMode: 'libaom-constrained-quality' as const, measuredTargetRateKbps: 1000 }
+    const higher = { ...constrained, measuredTargetRateKbps: 2000 }
+    for (const point of [pure, constrained, higher]) await store.upsert(identity, { ...observation, warmSource: source, candidate: point })
+    const read = await store.read(identity)
+    expect(read).toHaveLength(3)
+    expect(read.map(row => row.candidate.measuredTargetRateKbps).sort()).toEqual([1000, 2000, undefined].sort())
+    const transfer = await store.readTransferObservations(target)
+    expect(transfer).toHaveLength(3)
+    expect(transfer.every(row => row.sourceRateRatio === 2)).toBe(true)
+    expect(transfer.map(row => row.point.measuredTargetRateKbps).sort()).toEqual([1000, 2000, undefined].sort())
+    await expect(store.upsert(identity, { ...observation, candidate: { ...pure, measuredTargetRateKbps: 1000 } })).rejects.toThrow()
+  } finally { await rm(directory, { recursive: true, force: true }) }
+})
+
+
+it('binds encoded CAMBI metadata into new scored observation identity and rejects old or mismatched audit evidence',async()=>{
+  const directory=await mkdtemp(path.join(os.tmpdir(),'optimstream-encoded-cambi-'))
+  try {
+    const {resolveOptimizationMetricBasis}=await import('@main/services/OptimizationMetricBasis')
+    const {samplePanelResponseFingerprint}=await import('@main/services/transcoding/SamplePanelResponse')
+    const metricBasis=resolveOptimizationMetricBasis({width:640,height:480,pixelFormat:'yuv420p'})
+    const cambiEncoding={width:640,height:480,bitDepth:10 as const}
+    const sample={encoder:candidate.encoder,gpuId:candidate.gpuId,preset:candidate.preset,quality:candidate.quality,measuredEncoderControl:candidate.measuredEncoderControl,measuredBitDepth:candidate.measuredBitDepth,
+      metricBasis,cambiEncoding,sampleIndex:0,outputBytes:candidate.outputBytes,sampledDurationSeconds:candidate.sampledDurationSeconds,encodingDurationMs:candidate.encodingDurationMs,vmafScores:[94,100],cambiScores:[2,2],structuralVmafScores:[94,100],sourceSelfVmaf:100,sourceCambiMean:0}
+    const row={...candidate,metricBasis,cambiEncoding,pooledStructuralVmaf:{frames:2,vmafMean:97,vmafP5:94},sampleResponseFingerprint:samplePanelResponseFingerprint([sample],metricBasis.model)}
+    const command=['-c:v','hevc_nvenc'],store=createOptimStreamObservationStore(directory)
+    await store.upsertMeasured(identity,row,{probeWallMs:42,timingMode:'isolated',auditSample:sample},()=>command)
+    expect(await store.readProgressiveAuditBlock(identity,row,metricBasis,'isolated',command)).toMatchObject({result:{sample:{cambiEncoding}}})
+    expect(await store.readProgressiveAuditBlock(identity,row,{...metricBasis,cambiContract:undefined},'isolated',command)).toBeUndefined()
+    await expect(store.upsertMeasured(identity,{...row,cambiEncoding:undefined},{probeWallMs:42},()=>command)).rejects.toThrow(/Invalid or oversized/)
+    const mismatched={...sample,cambiEncoding:{...cambiEncoding,bitDepth:8 as const}}
+    expect(samplePanelResponseFingerprint([mismatched],metricBasis.model)).not.toBe(row.sampleResponseFingerprint)
+    await expect(store.upsertMeasured(identity,row,{probeWallMs:42,auditSample:mismatched},()=>command)).rejects.toThrow(/Invalid or oversized/)
+  }finally{await rm(directory,{recursive:true,force:true})}
 })

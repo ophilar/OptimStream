@@ -26,6 +26,11 @@ export function createEncoderCapabilitySnapshotStore(directory: string) {
   return createAtomicProfileFile(directory, ENCODER_CAPABILITY_SNAPSHOT_KEY)
 }
 
+/** Derived, local measured scorer-demand evidence, separate from static encoder capabilities. */
+export function createScoringDemandSnapshotStore(directory: string) {
+  return createAtomicProfileFile(directory, 'transcoding.scoring-demand.v1')
+}
+
 function createAtomicProfileFile(directory: string, key: string) {
   const file = path.join(directory, key + '.json')
   return {
