@@ -4,7 +4,7 @@ import { applyMeasuredEncoderControl } from '@main/services/transcoding/Optimiza
 import { optimStreamGrainRankingBasis, rankAlternativeMeasuredFinalists, summarizeMeasuredOptimizationQualityChoices, matchesCurrentMeasurementCacheScope, MEASUREMENT_VERSION, OPTIMIZATION_SEARCH_VERSION } from '@main/services/MeasuredOptimizationPolicy'
 import { createOptimizationEngine } from '@main/services/OptimizationEngine'
 import { createOptimizationSolver, optimizationSolverKinds, LexicographicOptimizationSolver, CurrentAdaptiveOptimizationSolver, ConstrainedParetoOptimizationSolver, HierarchicalFamilyOptimizationSolver } from '@main/services/OptimizationSolver'
-import { activeOptimStreamSearchCatalogue, buildOptimStreamControlCatalogue, createOptimStreamControlVerification, bestInBudgetOptimStreamObservation, inBudgetOptimStreamTradeoffs, inBudgetOptimStreamChoices, buildMeasuredSearchCatalogue, nextOptimStreamProbeAsync, buildJointComparisonLadder, eligibleCalibrationSeeds, buildAvailableCandidateLadder, buildCandidateLadder, isCompleteCalibrationObservation, calibrationInventoryKey, candidateDeviceKey, candidateFamilyKey, candidateEncodingKey, buildValidatedCalibrationEntries, summarizeCalibrationCoverage, findLongestContinuousLowVmafRun, getImpossibleQualityReason, getNonDominatedMeasuredCandidates, isMeasuredCandidateValidForCalibration, meetsConfiguredQualityGate, isValidOptimizationCalibrationEntry, nextCandidateSearch, scopedCalibrationEntries, selectCalibrationRepresentatives, selectMeasuredCandidate, type CalibrationCandidateEvidence, type CandidateEncodingParameters, type MeasuredCandidate, type OptimizationCalibrationEntry } from '@main/services/MeasuredOptimizationPolicy'
+import { activeOptimStreamSearchCatalogue, buildOptimStreamControlCatalogue, createOptimStreamControlVerification, bestInBudgetOptimStreamObservation, inBudgetOptimStreamTradeoffs, inBudgetOptimStreamChoices, buildMeasuredSearchCatalogue, nextOptimStreamProbeAsync, buildJointComparisonLadder, eligibleCalibrationSeeds, buildAvailableCandidateLadder, buildCandidateLadder, isCompleteCalibrationObservation, calibrationInventoryKey, candidateDeviceKey, candidateFamilyKey, candidateEncodingKey, buildValidatedCalibrationEntries, summarizeCalibrationCoverage, findLongestContinuousLowVmafRun, getImpossibleQualityReason, getNonDominatedMeasuredCandidates, isMeasuredCandidateValidForCalibration, meetsConfiguredQualityGate, isEligibleOptimStreamRecommendation, isValidOptimizationCalibrationEntry, nextCandidateSearch, scopedCalibrationEntries, selectCalibrationRepresentatives, selectMeasuredCandidate, type CalibrationCandidateEvidence, type CandidateEncodingParameters, type MeasuredCandidate, type OptimizationCalibrationEntry } from '@main/services/MeasuredOptimizationPolicy'
 
 describe('measurement cache scope', () => {
   const cacheKey = 'a'.repeat(64), sourceSha256 = 'b'.repeat(64)
@@ -492,6 +492,12 @@ describe('selectMeasuredCandidate', () => {
     expect(meetsConfiguredQualityGate(candidate({ vmafMean: 92 }), 'maximum_savings')).toBe(false)
     expect(meetsConfiguredQualityGate(candidate({ vmafP5: 87 }), 'maximum_savings')).toBe(false)
     expect(meetsConfiguredQualityGate(candidate({ qualityRejectedReason: 'review' }), 'maximum_savings')).toBe(false)
+  })
+
+  it('uses one quality-and-positive-savings admission predicate', () => {
+    expect(isEligibleOptimStreamRecommendation(candidate({}), 'maximum_savings', 4)).toBe(true)
+    expect(isEligibleOptimStreamRecommendation(candidate({ outputBytes: 120 }), 'maximum_savings', 4)).toBe(false)
+    expect(isEligibleOptimStreamRecommendation(candidate({ vmafMean: 92 }), 'maximum_savings', 4)).toBe(false)
   })
 
   it('builds candidates only for the explicitly selected encoder policy', () => {

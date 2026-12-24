@@ -126,7 +126,7 @@ function selectProjectedRecommendationSet(rows, { axes, reference, seed, anchors
     for(const bound of bounds){
       const keys=preferredKeysByCardinality[bound.k-1]
       if(!Array.isArray(keys)||!keys.length||keys.length>bound.k||new Set(keys).size!==keys.length||
-        keys.some(key=>!byKey.has(key))||!keys.some(key=>anchorKeys.has(key)))continue
+        keys.some(key=>!byKey.has(key))||!keys.includes(seed.key)||!keys.some(key=>anchorKeys.has(key)))continue
       const vectors=keys.map(key=>byKey.get(key).values)
       const lower=vectors.reduce((sum,v,i)=>sum+marginal(v,uncoveredParetoBoxes(vectors.slice(0,i),dimensions)),0)
       if(lower>bound.lower){
@@ -150,6 +150,7 @@ function selectProjectedRecommendationSet(rows, { axes, reference, seed, anchors
 export function createMeasuredSubsetRefinement(points,{effortReference}={}){
   const initial=selectAnchoredRecommendationSet(points,{effortReference})
   const anchors=new Set(initial.qualityAnchorKeys)
+  const protectedAnchor=initial.bounds[0]?.keys[0]
   const rows=[...points].sort(keyOrder).map(row=>({...row,values:[row.mean,row.p5,row.savings,
     ...(initial.effortReference===undefined?[]:[Math.max(0,1-row.effort/initial.effortReference)])]}))
   const dims=initial.axes.length
@@ -158,6 +159,7 @@ export function createMeasuredSubsetRefinement(points,{effortReference}={}){
   const done=()=>rows.length<2||i>=rows.length-1||best.every(b=>b.gap===0)
   const update=(set,value)=>{
     const keys=set.map(row=>row.key)
+    if(protectedAnchor===undefined||!keys.includes(protectedAnchor))return
     for(let k=set.length;k<=3;k++){
       const b=best[k-1]
       if(value>b.lower||(value===b.lower&&keys.length<b.keys.length)){
@@ -176,13 +178,13 @@ export function createMeasuredSubsetRefinement(points,{effortReference}={}){
     // Include singleton improvements in the first unit's measured gain.
     if(units===0)for(const row of rows)if(anchors.has(row.key))update([row],volume(row.values))
     const a=rows[i],b=rows[j], pair=[a,b]
-    const anchored=anchors.has(a.key)||anchors.has(b.key)
+    const anchored=protectedAnchor===a.key||protectedAnchor===b.key
     const pairUtility=volume(a.values)+marginal(b.values,uncoveredParetoBoxes([a.values],dims))
     if(anchored)update(pair,pairUtility)
     const boxes=uncoveredParetoBoxes(pair.map(row=>row.values),dims)
     for(let k=j+1;k<rows.length;k++){
       const c=rows[k]
-      if(!anchored&&!anchors.has(c.key))continue
+      if(!anchored&&protectedAnchor!==c.key)continue
       const gain=marginal(c.values,boxes)
       update([...pair,c],Math.min(1,pairUtility+gain))
     }
@@ -552,7 +554,7 @@ function prepareJointOutcomeScoring(baselinePoints, dimensions, { objective, eff
       // Quality discovery maximizes only the two quality coordinates. Size
       // is a strict feasibility constraint; it is not a quality reward.
       const gain=discovery?discovery.expectedGain({mean,sd:0},{mean:p5,sd:0},{mean:-1,sd:0}):
-        Math.max(0,replacementUtility(point)-baselineUtility)
+        replacementUtility(point)-baselineUtility
       const materialPoint=outcomeResolution?(discovery?{mean:mean*100,p5:p5*100}:physical(point)):undefined
       const meaningful=outcomeResolution ? (selectedPhysical.length?selectedPhysical.some(incumbent=>
         materiallyImprovesOutcome(materialPoint,incumbent,outcomeResolution)===true):undefined) : true
@@ -787,13 +789,13 @@ export function prepareAnchoredReplacementGain(points, options = {}) {
   const dimensions = axes.length
   const byKey = new Map(points.map(point => [point.key, point]))
   const selected = selection.keys.map(key => byKey.get(key))
-  const anchors = new Set(selection.qualityAnchorKeys)
+  const protectedAnchor = selection.bounds[0]?.keys[0]
   const baseline = selection.bounds.at(-1).lower
   const values = row => [row.mean, row.p5, row.savings,
     ...(effortReference === undefined ? [] : [Math.max(0, 1 - row.effort / effortReference)])]
   const retained = selected.length < 3 ? [selected] :
     selected.map((_, i) => selected.filter((_, j) => i !== j))
-      .filter(rows => rows.some(row => anchors.has(row.key)))
+      .filter(rows => protectedAnchor !== undefined && rows.some(row => row.key === protectedAnchor))
   // Let X=log(1+e), r=effortReference and a=r/(1+r).
   // P(clamp(1-e/r,0,1)>u) = P(1-exp(X-log(1+r))>a*u)
   // for 0<=u<1. Change variables in the fourth box integral, using
@@ -1440,8 +1442,9 @@ function gaussianRecommendationOutcomes(action,{effortReference,savingsScale,qua
         return
       }
       const savings=savingsScale*(1-Math.exp(values[2]))
-      const rows=savings>0?[{key:action.key,mean:clip(values[0]),p5:clip(values[1]),savings,
-        ...(dims===4?{effort:Math.min(effortReference,Math.max(Number.MIN_VALUE,Math.expm1(values[3])))}:{})}]:[]
+      const effort=dims===4?Math.expm1(values[3]):undefined
+      const rows=savings>0&&(dims!==4||effort<=effortReference)?[{key:action.key,mean:clip(values[0]),p5:clip(values[1]),savings,
+        ...(dims===4?{effort:Math.max(Number.MIN_VALUE,effort)}:{})}]:[]
       const key=JSON.stringify(rows)
       const previous=unique.get(key)
       if(previous)previous.weight+=weight

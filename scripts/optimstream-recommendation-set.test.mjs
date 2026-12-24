@@ -148,7 +148,7 @@ test('posterior payoff equals complete recommendation selection on every shared 
           dimensions===4&&!(effort>0&&effort<=effortReference))return undefined
         const point=p('probe',mean,p5,savings,effort)
         const result=selectAnchoredRecommendationSet([...baselinePoints,point],{effortReference})
-        return {gain:Math.max(0,result.bounds.at(-1).lower-baseline)}
+        return {gain:result.bounds.at(-1).lower-baseline}
       }})
     const actual=evaluateJointPosteriorHypervolumePayoff({baselinePoints,candidateKey:'probe',channels,
       effortReference,rateScale,integrationMethod,sampleCount,randomSeed})
@@ -1628,7 +1628,7 @@ test('incremental measured subset refinement uses the same anchored utility and 
  const action={kind:'model-refinement',costSeconds:1,gainPerSecond:.4}
  assert.equal(selectRecommendationAction({probe:{kind:'probe',costSeconds:2,gainPerSecond:.2},modelRefinement:[action]}),action)
  // Exhaustive inclusion-exclusion check of all three cardinalities.
- const anchors=new Set(selected.qualityAnchorKeys), maxima=[0,0,0]
+ const anchors=new Set([selected.bounds[0].keys[0]]), maxima=[0,0,0]
  for(let mask=1;mask<2**points.length;mask++){
    const chosen=points.filter((_,i)=>mask&(1<<i))
    if(chosen.length>3||!chosen.some(p=>anchors.has(p.key)))continue

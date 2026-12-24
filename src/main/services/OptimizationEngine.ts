@@ -403,7 +403,9 @@ export function createOptimizationEngine(deadline: number | (() => number), solv
         const basis=options.feasibilityPolicy?.recommendationQualityBasis??'symmetric-filtered'
         if(!scope||!Number.isFinite(scope.sourceRate)||scope.sourceRate<=0||scope.retainedRate===undefined||
           cap===undefined||cap<=0||scope.sourceRate-scope.retainedRate!==cap)return []
-        const decisionRows=feasibilityPolicy?.recommendationEvidence?.(rows)??rows
+        const evidenceRows=feasibilityPolicy?.recommendationEvidence?.(rows)??rows
+        const decisionRows=feasibilityPolicy?.recommendationAdmission
+          ? evidenceRows.filter(feasibilityPolicy.recommendationAdmission) : evidenceRows
         return decisionRows.flatMap(row=>{
           const rate=recommendationVideoRate(row), quality=recommendationQuality(row,basis)
           const effort=recommendationEncodeEffort(row)

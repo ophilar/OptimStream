@@ -456,7 +456,9 @@ export async function compareOptimStreamReplay(policy, { catalogue, measurements
   }
   const qualityAcceptanceEvaluated = measurements.length > 0 && !measurements.some(row => row.metricBasis?.qualityContract === 'uncalibrated')
   const qualified = rows => qualityAcceptanceEvaluated
-    ? select(rows.filter(row => policy.meetsConfiguredQualityGate(row, qualityProfile))) : undefined
+    ? select(rows.filter(row => policy.isEligibleOptimStreamRecommendation
+      ? policy.isEligibleOptimStreamRecommendation(row, qualityProfile, maximumOutputBytesPerSecond)
+      : policy.meetsConfiguredQualityGate(row, qualityProfile))) : undefined
   const budgetStop = costBasis === 'probe-wall' ? 'recorded-probe-wall-budget' : 'recorded-encode-budget'
   const best = rows => qualityAcceptanceEvaluated ? select(rows) : policy.bestInBudgetOptimStreamObservation(rows, maximumOutputBytesPerSecond)
   const bestKnown = best(measurements)
@@ -3773,7 +3775,10 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       const deferToFinalists=!choice&&Number.isFinite(opportunityRate)&&opportunityRate>0&&
         Number.isFinite(proposedAcquisition?.costSeconds)&&proposedAcquisition.costSeconds>0&&
         Number.isFinite(proposedAcquisition?.gainPerSecond)&&proposedAcquisition.gainPerSecond>=0&&
-        proposedAcquisition.gainPerSecond<=opportunityRate
+        proposedAcquisition.gainPerSecond<=opportunityRate&&
+        qualificationCandidates.length===0&&estimates.length===0&&
+        qualificationEstimates.length===0&&modelPriced.length===0&&coldActions.length===0&&
+        Object.keys(unpricedAuditReasons).length===0
       contextGate(deferToFinalists?'priced-probe-below-opportunity-rate':'selected-'+(choice?.kind??'none'))
       if(progress)logAcquisitionDecision(auditAcquisitionProgress({
         qualificationDomain, eligible: qualificationCandidates.length, unpricedReasons: unpricedAuditReasons, opportunityRate, probe: proposedAcquisition, qualification:qualificationEstimates, choice,
@@ -4639,6 +4644,9 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
           traceDispatchedForecasts: Boolean(trace),
           fidelityDiscrepancies,auditDiscrepancies,completedOutputDiscrepancies:outputFeedback,matchedOutputErrors,recommendationRefinement,
           recommendationEvidence:rows=>fidelityProgress.project(rows),
+          recommendationAdmission:row => policy.isEligibleOptimStreamRecommendation
+            ? policy.isEligibleOptimStreamRecommendation(row, qualityProfile, maximumOutputBytesPerSecond)
+            : policy.meetsConfiguredQualityGate(row, qualityProfile),
           recommendationQualityBasis: grainPolicy === 'remove' ? 'primary-reference' : 'symmetric-filtered',
           recommendationSource: { sourceRate: Number(input.size) * 1000 / analysis.durationMs, retainedRate: retainedBytesPerSecond,
             effortReference: frozenEffortReference },

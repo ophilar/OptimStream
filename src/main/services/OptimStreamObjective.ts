@@ -117,6 +117,8 @@ export type OptimStreamEconomicStop = { optimisticAdditionalBytes: number; minim
 export type OptimStreamRecommendationPhase = {
   phase: 'quality-discovery' | 'recommendation-search' | 'estimated-economic-stop' | 'fallback'
   coverage: 'model-covered' | 'model-uncovered' | 'incomplete' | 'unavailable'
+  qualityCompletion?: 'supported' | 'estimated' | 'incomplete'
+  qualityStop?: { kind: 'estimated'; reason: 'no-supported-positive-quality-gain'; fullDomain: true; priced: number; total: number }
   forecasts: number
   blocking: number
   total: number
@@ -175,6 +177,8 @@ export type OptimStreamFeasibilityPolicy = {
   recommendationRefinement?: { current?: RecommendationRefinementReceipt }
   /** Paired fidelity decision projection; base-panel GP training remains separate. */
   recommendationEvidence?: (rows: readonly MeasuredCandidate[]) => readonly MeasuredCandidate[]
+  /** Single authoritative recommendation admission predicate. */
+  recommendationAdmission?: (row: MeasuredCandidate) => boolean
   fidelityDiscrepancies?: ReadonlyMap<string, PairedDiscrepancy>
   auditDiscrepancies?: ReadonlyMap<string, PairedDiscrepancy>
   completedOutputDiscrepancies?: ReadonlyMap<string, PairedDiscrepancy>
@@ -767,8 +771,10 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
     scope.sourceRate - scope.retainedRate === cap
   const anchoredDomain = policy.recommendationAcquisition && modelEconomics && vmafIncludesCambi(metricModel) && fullCeiling
   const baseRecommendationRows = measured.map(row=>row.point)
-  const recommendationRows = anchoredDomain && policy.recommendationEvidence
+  const recommendationEvidence = anchoredDomain && policy.recommendationEvidence
     ? policy.recommendationEvidence(baseRecommendationRows) : baseRecommendationRows
+  const recommendationRows = policy.recommendationAdmission
+    ? recommendationEvidence.filter(policy.recommendationAdmission) : recommendationEvidence
   const resolution = policy.outcomeResolution
   const recommendationPoints = anchoredDomain
     ? recommendationRows.flatMap(point => {
@@ -1756,12 +1762,15 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
     // area numerically with a four-dimensional recommendation volume.
     // If no four-axis action is supported, retain quality discovery; the
     // quality anchor, full-domain coverage and stopping gates are unchanged.
-    const effortAware = replacement !== undefined && replacement.effortReference !== undefined &&
-      replacement.axes.includes('encode-effort') && bestReplacement !== undefined
-    const recommendationChoice = covered || effortAware ? bestReplacement : undefined
+    const estimatedQualityStop = !covered && full && qualityBlockers === 0 &&
+      candidateKeys.size === forecastPoints.length &&
+      pricedRecommendationForecasts === forecastPoints.length &&
+      (!Number.isFinite(bestQualityRate) || bestQualityRate <= 0)
+    const qualityCompletion = covered ? 'supported' as const : estimatedQualityStop ? 'estimated' as const : 'incomplete' as const
+    const recommendationChoice = (covered || estimatedQualityStop) ? bestReplacement : undefined
     const qualityChoice = !covered && !recommendationChoice && bestQualityRate > 0 ? bestQuality : undefined
     const chosen = recommendationChoice ?? qualityChoice ?? bestQuality ?? best ?? fallback
-    const recommendationPhaseActive = Boolean((covered && replacement) || recommendationChoice)
+    const recommendationPhaseActive = Boolean((covered || estimatedQualityStop) && replacement)
     const valuationPhase = recommendationPhaseActive ? 'recommendation-search' : 'quality-discovery'
     const valuationReference = recommendationPhaseActive ? replacement?.effortReference : undefined
     const valuation = estimateTitleMarginalUtilityRate(policy.marginalUtilityReceipts ?? [], policy.marginalUtilityHistory ?? [], valuationPhase, valuationReference)
@@ -1838,9 +1847,14 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
       ...(bound ? { economicBound: { ...bound, stop, pricedForecasts: pricedRecommendationForecasts,
         minimumProbeSeconds: minimumRecommendationProbeSeconds } } : {}),
       ...(valuation ? { marginalValuation: { ...valuation, effortReference: valuationReference, phase: valuationPhase } } : {}),
-      phase: stop && !policy.jointActionAcquisition && !policy.concurrentAcquisition ? 'estimated-economic-stop' : qualityChoice || (anchoredDomain && !recommendationPoints.length && chosen) ? 'quality-discovery' : recommendationPhaseActive ? 'recommendation-search' : 'fallback',
+      phase: stop && !policy.jointActionAcquisition && !policy.concurrentAcquisition ? 'estimated-economic-stop' :
+        recommendationPhaseActive ? 'recommendation-search' : anchoredDomain ? 'quality-discovery' : 'fallback',
       ...(remainingUtility === undefined ? {} : { remainingUtility }),
       coverage: !jointQuality ? 'unavailable' : !full ? 'incomplete' : covered ? 'model-covered' : 'model-uncovered',
+      qualityCompletion,
+      ...(estimatedQualityStop ? { qualityStop: { kind: 'estimated' as const,
+        reason: 'no-supported-positive-quality-gain' as const, fullDomain: true,
+        priced: pricedRecommendationForecasts, total: forecastPoints.length } } : {}),
       forecasts: qualityForecasts, blocking: qualityBlockers, total: forecastPoints.length, missingMeasuredQuality,
       probePricing: { priced: pricedRecommendationForecasts, total: forecastPoints.length,
         ...(Number.isFinite(minimumRecommendationProbeSeconds)?{minimumCostSeconds:minimumRecommendationProbeSeconds}:{}),
