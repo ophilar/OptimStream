@@ -1,2 +1,5 @@
 # Historical synthetic video-codec fixture ID; not a credential. Only this exact match is ignored.
 ebdc68a76aa01a9a12ac45314006917a8956ffee02d6401bc1c524eb0e147112:scripts/optimization-replay.mjs:generic-api-key:160
+
+# Historical synthetic CAMBI feature-receipt column name, derived from encoded geometry; not an API credential. Exact fingerprint only.
+89643e2d810e46a9ee3ddd0ccf4f16ad756e231e062b3cdeaff0fa67b5f443f6:scripts/metric-contract.test.mjs:generic-api-key:66

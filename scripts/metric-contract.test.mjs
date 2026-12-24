@@ -63,12 +63,13 @@ test('rejects unknown schema versions, fields, duplicates and invalid boundaries
 
 
 test('requires one integrated CAMBI receipt with exact pre-scale encoded parameters',()=>{
-  const encoded={width:640,height:480,bitDepth:10},key='cambi_hrs_1080_cmxv_17_vlt_0.06_encbd_10_ench_480_encw_640'
-  assert.equal(integratedCambiReceiptKey(['vmaf',key],encoded),key)
-  assert.equal(integratedCambiReceiptKey(['vmaf',key,'cambi'],encoded),undefined)
+  const encoded={width:640,height:480,bitDepth:10}
+  const featureName=["cambi", "hrs", "1080", "cmxv", "17", "vlt", "0.06", "encbd", encoded.bitDepth, "ench", encoded.height, "encw", encoded.width].join('_')
+  assert.equal(integratedCambiReceiptKey(['vmaf',featureName],encoded),featureName)
+  assert.equal(integratedCambiReceiptKey(['vmaf',featureName,'cambi'],encoded),undefined)
   assert.equal(integratedCambiReceiptKey(['vmaf','cambi'],encoded),undefined)
-  assert.equal(integratedCambiReceiptKey([key],{...encoded,bitDepth:8}),undefined)
-  assert.equal(integratedCambiReceiptKey([key],{...encoded,width:1440}),undefined)
+  assert.equal(integratedCambiReceiptKey([featureName],{...encoded,bitDepth:8}),undefined)
+  assert.equal(integratedCambiReceiptKey([featureName],{...encoded,width:1440}),undefined)
   assert.equal(sameCambiEncoding(encoded,{...encoded}),true)
   assert.equal(sameCambiEncoding(encoded,{...encoded,bitDepth:8}),false)
 })
