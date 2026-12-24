@@ -117,8 +117,7 @@ export type OptimStreamEconomicStop = { optimisticAdditionalBytes: number; minim
 export type OptimStreamRecommendationPhase = {
   phase: 'quality-discovery' | 'recommendation-search' | 'estimated-economic-stop' | 'fallback'
   coverage: 'model-covered' | 'model-uncovered' | 'incomplete' | 'unavailable'
-  qualityCompletion?: 'supported' | 'estimated' | 'incomplete'
-  qualityStop?: { kind: 'estimated'; reason: 'no-supported-positive-quality-gain'; fullDomain: true; priced: number; total: number }
+  qualityCompletion?: 'supported' | 'incomplete'
   forecasts: number
   blocking: number
   total: number
@@ -1762,15 +1761,11 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
     // area numerically with a four-dimensional recommendation volume.
     // If no four-axis action is supported, retain quality discovery; the
     // quality anchor, full-domain coverage and stopping gates are unchanged.
-    const estimatedQualityStop = !covered && recommendationPoints.length > 0 && replacement !== undefined && full && qualityBlockers === 0 &&
-      candidateKeys.size === forecastPoints.length &&
-      pricedRecommendationForecasts === forecastPoints.length &&
-      (!Number.isFinite(bestQualityRate) || bestQualityRate <= 0)
-    const qualityCompletion = covered ? 'supported' as const : estimatedQualityStop ? 'estimated' as const : 'incomplete' as const
-    const recommendationChoice = (covered || estimatedQualityStop) ? bestReplacement : undefined
+    const qualityCompletion = covered ? 'supported' as const : 'incomplete' as const
+    const recommendationChoice = covered ? bestReplacement : undefined
     const qualityChoice = !covered && !recommendationChoice && bestQualityRate > 0 ? bestQuality : undefined
     const chosen = recommendationChoice ?? qualityChoice ?? bestQuality ?? best ?? fallback
-    const recommendationPhaseActive = Boolean((covered || estimatedQualityStop) && replacement)
+    const recommendationPhaseActive = Boolean(covered && replacement)
     const valuationPhase = recommendationPhaseActive ? 'recommendation-search' : 'quality-discovery'
     const valuationReference = recommendationPhaseActive ? replacement?.effortReference : undefined
     const valuation = estimateTitleMarginalUtilityRate(policy.marginalUtilityReceipts ?? [], policy.marginalUtilityHistory ?? [], valuationPhase, valuationReference)
@@ -1852,9 +1847,6 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
       ...(remainingUtility === undefined ? {} : { remainingUtility }),
       coverage: !jointQuality ? 'unavailable' : !full ? 'incomplete' : covered ? 'model-covered' : 'model-uncovered',
       qualityCompletion,
-      ...(estimatedQualityStop ? { qualityStop: { kind: 'estimated' as const,
-        reason: 'no-supported-positive-quality-gain' as const, fullDomain: true,
-        priced: pricedRecommendationForecasts, total: forecastPoints.length } } : {}),
       forecasts: qualityForecasts, blocking: qualityBlockers, total: forecastPoints.length, missingMeasuredQuality,
       probePricing: { priced: pricedRecommendationForecasts, total: forecastPoints.length,
         ...(Number.isFinite(minimumRecommendationProbeSeconds)?{minimumCostSeconds:minimumRecommendationProbeSeconds}:{}),

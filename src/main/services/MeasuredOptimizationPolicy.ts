@@ -19,6 +19,7 @@ import { normalizeVideoCodec } from './MediaNormalizer'
 import { OPTIMIZATION_QUALITY_PROFILES, OPTIMIZATION_QUALITY_PROFILE_LABELS, type OptimizationQualityProfile } from '../../shared/optimizationQualityProfiles'
 import { projectMeasuredOutputBytes, projectMeasuredSavingsBytes } from './OptimizationSavingsService'
 import { candidateDeviceKey, candidateFamilyKey, candidateEncodingKey } from './transcoding/OptimStreamSourceIdentity.mjs'
+import { recommendationQuality, recommendationVideoRate } from './OptimStreamRecommendationSet.mjs'
 export { candidateDeviceKey, candidateFamilyKey, candidateEncodingKey } from './transcoding/OptimStreamSourceIdentity.mjs'
 
 export { isOptimizationMetricBasis, sameOptimizationMetricContract } from './OptimizationMetricBasis'
@@ -1787,7 +1788,8 @@ export function meetsConfiguredQualityGate(
 ): boolean {
   if (!isComparableOptimStreamObservation(candidate)) return false
   const gates = QUALITY_GATES[profile]
-  return candidate.vmafMean >= gates.vmafMean && candidate.vmafP5 >= gates.vmafP5 &&
+  const quality = recommendationQuality(candidate, 'primary-reference')
+  return quality !== undefined && quality.mean >= gates.vmafMean && quality.p5 >= gates.vmafP5 &&
     (vmafIncludesCambi(candidate.metricBasis?.model) || candidate.cambiMean <= gates.cambiMean)
 }
 
@@ -1797,8 +1799,7 @@ export function isEligibleOptimStreamRecommendation(
 ): boolean {
   if (!meetsConfiguredQualityGate(candidate, profile) ||
       !(Number.isFinite(maximumOutputBytesPerSecond) && maximumOutputBytesPerSecond > 0) ||
-      !(Number.isFinite(candidate.outputBytes) && candidate.outputBytes > 0) ||
-      !(Number.isFinite(candidate.sampledDurationSeconds) && candidate.sampledDurationSeconds > 0)) return false
-  const rate = candidate.outputBytes / candidate.sampledDurationSeconds
+      !(Number.isFinite(recommendationVideoRate(candidate)) && recommendationVideoRate(candidate) > 0)) return false
+  const rate = recommendationVideoRate(candidate)
   return Number.isFinite(rate) && rate > 0 && rate < maximumOutputBytesPerSecond
 }

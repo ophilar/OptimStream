@@ -500,6 +500,19 @@ describe('selectMeasuredCandidate', () => {
     expect(isEligibleOptimStreamRecommendation(candidate({ vmafMean: 92 }), 'maximum_savings', 4)).toBe(false)
   })
 
+  it('uses the weighted panel rate rather than raw bytes for recommendation admission', () => {
+    const weighted = candidate({ outputBytes: 90, sampledDurationSeconds: 30,
+      stratifiedPanelEvidence: { target: 'declared-finite-panel', statisticalCoverage: false,
+        estimatedPopulationSeconds: 10, videoBytesPerSecond: 5, encodeSecondsPerSampleSecond: .2,
+        vmafMean: 98, vmafP5: 97, structural: { vmafMean: 98, vmafP5: 97 } } as never })
+    const raw = candidate({ outputBytes: 180, sampledDurationSeconds: 30,
+      stratifiedPanelEvidence: { target: 'declared-finite-panel', statisticalCoverage: false,
+        estimatedPopulationSeconds: 10, videoBytesPerSecond: 3, encodeSecondsPerSampleSecond: .2,
+        vmafMean: 98, vmafP5: 97, structural: { vmafMean: 98, vmafP5: 97 } } as never })
+    expect(isEligibleOptimStreamRecommendation(weighted, 'maximum_savings', 4)).toBe(false)
+    expect(isEligibleOptimStreamRecommendation(raw, 'maximum_savings', 4)).toBe(true)
+  })
+
   it('builds candidates only for the explicitly selected encoder policy', () => {
     expect(buildCandidateLadder('hevc', 'software').every(item => item.encoder === 'x265')).toBe(true)
     expect(buildCandidateLadder('hevc', 'hardware', 'nvenc_h265').every(item => item.encoder === 'nvenc_h265')).toBe(true)
