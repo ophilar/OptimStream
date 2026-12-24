@@ -1748,11 +1748,22 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
       (point.stratifiedPanelEvidence!==undefined || recommendationVideoRate(point) < cap) && !recommendationQuality(point, recommendationBasis)).length
     const full = resolvedTrajectory && !policy.coverageOnly && missingMeasuredQuality === 0 && qualityForecasts === forecastPoints.length
     const covered = Boolean(jointQuality && recommendationPoints.length && full && qualityBlockers === 0)
-    const qualityChoice = !covered && bestQualityRate > 0 ? bestQuality : undefined
-    const recommendationChoice = covered ? bestReplacement : undefined
-    const chosen = qualityChoice ?? recommendationChoice ?? bestQuality ?? best ?? fallback
-    const valuationPhase = covered ? 'recommendation-search' : 'quality-discovery'
-    const valuationReference = covered ? replacement?.effortReference : undefined
+    // Coverage is a statement about unresolved quality space, not an action
+    // admission gate. Once the measured feasible anchor set has a compatible
+    // effort axis, every forecastable coordinate is already ranked against
+    // that same anchored four-axis replacement geometry above. Let its best
+    // positive action compete now: never compare a two-dimensional quality
+    // area numerically with a four-dimensional recommendation volume.
+    // If no four-axis action is supported, retain quality discovery; the
+    // quality anchor, full-domain coverage and stopping gates are unchanged.
+    const effortAware = replacement !== undefined && replacement.effortReference !== undefined &&
+      replacement.axes.includes('encode-effort') && bestReplacement !== undefined
+    const recommendationChoice = covered || effortAware ? bestReplacement : undefined
+    const qualityChoice = !covered && !recommendationChoice && bestQualityRate > 0 ? bestQuality : undefined
+    const chosen = recommendationChoice ?? qualityChoice ?? bestQuality ?? best ?? fallback
+    const recommendationPhaseActive = Boolean((covered && replacement) || recommendationChoice)
+    const valuationPhase = recommendationPhaseActive ? 'recommendation-search' : 'quality-discovery'
+    const valuationReference = recommendationPhaseActive ? replacement?.effortReference : undefined
     const valuation = estimateTitleMarginalUtilityRate(policy.marginalUtilityReceipts ?? [], policy.marginalUtilityHistory ?? [], valuationPhase, valuationReference)
     // Upper bound the utility of ANY future set within this frozen reference.
     // The first probe alone must cost more than the entire remaining volume.
@@ -1827,7 +1838,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
       ...(bound ? { economicBound: { ...bound, stop, pricedForecasts: pricedRecommendationForecasts,
         minimumProbeSeconds: minimumRecommendationProbeSeconds } } : {}),
       ...(valuation ? { marginalValuation: { ...valuation, effortReference: valuationReference, phase: valuationPhase } } : {}),
-      phase: stop && !policy.jointActionAcquisition && !policy.concurrentAcquisition ? 'estimated-economic-stop' : qualityChoice || (anchoredDomain && !recommendationPoints.length && chosen) ? 'quality-discovery' : covered && replacement ? 'recommendation-search' : 'fallback',
+      phase: stop && !policy.jointActionAcquisition && !policy.concurrentAcquisition ? 'estimated-economic-stop' : qualityChoice || (anchoredDomain && !recommendationPoints.length && chosen) ? 'quality-discovery' : recommendationPhaseActive ? 'recommendation-search' : 'fallback',
       ...(remainingUtility === undefined ? {} : { remainingUtility }),
       coverage: !jointQuality ? 'unavailable' : !full ? 'incomplete' : covered ? 'model-covered' : 'model-uncovered',
       forecasts: qualityForecasts, blocking: qualityBlockers, total: forecastPoints.length, missingMeasuredQuality,
@@ -1844,7 +1855,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
         minimumEstimatedProbeCostBytes: bound.minimumCost * scale })
       return undefined
     }
-    const rates=covered?replacementMaterialRates:qualityMaterialRates
+    const rates=recommendationPhaseActive?replacementMaterialRates:qualityMaterialRates
     const exploration=rates.priced?{
       candidatesEvaluated:candidatesVisited,positiveGainFraction:rates.positive/rates.priced,
       largestExpectedGainPerSecond:rates.largest,

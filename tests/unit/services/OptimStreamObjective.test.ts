@@ -1414,3 +1414,48 @@ it('keeps the full-domain acquisition phase and exact rate score under restricte
   expect(restricted.phase.total).toBe(pending.length)
   expect(restricted.phase.remainingUtility).toBeUndefined()
 })
+
+
+it('admits four-axis fast feasible alternatives before whole-domain quality coverage', () => {
+  // Synthetic conditional rate/quality contrasts represent the observed failure
+  // pattern: a fast oversize hardware probe and slower feasible software anchor.
+  const sw = (preset: string, quality: number): CandidateEncodingParameters => ({ encoder:'libaom_av1', preset, quality, measuredBitDepth:10 })
+  const hw = (quality: number): CandidateEncodingParameters => ({ encoder:'qsv_h265', gpuId:'intel', preset:'slow', quality, measuredBitDepth:10 })
+  const anchor = sw('4',37)
+  const oversized = hw(23), hardwareFeasible = hw(30), faster = hw(27), higherQuality = sw('4',36), other = hw(40)
+  const rows = [
+    measured(anchor,{outputBytes:86,vmafMean:96.4,vmafP5:94.3,encodingDurationMs:13800}),
+    measured(oversized,{outputBytes:159,vmafMean:97.5,vmafP5:95.9,encodingDurationMs:800}),
+    measured(hardwareFeasible,{outputBytes:55,vmafMean:92.8,vmafP5:90.0,encodingDurationMs:760}),
+  ]
+  const catalogue=[anchor,oversized,hardwareFeasible,faster,higherQuality,other]
+  const run = (evidence: MeasuredCandidate[], eligible: CandidateEncodingParameters[], domain = catalogue) => {
+    const onRecommendationPhase=vi.fn()
+    const result=solveOptimStreamProbe(domain,eligible,evidence,evidence.map(row=>({point:row,probeMs:row.encoder==='qsv_h265'?2500:7000})),100,
+      undefined,false,createOptimStreamPosteriorCache(),[],{
+        history:[],metricModel:'vmaf_v1.0.16_3d0h',recommendationQualityBasis:'primary-reference',recommendationAcquisition:true,
+        jointActionAcquisition:true,recommendationSource:{sourceRate:100,retainedRate:0},economics:{sourceDurationSeconds:10},
+        deferRestrictedForecasts:true,activateStopping:true,onRecommendationPhase})
+    return {result,phase:onRecommendationPhase.mock.lastCall![0]}
+  }
+  const active=run(rows,[faster,higherQuality])
+  expect(active.phase).toMatchObject({phase:'recommendation-search',coverage:'incomplete',optimalityCertified:false})
+  expect(active.phase.remainingUtility).toBeUndefined()
+  expect(active.result?.point).toEqual(faster)
+  expect(active.result?.prediction?.recommendationAcquisition?.axes).toEqual(['mean','p5','savings','encode-effort'])
+  expect(active.result?.prediction?.recommendationAcquisition?.gainPerSecond).toBeGreaterThan(0)
+  // Higher quality remains a valued, legal action on the same frozen geometry;
+  // it is not filtered out by a speed-first gate or a fabricated time cap.
+  const quality=run(rows,[higherQuality])
+  expect(quality.result?.point).toEqual(higherQuality)
+  expect(quality.result?.prediction?.recommendationAcquisition?.axes).toEqual(active.result?.prediction?.recommendationAcquisition?.axes)
+  const noAnchor=run(rows.map(row=>({...row,outputBytes:row.outputBytes*2})),[faster,higherQuality])
+  expect(noAnchor.phase.phase).toBe('quality-discovery')
+  expect(noAnchor.result?.prediction?.recommendationAcquisition).toBeUndefined()
+  const softwareLower=sw('8',43), softwareNear=sw('8',38)
+  const noEffortRows=[...rows,measured(softwareLower,{outputBytes:62,vmafMean:94.4,vmafP5:90.2}),
+    measured(softwareNear,{outputBytes:84,vmafMean:95.9,vmafP5:92.7})].map(row=>({...row,encodingDurationMs:undefined}))
+  const noEffort=run(noEffortRows,[faster,higherQuality],[...catalogue,softwareLower,softwareNear])
+  expect(noEffort.phase.phase).toBe('quality-discovery')
+  expect(noEffort.result?.prediction?.recommendationAcquisition).toBeUndefined()
+})

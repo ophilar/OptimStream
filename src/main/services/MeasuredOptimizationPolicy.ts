@@ -31,7 +31,7 @@ export { OPTIMIZATION_QUALITY_PROFILES, type OptimizationQualityProfile } from '
 // Version 35 adds explicitly identified constrained-rate measurements and source-normalized covariance.
 // Version 36 binds model-aware active-picture geometry; version 37 binds encoded-side integrated CAMBI.
 export const MEASUREMENT_VERSION = 37
-export const OPTIMIZATION_SEARCH_VERSION = 80
+export const OPTIMIZATION_SEARCH_VERSION = 81
 export const OPTIMSTREAM_DEFAULT_SEARCH_BUDGET_MS = 5 * 60 * 1000
 /** Hard bound on expensive full-sample evaluations in each encoder/preset domain. */
 export const MAX_MEASURED_CANDIDATES_PER_PRESET = 5
