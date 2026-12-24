@@ -4377,7 +4377,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     let committedAuditPanel, pendingAuditExpansion, protectedAuditPanel
     let acquisitionWallMs = 0
     let completedProbeWallMs = 0
-    const reconcileFinalistReserve = reason => {
+    const reconcileFinalistReserve = async reason => {
       if (!evidenceDrivenReserve || searchBudgetMs === undefined || searchSignal.aborted) return
       const rows = anchoredSolver ? fidelityProgress.project(measured) : measured
       const byKey = new Map(rows.map(row=>[policy.candidateEncodingKey(row),row]))
@@ -4413,6 +4413,17 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
           .map(choice=>policy.candidateEncodingKey(choice.candidate))
         const fallback = policy.rankAlternativeMeasuredFinalists(rows,maximumOutputBytesPerSecond,qualityProfile,economics)[0]
         if(fallback) keys.push(policy.candidateEncodingKey(fallback))
+      }
+      // Hydrate only nominated audit prefixes before pricing their remaining
+      // blocks. The receipt cache validates source-bound identity,
+      // metric contract, timing mode and command fingerprint; missing or
+      // incompatible prefixes remain cold actions.
+      const hydrateKeys = [...new Set([...keys, ...(reenteringAfterPanel ? replacementKeys : [])])]
+      if (reusableAuditCache && stagingDiscovery && progressiveBlocks.length && hydrateKeys.length) {
+        await Promise.all(hydrateKeys.map(key => {
+          const candidate = byKey.get(key)
+          return candidate ? qualificationReceipts.hydratePrefix(candidate, progressiveBlocks.length, searchSignal) : undefined
+        }))
       }
       const reserveRole = key=>{
         const baseMs = probeWallMsByCandidate.get(key)
@@ -4459,7 +4470,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         releasedMs:Math.max(0,previousMs-budget.reserveMs),availableMs:Math.max(0,budget.tuningDeadline-performance.now())}
       trace?.('finalist-reserve-planned',lastFinalistReserve)
     }
-    reconcileFinalistReserve('initial-evidence')
+    await reconcileFinalistReserve('initial-evidence')
     const admitProspectiveAuditExpansion = (decision,nomination) => {
       if(!stagingDiscovery||!evidenceDrivenReserve||searchBudgetMs===undefined||!committedAuditPanel||!nomination.points.length)return true
       const prospective=nomination.points.map((candidate,index)=>({key:policy.candidateEncodingKey(candidate),candidate,nextBlock:0,
@@ -4666,7 +4677,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       refineBeforeProbe: modules.options.jointPanelCapture ? undefined : async (decision,probeNomination) => {
         reentryProbeSelected=false
         const action = await learnFidelity(decision,probeNomination)
-        if (action === true) reconcileFinalistReserve('measured-fidelity-or-qualification')
+        if (action === true) await reconcileFinalistReserve('measured-fidelity-or-qualification')
         if (reenteringAfterPanel && (action==='defer-to-finalists' || !action&&!reentryProbeSelected)) {
           reentryStoppedForValue=true
           trace?.('finalist-reserve-reentry-end',{reason:'no-worthwhile-comparable-action'})
@@ -4680,7 +4691,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       },
       jointEconomicStop:()=>jointEconomicStopReceipt(latestJointEconomics,Number(input.size)),
       async afterMeasurement() {
-        if (evidenceDrivenReserve) { reconcileFinalistReserve('measured-probe'); return }
+        if (evidenceDrivenReserve) { await reconcileFinalistReserve('measured-probe'); return }
         if (modules.options.jointPanelCapture || !audit || searchBudgetMs === undefined || !completeProbeMs.length) return
         // Reserve all objective roles, even if today's provisional winners
         // coincide: subsequent tuning may separate them. Use the canonical
