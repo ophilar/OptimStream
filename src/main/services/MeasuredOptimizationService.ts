@@ -39,6 +39,9 @@ import { planMeasuredSampleWindows, planTuningWindows, planNextRefinedTuningWind
 export { planMeasuredSampleWindows, summarizeStratifiedPanel, finitePanelBounds, isFinitePanelBounds, type SampleWindow } from './transcoding/MeasuredSamplePlan'
 export { CandidateMeasurementError }
 
+/** The verified native lossless reference consumed by the frame scorer. */
+export const NATIVE_SCORING_REFERENCE_CODEC = 'ffv1' as const
+
 /** The ordinary pinned VMAFx scorer is the actual built-in class, not an
  * injected research scorer or a name/backend supplied by a caller. */
 export function isBuiltinVmafxFrameMetricScorer(scorer:unknown):boolean {
@@ -1013,7 +1016,7 @@ export class MeasuredOptimizationService {
     const trim = 'trim=duration=' + window.durationSeconds + ',setpts=PTS-STARTPTS'
     await this.processRunner.run(binary, buildMeasuredCandidateArgs([
       '-n', '-v', 'error', '-noauto_conversion_filters', '-i', '<input>', '-map', '0:V:0',
-      '-fps_mode', 'passthrough', '-c:v', 'ffv1', '-threads', '1', '-pix_fmt', pixelFormat,
+      '-fps_mode', 'passthrough', '-c:v', NATIVE_SCORING_REFERENCE_CODEC, '-threads', '1', '-pix_fmt', pixelFormat,
       ...(layoutFilter ? ['-vf', layoutFilter, '-color_range', 'pc'] : []), '<output>',
     ], source, file, window), signal)
     // The rawvideo framehash output and native showinfo observations can
@@ -1932,7 +1935,7 @@ export class MeasuredOptimizationService {
                 const [raw, structural] = vmafxBatch ? await request.stageScheduler!.runScoringBatch!(
                   JSON.stringify([await this.getMeasurementFingerprint(request.signal), metric, referenceSamples[index].width,referenceSamples[index].height,
                     referenceSamples[index].pixelFormat,outputSample.width,outputSample.height,outputSample.pixelFormat,expectedFrames,scoringWindow.durationSeconds,GRAIN_REMOVAL_FILTER,
-                    scoringReferences[index] ? 'ffv1' : 'unverified-reference-decoder', ENCODER_PROBES[candidate.encoder]?.codec]),
+                    scoringReferences[index] ? NATIVE_SCORING_REFERENCE_CODEC : 'unverified-reference-decoder', ENCODER_PROBES[candidate.encoder]?.codec]),
                   request.signal, admission => score(admission.capacity), stageTiming) : await score(2)
                 const validated = { primary: this.validateFrameScores(raw, expectedFrames),
                   structural: this.validateFrameScores(structural, expectedFrames) }

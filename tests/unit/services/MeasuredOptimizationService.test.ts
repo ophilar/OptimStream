@@ -1626,6 +1626,13 @@ it('checks exact configured VMAFx decoder listing without implying bitstream qua
   const { parseFfmpegVideoDecoderCodecs, requireFfmpegVideoDecoders } = await import('@main/services/transcoding/FfmpegFilterCapabilities')
   const hevcOnly = 'Decoders:\n V..... hevc HEVC (High Efficiency Video Coding)\n A..... av1 Audio decoy\n'
   const mixed = hevcOnly + ' V....D libdav1d dav1d AV1 decoder (codec av1)\n'
+  const { NATIVE_SCORING_REFERENCE_CODEC } = await import('@main/services/MeasuredOptimizationService')
+  const bridge = ' V..... ffv1 FFV1 lossless reference decoder\n'
+  expect(() => requireFfmpegVideoDecoders(hevcOnly + bridge, [NATIVE_SCORING_REFERENCE_CODEC, 'hevc'])).not.toThrow()
+  expect(() => requireFfmpegVideoDecoders(hevcOnly, [NATIVE_SCORING_REFERENCE_CODEC, 'hevc'])).toThrow('ffv1')
+  expect(() => requireFfmpegVideoDecoders(bridge, [NATIVE_SCORING_REFERENCE_CODEC, 'hevc'])).toThrow('hevc')
+  expect(() => requireFfmpegVideoDecoders(hevcOnly + bridge, ['mpeg4'])).toThrow('mpeg4')
+
   expect([...parseFfmpegVideoDecoderCodecs(hevcOnly)]).toEqual(['hevc'])
   expect(() => requireFfmpegVideoDecoders(hevcOnly, ['hevc', 'av1'])).toThrow('av1')
   expect(() => requireFfmpegVideoDecoders(mixed, ['hevc', 'av1'])).not.toThrow()

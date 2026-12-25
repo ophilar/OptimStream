@@ -1441,6 +1441,37 @@ test('ordinary short AVI uses descriptor decoding and verified native scoring re
     assert.ok(report.measurements.length>0,'actual measured native frame evidence required')
     assert.ok(report.measurements.every(row=>Number.isFinite(row.vmafMean)&&Number.isFinite(row.vmafP5)))
     assert.equal(report.selectionReceipts?.length??0,0,'short source cannot fabricate independent output qualification')
+    if(env.OPTIMSTREAM_VMAFX_FFMPEG&&env.OPTIMSTREAM_VMAFX_BACKEND){
+      // Reuse a genuinely measured coordinate, the same isolated input/store
+      // and actual capability/scorer identity. The grouped route must require
+      // the FFV1 bridge and encoded target, not direct MPEG-4 from VMAFx.
+      const observed=report.measurements[0]
+      const point=Object.fromEntries(['encoder','gpuId','preset','quality','measuredBitDepth','measuredRateControlMode',
+        'measuredTargetRateKbps','measuredEncoderControl'].flatMap(key=>observed[key]===undefined?[]:[[key,observed[key]]]))
+      const capture={metric:'v1',groupedQualification:true,positions:[.5],durationSeconds:1,points:[point],
+        expectedCapabilityFingerprint:report.hardwareSnapshotFingerprint,expectedMeasurementFingerprint:report.measurementFingerprint}
+      const options={...request,capture,expectedCapabilityFingerprint:capture.expectedCapabilityFingerprint,
+        expectedMeasurementFingerprint:capture.expectedMeasurementFingerprint}
+      const oldStore=process.env.OPTIMSTREAM_DATA_DIR,oldOther=process.env.TOTALITY_OPTIMSTREAM_DATA_DIR
+      try {
+        process.env.OPTIMSTREAM_DATA_DIR=store;delete process.env.TOTALITY_OPTIMSTREAM_DATA_DIR
+        const {measureLocalVideo}=await import('./optimization-measure-synthetic.mjs')
+        const trace=[];options.trace=event=>trace.push(event)
+        const grouped=await withPolicy((policy,measurement,_,modules)=>measureLocalVideo(policy,measurement,modules,source),true,options)
+        const inventory=trace.find(event=>event.stage==='scorer-decoder-inventory')
+        assert.deepEqual(inventory?.requiredDecoders,['ffv1','hevc'])
+        assert.equal(grouped.sourceIdentity.key,identity.key)
+        assert.equal(grouped.contentSha256,createHash('sha256').update(original).digest('hex'))
+        assert.equal(grouped.measurements.length,1)
+        assert.equal(grouped.measurements[0].incompleteMeasurement,false)
+        assert.ok(Number.isFinite(grouped.measurements[0].vmafMean)&&Number.isFinite(grouped.measurements[0].vmafP5))
+        assert.equal(grouped.sampleSoftwareDecode.byProbe[0].windows[0].status,'passed')
+        assert.equal(grouped.selectionReceipts?.length??0,0)
+      } finally {
+        if(oldStore===undefined)delete process.env.OPTIMSTREAM_DATA_DIR;else process.env.OPTIMSTREAM_DATA_DIR=oldStore
+        if(oldOther===undefined)delete process.env.TOTALITY_OPTIMSTREAM_DATA_DIR;else process.env.TOTALITY_OPTIMSTREAM_DATA_DIR=oldOther
+      }
+    }
     assert.deepEqual(readFileSync(source),original)
     for(const invalid of [bad,playlist]){
       const rejected=runStandalone(['--request','-'],{env,input:JSON.stringify({...request,sourcePath:invalid,expectedSourceKey:undefined}),timeout:15000})

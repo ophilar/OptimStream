@@ -2289,7 +2289,10 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     encoderPolicy, selectedGpuId, nativeBitDepth, metricDomain: metricBasis?.domain, grainPolicy, legacyCapture, capturePoints: capture?.points })
   if (capture) catalogue = resolveBenchmarkCapturePoints(policy, catalogue, capture.points, nativeBitDepth)
   if (capture?.groupedQualification && modules.configuredFrameMetricScorer) {
-    const requiredDecoders = [...new Set([video.codec_name,
+    // Native scoring consumes the verified stock-decoded lossless reference,
+    // never the original container/codec. Its distorted side is the actual
+    // candidate target codec; source decoding remains the stock authority.
+    const requiredDecoders = [...new Set([measurement.NATIVE_SCORING_REFERENCE_CODEC,
       ...catalogue.map(point => modules.registry.ENCODER_PROBES[point.encoder].codec)])]
     await modules.configuredFrameMetricScorer.requireVideoDecoders(modules.ffmpeg, requiredDecoders, signal)
     trace?.('preflight', { stage: 'scorer-decoder-inventory', requiredDecoders, qualification: 'inventory-only' })
