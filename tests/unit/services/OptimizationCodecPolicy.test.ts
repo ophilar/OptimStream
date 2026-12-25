@@ -170,6 +170,29 @@ it('rejects extra output streams against the approved selection even when declar
   expect(()=>verifyPlannedStreams(original,{...output,audioTracks:original.audioTracks},selection,{encoder:'copy'})).toThrow(/expected 1 audio/)
 })
 
+it('preserves unspecified retained audio and subtitle language across containers without accepting a different language',()=>{
+  const source=analysis('H.264'),output=analysis('AV1')
+  const audio={index:1,codec:'ac3',channels:2,channelLayout:'stereo',bitrateKbps:224,sampleRate:48000,
+    isDefault:true,hasObjectAudio:false,timestampPrecisionMs:1/48}
+  const subtitle={index:2,codec:'subrip',isDefault:false,isForced:false}
+  const options={optimizationMode:'transcode' as const,targetCodec:'av1' as const}
+  const params={encoder:'svt_av1',expectedAudioCount:1,expectedSubtitleCount:1}
+  const tagged=(audioLanguage?:string,subtitleLanguage?:string)=>({...source,audioTracks:[{...audio,language:audioLanguage}],
+    subtitleTracks:[{...subtitle,language:subtitleLanguage}]})
+  const encoded=(audioLanguage?:string,subtitleLanguage?:string)=>({...output,
+    audioTracks:[{...audio,language:audioLanguage,timestampPrecisionMs:1,durationMs:157248}],
+    subtitleTracks:[{...subtitle,language:subtitleLanguage}]})
+  expect(()=>verifyPlannedStreams(tagged('und','und'),encoded(),options,params)).not.toThrow()
+  expect(()=>verifyPlannedStreams(tagged(),encoded('und','und'),options,params)).not.toThrow()
+  expect(()=>verifyPlannedStreams(tagged('eng','heb'),encoded('en','he'),options,params)).not.toThrow()
+  for(const [from,to] of [['eng','heb'],['und','eng'],['eng',undefined],['und','mul'],['und','zxx']]){
+    expect(()=>verifyPlannedStreams(tagged(from,'und'),encoded(to),options,params)).toThrow(/Retained audio/)
+    expect(()=>verifyPlannedStreams(tagged('und',from),encoded(undefined,to),options,params)).toThrow(/Retained subtitle/)
+  }
+  const changedTitle={...encoded(),audioTracks:[{...audio,title:'Different title'}]}
+  expect(()=>verifyPlannedStreams(tagged('und','und'),changedTitle,options,params)).toThrow(/Retained audio/)
+})
+
 it('rejects invalid duration evidence before invoking the full-file decode boundary',async()=>{
   const source=analysis('HEVC')
   source.video={...source.video!,durationMs:100_000,timestampPrecisionMs:1}
