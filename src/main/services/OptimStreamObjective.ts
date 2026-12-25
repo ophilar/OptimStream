@@ -246,6 +246,9 @@ export type OptimStreamProbePrediction = {
    * independently visible in replayInputs.mode; stopping remains separate. */
   jointPayoffShadow?: {
     expectedRawGain: number
+    payoffKind?: 'expected-positive-part-hypervolume-improvement'
+    expectedSignedRawGain?: number
+    expectedSignedRawGainUnavailableReason?: 'materiality-uses-second-joint-aggregate'
     expectedMeaningfulGain?: number
     meaningfulProbability?: number
     feasibleProbability: number
@@ -254,7 +257,7 @@ export type OptimStreamProbePrediction = {
     integrationMethod?: 'gauss-hermite' | 'monte-carlo'
     sampleCount?: number
     replicateCount?: number
-    monteCarloStandardError?: { rawGain: number; meaningfulGain?: number }
+    monteCarloStandardError?: { rawGain: number; meaningfulGain?: number; signedRawGain?: number }
     evidence: 'joint-posterior-hypervolume-payoff-replay'
     statisticalCoverage: false
     optimalityCertified: false

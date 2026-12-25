@@ -44,21 +44,50 @@ test('prepared posterior replacement exactly matches a complete selector on ever
       const actual = evaluateJointPosteriorHypervolumePayoff({
         baselinePoints, candidateKey, effortReference, ...integration,
       })
-      const expected = evaluateJointGaussianPayoff({ ...integration, payoff:([mean,p5,logRate,logEffort])=>{
+      const expected = evaluateJointGaussianPayoff({ ...integration, trackMeaningful:true, payoff:([mean,p5,logRate,logEffort])=>{
         const savings=-Math.expm1(logRate)
         const effort=dimensions===4 ? Math.expm1(logEffort) : undefined
         if (![mean,p5].every(v=>Number.isFinite(v)&&v>=0&&v<=1) ||
           !Number.isFinite(savings)||savings<=0||savings>1||
-          dimensions===4&&!(Number.isFinite(effort)&&effort>0&&effort<=effortReference))return undefined
+          dimensions===4&&!(Number.isFinite(effort)&&effort>0))return undefined
         const candidate={key:candidateKey,mean,p5,savings,...(dimensions===4?{effort}:{})}
         const utility=selectAnchoredRecommendationSet([...baselinePoints,candidate],{effortReference}).bounds.at(-1).lower
-        return {gain:Math.max(0,utility-baseline)}
+        const signed=utility-baseline
+        return {gain:signed,meaningful:signed>0}
       } })
       assert.equal(actual?.baselineAnchoredHypervolume,baseline)
-      for(const key of ['expectedRawGain','feasibleProbability','scenarios','monteCarloStandardError'])
+      for(const key of ['feasibleProbability','scenarios'])
         assert.deepEqual(actual?.[key],expected?.[key], JSON.stringify({dimensions,dependence,c,key}))
+      assert.equal(actual?.expectedRawGain,expected?.expectedMeaningfulGain)
+      assert.equal(actual?.expectedSignedRawGain,expected?.expectedRawGain)
+      assert.equal(actual?.monteCarloStandardError.rawGain,expected?.monteCarloStandardError.meaningfulGain)
+      assert.equal(actual?.monteCarloStandardError.signedRawGain,expected?.monteCarloStandardError.rawGain)
     }
   }
+})
+
+test('forced faster feasible coverage preserves signed HV displacement separately from posterior EI',()=>{
+  const points=[p('quality',.99,.98,.1,2),p('compact',.96,.93,.8,1),p('fast',.96,.95,.4,.2),
+    p('other-anchor',.98,.99,.09,1.8)]
+  const candidate=p('new-faster',.95,.92,.001,.001),effortReference=3.5
+  const before=selectAnchoredRecommendationSet(points,{effortReference})
+  const after=selectAnchoredRecommendationSet([...points,candidate],{effortReference})
+  const delta=after.bounds.at(-1).lower-before.bounds.at(-1).lower
+  assert.deepEqual(before.keys,['other-anchor','fast','compact'])
+  assert.deepEqual(after.keys,['other-anchor','new-faster','compact'])
+  assert.ok(Math.abs(delta-(-.08777979257142854))<1e-14)
+  const checkpoint={baselinePoints:points,candidateKey:candidate.key,effortReference,
+    channels:[{mean:candidate.mean,sd:0},{mean:candidate.p5,sd:0},{mean:Math.log1p(-candidate.savings),sd:0},
+      {mean:Math.log1p(candidate.effort),sd:0}],approximationExpectedGain:0,observedOutcome:candidate}
+  const result=evaluateJointPosteriorHypervolumePayoff(checkpoint)
+  assert.equal(result.feasibleProbability,1)
+  assert.equal(result.expectedRawGain,0)
+  assert.ok(Math.abs(result.expectedSignedRawGain-delta)<1e-14)
+  assert.equal(result.payoffKind,'expected-positive-part-hypervolume-improvement')
+  const replay=compareJointPosteriorPayoffReplay([checkpoint]).checkpoints[0]
+  assert.equal(replay.realizedRawGain,0)
+  assert.equal(replay.realizedSignedRawGain,delta)
+  assert.ok(Math.abs(replay.expectedSignedRawJointGain-delta)<1e-14)
 })
 
 test('quality-discovery posterior and replay reward only quality on the feasible domain', () => {
@@ -140,21 +169,24 @@ test('posterior payoff equals complete recommendation selection on every shared 
     const rateScale=.9
     const integrationMethod='monte-carlo',sampleCount=128,randomSeed='bound-equality'
     const baseline=selectAnchoredRecommendationSet(baselinePoints,{effortReference}).bounds.at(-1).lower
-    const expected=evaluateJointGaussianPayoff({channels,integrationMethod,sampleCount,randomSeed,
+    const expected=evaluateJointGaussianPayoff({channels,integrationMethod,sampleCount,randomSeed,trackMeaningful:true,
       payoff:([mean,p5,logRate,logEffort])=>{
         const savings=rateScale * -Math.expm1(logRate)
         const effort=dimensions===4?Math.expm1(logEffort):undefined
         if(!(mean>=0&&mean<=1&&p5>=0&&p5<=1&&savings>0&&savings<=1)||
-          dimensions===4&&!(effort>0&&effort<=effortReference))return undefined
+          dimensions===4&&!(effort>0))return undefined
         const point=p('probe',mean,p5,savings,effort)
         const result=selectAnchoredRecommendationSet([...baselinePoints,point],{effortReference})
-        return {gain:result.bounds.at(-1).lower-baseline}
+        const signed=result.bounds.at(-1).lower-baseline
+        return {gain:signed,meaningful:signed>0}
       }})
     const actual=evaluateJointPosteriorHypervolumePayoff({baselinePoints,candidateKey:'probe',channels,
       effortReference,rateScale,integrationMethod,sampleCount,randomSeed})
-    assert.equal(actual.expectedRawGain,expected.expectedRawGain)
+    assert.equal(actual.expectedRawGain,expected.expectedMeaningfulGain)
+    assert.equal(actual.expectedSignedRawGain,expected.expectedRawGain)
     assert.equal(actual.feasibleProbability,expected.feasibleProbability)
-    assert.deepEqual(actual.monteCarloStandardError,expected.monteCarloStandardError)
+    assert.equal(actual.monteCarloStandardError.rawGain,expected.monteCarloStandardError.meaningfulGain)
+    assert.equal(actual.monteCarloStandardError.signedRawGain,expected.monteCarloStandardError.rawGain)
   }
 })
 
@@ -197,6 +229,8 @@ test('joint posterior payoff applies materiality and hypervolume to the same dra
   assert.ok((result?.expectedRawGain??0)>0)
   assert.ok((result?.expectedMeaningfulGain??0)>0)
   assert.equal(result?.meaningfulProbability,1)
+  assert.equal(result.expectedSignedRawGain,undefined)
+  assert.equal(result.expectedSignedRawGainUnavailableReason,'materiality-uses-second-joint-aggregate')
 })
 
 test('joint payoff supports five-point normal quadrature for boundary sensitivity replay', () => {
@@ -335,6 +369,11 @@ test('joint payoff does not silently drop an unnormalised effort axis', () => {
   const baseline=[p('base',.9,.88,.2,.4)]
   assert.equal(evaluateJointPosteriorHypervolumePayoff({baselinePoints:baseline,candidateKey:'probe',channels}),undefined)
   assert.ok(evaluateJointPosteriorHypervolumePayoff({baselinePoints:baseline,candidateKey:'probe',channels,effortReference:1}))
+  const slow=evaluateJointPosteriorHypervolumePayoff({baselinePoints:baseline,candidateKey:'slow',effortReference:1,
+    channels:[{mean:.89,sd:0},{mean:.87,sd:0},{mean:Math.log(.5),sd:0},{mean:Math.log1p(2),sd:0}]})
+  assert.equal(slow.feasibleProbability,1)
+  assert.equal(slow.expectedRawGain,0)
+
 })
 
 test('joint payoff excludes physically impossible negative-rate draws', () => {
@@ -381,14 +420,21 @@ test('joint replay distinguishes observed infeasibility from unknown payoff', ()
     assert.equal(row?.rawRegret,undefined)
     assert.equal(row?.meaningfulRegret,undefined)
   }
-  for (const outcome of [{mean:.9,p5:.85,savings:0,effort:.2},
-    {mean:.9,p5:.85,savings:.5,effort:2}]) {
-    const row=replay(outcome)
-    assert.equal(row?.observedOutcomeStatus,'invalid-or-infeasible')
-    assert.equal(row?.realizedRawGain,0)
-    assert.equal(row?.rawRegret,row?.oracleRawGain)
-  }
-  assert.equal(evaluateJointPosteriorHypervolumePayoff(checkpoint)?.feasibleProbability,0)
+  const noSaving=replay({mean:.9,p5:.85,savings:0,effort:.2})
+  assert.equal(noSaving?.observedOutcomeStatus,'invalid-or-infeasible')
+  assert.equal(noSaving?.realizedRawGain,0)
+  assert.equal(noSaving?.realizedSignedRawGain,0)
+  assert.equal(noSaving?.rawRegret,noSaving?.oracleRawGain)
+  // The frozen effort reference is a normalization extent, not a time cap.
+  const slow=replay({mean:.9,p5:.85,savings:.5,effort:2})
+  assert.equal(slow?.observedOutcomeStatus,'feasible')
+  assert.equal(slow?.realizedRawGain,0)
+  assert.equal(slow?.realizedSignedRawGain,0)
+  assert.equal(slow?.rawRegret,slow?.oracleRawGain)
+  const posterior=evaluateJointPosteriorHypervolumePayoff(checkpoint)
+  assert.equal(posterior?.feasibleProbability,1)
+  assert.equal(posterior?.expectedRawGain,0)
+  assert.equal(posterior?.expectedSignedRawGain,0)
 })
 
 test('joint payoff replicated Monte Carlo pools meaningful probability', () => {
@@ -443,6 +489,30 @@ test('quality anchor remains the highest-quality feasible point when savings dif
   const result = selectAnchoredRecommendationSet(rows, { effortReference: 5 })
   assert.equal(result.keys[0], 'other-quality')
   assert.deepEqual(result.qualityAnchorKeys, ['highest-quality', 'other-quality'])
+})
+
+test('measured recommendation selection preserves distinct fastest nondominated feasible coverage and exact refinement',()=>{
+  const points=[p('quality',.99,.99,.05,3),p('large-saving',.98,.98,.9,2),
+    p('balanced',.97,.97,.5,.2),p('fast',.95,.92,.02,.1),p('dominated-fast',.94,.91,.01,.1)]
+  const rows=points.map(point=>({encoder:point.key,preset:'p',quality:20,vmafMean:point.mean*100,vmafP5:point.p5*100,
+    outputBytes:1000*(1-point.savings),sampledDurationSeconds:10,encodingDurationMs:point.effort*10000}))
+  const options={sourceBytes:1000,durationSeconds:10,retainedBytesPerSecond:0,maximumVideoRate:100,
+    candidateKey:row=>row.encoder,comparable:row=>row.vmafMean>=95&&row.vmafP5>=92,effortReference:4}
+  const set=measuredRecommendationSet(rows,options)
+  assert.equal(set.keys[0],'quality')
+  assert.equal(set.fastestObservedSampleKey,'fast')
+  assert.ok(set.keys.includes('fast')&&set.keys.length===3&&!set.keys.includes('dominated-fast'))
+  const domain=measuredRecommendationPoints(rows,options)
+  const refinement=createMeasuredSubsetRefinement(domain,{effortReference:4})
+  let step=refinement.snapshot();while(!step.complete)step=refinement.step()
+  assert.ok(step.bounds.slice(1).every(b=>b.keys.includes('quality')&&b.keys.includes('fast')&&b.gap===0))
+  assert.equal(step.optimalityCertified,false)
+  const fastestAlsoAnchor=selectAnchoredRecommendationSet([p('both',.99,.99,.1,.1),...points.slice(1)],{effortReference:4})
+  assert.equal(fastestAlsoAnchor.fastestObservedSampleKey,'both')
+  assert.equal(fastestAlsoAnchor.keys[0],'both')
+  assert.equal(new Set(fastestAlsoAnchor.keys).size,fastestAlsoAnchor.keys.length)
+  const incomplete=selectAnchoredRecommendationSet([points[0],{...points[1],effort:undefined}],{effortReference:4})
+  assert.equal(incomplete.fastestObservedSampleKey,undefined)
 })
 
 test('bounds the exhaustive anchored optimum on deterministic small fronts', () => {
@@ -2134,12 +2204,13 @@ test('cardinality-aware recommendation projections match the selected whole-file
 
 test('whole-file ETA uses only matching completed attempts, never a short-window rate or censored encode',()=>{
  const row={encoder:'x265',preset:'medium',quality:24,vmafMean:99,vmafP5:98,outputBytes:80,
-  sampledDurationSeconds:3,encodingDurationMs:2250}
+  sampledDurationSeconds:3,encodingDurationMs:2250,sampleResponseFingerprint:'matched-audit'}
  const options={sourceBytes:100000,durationSeconds:1000,retainedBytesPerSecond:10,maximumVideoRate:90,
   candidateKey:candidateEncodingKey,comparable:()=>true}
  const exact={sourceKey:'source',candidateKey:candidateEncodingKey(row),lane:'device',commandFingerprint:'command',
   sourceBytes:100000,durationSeconds:1000,actualOutputBytes:41000}
- const verified={...exact,identity:'verified',actualEncodeWallMs:100000}
+ const verified={...exact,identity:'verified',actualEncodeWallMs:100000,auditResponseFingerprint:'matched-audit',
+  auditVideoRate:80/3,retainedRate:10,auditEffort:.75}
  const rejected={...exact,identity:'quality-only',outcome:'rejected',stage:'primary',completeness:'matched-quality-only',
   stageTimesMs:{encoding:120000,'quality-verification':900000}}
  const estimate=summarizeRecommendationProjection(row,{...options,completedOutputTiming:{...exact,
@@ -2153,6 +2224,8 @@ test('whole-file ETA uses only matching completed attempts, never a short-window
  assert.equal(estimate.estimatedEncodingSeconds,110)
  assert.equal(estimate.estimatedEncodingSecondsUnavailableReason,undefined)
  assert.equal(estimate.sampleEncodingWallSecondsPerMediaSecond,.75)
+ assert.deepEqual(estimate.matchedProjectionEvidence,{kind:'exact-source-candidate-audit-completed-output',
+  observations:[{projectedBytes:36667,actualBytes:41000,sampleEffortExtrapolationSeconds:750,actualEncodeSeconds:100}],statisticalCoverage:false})
  assert.deepEqual(estimate.encodingTimeEvidence,{kind:'compatible-completed-output-encode-wall-time',
   attempts:2,verifiedAttempts:1,minimumSeconds:100,maximumSeconds:120,statisticalCoverage:false})
  const conflict=summarizeRecommendationProjection(row,{...options,completedOutputTiming:{...exact,

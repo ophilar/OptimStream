@@ -283,6 +283,8 @@ export function validateAnchoredDiscoveryReport(report,expectedSourceKey){
       set.bounds.some((b,i)=>b.k!==i+1||![b.lower,b.upper,b.gap].every(Number.isFinite)||
         b.lower<0||b.upper>1+Number.EPSILON*16||b.upper<b.lower||b.gap!==b.upper-b.lower))
       fail('measured recommendation set binding')
+    if(set.fastestObservedSampleKey!==undefined&&(!set.keys?.includes(set.fastestObservedSampleKey)||set.axes?.length!==4||
+      set.fastestEvidence!=='comparable-measured-sample-effort'))fail('fastest sample recommendation binding')
   }else if(keys.size)fail('recommendations lack measured set')
   if(keys.size?report.recommendationUnavailableReason!==undefined:!nonempty(report.recommendationUnavailableReason))
     fail('recommendation availability')

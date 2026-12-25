@@ -3227,9 +3227,17 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         sourceSizeProjection?.muxEvidence??'retained-stream-metadata']):undefined
     // Keep the frozen reference/calibration trajectory free of changing
     // production feedback; ordinary discovery learns without a campaign.
+    // Exact same-source completed-output reporting is also valid for the
+    // pinned native scorer: compatibility already contains its actual
+    // measurement fingerprint. Keep broader learning admission unchanged.
     const admitOutputFeedback=outputFeedbackScope&&!referenceRun&&!session&&!isolatedJointEvidence&&!configuredFullFileCalibration&&!experimentalMeasurement&&!configuredFrameMetricScorer&&!reviewDirectory
-    const verifiedOutputHistory=admitOutputFeedback?await modules.observationStore.readVerifiedOutputFeedback(outputFeedbackScope):[]
-    const rejectedOutputHistory=admitOutputFeedback?await modules.observationStore.readRejectedOutputFeedback(outputFeedbackScope):[]
+    const admitCompletedOutputFeedback=admitOutputFeedback||outputFeedbackScope&&!referenceRun&&!session&&!isolatedJointEvidence&&
+      !configuredFullFileCalibration&&!experimentalMeasurement&&!reviewDirectory&&!capture&&
+      measurement.isBuiltinVmafxFrameMetricScorer(configuredFrameMetricScorer)
+    const completedVerifiedHistory=admitCompletedOutputFeedback?await modules.observationStore.readVerifiedOutputFeedback(outputFeedbackScope):[]
+    const completedRejectedHistory=admitCompletedOutputFeedback?await modules.observationStore.readRejectedOutputFeedback(outputFeedbackScope):[]
+    const verifiedOutputHistory=admitOutputFeedback?completedVerifiedHistory:[]
+    const rejectedOutputHistory=admitOutputFeedback?completedRejectedHistory:[]
     const outputFeedback=completedOutputDiscrepancies(verifiedOutputHistory,sourceKey)
     const matchedOutputErrors=admitOutputFeedback&&timingMode==='isolated'&&grainPolicy==='preserve'&&!selection&&auditPlan?.independent&&
       modules.options.solverKind==='anchored-replacement-experimental'
@@ -5803,8 +5811,8 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
           const candidateKey=policy.candidateEncodingKey(candidate),ffmpegArgs=commandFor(candidate)
           const receipt=selectionReceipts.find(row=>row.candidateKey===candidateKey)
           return {...observableCandidate(candidate),candidateKey,...summarizeRecommendationProjection(candidate,{...recommendationOptions,
-              completedOutputTiming:admitOutputFeedback?{sourceKey,lane:policy.candidateDeviceKey(candidate),
-                commandFingerprint:optimStreamCommandFingerprint(ffmpegArgs),verified:verifiedOutputHistory,rejected:rejectedOutputHistory}:undefined,
+              completedOutputTiming:admitCompletedOutputFeedback?{sourceKey,lane:policy.candidateDeviceKey(candidate),
+                commandFingerprint:optimStreamCommandFingerprint(ffmpegArgs),verified:completedVerifiedHistory,rejected:completedRejectedHistory}:undefined,
               projectionBasis:sourceSizeProjection?.status==='observed-packet-budget'?
                 'sample video-only container rate plus measured retained payload; '+sourceSizeProjection.muxEvidence:undefined}),
             ...(sourceSizeProjection?.status==='observed-packet-budget'?{retainedPayloadBytes:sourceSizeProjection.retainedPayloadBytes,
@@ -5814,6 +5822,9 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
               recommendationPanel?.status==='panel-prefix-observed'?'research-prefix-relative-recommendation':
               recommendationPanel?.adaptiveExposure?'adaptively-audited-relative-recommendation':'independently-measured-relative-recommendation'),
             ...(receipt?{selectionReceipt:receipt}:{}),
+            ...((provisionalSet?.set??recommendationPanel?.set)?.fastestObservedSampleKey===candidateKey?{fastestObservedSample:{
+              scope:receipt?'audited-staging-recommendations':'measured-recommendations',notFullFileTiming:true,
+              materiality:'not-established'}}:{}),
             ...(provisionalSet?{qualificationReason:provisionalSet.reason}:{})}
         }),
         fullFilePolicyScope,fullFileQualificationScope,outputQualityBinding,anchoredApproval,stagingApproval,

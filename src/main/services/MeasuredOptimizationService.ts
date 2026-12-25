@@ -24,6 +24,7 @@ import { CandidateMeasurementError } from './transcoding/CandidateMeasurementErr
 import { ENCODER_PROBES } from './TranscodingCapabilities'
 import { buildMeasuredCandidateArgs, FfmpegMeasuredSampleEncoder, type MeasuredSampleEncoder } from './transcoding/MeasuredSampleEncoder'
 import { FfmpegFrameMetricScorer, VmafxFrameMetricScorer, type FrameMetricScorer, type VmafScoringOptions } from './transcoding/FrameMetricScorer'
+
 export { buildMeasuredCandidateArgs, verifyOptimStreamEncoderFrameProduction, verifyQsvQualityMode } from './transcoding/MeasuredSampleEncoder'
 import { sameOptimStreamSourceStat } from './transcoding/OptimStreamSourceIdentity.mjs'
 import { fileStatIdentity } from './utils/FilesystemIdentity.mjs'
@@ -36,6 +37,12 @@ import { optimizationQualityReviewPolicyFor } from '../config/OptimizationQualit
 import { planMeasuredSampleWindows, planTuningWindows, planNextRefinedTuningWindows, planExpandedTuningWindows, resolveMeasuredSampleWindows, parseContentWindowFeatures, stratifyContentPanel, summarizeSourceContent, type SampleWindow, type SampleWindowPlanRequest, type TuningWindowPlanner } from './transcoding/MeasuredSamplePlan'
 export { planMeasuredSampleWindows, summarizeStratifiedPanel, type SampleWindow } from './transcoding/MeasuredSamplePlan'
 export { CandidateMeasurementError }
+
+/** The ordinary pinned VMAFx scorer is the actual built-in class, not an
+ * injected research scorer or a name/backend supplied by a caller. */
+export function isBuiltinVmafxFrameMetricScorer(scorer:unknown):boolean {
+  return scorer instanceof VmafxFrameMetricScorer&&scorer.constructor===VmafxFrameMetricScorer
+}
 
 export interface MeasurementProcessRunner {
   run(binary: string, args: string[], signal?: AbortSignal, cwd?: string, onDiagnosticChunk?: (chunk: Buffer) => void): Promise<string>
@@ -1802,7 +1809,7 @@ export class MeasuredOptimizationService {
             let primary = metrics
             // Only the exact built-in VMAFx class, not injected subclasses or
             // arbitrary experimental scorers, enters canonical batch admission.
-            const vmafxBatch = this.frameMetricScorer.constructor === VmafxFrameMetricScorer && request.stageScheduler?.runScoringBatch
+            const vmafxBatch = isBuiltinVmafxFrameMetricScorer(this.frameMetricScorer) && request.stageScheduler?.runScoringBatch
             // A combined scoring dispatch produces two inseparable cache
             // results. Claim both before dispatch, so a follower cannot
             // recompute the structural branch while the producer resumes.
