@@ -467,33 +467,82 @@ export function countResolvedOptimizationCoordinates(
 
 const candidateDepthLaneKey = (point: CandidateEncodingParameters) => JSON.stringify([candidateDeviceKey(point), point.measuredBitDepth])
 
+const activeCatalogueRootKey = (candidate: CandidateEncodingParameters) =>
+  JSON.stringify([candidate.encoder, candidate.gpuId ?? null, candidate.preset])
+
+type ActiveCatalogueRoot = { id: number; baseline: boolean; implicitDepth: boolean; ranges: number[] }
+
+/** Derived once for an immutable search catalogue; keep original positions,
+ * not duplicate coordinates or persisted keys for unattempted variants. */
+export function indexActiveOptimStreamSearchCatalogue(catalogue: readonly CandidateEncodingParameters[]) {
+  const roots = new Map<string, ActiveCatalogueRoot>()
+  const byId: ActiveCatalogueRoot[] = []
+  const rootIds = new Uint32Array(catalogue.length)
+  for (let i = 0; i < catalogue.length; i++) {
+    const point = catalogue[i], key = activeCatalogueRootKey(point)
+    let root = roots.get(key)
+    if (!root) {
+      root = { id: byId.length, baseline: false, implicitDepth: false, ranges: [] }
+      roots.set(key, root); byId.push(root)
+    }
+    rootIds[i] = root.id
+    const ranges = root.ranges
+    if (ranges.length && ranges[ranges.length - 1] === i) ranges[ranges.length - 1] = i + 1
+    else ranges.push(i, i + 1)
+    if (point.measuredEncoderControl === undefined) {
+      root.baseline = true
+      if (point.measuredBitDepth === undefined) root.implicitDepth = true
+    }
+  }
+  const queried = new Map<string, readonly number[]>()
+  const exactPositions = (key: string): readonly number[] => {
+    const previous = queried.get(key)
+    if (previous !== undefined) return previous
+    const positions: number[] = []
+    // The shared persisted identity is a JSON tuple; use only its root and
+    // quality to narrow lookup, then require the exact canonical key.
+    let parts: unknown
+    try { parts = JSON.parse(key) } catch { return positions }
+    if (!Array.isArray(parts) || parts.length < 4) return positions
+    const root = roots.get(JSON.stringify(parts.slice(0, 3)))
+    if (root) for (let j = 0; j < root.ranges.length; j += 2) {
+      for (let i = root.ranges[j]; i < root.ranges[j + 1]; i++) {
+        const point = catalogue[i]
+        if (point.quality === parts[3] && candidateEncodingKey(point) === key) positions.push(i)
+      }
+    }
+    queried.set(key, positions)
+    return positions
+  }
+  return { catalogue, roots, byId, rootIds, exactPositions }
+}
+
 /** Expose baseline depth lanes; activate controls once their device/preset root has been attempted. */
 export function activeOptimStreamSearchCatalogue(
   catalogue: CandidateEncodingParameters[], measured: readonly CandidateEncodingParameters[], nativeBitDepth: 8 | 10 | undefined,
-  attempted?: ReadonlySet<string>,
-  historicalCandidateKeys?: readonly string[],
+  attempted?: ReadonlySet<string>, historicalCandidateKeys?: readonly string[],
+  index = indexActiveOptimStreamSearchCatalogue(catalogue),
 ): CandidateEncodingParameters[] {
-  const historical = new Set(historicalCandidateKeys)
-  const familyRoot = (candidate: CandidateEncodingParameters) =>
-    JSON.stringify([candidate.encoder, candidate.gpuId ?? null, candidate.preset])
-  const baselineRoots = new Set<string>()
-  const implicitDepthRoots = new Set<string>()
-  for (const point of catalogue) if (point.measuredEncoderControl === undefined) {
-    const root = familyRoot(point)
-    baselineRoots.add(root)
-    if (point.measuredBitDepth === undefined) implicitDepthRoots.add(root)
+  if (index.catalogue !== catalogue) throw new Error('Active search index does not belong to this catalogue')
+  const { roots, byId, rootIds, exactPositions } = index
+  const activated = new Uint8Array(byId.length)
+  for (const point of measured) {
+    const root = roots.get(activeCatalogueRootKey(point))
+    if (root) activated[root.id] = 1
   }
-  const activatedRoots = new Set(measured.map(familyRoot))
-  if (attempted?.size) {
-    for (const point of catalogue) if (attempted.has(candidateEncodingKey(point))) activatedRoots.add(familyRoot(point))
+  for (const key of attempted ?? []) {
+    const positions = exactPositions(key)
+    if (positions.length) activated[rootIds[positions[0]]] = 1
   }
-  return catalogue.filter(candidate => {
-    const root = familyRoot(candidate)
-    return activatedRoots.has(root) || !baselineRoots.has(root) ||
-      candidate.measuredEncoderControl === undefined &&
-      (nativeBitDepth !== undefined || candidate.measuredBitDepth === undefined || !implicitDepthRoots.has(root)) ||
-      historical.size > 0 && historical.has(candidateEncodingKey(candidate))
-  })
+  const historical = new Set<number>()
+  for (const key of historicalCandidateKeys ?? []) for (const i of exactPositions(key)) historical.add(i)
+  const result: CandidateEncodingParameters[] = []
+  for (let i = 0; i < catalogue.length; i++) {
+    const point = catalogue[i], root = byId[rootIds[i]]
+    if (activated[root.id] || !root.baseline || point.measuredEncoderControl === undefined &&
+      (nativeBitDepth !== undefined || point.measuredBitDepth === undefined || !root.implicitDepth) || historical.has(i)) result.push(point)
+  }
+  return result
 }
 
 /** Shared eligibility and ranking for already scoped calibration priors. */

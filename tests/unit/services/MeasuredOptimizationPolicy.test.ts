@@ -6,7 +6,7 @@ import { applyMeasuredEncoderControl, isPresetCoverageSeed, verifiedOptimization
 import { optimStreamGrainRankingBasis, rankAlternativeMeasuredFinalists, summarizeMeasuredOptimizationQualityChoices, matchesCurrentMeasurementCacheScope, MEASUREMENT_VERSION, OPTIMIZATION_SEARCH_VERSION } from '@main/services/MeasuredOptimizationPolicy'
 import { createOptimizationEngine } from '@main/services/OptimizationEngine'
 import { createOptimizationSolver, optimizationSolverKinds, LexicographicOptimizationSolver, CurrentAdaptiveOptimizationSolver, ConstrainedParetoOptimizationSolver, HierarchicalFamilyOptimizationSolver } from '@main/services/OptimizationSolver'
-import { activeOptimStreamSearchCatalogue, buildOptimStreamControlCatalogue, createOptimStreamControlVerification, bestInBudgetOptimStreamObservation, inBudgetOptimStreamTradeoffs, inBudgetOptimStreamChoices, buildMeasuredSearchCatalogue, nextOptimStreamProbeAsync, buildJointComparisonLadder, eligibleCalibrationSeeds, buildAvailableCandidateLadder, buildCandidateLadder, isCompleteCalibrationObservation, calibrationInventoryKey, candidateDeviceKey, candidateFamilyKey, candidateEncodingKey, buildValidatedCalibrationEntries, summarizeCalibrationCoverage, findLongestContinuousLowVmafRun, getImpossibleQualityReason, getNonDominatedMeasuredCandidates, isMeasuredCandidateValidForCalibration, meetsConfiguredQualityGate, isEligibleOptimStreamRecommendation, createOptimStreamRecommendationAdmission, isValidOptimizationCalibrationEntry, nextCandidateSearch, scopedCalibrationEntries, selectCalibrationRepresentatives, selectMeasuredCandidate, type CalibrationCandidateEvidence, type CandidateEncodingParameters, type MeasuredCandidate, type OptimizationCalibrationEntry } from '@main/services/MeasuredOptimizationPolicy'
+import { activeOptimStreamSearchCatalogue, indexActiveOptimStreamSearchCatalogue, buildOptimStreamControlCatalogue, createOptimStreamControlVerification, bestInBudgetOptimStreamObservation, inBudgetOptimStreamTradeoffs, inBudgetOptimStreamChoices, buildMeasuredSearchCatalogue, nextOptimStreamProbeAsync, buildJointComparisonLadder, eligibleCalibrationSeeds, buildAvailableCandidateLadder, buildCandidateLadder, isCompleteCalibrationObservation, calibrationInventoryKey, candidateDeviceKey, candidateFamilyKey, candidateEncodingKey, buildValidatedCalibrationEntries, summarizeCalibrationCoverage, findLongestContinuousLowVmafRun, getImpossibleQualityReason, getNonDominatedMeasuredCandidates, isMeasuredCandidateValidForCalibration, meetsConfiguredQualityGate, isEligibleOptimStreamRecommendation, createOptimStreamRecommendationAdmission, isValidOptimizationCalibrationEntry, nextCandidateSearch, scopedCalibrationEntries, selectCalibrationRepresentatives, selectMeasuredCandidate, type CalibrationCandidateEvidence, type CandidateEncodingParameters, type MeasuredCandidate, type OptimizationCalibrationEntry } from '@main/services/MeasuredOptimizationPolicy'
 
 describe('measurement cache scope', () => {
   const cacheKey = 'a'.repeat(64), sourceSha256 = 'b'.repeat(64)
@@ -61,6 +61,33 @@ describe('OptimStream search catalogue', () => {
     expect(fromHistory[0]).toBe(control)
     expect(activeOptimStreamSearchCatalogue(catalogue, [], undefined, new Set([candidateEncodingKey(root)]), []))
       .toEqual(catalogue)
+  })
+
+  it('reuses an exact ordinal activation index across interleaved roots, attempts and warm history', () => {
+    const root = { encoder:'nvenc_h265', gpuId:'a', preset:'p6', quality:18 }
+    const other = { ...root, gpuId:'b' }
+    const depth = { ...root, measuredBitDepth:10 as const }
+    const control = { ...root, measuredEncoderControl:'spatial-aq-on' as const }
+    const duplicate = { ...control }
+    const otherQuality = { ...control, quality:18.5 }
+    const otherControl = { ...other, measuredEncoderControl:'spatial-aq-on' as const }
+    const controlOnly = { ...control, preset:'p7' }
+    const catalogue = [control,other,depth,controlOnly,otherControl,duplicate,root,otherQuality]
+    const index = indexActiveOptimStreamSearchCatalogue(catalogue)
+    const key = candidateEncodingKey
+    const select = (measured: CandidateEncodingParameters[], attempted: ReadonlySet<string>, historical: string[] = [], nativeBitDepth?: 8 | 10) =>
+      activeOptimStreamSearchCatalogue(catalogue, measured, nativeBitDepth, attempted, historical, index)
+    const unknown = new Set([key({...root,quality:99}), key({...control,measuredBitDepth:8}), 'not json', ` ${key(control)}`])
+    expect(select([],unknown)).toEqual([other,controlOnly,root])
+    const historical = select([],unknown,[key(control), key({...otherControl,quality:99})])
+    expect(historical).toEqual([control,other,controlOnly,duplicate,root])
+    expect(historical[0]).toBe(control); expect(historical[3]).toBe(duplicate)
+    expect(select([],new Set([...unknown,key(otherControl)]))).toEqual([other,controlOnly,otherControl,root])
+    expect(select([],new Set([...unknown,key(otherControl),key(root)]))).toEqual(catalogue)
+    expect(select([{...root,quality:99}],unknown)).toEqual([control,other,depth,controlOnly,duplicate,root,otherQuality])
+    expect(select([],unknown,[],8)).toEqual([other,depth,controlOnly,root])
+    expect(select([],unknown)).toEqual([other,controlOnly,root])
+    expect(() => activeOptimStreamSearchCatalogue([...catalogue], [], undefined, undefined, undefined,index)).toThrow('does not belong')
   })
 
   it.each(optimizationSolverKinds)('delegates both the first and subsequent choices to the live %s solver', async solverKind => {
