@@ -41,7 +41,7 @@ it('does not infer missing target bytes or erase independent timestamp evidence'
 // Two actual endpoint AC3 packet hashes from the 4,914-packet stream-copy
 // witness; this bounded fixture checks the scanner and mapping invariants,
 // not a claim to have reproduced the entire observed stream.
-it('compares ordered retained AC3 payload independently of container timebase and mapped stream index',()=>{
+it('compares ordered retained AC3 payload independently of container timebase and mapped stream index',async()=>{
   const first='ccc63341c464c6ae4e154430bf6df67444f13234bf3f61e54c8a89ee60de7473'
   const last='dcf16aa6e61dd37cc1fbbd2e30e3078a65832acfa3716c3d930b71b046283cfa'
   const packet=(index:number,pts:number,duration:number,hash:string,sideData='')=>
@@ -60,19 +60,39 @@ it('compares ordered retained AC3 payload independently of container timebase an
   const output={metadata:meta(4,'1/1000'),metrics:read(4,outputRows)}
   expect(source.metrics.orderedRetainedPacketIdentities?.[1]).toMatchObject({packetCount:2,bytes:1792})
   expect(source.metrics.orderedRetainedPacketIdentities?.[1].contentSha256).toBe(output.metrics.orderedRetainedPacketIdentities?.[4].contentSha256)
-  expect(()=>verifyRetainedPacketPayloads(plan,source,output)).not.toThrow()
+  await expect(verifyRetainedPacketPayloads(plan,source,output)).resolves.toBeUndefined()
   // A redundant packet-level declaration is allowed to relocate to the
   // exact numeric stream-level AC3 service type; not an unknown side datum.
   const extraService=read(1,[packet(1,0,1536,first,'|side_data|side_data_type=Audio Service Type|service_type=0'),sourceRows[1]])
-  expect(()=>verifyRetainedPacketPayloads(plan,{...source,metrics:extraService},output)).not.toThrow()
-  expect(()=>verifyRetainedPacketPayloads(plan,source,{...output,metadata:meta(4,'1/1000',1)})).toThrow(/side-data semantics changed/)
+  await expect(verifyRetainedPacketPayloads(plan,{...source,metrics:extraService},output)).resolves.toBeUndefined()
+  await expect(verifyRetainedPacketPayloads(plan,source,{...output,metadata:meta(4,'1/1000',1)})).rejects.toThrow(/side-data semantics changed/)
   for(const rows of [[outputRows[1],outputRows[0]],[outputRows[0]],[outputRows[0],packet(4,157216,32,first)]]){
-    expect(()=>verifyRetainedPacketPayloads(plan,source,{...output,metrics:read(4,rows)})).toThrow(/ordered packet payload changed/)
+    await expect(verifyRetainedPacketPayloads(plan,source,{...output,metrics:read(4,rows)})).rejects.toThrow(/ordered packet payload changed/)
   }
-  expect(()=>verifyRetainedPacketPayloads(plan,source,{...output,metrics:read(4,[outputRows[0],outputRows[1].replace(/data_hash=SHA256:.+$/,'')])})).toThrow(/lacks complete ordered packet identity/)
-  expect(()=>verifyRetainedPacketPayloads(plan,source,{...output,metrics:read(4,[packet(4,0,32,first,'|side_data|side_data_type=Unknown Data'),outputRows[1]])})).toThrow(/unsupported packet side data/)
-  expect(()=>verifyRetainedPacketPayloads(plan,source,{...output,metadata:meta(4,'1/1000',false)})).toThrow(/side-data semantics changed/)
-  expect(()=>verifyRetainedPacketPayloads({...plan,audioStreamIndexes:[2]},source,output)).toThrow(/lacks mapped source stream/)
+  await expect(verifyRetainedPacketPayloads(plan,source,{...output,metrics:read(4,[outputRows[0],outputRows[1].replace(/data_hash=SHA256:.+$/,'')])})).rejects.toThrow(/lacks complete ordered packet identity/)
+  await expect(verifyRetainedPacketPayloads(plan,source,{...output,metrics:read(4,[packet(4,0,32,first,'|side_data|side_data_type=Unknown Data'),outputRows[1]])})).rejects.toThrow(/unsupported packet side data/)
+  await expect(verifyRetainedPacketPayloads(plan,source,{...output,metadata:meta(4,'1/1000',false)})).rejects.toThrow(/side-data semantics changed/)
+  // A compact frame-header fixture uses the actual uniform measured fields
+  // (48 kHz, size code 22, bsid 8, bsmod 0, stereo, no LFE).
+  const headerRow=(row:string,service:number)=>row.replace('|data_hash=',`|data=\\n00000000: 0b77 0000 16${(64+service).toString(16)} 4000|data_hash=`)
+  const headerProof=(rows:string[],service:number)=>{
+    const acc=new StreamByteAccumulator(undefined,undefined,[1],1)
+    acc.write(rows.map(row=>headerRow(row,service)).join('\n'))
+    return acc.finishWithBitrate().orderedRetainedPacketIdentities?.[1]
+  }
+  const proof=headerProof(sourceRows,0)
+  expect(proof).toMatchObject({packetCount:2,bytes:1792,intrinsicAc3ServiceType:0,
+    contentSha256:source.metrics.orderedRetainedPacketIdentities?.[1].contentSha256})
+  const absent={...output,metadata:meta(4,'1/1000',false)}
+  await expect(verifyRetainedPacketPayloads(plan,source,absent,async()=>proof)).resolves.toBeUndefined()
+  await expect(verifyRetainedPacketPayloads(plan,source,absent,async()=>headerProof(sourceRows,1)))
+    .rejects.toMatchObject({mismatchEvidence:{differences:[{field:'ac3AudioServiceType',
+      source:{stream:0,intrinsic:1},output:{stream:null}}]}})
+  await expect(verifyRetainedPacketPayloads(plan,source,absent,async()=>headerProof(sourceRows.slice(0,1),0)))
+    .rejects.toThrow(/side-data semantics changed/)
+  await expect(verifyRetainedPacketPayloads(plan,{...source,metadata:meta(1,'1/48000',false)},output,async()=>proof)).resolves.toBeUndefined()
+  await expect(verifyRetainedPacketPayloads(plan,{...source,metadata:meta(1,'1/48000',false)},absent)).resolves.toBeUndefined()
+  await expect(verifyRetainedPacketPayloads({...plan,audioStreamIndexes:[2]},source,output)).rejects.toThrow(/lacks mapped source stream/)
   const skip='|side_data|side_data_type=Skip Samples|skip_samples=32|discard_padding=0|skip_reason=0|discard_reason=0'
-  expect(()=>verifyRetainedPacketPayloads(plan,source,{...output,metrics:read(4,[packet(4,0,32,first,skip),outputRows[1]])})).toThrow(/side-data semantics changed/)
+  await expect(verifyRetainedPacketPayloads(plan,source,{...output,metrics:read(4,[packet(4,0,32,first,skip),outputRows[1]])})).rejects.toThrow(/side-data semantics changed/)
 })

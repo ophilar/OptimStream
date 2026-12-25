@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import type { FileAnalysisResult } from '../MediaFileAnalyzer'
 import type { TranscodingParams } from '../TranscodingService'
 import type { MeasurementProcessRunner, OutputQualityVerificationResult } from '../MeasuredOptimizationService'
@@ -16,7 +17,10 @@ const retainedLanguageIdentity = (language?: string | null): string => normalize
 
 /** A demonstrated retained-stream mismatch is a rejected output, not a
  * quality/size training outcome or an unexpected process failure. */
-export class RetainedStreamVerificationError extends Error {}
+type RetainedMismatch = { field:string; source:unknown; output:unknown }
+export class RetainedStreamVerificationError extends Error {
+  constructor(message:string,readonly mismatchEvidence?:{sourceIndex:number;outputIndex:number;differences:RetainedMismatch[]}){super(message)}
+}
 
 type CompletedOutputQualityPlan =
   | { heldOut: true; windows: readonly { startSeconds: number; durationSeconds: number }[] }
@@ -32,6 +36,7 @@ export function describeRetainedStreamRejection(error: unknown, evidence: {
   if (!(error instanceof RetainedStreamVerificationError) || evidence.signal.aborted ||
       !Number.isSafeInteger(evidence.stagedBytes) || evidence.stagedBytes! <= 0 || !evidence.completedQuality) return undefined
   return { status: 'no-verified-output' as const, reason: error.message, rejectedStage: evidence.stage,
+    ...(error.mismatchEvidence?{retainedStreamMismatch:error.mismatchEvidence}:{}),
     stagedBytes: evidence.stagedBytes!, ...evidence.completedQuality, stageTimesMs: { ...evidence.stageTimesMs } }
 }
 
@@ -93,15 +98,17 @@ type RetainedPacketMetrics = {
   orderedRetainedPacketIdentities?: Record<number,OrderedRetainedPacketIdentity>
 }
 type RetainedStream = FFprobeOutput['streams'][number]
-const canonicalSideData = (stream:RetainedStream) => (stream.side_data_list??[])
+const canonicalSideData = (stream:RetainedStream, omitService=false) => (stream.side_data_list??[])
+  .filter(row=>!omitService||row.side_data_type!=='Audio Service Type')
   .map(row=>JSON.stringify(Object.fromEntries(Object.entries(row).sort(([a],[b])=>a.localeCompare(b))))).sort()
 
 /** Verify mapped retained packet contents, not FFmpeg's container-dependent
  * streamhash textual headers. Metadata, timing and decode remain independent
  * gates. Unknown packet side data is not silently treated as equivalent. */
-export function verifyRetainedPacketPayloads(plan: StreamSelectionPlan,
+export async function verifyRetainedPacketPayloads(plan: StreamSelectionPlan,
   source: {metadata:FFprobeOutput;metrics:RetainedPacketMetrics},
-  output: {metadata:FFprobeOutput;metrics:RetainedPacketMetrics}): void {
+  output: {metadata:FFprobeOutput;metrics:RetainedPacketMetrics},
+  readAc3Proof?: (index:number,identity:OrderedRetainedPacketIdentity)=>Promise<OrderedRetainedPacketIdentity|undefined>): Promise<void> {
   const pairs = (['audio','subtitle'] as const).flatMap(type=>{
     const indexes=type==='audio'?plan.audioStreamIndexes:plan.subtitleStreamIndexes
     const targets=output.metadata.streams.filter(stream=>stream.codec_type===type)
@@ -119,28 +126,61 @@ export function verifyRetainedPacketPayloads(plan: StreamSelectionPlan,
       throw new Error(`Retained stream ${input.index} lacks complete ordered packet identity`)
     if(a.unsupportedSideData.length||b.unsupportedSideData.length)
       throw new Error(`Retained stream ${input.index} has unsupported packet side data: ${[...new Set([...a.unsupportedSideData,...b.unsupportedSideData])].join(', ')}`)
-    if(a.packetCount!==b.packetCount||a.bytes!==b.bytes||a.contentSha256!==b.contentSha256)
-      throw new RetainedStreamVerificationError(`Retained ${type} stream ${input.index} ordered packet payload changed`)
-    const sideA=canonicalSideData(input),sideB=canonicalSideData(target)
-    if(input.codec_name!==target.codec_name||input.sample_rate!==target.sample_rate||
-      input.channel_layout!==target.channel_layout||input.extradata_hash!==target.extradata_hash||
-      JSON.stringify(sideA)!==JSON.stringify(sideB)||a.sideDataSha256!==b.sideDataSha256)
-      throw new RetainedStreamVerificationError(`Retained ${type} stream ${input.index} codec or side-data semantics changed`)
-    if(a.audioServiceType||b.audioServiceType){
-      // AC3's audio service type is encoded in the identical packet payload.
-      // An initial packet's redundant side data can move into the verified
-      // stream metadata, but neither unknown codecs nor absent stream-level
-      // service type evidence support that exception.
-      const service=input.side_data_list?.filter(row=>row.side_data_type==='Audio Service Type')
-      const targetService=target.side_data_list?.filter(row=>row.side_data_type==='Audio Service Type')
-      const serviceValue=service?.[0]?.service_type
-      const compatiblePacketService=(entry:OrderedRetainedPacketIdentity['audioServiceType'])=>
-        !entry||(entry.fields.service_type===undefined||entry.fields.service_type===String(serviceValue))
-      const ac3Service=type==='audio'&&input.codec_name==='ac3'&&service?.length===1&&targetService?.length===1&&
-        Number.isSafeInteger(serviceValue)&&serviceValue===targetService[0].service_type&&
-        compatiblePacketService(a.audioServiceType)&&compatiblePacketService(b.audioServiceType)
-      if(!ac3Service||a.audioServiceType&&b.audioServiceType&&JSON.stringify(a.audioServiceType)!==JSON.stringify(b.audioServiceType))
-        throw new Error(`Retained stream ${input.index} lacks matching audio service type evidence`)
+    const differences:RetainedMismatch[]=[]
+    const compare=(field:string,source:unknown,output:unknown)=>{
+      if(source!==output)differences.push({field,source:source??null,output:output??null})
+    }
+    const reject=(reason:string)=>{throw new RetainedStreamVerificationError(
+      `Retained ${type} stream ${input.index} ${reason}`,{sourceIndex:input.index,outputIndex:target.index,differences})}
+    compare('packetCount',a.packetCount,b.packetCount)
+    compare('bytes',a.bytes,b.bytes)
+    compare('contentSha256',a.contentSha256,b.contentSha256)
+    if(differences.length)reject('ordered packet payload changed')
+    for(const field of ['codec_name','sample_rate','channel_layout','extradata_hash'] as const)
+      compare(field,input[field],target[field])
+    compare('packetSideDataSha256',a.sideDataSha256,b.sideDataSha256)
+    const ac3=type==='audio'&&input.codec_name==='ac3'&&target.codec_name==='ac3'
+    const safeSide=(stream:RetainedStream,omit=false)=>{
+      const rows=canonicalSideData(stream,omit)
+      return {types:(stream.side_data_list??[]).filter(row=>!omit||row.side_data_type!=='Audio Service Type')
+        .map(row=>row.side_data_type).sort(),sha256:createHash('sha256').update(JSON.stringify(rows)).digest('hex')}
+    }
+    const sideA=safeSide(input,ac3),sideB=safeSide(target,ac3)
+    if(sideA.sha256!==sideB.sha256)differences.push({field:'streamSideData',source:sideA,output:sideB})
+    if(differences.length)reject('codec or side-data semantics changed')
+    if(ac3){
+      const service=(stream:RetainedStream)=>{
+        const rows=stream.side_data_list?.filter(row=>row.side_data_type==='Audio Service Type')??[]
+        if(!rows.length)return null
+        const val=rows[0].service_type
+        return rows.length===1&&Object.keys(rows[0]).every(k=>k==='side_data_type'||k==='service_type')&&
+          typeof val==='number'&&Number.isInteger(val)&&val>=0&&val<=8?val:undefined
+      }
+      const sa=service(input),sb=service(target)
+      const pa=a.audioServiceType,pb=b.audioServiceType
+      const packetValue=(entry:typeof pa)=>{
+        if(!entry)return null
+        const val=entry.fields.service_type
+        return entry.packetIndex===0&&entry.fields.side_data_type==='Audio Service Type'&&
+          Object.keys(entry.fields).every(k=>k==='side_data_type'||k==='service_type')&&
+          typeof val==='string'&&/^[0-8]$/.test(val)?Number(val):undefined
+      }
+      const va=packetValue(pa),vb=packetValue(pb)
+      const values=[sa,sb,va,vb].filter(value=>value!==null)
+      const invalid=values.some(value=>value===undefined)||new Set(values).size>1
+      const needsProof=values.length>0&&(sa===null||sb===null)
+      let proof:OrderedRetainedPacketIdentity|undefined
+      if(!invalid&&needsProof)proof=await readAc3Proof?.(input.index,a)
+      const proven=proof?.packetCount===a.packetCount&&proof.bytes===a.bytes&&proof.contentSha256===a.contentSha256&&
+        proof.intrinsicAc3ServiceType===values[0]
+      if(invalid||needsProof&&!proven){
+        differences.push({field:'ac3AudioServiceType',source:{stream:sa??null,packet:va??null,
+          intrinsic:proof?.intrinsicAc3ServiceType??null},output:{stream:sb??null,packet:vb??null}})
+        reject('codec or side-data semantics changed')
+      }
+    }else if(a.audioServiceType||b.audioServiceType){
+      differences.push({field:'packetAudioServiceType',source:a.audioServiceType?'present':null,output:b.audioServiceType?'present':null})
+      reject('lacks matching audio service type evidence')
     }
   }
 }

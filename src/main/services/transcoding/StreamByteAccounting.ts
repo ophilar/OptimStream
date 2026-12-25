@@ -226,6 +226,23 @@ export interface OrderedRetainedPacketIdentity extends OrderedPacketPayloadIdent
   sideDataSha256: string
   unsupportedSideData: string[]
   audioServiceType?: { packetIndex: number; fields: Record<string,string> }
+  intrinsicAc3ServiceType?: number
+}
+
+// AC3 (not E-AC3): validate one complete frame per packet before reading bsmod.
+// FFmpeg n9.1 ac3_parser.c / aac_ac3_parser.c map bsmod 7 with >1 channel to karaoke.
+function ac3FrameServiceType(header:string,bytes:number|null):number|undefined{
+  if(!/^[a-f0-9]{16}$/i.test(header))return undefined
+  const b=Buffer.from(header,'hex'),fscod=b[4]>>6,frmsizecod=b[4]&63,bsid=b[5]>>3
+  const rates=[32,40,48,56,64,80,96,112,128,160,192,224,256,320,384,448,512,576,640]
+  if(b[0]!==11||b[1]!==119||fscod===3||frmsizecod>=38||bsid>10)return undefined
+  const bitrate=rates[frmsizecod>>1]
+  const words=fscod===0?2*bitrate:fscod===1?Math.floor(320*bitrate/147)+(frmsizecod&1):3*bitrate
+  if(bytes!==2*words)return undefined
+  const bsmod=b[5]&7,acmod=b[6]>>5
+  const lfePosition=3+(acmod&1&&acmod!==1?2:0)+(acmod&4?2:0)+(acmod===2?2:0)
+  const channels=[2,1,2,3,3,4,4,5][acmod]+((b[6]>>(7-lfePosition))&1)
+  return bsmod===7&&channels>1?8:bsmod
 }
 
 class OrderedRetainedPacketAccumulator {
@@ -234,9 +251,17 @@ class OrderedRetainedPacketAccumulator {
   private readonly unsupported = new Set<string>()
   private audioServiceType: OrderedRetainedPacketIdentity['audioServiceType']
   private count = 0
+  private intrinsic: number | undefined
+  private intrinsicComplete = true
+  constructor(private readonly ac3Headers = false) {}
 
-  add(record: PacketByteRecord): void {
+  add(record: PacketByteRecord, header?: string): void {
     this.payload.add(record)
+    if(this.ac3Headers){
+      const service=header===undefined?undefined:ac3FrameServiceType(header,record.bytes)
+      if(service===undefined||this.intrinsic!==undefined&&this.intrinsic!==service)this.intrinsicComplete=false
+      else this.intrinsic=service
+    }
     for (const entry of record.sideData ?? []) {
       const type = entry.side_data_type ?? 'unknown'
       const fields = Object.fromEntries(Object.entries(entry).sort(([a],[b])=>a.localeCompare(b)))
@@ -253,7 +278,8 @@ class OrderedRetainedPacketAccumulator {
   finish(): OrderedRetainedPacketIdentity | undefined {
     const payload=this.payload.finish()
     return payload&&{...payload,sideDataSha256:this.sideData.digest('hex'),
-      unsupportedSideData:[...this.unsupported].sort(),...(this.audioServiceType?{audioServiceType:this.audioServiceType}:{})}
+      unsupportedSideData:[...this.unsupported].sort(),...(this.audioServiceType?{audioServiceType:this.audioServiceType}:{}),
+      ...(this.ac3Headers&&this.intrinsicComplete&&this.intrinsic!==undefined?{intrinsicAc3ServiceType:this.intrinsic}:{})}
   }
 }
 
@@ -314,10 +340,10 @@ export class StreamByteAccumulator {
   private readonly orderedVideoStreamIndex: number | undefined
   private readonly orderedRetained = new Map<number,OrderedRetainedPacketAccumulator>()
 
-  constructor(videoStreamIndex?: number | 'first', orderedVideoStreamIndex?: number, orderedRetainedStreamIndexes?: readonly number[]) {
+  constructor(videoStreamIndex?: number | 'first', orderedVideoStreamIndex?: number, orderedRetainedStreamIndexes?: readonly number[], private readonly ac3HeaderStreamIndex?:number) {
     for(const index of orderedRetainedStreamIndexes??[]){
       if(!Number.isSafeInteger(index)||index<0||this.orderedRetained.has(index))throw new Error('Invalid ordered retained stream index')
-      this.orderedRetained.set(index,new OrderedRetainedPacketAccumulator())
+      this.orderedRetained.set(index,new OrderedRetainedPacketAccumulator(index===ac3HeaderStreamIndex))
     }
     this.orderedVideoStreamIndex = orderedVideoStreamIndex
     if (orderedVideoStreamIndex !== undefined) {
@@ -359,11 +385,23 @@ export class StreamByteAccumulator {
   }
 
   private addLine(line: string): void {
+    let ac3Header:string|undefined
+    if(this.ac3HeaderStreamIndex!==undefined&&line.trim()){
+      // The AC3-only FFprobe scope emits an escaped hexdump followed by its
+      // packet digest. Strip the raw dump before the ordinary packet parser;
+      // never retain it or include it in diagnostics.
+      const start=line.indexOf('|data='),end=line.lastIndexOf('|data_hash=')
+      if(start<0||end<=start)throw new Error('Missing scoped AC3 packet header/hash')
+      ac3Header=/^\\n00000000: ([a-f0-9]{4} [a-f0-9]{4} [a-f0-9]{4} [a-f0-9]{4})/i
+        .exec(line.slice(start+6,start+80))?.[1].replaceAll(' ','')
+      line=line.slice(0,start)+line.slice(end)
+    }
     const record = parsePacketByteLine(line,this.orderedRetained.size>0)
     if (!record) return
     addPacketByteRecord(this.totals, record)
     if (record.streamIndex === this.orderedVideoStreamIndex) this.orderedVideo?.add(record)
-    this.orderedRetained.get(record.streamIndex)?.add(record)
+    if(this.ac3HeaderStreamIndex!==undefined&&record.streamIndex!==this.ac3HeaderStreamIndex)throw new Error('Unexpected stream in scoped AC3 proof')
+    this.orderedRetained.get(record.streamIndex)?.add(record,ac3Header)
     const timing = this.timings.get(record.streamIndex) ?? { first: Infinity, last: -Infinity, end: -Infinity, lastHasDuration: false, complete: true }
     // An initial AAC priming packet in Matroska can have no duration.
     // Presentation extent requires every PTS and a known terminal packet end,

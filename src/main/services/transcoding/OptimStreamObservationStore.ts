@@ -971,6 +971,7 @@ export function createOptimStreamObservationStore(directory: string, options: Op
         identity?.version===1&&Number.isSafeInteger(identity.packetCount)&&identity.packetCount>=0&&
         Number.isSafeInteger(identity.bytes)&&identity.bytes>=0&&identity.bytes===(row.streamBytes?.[Number(index)]??0)&&
         (identity.packetCount>0||identity.bytes===0)&&digest(identity.contentSha256)&&digest(identity.sideDataSha256)&&
+        (identity.intrinsicAc3ServiceType===undefined||Number.isInteger(identity.intrinsicAc3ServiceType)&&identity.intrinsicAc3ServiceType>=0&&identity.intrinsicAc3ServiceType<=8&&identity.packetCount>0)&&
         Array.isArray(identity.unsupportedSideData)&&identity.unsupportedSideData.every(type=>typeof type==='string'&&type.length>0)&&
         (identity.audioServiceType===undefined||identity.audioServiceType.packetIndex===0&&identity.packetCount>0&&
           identity.audioServiceType.fields?.side_data_type==='Audio Service Type'&&

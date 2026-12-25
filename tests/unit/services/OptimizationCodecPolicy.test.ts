@@ -210,6 +210,9 @@ it('retains completed quality and size evidence only for demonstrated retained-s
   expect(describeRetainedStreamRejection(failure,evidence)).toEqual({
     status:'no-verified-output',reason:(failure as Error).message,rejectedStage:evidence.stage,
     stagedBytes:evidence.stagedBytes,...completedQuality,stageTimesMs})
+  const mismatch={sourceIndex:1,outputIndex:1,differences:[{field:'ac3AudioServiceType',source:{stream:0,intrinsic:0},output:{stream:1}}]}
+  expect(describeRetainedStreamRejection(new RetainedStreamVerificationError('AC3 contradiction',mismatch),evidence))
+    .toMatchObject({status:'no-verified-output',retainedStreamMismatch:mismatch,...completedQuality})
   // Unknown process/IO errors, missing completed measurements and cancellation
   // must not be reclassified as a measured retained-stream rejection.
   expect(describeRetainedStreamRejection(new Error((failure as Error).message),evidence)).toBeUndefined()

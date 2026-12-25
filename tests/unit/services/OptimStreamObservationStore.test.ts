@@ -727,6 +727,17 @@ test('source-only packet metrics hit across scorers and miss on binary, source, 
     await expect(a.recordSourcePacketMetrics(retainedKey,{...retained,orderedRetainedPacketIdentities:{1:{
       ...retained.orderedRetainedPacketIdentities[1],bytes:199}}})).rejects.toThrow(/Invalid source packet accounting/)
 
+    const ac3Key=sourcePacketMetricsCacheKey(cuda.source,cuda.tool,{...scan,orderedRetainedStreamIndexes:[1],ac3HeaderStreamIndex:1})
+    expect(ac3Key).not.toEqual(retainedKey)
+    expect(await b.readSourcePacketMetrics(ac3Key)).toBeUndefined()
+    const ac3={...retained,orderedRetainedPacketIdentities:{1:{...retained.orderedRetainedPacketIdentities[1],intrinsicAc3ServiceType:0}}}
+    await a.recordSourcePacketMetrics(ac3Key,ac3)
+    expect(await b.readSourcePacketMetrics(ac3Key)).toEqual(ac3)
+    expect(await b.readSourcePacketMetrics(retainedKey)).toEqual(retained)
+    await expect(a.recordSourcePacketMetrics(ac3Key,{...ac3,orderedRetainedPacketIdentities:{1:{
+      ...ac3.orderedRetainedPacketIdentities[1],intrinsicAc3ServiceType:9}}})).rejects.toThrow(/Invalid source packet accounting/)
+    expect(()=>sourcePacketMetricsCacheKey(cuda.source,cuda.tool,{...scan,orderedRetainedStreamIndexes:[1,2],ac3HeaderStreamIndex:1})).toThrow(/scope exactly one/)
+
     await writeFile(source, 'updated longer file source identity')
     await writeFile(probe, 'updated longer probe executable identity')
     const changedSource = await resolveOptimStreamSourceIdentity(source)

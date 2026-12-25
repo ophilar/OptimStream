@@ -2319,6 +2319,26 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       sourcePacketMetrics=metrics
       return metrics
     }
+    // A missing container AC3 declaration is resolved only after ordered
+    // source/output payload equality, using one stream-only intrinsic proof.
+    const sourceAc3Proof=async(index,identity,requestSignal)=>{
+      const packetOptions={signal:requestSignal,inputArgs:localInput,orderedRetainedStreamIndexes:[index],ac3HeaderStreamIndex:index}
+      const bound=await modules.packetScanner.bindSourcePacketMetricsScan(modules.ffprobe,sourceKey,packetOptions)
+      const key=optimStreamMeasurementKey(['retained-ac3-proof-v1',bound.key,identity.packetCount,identity.bytes,identity.contentSha256])
+      let metrics=await modules.observationStore?.readSourcePacketMetrics(key)
+      if(metrics===undefined){
+        metrics=await modules.packetScanner.scanFFprobePacketMetrics(bound.executable,sourcePath,packetOptions)
+        await bound.verifyTool()
+        if(!await sourceUnchanged())throw new Error('Source changed during intrinsic AC3 proof')
+        const proof=metrics.orderedRetainedPacketIdentities?.[index]
+        if(proof?.packetCount===identity.packetCount&&proof.bytes===identity.bytes&&proof.contentSha256===identity.contentSha256){
+          await modules.observationStore?.recordSourcePacketMetrics(key,metrics)
+          metrics=await modules.observationStore?.readSourcePacketMetrics(key)??metrics
+        }
+      }
+      if(!await sourceUnchanged())throw new Error('Source changed during intrinsic AC3 proof')
+      return metrics.orderedRetainedPacketIdentities?.[index]
+    }
     const completedOutputPacketMetrics=(file,metadata,requestSignal)=>modules.packetScanner.scanFFprobePacketMetrics(
       modules.ffprobe,file,{signal:requestSignal,inputArgs:localInput,
         ...(retainedPlan.timed.length?{orderedRetainedStreamIndexes:metadata.streams
@@ -3303,8 +3323,8 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
             if(timedStreams.length){
               if(JSON.stringify(dispositionSignature(metadata.streams))!==JSON.stringify(dispositionSignature(stagedMetadata.streams)))
                 throw new Error('Retained stream dispositions differ in full-file reference')
-              modules.verify.verifyRetainedPacketPayloads(streamPlan,{metadata,metrics:sourceMetrics},
-                {metadata:stagedMetadata,metrics:outputMetrics})
+              await modules.verify.verifyRetainedPacketPayloads(streamPlan,{metadata,metrics:sourceMetrics},
+                {metadata:stagedMetadata,metrics:outputMetrics},(index,identity)=>sourceAc3Proof(index,identity,referenceSignal))
             }
             if(!await sourceUnchanged())throw new Error('Source changed during full-file reference')
             const row={...point,metricBasis:quality.metricBasis,actualOutputBytes,actualEncodeWallMs,
@@ -5485,8 +5505,8 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
                 }
                 await exportStage('retained-packet-verification', async () => {
                   if(!await sourceUnchanged())throw new Error('Source changed before retained packet verification')
-                  modules.verify.verifyRetainedPacketPayloads(streamPlan,{metadata,metrics:sourceRetainedMetrics},
-                    {metadata:stagedMetadata,metrics:outputMetrics})
+                  await modules.verify.verifyRetainedPacketPayloads(streamPlan,{metadata,metrics:sourceRetainedMetrics},
+                    {metadata:stagedMetadata,metrics:outputMetrics},(index,identity)=>sourceAc3Proof(index,identity,signal))
                 })
               }
               const finalSource = await lstat(sourcePath, { bigint: true })

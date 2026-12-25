@@ -7,9 +7,17 @@ import type { AnalyzedVideoStream, AnalyzedAudioStream, FileAnalysisResult } fro
 import { runOptimStreamMediaProcess } from '../transcoding/OptimStreamMediaProcess'
 import { StreamByteAccumulator } from '../transcoding/StreamByteAccounting'
 
-type PacketScanOptions = { videoStreamIndex?: number | 'first'; orderedVideoStreamIndex?: number; orderedRetainedStreamIndexes?: readonly number[]; signal?: AbortSignal; inputArgs?: readonly string[] }
+type PacketScanOptions = { videoStreamIndex?: number | 'first'; orderedVideoStreamIndex?: number; orderedRetainedStreamIndexes?: readonly number[]; ac3HeaderStreamIndex?: number; signal?: AbortSignal; inputArgs?: readonly string[] }
 
 const packetArgs = (options: PacketScanOptions) => {
+  if(options.ac3HeaderStreamIndex!==undefined){
+    const index=options.ac3HeaderStreamIndex
+    if(!Number.isSafeInteger(index)||index<0||options.orderedRetainedStreamIndexes?.length!==1||
+        options.orderedRetainedStreamIndexes[0]!==index||options.videoStreamIndex!==undefined||options.orderedVideoStreamIndex!==undefined)
+      throw new Error('AC3 header proof must scope exactly one retained stream')
+    return ['-v','error',...options.inputArgs??[],'-select_streams',String(index),'-show_data','-show_data_hash','sha256',
+      '-show_entries','packet=stream_index,size,data,data_hash','-of','compact=p=1:nk=0']
+  }
   const hashes=options.orderedVideoStreamIndex!==undefined||Boolean(options.orderedRetainedStreamIndexes?.length)
   return ['-v', 'error', ...options.inputArgs ?? [],
     ...(options.videoStreamIndex === 'first' ? ['-select_streams', 'v:0'] : []),
@@ -23,7 +31,8 @@ const packetArgs = (options: PacketScanOptions) => {
 export function sourcePacketMetricsCacheKey(sourceKey: string, probe: { key: string; version: string }, options: PacketScanOptions = {}) {
   return optimStreamMeasurementKey(['source-packet-accounting-v3', sourceKey, probe.key, probe.version,
     packetArgs(options), options.videoStreamIndex ?? null, ...(options.orderedVideoStreamIndex === undefined ? [] : [options.orderedVideoStreamIndex]),
-    ...(options.orderedRetainedStreamIndexes?.length?[['ordered-retained-payload-v1',options.orderedRetainedStreamIndexes]]:[])])
+    ...(options.orderedRetainedStreamIndexes?.length?[['ordered-retained-payload-v1',options.orderedRetainedStreamIndexes]]:[]),
+    ...(options.ac3HeaderStreamIndex===undefined?[]:[['intrinsic-ac3-service-v1',options.ac3HeaderStreamIndex]])])
 }
 
 async function resolvePacketProbe(executable: string, signal?: AbortSignal): Promise<string> {
@@ -66,7 +75,7 @@ export async function scanFFprobePacketMetrics(executable: string, filePath: str
   const { videoStreamIndex, signal } = options
   signal?.throwIfAborted()
   const args = [...packetArgs(options), filePath]
-  const accumulator = new StreamByteAccumulator(videoStreamIndex, options.orderedVideoStreamIndex, options.orderedRetainedStreamIndexes)
+  const accumulator = new StreamByteAccumulator(videoStreamIndex, options.orderedVideoStreamIndex, options.orderedRetainedStreamIndexes,options.ac3HeaderStreamIndex)
   const { stderr } = await runOptimStreamMediaProcess(executable, args, signal, undefined, { onStdout: chunk => accumulator.write(chunk.toString()) })
   if (stderr.trim()) throw new Error(stderr.trim())
   return accumulator.finishWithBitrate()
