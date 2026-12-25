@@ -20,7 +20,7 @@ import { fullRangePlanar420Filter, nativeOptimizationBitDepth, normalizeFfmpegPi
 export { nativeOptimizationBitDepth } from './utils/ffprobeMetadata'
 
 import { samplePanelResponseFingerprint, summarizeFrameScores, sameTuningWindowBinding, reindexMeasuredWindowSample, type TuningWindowBinding, type TuningWindowReceipt } from './transcoding/SamplePanelResponse'
-export { summarizeFrameScores } from './transcoding/SamplePanelResponse'
+export { summarizeFrameScores, sameTuningWindowBinding } from './transcoding/SamplePanelResponse'
 import { CandidateMeasurementError } from './transcoding/CandidateMeasurementError'
 import { ENCODER_PROBES } from './TranscodingCapabilities'
 import { buildMeasuredCandidateArgs, FfmpegMeasuredSampleEncoder, type MeasuredSampleEncoder } from './transcoding/MeasuredSampleEncoder'
@@ -36,7 +36,7 @@ import { independentValidationPlan, COMPLETED_OUTPUT_VALIDATION_POSITIONS } from
 import { uncalibratedQualityReviewBand } from './OptimizationMetricContract.mjs'
 import { optimizationQualityReviewPolicyFor } from '../config/OptimizationQualityReviewPolicy.mjs'
 import { planMeasuredSampleWindows, planTuningWindows, planNextRefinedTuningWindows, planExpandedTuningWindows, resolveMeasuredSampleWindows, parseContentWindowFeatures, stratifyContentPanel, summarizeSourceContent, type SampleWindow, type SampleWindowPlanRequest, type TuningWindowPlanner } from './transcoding/MeasuredSamplePlan'
-export { planMeasuredSampleWindows, summarizeStratifiedPanel, type SampleWindow } from './transcoding/MeasuredSamplePlan'
+export { planMeasuredSampleWindows, summarizeStratifiedPanel, finitePanelBounds, isFinitePanelBounds, type SampleWindow } from './transcoding/MeasuredSamplePlan'
 export { CandidateMeasurementError }
 
 /** The ordinary pinned VMAFx scorer is the actual built-in class, not an

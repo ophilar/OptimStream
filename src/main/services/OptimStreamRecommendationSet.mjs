@@ -1007,11 +1007,60 @@ const fidelityPanelKey=(scope,windows)=>JSON.stringify([scope,windows.map(w=>[w.
 
 /** Read-only candidate projections, with planned and failed actions keyed by
  * the exact scoped parent and child panels, not by the number of refinements. */
-export function createNestedFidelityProgression({candidateKey,baseWindows,baseScope,planNext}){
+export function createNestedFidelityProgression({candidateKey,baseWindows,baseScope,planNext,frozenPanel}){
   const states=new Map(),plans=new Map(),unavailable=new Set(),failed=new Map()
   const read=(origin,wallMs)=>states.get(candidateKey(origin))??
     {origin,row:origin,windows:baseWindows,scope:baseScope,wallMs,level:0,terminal:false}
   const parentKey=state=>fidelityPanelKey(state.scope,state.windows)
+  const baseSlots=frozenPanel?.strata.map(stratum=>stratum.selected)
+  function recordFrozenPrefix(origin, summary, wallMs){
+    if(!frozenPanel||!summary||summary.recordedSlots!==baseSlots.length||summary.plannedSlots!==baseSlots.length||
+      !Array.isArray(summary.bindings)||summary.bindings.length!==baseSlots.length)return false
+    const bounds=origin.stratifiedPanelEvidence?.finitePanelBounds
+    if(!frozenPanel.validBounds(bounds)||bounds.status!=='bounded'||bounds.observedSlots!==baseSlots.length||
+      bounds.populationSlots!==frozenPanel.candidateWindows.length)return false
+    const bindings=summary.bindings
+    if(bindings.some((binding,i)=>{
+      const window=frozenPanel.candidateWindows[baseSlots[i]]
+      return !frozenPanel.sameBinding(binding,binding)||binding.sourceKey!==frozenPanel.sourceKey||binding.slot!==baseSlots[i]||
+        binding.startSeconds!==window.startSeconds||binding.durationSeconds!==window.durationSeconds||
+        window.startSeconds!==baseWindows[i]?.startSeconds||window.durationSeconds!==baseWindows[i]?.durationSeconds
+    }))return false
+    const key=candidateKey(origin),prior=states.get(key)
+    if(prior&&(prior.level!==0||prior.row.sampleResponseFingerprint!==origin.sampleResponseFingerprint))return false
+    states.set(key,{...read(origin,wallMs),frozenPrefix:bindings.map(binding=>({...binding}))})
+    return true
+  }
+  function pairedFrozenSlots(rows,options,candidateFamilyKey){
+    if(!frozenPanel)return []
+    const actions=[]
+    for(const {below,above} of boundaryFidelityBrackets(rows,options,candidateFamilyKey)){
+      // Existing nearest observed boundary endpoints; stable key breaks only exact ties.
+      const a=read([...below].sort((x,y)=>keyOrder({key:candidateKey(x)},{key:candidateKey(y)}))[0])
+      const b=read([...above].sort((x,y)=>keyOrder({key:candidateKey(x)},{key:candidateKey(y)}))[0])
+      if(a.level!==0||b.level!==0||a.terminal||b.terminal)continue
+      const matched=!!a.frozenPrefix&&!!b.frozenPrefix&&a.frozenPrefix.length===b.frozenPrefix.length&&
+        a.frozenPrefix.every((binding,i)=>frozenPanel.sameBinding(binding,b.frozenPrefix[i]))
+      const reason=matched?'missing-compatible-frozen-slot-value-and-cost':
+        a.frozenPrefix&&b.frozenPrefix?'incompatible-frozen-slot-prefix':'unverified-frozen-slot-prefix'
+      const candidates=[candidateKey(a.origin),candidateKey(b.origin)]
+      const aBounds=a.origin.stratifiedPanelEvidence?.finitePanelBounds,bBounds=b.origin.stratifiedPanelEvidence?.finitePanelBounds
+      const interval=(x,y)=>[y[0]-x[1],y[1]-x[0]]
+      const difference=(x,y)=>({mean:interval(x.mean,y.mean),p5:interval(x.p5,y.p5)})
+      const pairedBounds=matched?{target:aBounds.target,statisticalCoverage:false,
+        primary:difference(aBounds.primary,bBounds.primary),
+        ...(aBounds.structural&&bBounds.structural?{structural:difference(aBounds.structural,bBounds.structural)}:{})}:undefined
+      const observed=new Set(matched?a.frozenPrefix.map(binding=>binding.slot):baseSlots)
+      for(const [stratum,plan] of frozenPanel.strata.entries()){
+        const slot=plan.revealOrder.find(slot=>!observed.has(slot))
+        if(slot===undefined)continue
+        actions.push({kind:'refine',status:'unresolved',key:JSON.stringify(['frozen-slot-pair',frozenPanel.identity,candidates,slot]),
+          candidates,stratum,slot,window:frozenPanel.candidateWindows[slot],panelIdentity:frozenPanel.identity,
+          plannedPrefixSlots:[...baseSlots],reason,...(matched?{observedSlots:[...observed]}:{}),...(pairedBounds?{pairedBounds}:{})})
+      }
+    }
+    return actions
+  }
   const failedFor=state=>failed.get(candidateKey(state.origin))
   const available=state=>!state.terminal&&!unavailable.has(parentKey(state))
   const failedAction=(state,plan)=>failedFor(state)?.has(plan.transitionKey)??false
@@ -1043,7 +1092,7 @@ export function createNestedFidelityProgression({candidateKey,baseWindows,baseSc
     return plans.get(parent)
   }
   return {
-    read,
+    read,recordFrozenPrefix,pairedFrozenSlots,
     project(rows,{nominationEvidence=false}={}){
       const coordinates=nominationEvidence?[]:undefined
       const projected=states.size?rows.map(row=>{
@@ -2519,11 +2568,11 @@ export function preferredProbeAcquisition(single, pair) {
  * bracket. Hypothetical feasible quality is relevance, not a predicted
  * feasible result or an expected payoff. Existing pair support is the stop.
  */
-export function nominateBoundaryFidelityBootstrap(cold, rows, options, candidateFamilyKey, remainingSeconds) {
+function boundaryFidelityBrackets(rows, options, candidateFamilyKey) {
   const feasible=measuredRecommendationPoints(rows,options)
   if(!feasible?.length)return []
   const frontier=prepareJointQualityDiscovery(feasible)
-  const fitting=new Set(feasible.map(point=>point.key)), groups=new Map(), bracketKeys=new Set()
+  const fitting=new Set(feasible.map(point=>point.key)), groups=new Map(), brackets=[]
   for(const row of rows){
     if(!options.comparable(row))continue
     const family=candidateFamilyKey(row),bucket=groups.get(family)??[]
@@ -2539,9 +2588,13 @@ export function nominateBoundaryFidelityBootstrap(cold, rows, options, candidate
     if(!boundary.length)continue
     // Observed nearest rate endpoints, not a global monotonicity assumption.
     const below=Math.max(...fits.map(recommendationVideoRate)),above=Math.min(...boundary.map(recommendationVideoRate))
-    for(const row of [...fits.filter(r=>recommendationVideoRate(r)===below),
-      ...boundary.filter(r=>recommendationVideoRate(r)===above)])bracketKeys.add(options.candidateKey(row))
+    brackets.push({below:fits.filter(r=>recommendationVideoRate(r)===below),above:boundary.filter(r=>recommendationVideoRate(r)===above)})
   }
+  return brackets
+}
+
+export function nominateBoundaryFidelityBootstrap(cold, rows, options, candidateFamilyKey, remainingSeconds) {
+  const bracketKeys=new Set(boundaryFidelityBrackets(rows,options,candidateFamilyKey).flatMap(({below,above})=>[...below,...above].map(options.candidateKey)))
   const plans=new Map()
   for(const action of cold){
     if(!bracketKeys.has(options.candidateKey(action.row))||!action.pairGeometry||

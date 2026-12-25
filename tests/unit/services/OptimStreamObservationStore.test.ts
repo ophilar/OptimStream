@@ -285,13 +285,13 @@ describe('OptimStreamObservationStore', () => {
       const before=createTuningWindowReceiptAuthority({sourceKey:binding.sourceKey,windows:[window],slots:[2],scopeForWindows,
         timingMode:'isolated',observationStore:store,sourceUnchanged:async()=>unchanged})
       expect(await before.record(receipt,command)).toMatchObject({binding,elapsedMs:42,sample:{sampleIndex:2,samplePath:''}})
-      expect(before.summary()).toEqual({plannedSlots:1,recordedSlots:1,reusedSlots:0,recordedWindowElapsedMs:42})
+      expect(before.summary()).toEqual({plannedSlots:1,recordedSlots:1,reusedSlots:0,recordedWindowElapsedMs:42,bindings:[binding]})
       const reopened=createOptimStreamObservationStore(directory)
       const after=createTuningWindowReceiptAuthority({sourceKey:binding.sourceKey,windows:[{startSeconds:4,durationSeconds:1},window],
         slots:[0,2],scopeForWindows,timingMode:'isolated',observationStore:reopened,sourceUnchanged:async()=>unchanged})
       expect(await after.read(binding,sample,candidate.metricBasis,command)).toMatchObject({binding,elapsedMs:42,sample:{sampleIndex:2,samplePath:''}})
       expect(after.wasReused(1)).toBe(true);expect(after.wasReused(0)).toBe(false)
-      expect(after.summary()).toEqual({plannedSlots:2,recordedSlots:1,reusedSlots:1,recordedWindowElapsedMs:42})
+      expect(after.summary()).toEqual({plannedSlots:2,recordedSlots:1,reusedSlots:1,recordedWindowElapsedMs:42,bindings:[binding]})
       await expect(after.read({...binding,startSeconds:11},sample,candidate.metricBasis,command)).rejects.toThrow('source-bound plan')
       await expect(after.read({...binding,slot:1},sample,candidate.metricBasis,command)).rejects.toThrow('source-bound plan')
       unchanged=false
@@ -321,6 +321,48 @@ describe('OptimStreamObservationStore', () => {
       expect(summarizeStratifiedPanel([resumed[1]],[.5,.25])).toBeUndefined()
       // Both cached and fresh bytes enter the original whole-plan denominator.
       expect(isSampledSavingsImpossible(saved.sample.outputBytes,2,80)).toBe(false)
+      // Pair the actual stored physical receipts; no new native probe or cost is invented.
+      const {candidateEncodingKey,candidateFamilyKey,isComparableOptimStreamObservation}=await import('@main/services/MeasuredOptimizationPolicy')
+      const {sameTuningWindowBinding}=await import('@main/services/transcoding/SamplePanelResponse')
+      const {finitePanelBounds,isFinitePanelBounds}=await import('@main/services/transcoding/MeasuredSamplePlan')
+      const {createNestedFidelityProgression,selectRecommendationAction,summarizeMeasuredActionDomain}=await import('@main/services/OptimStreamRecommendationSet.mjs')
+      const otherSample={...sample,quality:sample.quality+1,outputBytes:120,vmafScores:[98,100],structuralVmafScores:[98,100]}
+      const otherCommand=[...command,'-cq','19']
+      const other=createTuningWindowReceiptAuthority({sourceKey:binding.sourceKey,windows:[window],slots:[2],scopeForWindows,
+        timingMode:'isolated',observationStore:reopened,sourceUnchanged:async()=>unchanged})
+      const otherSaved=await other.record({...receipt,sample:otherSample},otherCommand)
+      expect((await other.read(binding,otherSample,candidate.metricBasis,otherCommand))?.sample.samplePath).toBe('')
+      const candidateWindows=[{startSeconds:0,durationSeconds:1},{startSeconds:4,durationSeconds:1},window]
+      const geometry={candidateWindows,selected:[2],windows:[window],complete:true}
+      const row=(value:typeof saved.sample)=>({...candidate,quality:value.quality,outputBytes:value.outputBytes,
+        sampledDurationSeconds:value.sampledDurationSeconds,encodingDurationMs:value.encodingDurationMs,
+        sampleResponseFingerprint:samplePanelResponseFingerprint([value],candidate.metricBasis.model),
+        stratifiedPanelEvidence:summarizeStratifiedPanel([value],[1/3],geometry)})
+      const rows=[row(saved.sample),row(otherSaved.sample)]
+      const panel={identity:'frozen-plan',sourceKey:binding.sourceKey,candidateWindows,
+        strata:[{selected:2,revealOrder:[2,1,0]}],sameBinding:sameTuningWindowBinding,validBounds:isFinitePanelBounds}
+      const progression=createNestedFidelityProgression({candidateKey:candidateEncodingKey,baseWindows:[window],baseScope:'base',
+        frozenPanel:panel,planNext:async()=>[]})
+      expect(progression.recordFrozenPrefix(rows[0],before.summary(),42)).toBe(true)
+      expect(progression.recordFrozenPrefix(rows[1],other.summary(),undefined)).toBe(true)
+      const options={sourceBytes:1500,durationSeconds:10,retainedBytesPerSecond:0,maximumVideoRate:110,
+        candidateKey:candidateEncodingKey,comparable:isComparableOptimStreamObservation,qualityBasis:'symmetric-filtered'}
+      const actions=progression.pairedFrozenSlots(rows,options,candidateFamilyKey)
+      expect(actions).toHaveLength(1)
+      expect(actions[0]).toMatchObject({slot:1,window:candidateWindows[1],observedSlots:[2],status:'unresolved',
+        reason:'missing-compatible-frozen-slot-value-and-cost',pairedBounds:{statisticalCoverage:false}})
+      expect(actions[0].costSeconds).toBeUndefined()
+      expect(actions[0].gainPerSecond).toBeUndefined()
+      expect(selectRecommendationAction({refinements:actions,remainingSeconds:100})).toBeUndefined()
+      expect(summarizeMeasuredActionDomain('fidelity',actions.map((a:{key:string})=>a.key),actions)).toMatchObject({complete:false,pending:1,priced:0})
+      expect(progression.project(rows)).toEqual(rows) // no adaptive IPW / promotion
+      expect(finitePanelBounds([saved.sample],geometry)).toEqual(rows[0].stratifiedPanelEvidence?.finitePanelBounds)
+      const incomplete=createNestedFidelityProgression({candidateKey:candidateEncodingKey,baseWindows:[window],baseScope:'base',frozenPanel:panel,planNext:async()=>[]})
+      expect(incomplete.recordFrozenPrefix(rows[0],{...before.summary(),bindings:[{...binding,slot:1}]},42)).toBe(false)
+      const unverified=incomplete.pairedFrozenSlots(rows,options,candidateFamilyKey)[0]
+      expect(unverified).toMatchObject({slot:1,plannedPrefixSlots:[2],reason:'unverified-frozen-slot-prefix'})
+      expect(unverified.observedSlots).toBeUndefined()
+      expect(unverified.pairedBounds).toBeUndefined()
       expect(isSampledSavingsImpossible(saved.sample.outputBytes+fresh.outputBytes,2,80)).toBe(false)
       expect(isSampledSavingsImpossible(saved.sample.outputBytes+fresh.outputBytes,2,79)).toBe(true)
     } finally { await rm(directory,{recursive:true,force:true}) }

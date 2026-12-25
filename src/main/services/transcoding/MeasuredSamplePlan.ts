@@ -336,7 +336,7 @@ function weightedPanelDistribution(rows: readonly (readonly number[])[], duratio
 /** Deterministic missing-mass envelope for the declared planned-duration
  * slot population. It does not bound a whole title or the unknown actual
  * duration-weighted population. Never assume the unobserved slots are IID. */
-function finitePanelBounds(samples: readonly WeightedPanelSample[], geometry: FrozenFinitePanelGeometry): FinitePanelBounds {
+export function finitePanelBounds(samples: readonly WeightedPanelSample[], geometry: FrozenFinitePanelGeometry): FinitePanelBounds {
   const unavailable = (reason: 'incomplete-sample' | 'unverified-frozen-geometry'): FinitePanelBounds => ({ target: finitePanelTarget, status: 'unavailable', reason })
   if (!geometry.complete) return unavailable('incomplete-sample')
   const { candidateWindows, selected, windows } = geometry

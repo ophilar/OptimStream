@@ -1287,21 +1287,22 @@ export function createTuningWindowReceiptAuthority({sourceKey,windows,slots,scop
     slots,
     async read(binding,candidate,metricBasis,command){
       const receipt=await observationStore.readTuningWindow(scope(binding),binding,candidate,metricBasis,timingMode,command)
-      if(receipt)observed.set(binding.slot,{reused:true,elapsedMs:receipt.elapsedMs})
+      if(receipt)observed.set(binding.slot,{binding:receipt.binding,reused:true,elapsedMs:receipt.elapsedMs})
       return receipt
     },
     async record(receipt,command){
       const identity=scope(receipt.binding)
       if(!await sourceUnchanged())throw new Error('Source changed before recording strict tuning window')
       const saved=await observationStore.recordTuningWindow(identity,receipt,timingMode,command)
-      observed.set(receipt.binding.slot,{reused:false,elapsedMs:saved.elapsedMs})
+      observed.set(receipt.binding.slot,{binding:saved.binding,reused:false,elapsedMs:saved.elapsedMs})
       return saved
     },
     wasReused(localIndex){return observed.get(slots[localIndex])?.reused===true},
     summary(){
       const rows=[...observed.values()]
       return {plannedSlots:slots.length,recordedSlots:rows.length,reusedSlots:rows.filter(row=>row.reused).length,
-        recordedWindowElapsedMs:rows.reduce((sum,row)=>sum+row.elapsedMs,0)}
+        recordedWindowElapsedMs:rows.reduce((sum,row)=>sum+row.elapsedMs,0),
+        bindings:slots.flatMap(slot=>observed.has(slot)?[observed.get(slot).binding]:[])}
     }
   }
 }
@@ -2037,7 +2038,8 @@ export function acquisitionDecisionProgress({ acquisitionScope, continuation, au
 export function continuationEconomicsProgress({ economics, domains, controlContrast, qualityDiscovery, projectionMatches,
   axes, effortReference, remainingUtility, opportunityRate, valuation, convergence }) {
   const knownUnpricedReasons = new Set(['failed-refinement', 'missing-compatible-refinement-price',
-    'reserved-for-independent-validation', 'incomplete-audit-receipt', 'missing-compatible-audit-price'])
+    'reserved-for-independent-validation', 'incomplete-audit-receipt', 'missing-compatible-audit-price',
+    'missing-compatible-frozen-slot-value-and-cost','incompatible-frozen-slot-prefix','unverified-frozen-slot-prefix'])
   const domain = (name, i) => {
     const state = domains[i]
     const pending = finiteProgressValue(state?.pending), priced = finiteProgressValue(state?.priced)
@@ -2049,6 +2051,7 @@ export function continuationEconomicsProgress({ economics, domains, controlContr
     return { kind: name, complete: state?.complete === true, pending, priced,
       unpriced: pending !== null && priced !== null ? pending - priced : null,
       minimumCostSeconds: finiteProgressValue(state?.minimumCostSeconds),
+      ...(state?.pairedFrozenSlots?.length?{nextFrozenSlotPair:state.pairedFrozenSlots[0]}:{}),
       ...(Object.keys(unpricedReasons).length ? { unpricedReasons } : {}) }
   }
   const coverage = ['probe', 'fidelity', 'qualification', 'concurrent', 'model-refinement'].map(domain)
@@ -2820,6 +2823,9 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       return []
     }
     const softwareDecodeByProbe = []
+    const strictTuningWindowEligible=()=>!selection&&stagingDiscovery&&!modules.options.parallelSearch&&
+      (!concurrentProbes||automaticPipeline)&&sourceIdentity.kind==='filesystem-v1'&&
+      canPersistComparisonTuning(measurementKey,comparisonMux)
     const measureRows = async (rows, { positions, durationSeconds, preparation, requestSignal, maximumSampleRate, onSourcePrepared, phase = 'tuning', sampleWindows, onFidelityFrames, onScoredSample, contextDirectory }) => {
       // Local search and audit both submit a single coordinate and visit its windows in planner order.
       const windows = sampleWindows ?? (phase === 'tuning' ? searchWindows :
@@ -2829,9 +2835,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       const weightedPanel=phase==='tuning'&&contentSampling?.probabilitySampling===true
       const retainReview = Boolean(reviewDirectory && phase === 'tuning')
       const keepSamples=Boolean(retainReview||contextDirectory)
-      const tuningWindowAuthority=phase==='tuning'&&!selection&&stagingDiscovery&&!keepSamples&&rows.length===1&&
-        !modules.options.parallelSearch&&(!concurrentProbes||automaticPipeline)&&sourceIdentity.kind==='filesystem-v1'&&
-        canPersistComparisonTuning(measurementKey,comparisonMux)
+      const tuningWindowAuthority=phase==='tuning'&&!keepSamples&&rows.length===1&&strictTuningWindowEligible()
         ?createTuningWindowReceiptAuthority({sourceKey,windows,slots:samplingPlanKey?
           contentSampling.strata.map(row=>row.selected):windows.map((_,index)=>index),scopeForWindows,timingMode,
           observationStore:modules.observationStore,sourceUnchanged}):undefined
@@ -3585,6 +3589,9 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     }
     const fidelityProgress=createNestedFidelityProgression({
       candidateKey:policy.candidateEncodingKey,baseWindows:searchWindows,baseScope:measurementScope,
+      ...(samplingPlanKey&&!reviewDirectory&&strictTuningWindowEligible()&&contentSampling?.strata?.every(row=>Array.isArray(row.revealOrder))?{
+        frozenPanel:{identity:samplingPlanKey,sourceKey,strata:contentSampling.strata,candidateWindows:contentSampling.candidateWindows,
+          sameBinding:measurement.sameTuningWindowBinding,validBounds:measurement.isFinitePanelBounds}}:{}),
       async planNext(previous){
         const windowSeconds=previous[0].durationSeconds*2
         const reserved=[...auditPlan.windows]
@@ -3882,11 +3889,13 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         decision?.recommendationPhase?.remainingUtility):undefined
       const fidelityPrices=new Map(estimates.map(row=>[row.actionKey,row]))
       const qualificationPrices=new Map(qualificationEstimates.map(row=>[policy.candidateEncodingKey(row.row),row]))
-      const fidelityDomain=summarizeMeasuredActionDomain('fidelity',fidelityActions.map(row=>row.key),fidelityActions.map(({key,status})=>{
+      const pairedFrozenSlots=fidelityProgress.pairedFrozenSlots(domainRows,options,policy.candidateFamilyKey)
+      const fidelityDomain=summarizeMeasuredActionDomain('fidelity',[...fidelityActions,...pairedFrozenSlots].map(row=>row.key),[...fidelityActions.map(({key,status})=>{
         const price=fidelityPrices.get(key)
         return {key,status,costSeconds:price?.costSeconds,gainPerSecond:price?.gainPerSecond,
           reason:status==='unresolved'?'failed-refinement':price?undefined:'missing-compatible-refinement-price'}
-      }))
+      }),...pairedFrozenSlots])
+      if(pairedFrozenSlots.length)fidelityDomain.pairedFrozenSlots=pairedFrozenSlots
       const qualificationDomain=summarizeMeasuredActionDomain('qualification',domainKeys,domainRows.map(row=>{
         const key=policy.candidateEncodingKey(row),progress=auditProgress.get(key),price=qualificationPrices.get(key)
         // A rejected audit coordinate is resolved in that audit scope only.
@@ -4071,7 +4080,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
           }
         }
       }
-      const choice=selectRecommendationAction({probe:proposedAcquisition,refinements:[...estimates,...concurrentMeasured],
+      const choice=selectRecommendationAction({probe:proposedAcquisition,refinements:[...estimates,...concurrentMeasured,...pairedFrozenSlots],
         qualification:qualificationEstimates,modelRefinement:modelPriced,cold:coldActions,bootstrap,
         remainingSeconds:searchBudgetMs===undefined?Infinity:Math.max(0,(budget.tuningDeadline-performance.now())/1000),opportunityRate,
         allowColdLearning:!reenteringAfterPanel})
@@ -5133,6 +5142,10 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
           forecastSettled = Boolean(forecastPair)
           if (checkForPersistence && !sourceMatches) {
             throw new Error('The input changed before OptimStream could store measurements')
+          }
+          if(sourceMatches&&result.tuningWindowEvidence)for(const row of result.candidates){
+            if(policy.isComparableOptimStreamObservation(row))fidelityProgress.recordFrozenPrefix(row,result.tuningWindowEvidence,
+              resumedTuning?undefined:dispatchWallMs)
           }
           if (canPersistComparisonTuning(measurementKey,comparisonMux)) for (const candidate of result.candidates) {
             try {
