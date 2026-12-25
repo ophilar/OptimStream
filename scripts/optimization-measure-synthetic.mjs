@@ -100,11 +100,12 @@ export function retainedAttachmentSignature(streams) {
 }
 
 /** A retained payload count is diagnostic until the target mux is measured. */
-export function resolveTargetMuxPacketBudget(packetBudget, projection, durationMs, failure) {
+export function resolveTargetMuxPacketBudget(packetBudget, projection, durationMs, failure, comparisonFailure) {
   if (!projection) {
     const { effectiveRetainedBytesPerSecond, retainedRateEvidence, ...evidence } = packetBudget
     return { ...evidence, status: 'target-mux-measurement-required',
-      muxProjectionReason: failure ?? 'unmatched-packet-sample' }
+      muxProjectionReason: failure ?? 'unmatched-packet-sample',
+      ...(comparisonFailure?{muxComparisonFailure:comparisonFailure}:{}) }
   }
   return { ...packetBudget, ...projection, status: 'observed-packet-budget',
     effectiveRetainedBytesPerSecond: (packetBudget.retainedPayloadBytes + projection.additionalMuxAllowanceBytes) * 1000 / durationMs,
@@ -116,8 +117,19 @@ export function resolveTargetMuxPacketBudget(packetBudget, projection, durationM
  * charge only the extra residual observed with copied retained streams.
  * Repeated clip headers and source-codec packetization make this a point
  * forecast, not a bound or an actual completed-file size. */
-export function estimateIncrementalMuxOverhead(pairs,durationSeconds){
-  if(!Array.isArray(pairs)||!pairs.length||!Number.isFinite(durationSeconds)||durationSeconds<=0)return undefined
+export function estimateIncrementalMuxOverhead(pairs,durationSeconds,onInvalid){
+  const clipReceipt=clip=>clip&&typeof clip==='object'?{
+    bytes:clip.bytes,streamBytes:clip.streamBytes,incompleteStreamIndexes:clip.incompleteStreamIndexes,
+    videoStartTicks:clip.videoStartTicks,videoDurationTicks:clip.videoDurationTicks,videoTimeBase:clip.videoTimeBase
+  }:undefined
+  const reject=(reason,pairIndex,pair)=>{
+    onInvalid?.({reason,...(pairIndex===undefined?{}:{pairIndex,
+      durationSeconds:pair?.durationSeconds,inclusionProbability:pair?.inclusionProbability,
+      videoOnly:clipReceipt(pair?.videoOnly),withRetained:clipReceipt(pair?.withRetained)})})
+    return undefined
+  }
+  if(!Array.isArray(pairs)||!pairs.length||!Number.isFinite(durationSeconds)||durationSeconds<=0)
+    return reject('invalid-paired-mux-panel')
   let weightedBytes=0,weightedSeconds=0
   const summarize=clip=>{
     if(!clip||!Number.isSafeInteger(clip.bytes)||clip.bytes<=0||!clip.streamBytes||
@@ -129,21 +141,26 @@ export function estimateIncrementalMuxOverhead(pairs,durationSeconds){
     if(!Number.isSafeInteger(total)||total>clip.bytes)return undefined
     return {video:clip.streamBytes[0],residual:clip.bytes-total}
   }
-  for(const pair of pairs){
-    const a=summarize(pair.videoOnly),b=summarize(pair.withRetained)
-    const {videoOnly,withRetained}=pair
+  for(const [pairIndex,pair] of pairs.entries()){
+    const {videoOnly,withRetained}=pair??{}
+    const a=summarize(videoOnly),b=summarize(withRetained)
+    if(!a||!b)return reject('invalid-container-packet-accounting',pairIndex,pair)
+    if(Object.keys(videoOnly.streamBytes).length!==1)return reject('video-only-arm-retains-other-packets',pairIndex,pair)
+    if(a.video!==b.video)return reject('video-packet-byte-mismatch',pairIndex,pair)
+    if(!Number.isSafeInteger(videoOnly.videoStartTicks)||videoOnly.videoStartTicks!==withRetained.videoStartTicks)
+      return reject('video-start-tick-mismatch',pairIndex,pair)
+    if(!Number.isSafeInteger(videoOnly.videoDurationTicks)||videoOnly.videoDurationTicks<=0||
+      videoOnly.videoDurationTicks!==withRetained.videoDurationTicks)
+      return reject('video-duration-tick-mismatch',pairIndex,pair)
     const timeBase=/^([1-9][0-9]*)\/([1-9][0-9]*)$/.exec(videoOnly.videoTimeBase??'')
-    if(!a||!b||Object.keys(videoOnly.streamBytes).length!==1||a.video!==b.video||
-      !Number.isSafeInteger(videoOnly.videoStartTicks)||videoOnly.videoStartTicks!==withRetained.videoStartTicks||
-      !Number.isSafeInteger(videoOnly.videoDurationTicks)||videoOnly.videoDurationTicks<=0||
-      videoOnly.videoDurationTicks!==withRetained.videoDurationTicks||
-      !timeBase||videoOnly.videoTimeBase!==withRetained.videoTimeBase||
-      !Number.isFinite(pair.durationSeconds)||pair.durationSeconds<=0||
-      !Number.isFinite(pair.inclusionProbability)||pair.inclusionProbability<=0||pair.inclusionProbability>1)return undefined
+    if(!timeBase||videoOnly.videoTimeBase!==withRetained.videoTimeBase)return reject('video-time-base-mismatch',pairIndex,pair)
+    if(!Number.isFinite(pair.durationSeconds)||pair.durationSeconds<=0||
+      !Number.isFinite(pair.inclusionProbability)||pair.inclusionProbability<=0||pair.inclusionProbability>1)
+      return reject('invalid-sample-design',pairIndex,pair)
     const numerator=Number(timeBase[1]),denominator=Number(timeBase[2])
-    if(!Number.isSafeInteger(numerator)||!Number.isSafeInteger(denominator))return undefined
+    if(!Number.isSafeInteger(numerator)||!Number.isSafeInteger(denominator))return reject('invalid-time-base',pairIndex,pair)
     const spanSeconds=videoOnly.videoDurationTicks*numerator/denominator
-    if(!Number.isFinite(spanSeconds)||spanSeconds<=0)return undefined
+    if(!Number.isFinite(spanSeconds)||spanSeconds<=0)return reject('invalid-video-packet-span',pairIndex,pair)
     // An input seek with stream copy can start before the requested
     // window. Normalize its extra mux bytes by observed coverage, then
     // weight that rate by the declared sample window and its design weight.
@@ -152,9 +169,16 @@ export function estimateIncrementalMuxOverhead(pairs,durationSeconds){
     weightedSeconds+=designWeight
   }
   const additionalMuxAllowanceBytes=Math.ceil(weightedBytes/weightedSeconds*durationSeconds)
-  if(!Number.isSafeInteger(additionalMuxAllowanceBytes)||additionalMuxAllowanceBytes<0)return undefined
+  if(!Number.isSafeInteger(additionalMuxAllowanceBytes)||additionalMuxAllowanceBytes<0)return reject('invalid-projected-mux-allowance')
   return {additionalMuxAllowanceBytes,muxEvidence:'matched-target-mux-packet-sample',samplePairs:pairs.length,
     weightedSampleSeconds:weightedSeconds,statisticalCoverage:false}
+}
+
+/** Ordinary staging cannot nominate a size-saving finalist without a
+ * measured positive video budget. Explicit research may still score quality. */
+export function ordinaryStagingSizeAuthorityBlock(stagingDiscovery,selection,maximumVideoRate) {
+  return stagingDiscovery&&!selection&&!(Number.isFinite(maximumVideoRate)&&maximumVideoRate>0)
+    ? 'missing-measured-positive-video-budget' : undefined
 }
 
 export function optimStreamReportBinding(report, trace) {
@@ -2406,6 +2430,9 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       let failed=frozen?.failed
       let pairs=frozen ? frozen.pairs : await modules.observationStore.readMuxProjection(key)
       const reused=frozen ? frozen.reused : pairs!==undefined
+      let projection,comparisonFailure
+      const evaluatePairs=rows=>estimateIncrementalMuxOverhead(rows,analysis.durationMs/1000,
+        witness=>{comparisonFailure=witness})
       if(!frozen&&pairs===undefined){
         pairs=[]
         let muxScratch
@@ -2438,15 +2465,25 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         }finally{if(muxScratch&&!terminationUnconfirmed)await cleanMeasurementDirectory(muxScratch)}
         if(failed){
           pairs=undefined
-        }else if(estimateIncrementalMuxOverhead(pairs,analysis.durationMs/1000)){
-          if(!await sourceUnchanged())throw new Error('Source changed during target mux measurement')
-          pairs=await modules.observationStore.recordMuxProjection(key,pairs)
+        }else {
+          projection=evaluatePairs(pairs)
+          if(projection){
+            if(!await sourceUnchanged())throw new Error('Source changed during target mux measurement')
+            const recorded=await modules.observationStore.recordMuxProjection(key,pairs)
+            // Concurrent insertion can return a different canonical winner.
+            // Revalidate only when the returned evidence actually differs.
+            if(JSON.stringify(recorded)!==JSON.stringify(pairs)){
+              projection=evaluatePairs(recorded)
+              if(!projection)throw new Error('Invalid stored target mux projection')
+            }
+            pairs=recorded
+          }
         }
-      }
+      }else if(!failed)projection=evaluatePairs(pairs)
       if(comparisonMux) session.mux ??= freezeComparisonEvidence(comparisonKey, { reused, ...(failed ? { failed } : {}), ...(pairs ? { pairs } : {}) })
-      const projection=estimateIncrementalMuxOverhead(pairs,analysis.durationMs/1000)
       if(reused&&!projection)throw new Error('Invalid stored target mux projection')
-      sourceSizeProjection = resolveTargetMuxPacketBudget(sourceSizeProjection, projection, analysis.durationMs, failed)
+      sourceSizeProjection = resolveTargetMuxPacketBudget(sourceSizeProjection, projection, analysis.durationMs, failed, comparisonFailure)
+      progress?.('target-mux-projection',{...sourceSizeProjection,reused,wallMs:performance.now()-started})
       retainedBytesPerSecond = sourceSizeProjection.effectiveRetainedBytesPerSecond
       retainedRateEvidence = sourceSizeProjection.retainedRateEvidence ?? sourceSizeProjection.status
       maximumOutputBytesPerSecond = projectedVideoRateCeiling(Number(input.size), analysis.durationMs,
@@ -2700,6 +2737,9 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     // must remain title-local and continue through audited staging.
     const calibrationResearchMode=referenceRun||modules.options.jointReference||modules.options.jointPanelCapture||
       experimentalMeasurement||session||capture||reviewDirectory||modules.options.anchoredSearch
+    const anchoredSolver = modules.options.solverKind === 'anchored-replacement-experimental' && !capture
+    const stagingDiscovery=anchoredSolver&&!calibrationResearchMode&&!modules.options.jointCalibrationShadow
+    const sizeAuthorityBlock=ordinaryStagingSizeAuthorityBlock(stagingDiscovery,selection,maximumOutputBytesPerSecond)
     const declaredReferenceSeedPolicy=modules.options.referenceSeedPolicy??modules.options.fullFileReference?.referenceSeedPolicy??'cold'
     if(referenceRun&&!['cold','cache'].includes(declaredReferenceSeedPolicy))throw new Error('Invalid reference seed policy')
     const freshReference=referenceRun&&declaredReferenceSeedPolicy==='cold'
@@ -2886,15 +2926,15 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       }
       if (!await sourceUnchanged()) throw new Error('Source changed during review resumption')
     }
-    progress?.('search-start')
-    trace?.('search-start', { searchBudgetMs: searchBudgetMs ?? null, finalistValidationReserveMs: budget.reserveMs, model: metricBasis?.model ?? measurement.VMAF_MODEL_VERSION,
+    if(!sizeAuthorityBlock)progress?.('search-start')
+    if(!sizeAuthorityBlock)trace?.('search-start', { searchBudgetMs: searchBudgetMs ?? null, finalistValidationReserveMs: budget.reserveMs, model: metricBasis?.model ?? measurement.VMAF_MODEL_VERSION,
       sourceIdentity, ...(contentSha256 ? { contentSha256 } : {}), measurementScope, qualityAcceptanceEvaluated: !absoluteQualityUnestablished, catalogueSize: catalogue.length, targetCodecs, windows: searchWindows,
       ...(adaptiveQualification ? { adaptiveQualification } : {}),
       ...(modules.options.experiment ? { experiment: modules.options.experiment, samplingPlanWallMs } : {}),
       families: [...families].map(([key, points]) => ({ key, coordinates: points.length })) })
     // Private trace-only seed: exact chronological replay inputs even if the
     // process is interrupted before the final report is written.
-    if (trace) {
+    if (trace&&!sizeAuthorityBlock) {
       const catalogueReceipt = packReplayCatalogue(catalogue)
       trace('search-replay-seed', {
         measurementVersion: policy.MEASUREMENT_VERSION, searchVersion: policy.OPTIMIZATION_SEARCH_VERSION,
@@ -3061,8 +3101,6 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     const finalistPanel = auditPlan?.independent && maximumOutputBytesPerSecond !== undefined
       ? createIndependentFinalistPanel(signal, candidate => measureFinalist(candidate, budget.validationSignal)) : undefined
     const audit = requiresIndependentValidation && Boolean(finalistPanel)
-    const anchoredSolver = modules.options.solverKind === 'anchored-replacement-experimental' && !capture
-    const stagingDiscovery=anchoredSolver&&!calibrationResearchMode&&!modules.options.jointCalibrationShadow
     const progressiveBlocks = modules.options.solverKind==='anchored-replacement-experimental'&&auditPlan?.independent
       ? auditPlan.windows.map((window,index)=>({index,windows:[window],positions:[auditPlan.positions[index]],
         preparation:{samples:[]},scope:scopeForWindows([window],stagingDiscovery?'reserved-finalist-v1':'finalist-audit')})) : []
@@ -4842,7 +4880,8 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       parentSignal?.throwIfAborted()
       searchTimedOut = true
     })
-    if(!selection)await runSearch()
+    if(sizeAuthorityBlock)progress?.('acquisition-gate',{gate:sizeAuthorityBlock,wholeDomainStop:'not-evaluated'})
+    else if(!selection)await runSearch()
     let tuningElapsedMs = Math.round(performance.now() - startedAt)
     parentSignal?.throwIfAborted()
     // All distinct profile choices share one held-out panel; publication
@@ -4955,13 +4994,13 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     // finalist panel. The run is already incomplete; beginning more audit
     // work here only delays the explicit incomplete report.
     const auditDeadlineAvailable = () => finalistPanelMayStart({ validationAborted: budget.validationSignal.aborted, totalDeadline: budget.totalDeadline })
-    let recommendationPanel = auditDeadlineAvailable() ? await auditTuningPanel() : undefined
+    let recommendationPanel = !sizeAuthorityBlock&&auditDeadlineAvailable() ? await auditTuningPanel() : undefined
     // A completed canonical panel makes its original reserve available,
     // not a requirement to fill time. Reprice tuning on the same solver
     // and retain the receipt cache for exact independent-audit reuse.
     const reserveBoundary=()=>!reentryStoppedForValue&&
       Boolean(searchTimedOut||search.noProbeFits||search.deferredToFinalists||reachedTuningDeadline)
-    if(!selection&&stagingDiscovery&&evidenceDrivenReserve){
+    if(!sizeAuthorityBlock&&!selection&&stagingDiscovery&&evidenceDrivenReserve){
       const last=await recycleProgressiveAuditReserve(budget,{panel:recommendationPanel,blockedByReserve:reserveBoundary(),
         settledAudits:qualificationReceipts.settledCount()},async (state,timing)=>{
         reenteringAfterPanel=true
@@ -5000,20 +5039,23 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     const resolvedCount = policy.countResolvedOptimizationCoordinates(catalogue, measured, sampledSavingsRejections, search.unsupportedKeys)
     searchTimedOut ||= (resolvedCount < catalogue.length || search.solverKind==='anchored-replacement-experimental') &&
       reachedTuningDeadline
-    const stopping = search.stoppingEvidence(catalogue.length, resolvedCount, searchTimedOut)
+    // Coordinate exhaustion cannot qualify a missing size prerequisite.
+    // This is a source preflight boundary, not a solver or budget stop.
+    const stopping = sizeAuthorityBlock?{shouldStop:true,reason:sizeAuthorityBlock,optimalityCertified:false,certification:'not-available'}:
+      search.stoppingEvidence(catalogue.length, resolvedCount, searchTimedOut)
     const jointCompletion = search.solverKind==='anchored-replacement-experimental'&&!capture&&!modules.options.jointPanelCapture
       ?jointSearchCompletion({economics:latestJointEconomics,catalogueExhausted:resolvedCount===catalogue.length,
-        interrupted:searchTimedOut||search.noProbeFits,economicStop:Boolean(search.economicStop)}):undefined
-    const partialSearch = jointCompletion?jointCompletion.status==='incomplete':!policy.isOptimizationSearchComplete(stopping)
+        interrupted:searchTimedOut||search.noProbeFits,economicStop:Boolean(search.economicStop),blockedReason:sizeAuthorityBlock}):undefined
+    const partialSearch = Boolean(sizeAuthorityBlock)||(jointCompletion?jointCompletion.status==='incomplete':!policy.isOptimizationSearchComplete(stopping))
     if (marginalUtilityScope && search.recommendationMarginalUtility.length) {
       if (!await sourceUnchanged()) throw new Error('Source changed before persisting marginal utility evidence')
       await modules.observationStore.upsertMarginalUtilityTrajectory(marginalUtilityScope,{
         sourceKey,complete:!partialSearch,receipts:search.recommendationMarginalUtility})
     }
-    const searchStop = stopping.reason === 'operational-budget' ? 'measurement-deadline'
+    const searchStop = sizeAuthorityBlock??(stopping.reason === 'operational-budget' ? 'measurement-deadline'
       : reentryStoppedForValue ? 'recycled-reserve-no-comparable-continuation'
       : search.deferredToFinalists ? 'priced-probe-below-opportunity-rate'
-      : stopping.reason === 'catalogue-exhausted' ? 'configured-catalogue-exhausted' : stopping.reason
+      : stopping.reason === 'catalogue-exhausted' ? 'configured-catalogue-exhausted' : stopping.reason)
     progress?.('search-stop: ' + searchStop)
     trace?.('search-stop', { reason: searchStop, searchElapsedMs: tuningElapsedMs, finalistValidationReserveMs: budget.reserveMs, attempted: attempted.size, resolved: resolvedCount,
       measured: measured.length, probeFailures, catalogueSize: catalogue.length, stopping, economicStop: search.economicStop,
@@ -5096,7 +5138,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         recommendationPanel?.adaptiveExposure?'adaptively-audited-relative-recommendation':'independently-measured-relative-recommendation' : provisionalSet ? 'sample-relative-recommendation' : 'insufficient-validation'
       validation = executionApproval?.status==='validated'&&selected?
         {status:'validated',winner:selected,qualification:executionApproval,observations:recommendationPanel.observations}:
-        {status:'insufficient-validation',reason:recommendationPanel?.reason??(!auditPlan?.independent?'audit-windows-overlap':
+        {status:'insufficient-validation',reason:sizeAuthorityBlock??recommendationPanel?.reason??(!auditPlan?.independent?'audit-windows-overlap':
           !tuningRecommendationSet?.keys.length?'no-feasible-measured-recommendation':
           stagingApproval?.reason??anchoredApproval?.reason??'independent-audit-incomplete'),
           observations:recommendationPanel?.observations??[]}
@@ -5573,7 +5615,8 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       ...(selectionReceipts.length?{selectionReceipts}:{}),
       ...(reviewDirectory ? { reviewArtifacts: { directory: reviewDirectory, sampleCount: reviewSampleCount,
         playbackScope: 'software decode and target codec only; application playback qualification required' } } : {}),
-      searchCompleteness: selection?'not-run-selected-execution':jointCompletion?.status??(partialSearch ? 'incomplete' : stopping.optimalityCertified ? 'calibrated' : 'catalogue-exhausted'),
+      searchCompleteness: selection?'not-run-selected-execution':sizeAuthorityBlock?'incomplete':
+        jointCompletion?.status??(partialSearch ? 'incomplete' : stopping.optimalityCertified ? 'calibrated' : 'catalogue-exhausted'),
       ...(jointCompletion?{jointSearchCompletion:jointCompletion}:{}),
       ...(outputRejections.length ? { outputRejections } : {}),
       qualityChoices: qualityChoices.map(choice=>choice.candidate?{...choice,outputContainer:outputExtension.slice(1),

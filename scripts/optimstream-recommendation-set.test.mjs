@@ -1769,6 +1769,9 @@ test('joint search distinguishes exhausted coordinates from exhausted actions an
   const exhausted=evaluateJointActionEconomics({remainingUtility:.2,domains})
   const args={economics:exhausted,catalogueExhausted:true,interrupted:false,economicStop:false}
   assert.equal(jointSearchCompletion(args).status,'catalogue-exhausted')
+  const blockedReason='missing-measured-positive-video-budget'
+  assert.deepEqual(jointSearchCompletion({...args,blockedReason}),{status:'incomplete',reason:blockedReason,
+    coordinateStatus:'exhausted',optimalityCertified:false})
   assert.equal(jointSearchCompletion({...args,catalogueExhausted:false}).status,'incomplete')
   assert.equal(jointSearchCompletion({...args,economics:undefined}).status,'incomplete')
   assert.equal(jointSearchCompletion({...args,interrupted:true}).status,'incomplete')
@@ -1779,6 +1782,7 @@ test('joint search distinguishes exhausted coordinates from exhausted actions an
   assert.equal(estimated.status,'estimated-convergence')
   assert.equal(estimated.coordinateStatus,'exhausted')
   assert.equal(estimated.optimalityCertified,false)
+  assert.equal(jointSearchCompletion({...args,economics:pending,economicStop:true,blockedReason}).status,'incomplete')
   assert.equal(jointSearchCompletion({...args,economics:pending,economicStop:true,interrupted:true}).status,'incomplete')
   const unresolved=evaluateJointActionEconomics({remainingUtility:.2,domains:domains.map((row,i)=>i===1?
     {...row,complete:false,pending:1}:row)})

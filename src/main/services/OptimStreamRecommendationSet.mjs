@@ -2396,8 +2396,9 @@ export function jointEconomicStopReceipt(economics, sourceBytes) {
 /** Whole-action search status is separate from coordinate exhaustion and
  * export qualification. A supplied panel calibration is diagnostic until
  * independently qualified against the actual adaptive policy. */
-export function jointSearchCompletion({economics, catalogueExhausted, interrupted, economicStop}) {
+export function jointSearchCompletion({economics, catalogueExhausted, interrupted, economicStop, blockedReason}) {
   const coordinateStatus=catalogueExhausted?'exhausted':'not-exhausted'
+  if(blockedReason)return {status:'incomplete',reason:blockedReason,coordinateStatus,optimalityCertified:false}
   if(interrupted)return {status:'incomplete',reason:'operational-boundary',coordinateStatus,optimalityCertified:false}
   if(economics?.complete===true&&economics.adequate===true){
     if(economics.reason==='declared-action-domain-exhausted'&&catalogueExhausted)

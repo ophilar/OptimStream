@@ -2,7 +2,7 @@ import { jointAuditContinuationScope, sampleProjectionCutoff, buildLocalSearchCa
 import { candidateDeviceKey, candidateFamilyKey, candidateEncodingKey, optimStreamMeasurementKey, optimStreamMeasurementScope, optimStreamCommandFingerprint, optimStreamObservationMatches, hashOptimStreamSourceIdentity, resolveOptimStreamSourceIdentity, optimStreamSourceKey, sameOptimStreamSourceStat } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
 import { summarizeSoftwareDecodeChecks, auditAcquisitionProgress, controlContrastAuditProgress, comparableQualityDiscoveryProbe, hasPositiveCompletedSavings, acquisitionCoordinateToken, searchDecisionProgress, continuationEconomicsProgress, preflightOptimStreamOutputDelivery, traceDispatchedTuningForecast, settleDispatchedTuningForecast } from './optimization-measure-synthetic.mjs'
 import { auditRankedFinalists, independentComparisonPlan, independentValidationPlan, finalistValidationReserveMs, finalistPanelMayStart, createOptimizationTimeBudget, estimateFinalistPanelMs, planActionableFinalistReserve, evaluateFinalistMeasurement, validateSelectionBindings, createIndependentFinalistPanel, selectIndependentPanelFinalist } from '../src/main/services/OptimizationFinalistValidation.mjs'
-import { usesOrdinaryPacketAccounting, optimStreamReportBinding, isTemporalContextPacketStudy, projectedVideoRateCeiling, projectRetainedPacketBudget, retainedStreamAccounting, retainedAttachmentSignature, resolveTargetMuxPacketBudget, estimateIncrementalMuxOverhead, selectedOutputSizeRejection, matchedOutputQualityRejection, assessmentArtifactReceipt } from './optimization-measure-synthetic.mjs'
+import { usesOrdinaryPacketAccounting, optimStreamReportBinding, isTemporalContextPacketStudy, projectedVideoRateCeiling, projectRetainedPacketBudget, retainedStreamAccounting, retainedAttachmentSignature, resolveTargetMuxPacketBudget, estimateIncrementalMuxOverhead, ordinaryStagingSizeAuthorityBlock, selectedOutputSizeRejection, matchedOutputQualityRejection, assessmentArtifactReceipt } from './optimization-measure-synthetic.mjs'
 import { spawnSync } from 'node:child_process'
 import { requestErrorEnvelope } from '../src/shared/optimstream-protocol.mjs'
 import { nativeOptimStreamCacheDirectory, resolveOptimStreamStorage } from '../src/main/services/transcoding/OptimStreamDataDirectory.mjs'
@@ -2575,11 +2575,17 @@ test('cross-container packets cannot qualify a size ceiling without matched targ
       assert.equal(unresolved.status, 'target-mux-measurement-required')
       assert.equal(unresolved.muxProjectionReason, reason ?? 'unmatched-packet-sample')
       assert.equal(unresolved.retainedPayloadBytes, 200)
-      assert.equal(projectedVideoRateCeiling(packet.sourceBytes, packet.durationMs, unresolved.effectiveRetainedBytesPerSecond), undefined)
+      const missing=projectedVideoRateCeiling(packet.sourceBytes, packet.durationMs, unresolved.effectiveRetainedBytesPerSecond)
+      assert.equal(missing, undefined)
+      assert.equal(ordinaryStagingSizeAuthorityBlock(true,undefined,missing),'missing-measured-positive-video-budget')
+      assert.equal(ordinaryStagingSizeAuthorityBlock(false,undefined,missing),undefined)
     }
     const matched = resolveTargetMuxPacketBudget(budget, { additionalMuxAllowanceBytes: 50 }, packet.durationMs)
     assert.equal(matched.status, 'observed-packet-budget')
-    assert.equal(projectedVideoRateCeiling(packet.sourceBytes, packet.durationMs, matched.effectiveRetainedBytesPerSecond), 75)
+    const ceiling=projectedVideoRateCeiling(packet.sourceBytes, packet.durationMs, matched.effectiveRetainedBytesPerSecond)
+    assert.equal(ceiling, 75)
+    assert.equal(ordinaryStagingSizeAuthorityBlock(true,undefined,ceiling),undefined)
+    assert.equal(ordinaryStagingSizeAuthorityBlock(true,undefined,0),'missing-measured-positive-video-budget')
   }
 })
 
@@ -2594,7 +2600,20 @@ test('matched target mux overhead charges only the additional packet-container r
   const longer={...pair,videoOnly:{...videoOnly,videoDurationTicks:5000},withRetained:{...withRetained,videoDurationTicks:5000}}
   assert.equal(estimateIncrementalMuxOverhead([longer],10).additionalMuxAllowanceBytes,30)
   assert.equal(estimateIncrementalMuxOverhead([{...pair,withRetained:{...withRetained,videoDurationTicks:999}}],10),undefined)
-  assert.equal(estimateIncrementalMuxOverhead([{...pair,withRetained:{...withRetained,videoStartTicks:1}}],10),undefined)
+  let witness
+  const mismatched={...pair,withRetained:{...withRetained,videoStartTicks:1}}
+  assert.equal(estimateIncrementalMuxOverhead([pair,mismatched],10,value=>{witness=value}),undefined)
+  assert.deepEqual(witness,{reason:'video-start-tick-mismatch',pairIndex:1,durationSeconds:1,inclusionProbability:1,
+    videoOnly,withRetained:mismatched.withRetained})
+  const source=projectRetainedPacketBudget({sourceBytes:33904780,durationMs:157256.667,videoIndex:0,retainedIndexes:[1],
+    streamBytes:{0:29445838,1:4402944},sameContainer:false})
+  assert.equal(source.sourceContainerResidualBytes,55998)
+  const unresolved=resolveTargetMuxPacketBudget(source,undefined,157256.667,undefined,witness)
+  assert.deepEqual(unresolved.muxComparisonFailure,witness)
+  assert.equal(unresolved.effectiveRetainedBytesPerSecond,undefined)
+  assert.equal(ordinaryStagingSizeAuthorityBlock(true,undefined,
+    projectedVideoRateCeiling(33904780,157256.667,unresolved.effectiveRetainedBytesPerSecond)),
+    'missing-measured-positive-video-budget')
   assert.equal(estimateIncrementalMuxOverhead([{...pair,withRetained:{...withRetained,videoTimeBase:'1/90000'}}],10),undefined)
   assert.equal(estimateIncrementalMuxOverhead([{...pair,withRetained:{...withRetained,streamBytes:{0:99,1:20}}}],10),undefined)
   assert.equal(estimateIncrementalMuxOverhead([{...pair,withRetained:{...withRetained,incompleteStreamIndexes:[1]}}],10),undefined)
