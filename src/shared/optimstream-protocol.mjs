@@ -138,6 +138,19 @@ export const selectionReceipt = z.strictObject({
   if((receipt.samplingPlanKey!==undefined||receipt.qualificationTimingMode!==undefined)&&!calibrated&&!staged)
     ctx.addIssue({code:'custom',message:'Frozen sampling and timing scope require anchored selection'})
 })
+/** A producer may publish exact durable staging receipts before optional work.
+ * This progress evidence is not a terminal discovery or verified-output result. */
+export const qualifiedPanelSealedEvidence = z.strictObject({
+  qualification: z.literal('audited-staging-recommendation'),
+  selectionReceipts: z.array(selectionReceipt).min(1).max(3),
+  optimalityCertified: z.literal(false),
+  publicationQualified: z.literal(false),
+}).superRefine((evidence,ctx)=>{
+  const receipts=evidence.selectionReceipts
+  if(receipts.some(receipt=>receipt.qualification!==evidence.qualification||receipt.sourceKey!==receipts[0]?.sourceKey)||
+    new Set(receipts.map(receipt=>receipt.candidateKey)).size!==receipts.length)
+    ctx.addIssue({code:'custom',message:'Sealed panel receipts must be distinct audited staging selections for one source'})
+})
 export const encodeSelectionRequest = z.strictObject({
   protocolVersion: z.literal(protocolVersion), operation: z.literal('encode-selection'),
   sourcePath: absoluteLocalPath, outputPath: absoluteLocalPath, expectedSourceKey: digest,

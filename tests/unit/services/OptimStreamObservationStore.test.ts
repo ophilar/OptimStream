@@ -9,7 +9,8 @@ import { describe, expect, it, test, vi } from 'vitest'
 import { createOptimStreamObservationStore, optimStreamWarmSource, type OptimStreamObservation } from '@main/services/transcoding/OptimStreamObservationStore'
 import { SDR_VMAF_V1_MODEL, sameOptimizationMetricContract, type OptimizationMetricBasis } from '@main/services/OptimizationMetricBasis'
 import { sourcePacketMetricsCacheKey } from '@main/services/utils/ffprobePacketScanner'
-import { MEASUREMENT_VERSION } from '@main/services/MeasuredOptimizationPolicy'
+import { MEASUREMENT_VERSION, OPTIMIZATION_SEARCH_VERSION } from '@main/services/MeasuredOptimizationPolicy'
+import { qualifiedPanelSealedEvidence } from '../../../src/shared/optimstream-protocol.mjs'
 import { resolveOptimStreamSourceIdentity, optimStreamMeasurementKey } from '@main/services/transcoding/OptimStreamSourceIdentity.mjs'
 
 
@@ -30,14 +31,32 @@ it('retains actual SQLite selection approvals when optional continuation is canc
   const directory=await mkdtemp(path.join(os.tmpdir(),'optimstream-sealed-approval-'))
   try{
     const store=createOptimStreamObservationStore(directory)
-    const receipt={candidateKey:'coordinate-a',samplePositions:[0.5],auditPlan:{independent:true,
-      positions:[0.5],windows:[{startSeconds:5,durationSeconds:1}],overlaps:[]}}
+    // Schema-valid fixture, not a claim of measured media qualification.
+    const receipt={version:1,sourceKey:identity,measurementScope:identity,auditScope:identity,
+      measurementVersion:MEASUREMENT_VERSION,searchVersion:OPTIMIZATION_SEARCH_VERSION,
+      capabilityFingerprint:identity,measurementFingerprint:identity,commandFingerprint:identity,
+      candidateKey:'coordinate-a',tuningResponseFingerprint:identity,auditResponseFingerprint:identity,
+      qualityProfile:'balanced',grainPolicy:'preserve',outputContainer:'mkv',encoderPolicy:'software',
+      samplePositions:[0.5],sampleDurationSeconds:1,auditPlan:{independent:true,
+        positions:[0.5],windows:[{startSeconds:5,durationSeconds:1}],overlaps:[]},
+      qualification:'audited-staging-recommendation',qualificationScope:identity,qualificationObservationFingerprint:identity}
     const approval={status:'validated',keys:[receipt.candidateKey]}
     const approvalIdentity=optimStreamMeasurementKey(selectionApprovalBinding(receipt))
-    expect(await persistQualifiedSelectionApprovals(store,approval,[])).toEqual([])
+    const emitted: unknown[]=[]
+    const onSealed=async(selectionReceipts: typeof receipt[])=>{
+      // Independent connection must observe the same committed receipt identity
+      // before any caller sees the event or can cancel optional work.
+      expect(await createOptimStreamObservationStore(directory).hasSelectionApproval(approvalIdentity)).toBe(true)
+      emitted.push(qualifiedPanelSealedEvidence.parse({qualification:'audited-staging-recommendation',
+        selectionReceipts,optimalityCertified:false,publicationQualified:false}))
+    }
+    expect(await persistQualifiedSelectionApprovals(store,approval,[],onSealed)).toEqual([])
+    expect(emitted).toEqual([])
     expect(await store.hasSelectionApproval(approvalIdentity)).toBe(false)
-    const sealedReceipts=await persistQualifiedSelectionApprovals(store,approval,[receipt])
+    const sealedReceipts=await persistQualifiedSelectionApprovals(store,approval,[receipt],onSealed)
     expect(sealedReceipts).toEqual([receipt])
+    expect(emitted).toEqual([{qualification:'audited-staging-recommendation',selectionReceipts:[receipt],
+      optimalityCertified:false,publicationQualified:false}])
     const controller=new AbortController()
     const budget=createOptimizationTimeBudget(10000,{evidenceDrivenReserve:true,parentSignal:controller.signal})
     budget.reserveForFinalists(1000)
@@ -48,7 +67,16 @@ it('retains actual SQLite selection approvals when optional continuation is canc
       controller.abort(reason)
       budget.validationSignal.throwIfAborted()
     })).rejects.toBe(reason)
-    expect(await createOptimStreamObservationStore(directory).hasSelectionApproval(approvalIdentity)).toBe(true)
+    const recovered=qualifiedPanelSealedEvidence.parse(emitted[0]).selectionReceipts[0]
+    const recoveredIdentity=optimStreamMeasurementKey(selectionApprovalBinding(recovered))
+    expect(recoveredIdentity).toBe(approvalIdentity)
+    expect(await createOptimStreamObservationStore(directory).hasSelectionApproval(recoveredIdentity)).toBe(true)
+    // Non-staging approval retains its existing store-only publication path.
+    const calibrated={...receipt,candidateKey:'coordinate-b',qualification:'calibrated-full-file-recommendation',calibrationFingerprint:identity}
+    const calibratedIdentity=optimStreamMeasurementKey(selectionApprovalBinding(calibrated))
+    expect(await persistQualifiedSelectionApprovals(store,{status:'validated',keys:[calibrated.candidateKey]},[calibrated])).toEqual([calibrated])
+    expect(await createOptimStreamObservationStore(directory).hasSelectionApproval(calibratedIdentity)).toBe(true)
+    expect(emitted).toHaveLength(1)
   }finally{await rm(directory,{recursive:true,force:true})}
 })
 describe('OptimStreamObservationStore', () => {

@@ -5,7 +5,7 @@ import { randomInt, randomUUID } from 'node:crypto'
 import { createOptimStreamScratch, createOptimStreamOutputStage, pruneOptimStreamScratch, cleanOptimStreamScratch } from '../src/main/services/transcoding/OptimStreamScratch.mjs'
 import path from 'node:path'
 import { admitCompletedReviewCheckpoint } from './optimstream-review-resume.mjs'
-import { protocolVersion } from '../src/shared/optimstream-protocol.mjs'
+import { protocolVersion, qualifiedPanelSealedEvidence } from '../src/shared/optimstream-protocol.mjs'
 import { hashOptimStreamSourceIdentity, resolveOptimStreamSourceIdentity, optimStreamSourceKey, sameOptimStreamSourceStat, optimStreamMeasurementKey, optimStreamMeasurementScope, optimStreamCommandFingerprint, candidateEncodingKey, validMeasuredRateControl } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
 import { createOptimizationOutcomeResolution, describeQualityOutcomeTopology } from '../src/main/services/OptimizationOutcomeResolution.mjs'
 import { optimizationQualityReviewPolicyFor } from '../src/main/config/OptimizationQualityReviewPolicy.mjs'
@@ -5259,7 +5259,14 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       if(prepared.length!==approval.keys.length)return []
       parentSignal?.throwIfAborted()
       if(!await sourceUnchanged())throw new Error('Source changed before recording calibrated approvals')
-      return persistQualifiedSelectionApprovals(modules.observationStore,approval,prepared)
+      return persistQualifiedSelectionApprovals(modules.observationStore,approval,prepared,
+        stagingDiscovery&&approval.qualification==='audited-staging-recommendation'?selectionReceipts=>{
+        // A supervised caller may disconnect during optional continuation.
+        // Deliver the already sealed, portable receipts before that can occur.
+        const evidence=qualifiedPanelSealedEvidence.parse({qualification:'audited-staging-recommendation',
+          selectionReceipts,optimalityCertified:false,publicationQualified:false})
+        progress?.('qualified-panel-sealed',evidence)
+      }:undefined)
     }
     let recommendationPanel = !sizeAuthorityBlock&&auditDeadlineAvailable() ? await auditTuningPanel() : undefined
     let panelApproval=evaluatePanelApproval(recommendationPanel)

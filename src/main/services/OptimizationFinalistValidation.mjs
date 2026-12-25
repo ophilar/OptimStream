@@ -691,7 +691,7 @@ export function initialIndependentPanelHandoff({stagingDiscovery,evidenceDrivenR
 /** Commit the existing immutable selection approval identities atomically.
  * The caller has already verified all exact observation pins. Do not admit
  * partial receipt sets or trust a write without readback. */
-export async function persistQualifiedSelectionApprovals(store,approval,receipts){
+export async function persistQualifiedSelectionApprovals(store,approval,receipts,onSealed=undefined){
   const keys=approval?.keys
   if(approval?.status!=='validated'||!Array.isArray(keys)||!keys.length||
       receipts.length!==keys.length||new Set(receipts.map(row=>row.candidateKey)).size!==keys.length||
@@ -700,6 +700,7 @@ export async function persistQualifiedSelectionApprovals(store,approval,receipts
   await store.recordSelectionApprovals(identities)
   for(const identity of identities)
     if(!await store.hasSelectionApproval(identity))throw new Error('Selected approval persistence could not be verified')
+  await onSealed?.(receipts)
   return receipts
 }
 /** The producer must already have persisted and read back these receipts.

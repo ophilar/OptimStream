@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import path from 'node:path'
-import { protocolVersion, productionRequest, requestErrorEnvelope, validateAnchoredDiscoveryReport, resolveProductionDiscoverySolver } from '../src/shared/optimstream-protocol.mjs'
+import { protocolVersion, productionRequest, requestErrorEnvelope, qualifiedPanelSealedEvidence, validateAnchoredDiscoveryReport, resolveProductionDiscoverySolver } from '../src/shared/optimstream-protocol.mjs'
 
 const minimal = { protocolVersion, sourcePath: path.resolve('input.mkv') }
 
@@ -103,6 +103,16 @@ test('selected execution has a strict producer receipt and rejects incompatible 
   const {calibrationFingerprint,...binding}=calibrated
   const staged={...binding,qualification:'audited-staging-recommendation'}
   assert.deepEqual(productionRequest.parse({...request,selection:staged}).selection,staged)
+  const sealed={qualification:'audited-staging-recommendation',selectionReceipts:[staged],
+    optimalityCertified:false,publicationQualified:false}
+  const emitted=qualifiedPanelSealedEvidence.parse(sealed)
+  assert.deepEqual(productionRequest.parse({...request,selection:emitted.selectionReceipts[0]}).selection,staged)
+  for(const invalid of [{...sealed,publicationQualified:true},{...sealed,optimalityCertified:true},
+    {...sealed,selectionReceipts:[]},{...sealed,selectionReceipts:[staged,staged]},
+    {...sealed,selectionReceipts:[staged,{...staged,candidateKey:'other',sourceKey:'b'.repeat(64)}]},
+    {...sealed,selectionReceipts:[calibrated]},{...sealed,selectionReceipts:[selection]},
+    {...sealed,selectionReceipts:Array.from({length:4},(_,i)=>({...staged,candidateKey:String(i)}))}])
+    assert.equal(qualifiedPanelSealedEvidence.safeParse(invalid).success,false)
   assert.equal(productionRequest.safeParse({...request,selection:{...staged,calibrationFingerprint:h}}).success,false)
   assert.equal(productionRequest.safeParse({...request,selection:{...staged,qualificationObservationFingerprint:undefined}}).success,false)
   assert.equal(productionRequest.safeParse({...request,selection:{...selection,samplingPlanKey:h}}).success,false)
