@@ -5049,15 +5049,33 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     // finalist panel. The run is already incomplete; beginning more audit
     // work here only delays the explicit incomplete report.
     const auditDeadlineAvailable = () => finalistPanelMayStart({ validationAborted: budget.validationSignal.aborted, totalDeadline: budget.totalDeadline })
+    // One approval authority for both the immediate handoff and final receipt
+    // assembly. Reevaluate the output plan only if actual tuning evidence changes.
+    const evaluatePanelApproval=panel=>{
+      const qualifiedOutputPlan=anchoredSolver&&auditPlan?.independent?independentValidationPlan(measurement,analysis.durationMs,
+        COMPLETED_OUTPUT_VALIDATION_POSITIONS,modules.config.transcoding.sampleDurationSeconds,
+        [...tuningEvidence,...auditPlan.windows.map((w,i)=>({...w,label:'audit-'+i}))]):undefined
+      const cachedAuditExposure=!stagingDiscovery&&qualificationReceipts.hasPersistedExposure()
+      const freshCompleteAudit=!cachedAuditExposure&&!qualificationHistory.length&&panel?.status==='panel-observed'&&
+        panel.prefixes.at(-1)?.blocks===auditPlan?.windows.length
+      const stagingApproval=stagingDiscovery
+        ?evaluateAuditedStagingApproval({scope:fullFilePolicyScope,selectedKeys:panel?.set?.keys,
+          auditComplete:freshCompleteAudit,outputPlanIndependent:qualifiedOutputPlan?.independent===true,
+          eligible:Boolean(nativeMetric&&canBindQualifiedObservations&&modules.options.videoRateCeiling===undefined&&
+            panel?.recommendations.every(row=>nominationAdmission(row)&&isFeasibleAnchoredRecommendation(row,recommendationOptions)))})
+        :undefined
+      return {qualifiedOutputPlan,cachedAuditExposure,freshCompleteAudit,stagingApproval}
+    }
     let recommendationPanel = !sizeAuthorityBlock&&auditDeadlineAvailable() ? await auditTuningPanel() : undefined
+    let panelApproval=evaluatePanelApproval(recommendationPanel)
     // A completed canonical panel makes its original reserve available,
     // not a requirement to fill time. Reprice tuning on the same solver
     // and retain the receipt cache for exact independent-audit reuse.
     const reserveBoundary=()=>!reentryStoppedForValue&&
       Boolean(searchTimedOut||search.noProbeFits||search.deferredToFinalists||reachedTuningDeadline)
     if(!sizeAuthorityBlock&&!selection&&stagingDiscovery&&evidenceDrivenReserve){
-      const last=await recycleProgressiveAuditReserve(budget,{panel:recommendationPanel,blockedByReserve:reserveBoundary(),
-        settledAudits:qualificationReceipts.settledCount()},async (state,timing)=>{
+      const last=await recycleProgressiveAuditReserve(budget,{panel:recommendationPanel,stagingApproval:panelApproval.stagingApproval,
+        blockedByReserve:reserveBoundary(),settledAudits:qualificationReceipts.settledCount()},async (state,timing)=>{
         reenteringAfterPanel=true
         // Only a completed prior panel earns re-entry; newly revealed rows
         // can now compete through the same canonical selector.
@@ -5096,28 +5114,37 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         reserveReentry.refinements+=cycle.refinements
         reserveReentry.cycles.push(cycle)
         trace?.('finalist-reserve-cycle-end',cycle)
-        return {panel,settledAudits,blockedByReserve:!retainedCompletedPanel&&reserveBoundary()}
+        panelApproval=evaluatePanelApproval(panel)
+        return {panel,stagingApproval:panelApproval.stagingApproval,settledAudits,blockedByReserve:!retainedCompletedPanel&&reserveBoundary()}
       })
       recommendationPanel=last.panel
     }
     parentSignal?.throwIfAborted()
+    const qualifiedPanelHandoff=!selection&&panelApproval.stagingApproval?.status==='validated'
+    if(qualifiedPanelHandoff){
+      const evidence={reason:'qualified-panel-handoff',qualifiedCandidates:panelApproval.stagingApproval.keys.length,
+        optimalityCertified:false,publicationQualified:false}
+      progress?.('qualified-panel-handoff',evidence)
+      trace?.('qualified-panel-handoff',evidence)
+    }
     const resolvedCount = policy.countResolvedOptimizationCoordinates(catalogue, measured, sampledSavingsRejections, search.unsupportedKeys)
     searchTimedOut ||= (resolvedCount < catalogue.length || search.solverKind==='anchored-replacement-experimental') &&
       reachedTuningDeadline
     // Coordinate exhaustion cannot qualify a missing size prerequisite.
     // This is a source preflight boundary, not a solver or budget stop.
-    const stopping = sizeAuthorityBlock?{shouldStop:true,reason:sizeAuthorityBlock,optimalityCertified:false,certification:'not-available'}:
+    const completionBoundary=sizeAuthorityBlock??(qualifiedPanelHandoff?'qualified-panel-handoff':undefined)
+    const stopping = completionBoundary?{shouldStop:true,reason:completionBoundary,optimalityCertified:false,certification:'not-available'}:
       search.stoppingEvidence(catalogue.length, resolvedCount, searchTimedOut)
     const jointCompletion = search.solverKind==='anchored-replacement-experimental'&&!capture&&!modules.options.jointPanelCapture
       ?jointSearchCompletion({economics:latestJointEconomics,catalogueExhausted:resolvedCount===catalogue.length,
-        interrupted:retainedCompletedPanel||searchTimedOut||search.noProbeFits,economicStop:Boolean(search.economicStop),blockedReason:sizeAuthorityBlock}):undefined
-    const partialSearch = retainedCompletedPanel||Boolean(sizeAuthorityBlock)||(jointCompletion?jointCompletion.status==='incomplete':!policy.isOptimizationSearchComplete(stopping))
+        interrupted:retainedCompletedPanel||searchTimedOut||search.noProbeFits,economicStop:Boolean(search.economicStop),blockedReason:completionBoundary}):undefined
+    const partialSearch = retainedCompletedPanel||Boolean(completionBoundary)||(jointCompletion?jointCompletion.status==='incomplete':!policy.isOptimizationSearchComplete(stopping))
     if (marginalUtilityScope && search.recommendationMarginalUtility.length) {
       if (!await sourceUnchanged()) throw new Error('Source changed before persisting marginal utility evidence')
       await modules.observationStore.upsertMarginalUtilityTrajectory(marginalUtilityScope,{
         sourceKey,complete:!partialSearch,receipts:search.recommendationMarginalUtility})
     }
-    const searchStop = sizeAuthorityBlock??(retainedCompletedPanel?'optional-panel-incomplete-retained-completed-panel':stopping.reason === 'operational-budget' ? 'measurement-deadline'
+    const searchStop = completionBoundary??(retainedCompletedPanel?'optional-panel-incomplete-retained-completed-panel':stopping.reason === 'operational-budget' ? 'measurement-deadline'
       : reentryStoppedForValue ? 'recycled-reserve-no-comparable-continuation'
       : search.deferredToFinalists ? (initialPanelHandoff&&!reenteringAfterPanel?'initial-independent-panel':'priced-probe-below-opportunity-rate')
       : stopping.reason === 'catalogue-exhausted' ? 'configured-catalogue-exhausted' : stopping.reason)
@@ -5131,12 +5158,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     const provisionalSet=anchoredSolver
       ? provisionalRecommendationSet(nominationCandidates.filter(nominationAdmission),
         tuningRecommendationSet,recommendationPanel,recommendationOptions) : undefined
-    const qualifiedOutputPlan=anchoredSolver&&auditPlan?.independent?independentValidationPlan(measurement,analysis.durationMs,
-      COMPLETED_OUTPUT_VALIDATION_POSITIONS,modules.config.transcoding.sampleDurationSeconds,
-      [...tuningEvidence,...auditPlan.windows.map((w,i)=>({...w,label:'audit-'+i}))]):undefined
-    const cachedAuditExposure=!stagingDiscovery&&qualificationReceipts.hasPersistedExposure()
-    const freshCompleteAudit=!cachedAuditExposure&&!qualificationHistory.length&&recommendationPanel?.status==='panel-observed'&&
-      recommendationPanel.prefixes.at(-1)?.blocks===auditPlan?.windows.length
+    const {qualifiedOutputPlan,cachedAuditExposure,freshCompleteAudit,stagingApproval}=panelApproval
     let anchoredApproval=anchoredSolver&&!stagingDiscovery?evaluateFullFileApproval(fullFileCalibration,fullFileEvaluation,
       recommendationPanel?.set?.keys??[],{
         auditComplete:freshCompleteAudit,
@@ -5146,14 +5168,6 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       anchoredApproval={status:'insufficient-validation',reason:'unsupported-selected-execution-contract',liveQualification:false}
     if(anchoredApproval?.status==='validated')
       recommendationPanel=applyCalibratedCardinality(recommendationPanel,anchoredApproval,policy.candidateEncodingKey)
-    // Formal calibration is optional for an ordinary staged attempt.
-    const stagingApproval=stagingDiscovery
-      ?evaluateAuditedStagingApproval({scope:fullFilePolicyScope,selectedKeys:recommendationPanel?.set?.keys,
-        auditComplete:freshCompleteAudit,
-        outputPlanIndependent:qualifiedOutputPlan?.independent===true,
-        eligible:Boolean(nativeMetric&&canBindQualifiedObservations&&modules.options.videoRateCeiling===undefined&&
-          recommendationPanel?.recommendations.every(row=>nominationAdmission(row)&&isFeasibleAnchoredRecommendation(row,recommendationOptions)))})
-      :undefined
     let executionApproval=anchoredApproval?.status==='validated'?anchoredApproval:stagingApproval
     if(recommendationPanel&&(qualificationHistory.length||cachedAuditExposure||reserveReentry?.newMeasurements||reserveReentry?.refinements)){
       recommendationPanel.adaptiveExposure=true

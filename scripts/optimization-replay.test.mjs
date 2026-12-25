@@ -2816,6 +2816,11 @@ test('warm committed finalist panel takes priority over control contrast without
   const input={stagingDiscovery:true,evidenceDrivenReserve:true,reenteringAfterPanel:false,
     panel,auditPlan:{independent:true,windows},remainingMs:598498,validationAborted:false}
   assert.equal(initialIndependentPanelHandoff(input),true)
+  const cachedRoles=roles.map(role=>({...role,nextBlock:windows.length}))
+  const cachedPlan=planProgressiveReserve(cachedRoles,windows,options)
+  assert.equal(cachedPlan.reserveMs,0)
+  assert.equal(initialIndependentPanelHandoff({...input,panel:{...panel,roles:cachedRoles,plan:cachedPlan}}),true)
+  assert.equal(initialIndependentPanelHandoff({...input,panel:{...panel,plan:cachedPlan}}),false)
   for(const changed of [{panel:undefined},{panel:{...panel,roles:[]}},{panel:{...panel,plan:{...plan,status:'unpriced-finalist'}}},
     {panel:{...panel,plan:{...plan,blocks:0}}},{remainingMs:42895},{validationAborted:true},
     {reenteringAfterPanel:true},{stagingDiscovery:false},{auditPlan:{independent:false,windows}}])
@@ -2831,6 +2836,40 @@ test('warm committed finalist panel takes priority over control contrast without
   assert.equal(retained.tuningRecommendationSet,completed.tuningRecommendationSet)
   assert.equal(retainCompletedFinalistPanel(partial,partial,3),partial)
   assert.equal(retainCompletedFinalistPanel(completed,completed,3),completed)
+})
+
+test('qualified independent staged panel finalizes before optional reserve reentry',async()=>{
+  const {recycleProgressiveAuditReserve}=await import('../src/main/services/OptimizationFinalistValidation.mjs')
+  const {evaluateAuditedStagingApproval}=await import('./optimstream-adaptive-calibration.mjs')
+  const budget=createOptimizationTimeBudget(600000,{evidenceDrivenReserve:true})
+  const deadline=budget.totalDeadline
+  budget.reserveForFinalists(38517)
+  const panel={status:'panel-observed',set:{keys:['candidate-a','candidate-b']},prefixes:[{blocks:3}]}
+  const evidence={scope:'a'.repeat(64),selectedKeys:panel.set.keys,auditComplete:true,outputPlanIndependent:true,eligible:true}
+  const approval=evaluateAuditedStagingApproval(evidence)
+  assert.equal(approval.status,'validated')
+  assert.equal(approval.publicationQualified,false)
+  assert.deepEqual(approval.keys,panel.set.keys)
+  const state={panel,stagingApproval:approval,blockedByReserve:true,settledAudits:15}
+  const final=await recycleProgressiveAuditReserve(budget,state,()=>{throw Error('qualified panel reopened tuning')})
+  assert.equal(final,state)
+  assert.equal(budget.reserveMs,38517)
+  assert.equal(budget.totalDeadline,deadline)
+  const unqualified=evaluateAuditedStagingApproval({...evidence,eligible:false})
+  let cycles=0
+  const resumed=await recycleProgressiveAuditReserve(budget,{...state,stagingApproval:unqualified},previous=>{
+    cycles++
+    assert.equal(budget.totalDeadline,deadline)
+    return {...previous,stagingApproval:approval,settledAudits:18,blockedByReserve:true}
+  })
+  assert.equal(cycles,1)
+  assert.equal(resumed.stagingApproval,approval)
+  assert.equal(resumed.panel,panel)
+  for(const changed of [{auditComplete:false},{outputPlanIndependent:false},{selectedKeys:[]}])
+    assert.equal(evaluateAuditedStagingApproval({...evidence,...changed}).status,'insufficient-validation')
+  budget.reserveForFinalists(38517)
+  const partial={...state,panel:{status:'panel-incomplete'},stagingApproval:unqualified}
+  assert.equal(await recycleProgressiveAuditReserve(budget,partial,()=>{throw Error('partial panel reopened tuning')}),partial)
 })
 
 test('audit reserve cycles reopen only after new settled evidence and keep the original deadline', async () => {

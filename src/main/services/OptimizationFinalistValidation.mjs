@@ -124,9 +124,11 @@ export function createOptimizationTimeBudget(totalMs, { reserveFinalist = true, 
 
 /** Reopen the same tuning budget only after a complete panel. Further
  * cycles require a strictly larger set of exact settled audit receipts;
- * cache-only reranking or unproductive work cannot repeat the handoff. */
+ * cache-only reranking or unproductive work cannot repeat the handoff.
+ * A fully admitted ordinary staging panel must be finalized instead of
+ * exposing its useful result to further optional search. */
 export async function recycleProgressiveAuditReserve(budget,state,runCycle){
-  while(state.blockedByReserve&&state.panel?.status==='panel-observed'){
+  while(state.blockedByReserve&&state.panel?.status==='panel-observed'&&state.stagingApproval?.status!=='validated'){
     const releasedReserveMs=budget.reserveMs
     if(!budget.resumeTuningAfterAudit())break
     const next=await runCycle(state,{releasedReserveMs,remainingMs:Math.max(0,budget.tuningDeadline-performance.now())})
@@ -670,11 +672,17 @@ export function planProgressiveReserve(roles,windows,{price,history,pipelinedPai
  * uses the existing completed-panel reentry authority. */
 export function initialIndependentPanelHandoff({stagingDiscovery,evidenceDrivenReserve,reenteringAfterPanel,
   panel,auditPlan,remainingMs,validationAborted}) {
-  return Boolean(stagingDiscovery&&evidenceDrivenReserve&&!reenteringAfterPanel&&
+  const ready=stagingDiscovery&&evidenceDrivenReserve&&!reenteringAfterPanel&&
     !validationAborted&&auditPlan?.independent===true&&auditPlan.windows?.length&&
-    panel?.roles?.length&&panel.tuningSet?.keys?.length&&panel.plan?.status==='eligible-finalists'&&
-    panel.plan.blocks>0&&Number.isFinite(panel.plan.reserveMs)&&panel.plan.reserveMs>0&&
-    Number.isFinite(remainingMs)&&panel.plan.reserveMs<=remainingMs)
+    panel?.roles?.length&&panel.tuningSet?.keys?.length&&
+    Number.isFinite(remainingMs)&&remainingMs>0
+  if(!ready)return false
+  // The cache hydrates exact compatible full prefixes before reserve pricing.
+  // A zero-price, already settled nonempty panel also hands off immediately.
+  const fullyCached=panel.plan?.status==='no-eligible-finalist'&&panel.plan.blocks===0&&panel.plan.reserveMs===0&&
+    panel.roles.every(role=>role.nextBlock===auditPlan.windows.length)
+  return fullyCached||Boolean(panel.plan?.status==='eligible-finalists'&&panel.plan.blocks>0&&
+    Number.isFinite(panel.plan.reserveMs)&&panel.plan.reserveMs>0&&panel.plan.reserveMs<=remainingMs)
 }
 
 /** A later incomplete optional panel does not overwrite the last sealed,
