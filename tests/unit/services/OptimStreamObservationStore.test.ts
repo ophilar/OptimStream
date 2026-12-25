@@ -347,15 +347,16 @@ describe('OptimStreamObservationStore', () => {
         timingMode:'isolated',observationStore:reopened,sourceUnchanged:async()=>unchanged})
       const otherSaved=await other.record({...receipt,sample:otherSample},otherCommand)
       expect((await other.read(binding,otherSample,candidate.metricBasis,otherCommand))?.sample.samplePath).toBe('')
-      const candidateWindows=[{startSeconds:0,durationSeconds:1},{startSeconds:4,durationSeconds:1},window]
+      const candidateWindows=[{startSeconds:0,durationSeconds:1},{startSeconds:7,durationSeconds:1},window]
       const geometry={candidateWindows,selected:[2],windows:[window],complete:true}
       const row=(value:typeof saved.sample)=>({...candidate,quality:value.quality,outputBytes:value.outputBytes,
         sampledDurationSeconds:value.sampledDurationSeconds,encodingDurationMs:value.encodingDurationMs,
-        sampleResponseFingerprint:samplePanelResponseFingerprint([value],candidate.metricBasis.model),
+        sampleResponseFingerprint:samplePanelResponseFingerprint([reindexMeasuredWindowSample(value,0)],candidate.metricBasis.model),
         stratifiedPanelEvidence:summarizeStratifiedPanel([value],[1/3],geometry)})
       const rows=[row(saved.sample),row(otherSaved.sample)]
       const panel={identity:'frozen-plan',sourceKey:binding.sourceKey,candidateWindows,
-        strata:[{selected:2,revealOrder:[2,1,0]}],sameBinding:sameTuningWindowBinding,validBounds:isFinitePanelBounds}
+        strata:[{selected:2,revealOrder:[2,1,0]}],sameBinding:sameTuningWindowBinding,validBounds:isFinitePanelBounds,bounds:finitePanelBounds,
+        sameBase:(origin:typeof rows[number],samples:typeof saved.sample[])=>samplePanelResponseFingerprint(samples.map((value,index)=>reindexMeasuredWindowSample(value,index)),candidate.metricBasis.model)===origin.sampleResponseFingerprint}
       const progression=createNestedFidelityProgression({candidateKey:candidateEncodingKey,baseWindows:[window],baseScope:'base',
         frozenPanel:panel,planNext:async()=>[]})
       expect(progression.recordFrozenPrefix(rows[0],before.summary(),42)).toBe(true)
@@ -378,6 +379,64 @@ describe('OptimStreamObservationStore', () => {
       expect(unverified).toMatchObject({slot:1,plannedPrefixSlots:[2],reason:'unverified-frozen-slot-prefix'})
       expect(unverified.observedSlots).toBeUndefined()
       expect(unverified.pairedBounds).toBeUndefined()
+      // Exercise the shared paired action lifecycle against the real reopened
+      // SQLite receipt authority. The fixture publishes synthetic strict rows,
+      // not native media or a claimed measured quality improvement.
+      const revealBinding={...binding,slot:1,startSeconds:7}
+      const revealIdentity=scopeForWindows([candidateWindows[1]],'tuning-window-v1')
+      const finalBinding={...binding,slot:0,startSeconds:0}
+      const finalIdentity=scopeForWindows([candidateWindows[0]],'tuning-window-v1')
+      const byKey=new Map([[candidateEncodingKey(rows[0]),{sample:saved.sample,command}],
+        [candidateEncodingKey(rows[1]),{sample:otherSaved.sample,command:otherCommand}]])
+      const readReceipt=async(key:string,slot:number)=>{
+        const point=byKey.get(key)!
+        return restartStore.readTuningWindow(slot===2?identity:slot===1?revealIdentity:finalIdentity,slot===2?binding:slot===1?revealBinding:finalBinding,
+          point.sample,candidate.metricBasis,'isolated',point.command)
+      }
+      const writes:string[]=[]
+      let remaining=2
+      const writeReceipt=async(key:string,slot:number)=>{
+        expect(slot).toBe(1);writes.push(key);remaining-=1.5
+        const point=byKey.get(key)!
+        return restartStore.recordTuningWindow(revealIdentity,{...receipt,binding:revealBinding,
+          sample:{...point.sample,sampleIndex:1}},'isolated',point.command)
+      }
+      const priced=await progression.priceFrozenPair(actions[0],readReceipt,()=>1)
+      expect(priced).toMatchObject({kind:'frozen-slot-pair',costSeconds:2,pairSupport:0})
+      expect(priced.gainPerSecond).toBeUndefined()
+      expect(selectRecommendationAction({cold:[priced],remainingSeconds:1.9})).toBeUndefined()
+      expect(selectRecommendationAction({cold:[priced],remainingSeconds:2})).toBe(priced)
+      expect(await progression.executeFrozenPair(priced,readReceipt,writeReceipt,()=>remaining)).toBe(false)
+      expect(writes).toEqual([actions[0].candidates[0]])
+      expect(await readReceipt(writes[0],1)).toBeDefined()
+      expect(progression.pairedFrozenSlots(rows,options,candidateFamilyKey)[0].observedSlots).toEqual([2])
+      const restarted=createNestedFidelityProgression({candidateKey:candidateEncodingKey,baseWindows:[window],baseScope:'base',
+        frozenPanel:panel,planNext:async()=>[]})
+      expect(restarted.recordFrozenPrefix(rows[0],before.summary(),42)).toBe(true)
+      expect(restarted.recordFrozenPrefix(rows[1],other.summary(),42)).toBe(true)
+      const resumedAction=await restarted.priceFrozenPair(restarted.pairedFrozenSlots(rows,options,candidateFamilyKey)[0],readReceipt,()=>1)
+      expect(resumedAction).toMatchObject({costSeconds:1,pairSupport:1,missing:[{key:actions[0].candidates[1],costSeconds:1}]})
+      remaining=1.1
+      expect(await restarted.executeFrozenPair(resumedAction,readReceipt,writeReceipt,()=>remaining)).toBe(true)
+      expect(writes).toEqual(actions[0].candidates)
+      expect((await restartStore.read(revealIdentity))).toHaveLength(2)
+      const nextAction=restarted.pairedFrozenSlots(rows,options,candidateFamilyKey)[0]
+      expect(nextAction).toMatchObject({slot:0,observedSlots:[2,1],pairedBounds:{statisticalCoverage:false}})
+      const beforeWidth=actions[0].pairedBounds.primary.mean[1]-actions[0].pairedBounds.primary.mean[0]
+      const afterWidth=nextAction.pairedBounds.primary.mean[1]-nextAction.pairedBounds.primary.mean[0]
+      expect(afterWidth).toBeLessThan(beforeWidth)
+      // A candidate that produced no strict receipt remains unresolved and
+      // is not selected again in the same run; no pretend completed side.
+      const failedAction=await restarted.priceFrozenPair(nextAction,readReceipt,()=>1)
+      const failedWrites:string[]=[]
+      expect(await restarted.executeFrozenPair(failedAction,readReceipt,async(key:string)=>{failedWrites.push(key);return undefined},()=>10)).toBe(false)
+      expect(failedWrites).toEqual([nextAction.candidates[0]])
+      const failed=restarted.pairedFrozenSlots(rows,options,candidateFamilyKey)[0]
+      expect(failed).toMatchObject({slot:0,reason:'failed-frozen-slot-receipt',observedSlots:[2,1]})
+      expect((await restarted.priceFrozenPair(failed,readReceipt,()=>1)).costSeconds).toBeUndefined()
+      expect((await restartStore.read(finalIdentity))).toEqual([])
+      expect(restarted.project(rows)).toEqual(rows)
+      expect((await restartStore.readExact(revealIdentity,[sample],candidate.metricBasis,'isolated',undefined,()=>command)).measurements).toEqual([])
       expect(isSampledSavingsImpossible(saved.sample.outputBytes+fresh.outputBytes,2,80)).toBe(false)
       expect(isSampledSavingsImpossible(saved.sample.outputBytes+fresh.outputBytes,2,79)).toBe(true)
     } finally { await rm(directory,{recursive:true,force:true}) }

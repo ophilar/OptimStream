@@ -2048,7 +2048,7 @@ export function continuationEconomicsProgress({ economics, domains, controlContr
   axes, effortReference, remainingUtility, opportunityRate, valuation, convergence }) {
   const knownUnpricedReasons = new Set(['failed-refinement', 'missing-compatible-refinement-price',
     'reserved-for-independent-validation', 'incomplete-audit-receipt', 'missing-compatible-audit-price',
-    'missing-compatible-frozen-slot-value-and-cost','incompatible-frozen-slot-prefix','unverified-frozen-slot-prefix'])
+    'missing-compatible-frozen-slot-value-and-cost','incompatible-frozen-slot-prefix','unverified-frozen-slot-prefix','unpriced-frozen-slot-value','frozen-slot-pair-unaffordable','failed-frozen-slot-receipt'])
   const domain = (name, i) => {
     const state = domains[i]
     const pending = finiteProgressValue(state?.pending), priced = finiteProgressValue(state?.priced)
@@ -2835,17 +2835,17 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     const strictTuningWindowEligible=()=>!selection&&stagingDiscovery&&!modules.options.parallelSearch&&
       (!concurrentProbes||automaticPipeline)&&sourceIdentity.kind==='filesystem-v1'&&
       canPersistComparisonTuning(measurementKey,comparisonMux)
-    const measureRows = async (rows, { positions, durationSeconds, preparation, requestSignal, maximumSampleRate, onSourcePrepared, phase = 'tuning', sampleWindows, onFidelityFrames, onScoredSample, contextDirectory, prepareOnly, pauseAfterFreshWindow, reassembleOnly }) => {
+    const measureRows = async (rows, { positions, durationSeconds, preparation, requestSignal, maximumSampleRate, onSourcePrepared, phase = 'tuning', sampleWindows, onFidelityFrames, onScoredSample, contextDirectory, prepareOnly, pauseAfterFreshWindow, reassembleOnly, frozenSlot }) => {
       // Local search and audit both submit a single coordinate and visit its windows in planner order.
       const windows = sampleWindows ?? (phase === 'tuning' ? searchWindows :
         measurement.planMeasuredSampleWindows(analysis.durationMs, positions, durationSeconds))
       const checks = [],stageTimings=[]
       const panelSamples=[]
-      const weightedPanel=phase==='tuning'&&contentSampling?.probabilitySampling===true
+      const weightedPanel=phase==='tuning'&&frozenSlot===undefined&&contentSampling?.probabilitySampling===true
       const retainReview = Boolean(reviewDirectory && phase === 'tuning')
       const keepSamples=Boolean(retainReview||contextDirectory)
       const tuningWindowAuthority=phase==='tuning'&&!keepSamples&&rows.length===1&&strictTuningWindowEligible()
-        ?createTuningWindowReceiptAuthority({sourceKey,windows,slots:samplingPlanKey?
+        ?createTuningWindowReceiptAuthority({sourceKey,windows,slots:frozenSlot!==undefined?[frozenSlot]:samplingPlanKey?
           contentSampling.strata.map(row=>row.selected):windows.map((_,index)=>index),scopeForWindows,timingMode,
           observationStore:modules.observationStore,sourceUnchanged}):undefined
       // Each concurrent request owns its sample and control-log paths.
@@ -2900,7 +2900,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
               ...(grainDiagnostic?.structural ? { structural: grainDiagnostic.structural } : {}) })
           } : undefined,
           samplePositions: positions, sampleDurationSeconds: durationSeconds, sampleWindows: windows, qualityProfile, retainSamples: keepSamples,
-          maximumSampleOutputBytesPerSecond: keepSamples || weightedPanel ? undefined : sampleCutoff(maximumSampleRate),
+          maximumSampleOutputBytesPerSecond: keepSamples || weightedPanel || frozenSlot!==undefined ? undefined : sampleCutoff(maximumSampleRate),
           candidates: rows.map(row => ({ ...row, ffmpegArgs: commandFor(row) })),
           onSampleSoftwareDecode: ({ sampleIndex, status, wallMs, reused }) => {
             const window = windows[sampleIndex]
@@ -3060,7 +3060,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     let costCatalogueIndex, costWindowDurations
     const rememberWindowTiming=(point,row)=>{
       const key=policy.candidateEncodingKey(point),state=windowCosts.get(key)??{point,windows:new Map(),settled:false}
-      state.windows.set(row.slot,{durationSeconds:row.durationSeconds,elapsedMs:row.elapsedMs})
+      state.windows.set(row.slot,{durationSeconds:row.durationSeconds,elapsedMs:row.elapsedMs,...(row.binding?{binding:row.binding}:{})})
       windowCosts.set(key,state)
     }
     const tuningWindowCosts={
@@ -3621,7 +3621,9 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       candidateKey:policy.candidateEncodingKey,baseWindows:searchWindows,baseScope:measurementScope,
       ...(samplingPlanKey&&!reviewDirectory&&strictTuningWindowEligible()&&contentSampling?.strata?.every(row=>Array.isArray(row.revealOrder))?{
         frozenPanel:{identity:samplingPlanKey,sourceKey,strata:contentSampling.strata,candidateWindows:contentSampling.candidateWindows,
-          sameBinding:measurement.sameTuningWindowBinding,validBounds:measurement.isFinitePanelBounds}}:{}),
+          sameBinding:measurement.sameTuningWindowBinding,validBounds:measurement.isFinitePanelBounds,bounds:measurement.finitePanelBounds,
+          sameBase:(row,samples)=>measurement.samplePanelResponseFingerprint(samples.map((sample,index)=>measurement.reindexMeasuredWindowSample(sample,index)),row.metricBasis?.model)===row.sampleResponseFingerprint&&
+            JSON.stringify(measurement.finitePanelBounds(samples,{candidateWindows:contentSampling.candidateWindows,selected:costWindowSlots,windows:searchWindows,complete:true}))===JSON.stringify(row.stratifiedPanelEvidence?.finitePanelBounds)}}:{}),
       async planNext(previous){
         const windowSeconds=previous[0].durationSeconds*2
         const reserved=[...auditPlan.windows]
@@ -3641,6 +3643,30 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
           panel?[{windows:panel,kind,scope:scopeForWindows(panel,'refinement')}]:[])
       }
     })
+    const frozenSlotPreparations=new Map()
+    const frozenSlotEvidence=async(slot)=>{
+      if(frozenSlotPreparations.has(slot))return frozenSlotPreparations.get(slot)
+      const window=contentSampling.candidateWindows[slot],baseIndex=costWindowSlots.indexOf(slot)
+      const argumentsForWindow={positions:[(window.startSeconds+window.durationSeconds/2)*1000/analysis.durationMs],
+        durationSeconds:window.durationSeconds,sampleWindows:[window],frozenSlot:slot,requestSignal:searchSignal}
+      const preparation=baseIndex>=0?sourcePreparation:{samples:[]}
+      let basis=preparation.metricBasis
+      if(baseIndex<0){
+        const started=performance.now()
+        const prepared=await measureRows([],{...argumentsForWindow,preparation,prepareOnly:true})
+        basis=prepared.metricBasis
+        trace?.('frozen-slot-source-preparation',{slot,elapsedMs:performance.now()-started})
+      }
+      if(!await sourceUnchanged())throw new Error('Source changed before frozen-slot receipt inspection')
+      const {source,reference}=preparation.samples[baseIndex>=0?baseIndex:0]
+      const binding=measurement.tuningWindowBinding({sourceSha256:sourceKey,measurement:measurementFingerprint,metricMode,
+        durationMs:analysis.durationMs,referenceFilter},slot,window,source,reference)
+      const authority=createTuningWindowReceiptAuthority({sourceKey,windows:[window],slots:[slot],scopeForWindows,timingMode,
+        observationStore:modules.observationStore,sourceUnchanged})
+      const evidence={binding,basis,authority,preparation,argumentsForWindow}
+      frozenSlotPreparations.set(slot,evidence)
+      return evidence
+    }
     // Automatic staging has one high-tier gate. The selected receipt cannot
     // authenticate the comparison required for a lower-tier exception.
     const nominationAdmission = policy.createOptimStreamRecommendationAdmission(
@@ -3920,6 +3946,66 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       const fidelityPrices=new Map(estimates.map(row=>[row.actionKey,row]))
       const qualificationPrices=new Map(qualificationEstimates.map(row=>[policy.candidateEncodingKey(row.row),row]))
       const pairedFrozenSlots=fidelityProgress.pairedFrozenSlots(domainRows,options,policy.candidateFamilyKey)
+      // One actual next slot is prepared, only when both endpoints have
+      // compatible strict timing. The shared preparation consumes real time;
+      // the selector prices the remaining physical sides after inspection.
+      const remainingTuning=()=>Math.max(0,(budget.tuningDeadline-performance.now())/1000)
+      let frozenAction,readFrozenReceipt,measureFrozenReceipt
+      if(strictWindowCosts&&!reenteringAfterPanel&&pairedFrozenSlots.length){
+        const rateFor=(key,window)=>{
+          const rows=windowCosts.get(key)?.windows
+          const timings=costWindowSlots.flatMap((slot,index)=>searchWindows[index].durationSeconds===window.durationSeconds&&rows?.has(slot)?[rows.get(slot)]:[])
+          if(timings.length)return Math.max(...timings.map(row=>row.elapsedMs/1000/row.durationSeconds))
+        }
+        const next=pairedFrozenSlots.find(action=>action.observedSlots&&action.reason!=='failed-frozen-slot-receipt'&&action.candidates.every(key=>Number.isFinite(rateFor(key,action.window))))
+        if(next&&remainingTuning()>0){
+          const rows=new Map(domainRows.map(row=>[policy.candidateEncodingKey(row),row]))
+          const evidence=await frozenSlotEvidence(next.slot)
+          const receiptCache=new Map()
+          readFrozenReceipt=async(key,slot)=>{
+            const id=JSON.stringify([key,slot])
+            if(!receiptCache.has(id)){
+              const current=await frozenSlotEvidence(slot),row=rows.get(key)
+              receiptCache.set(id,await current.authority.read(current.binding,row,current.basis,commandFor(row)))
+            }
+            return receiptCache.get(id)
+          }
+          measureFrozenReceipt=async(key,slot)=>{
+            searchSignal.throwIfAborted()
+            const current=await frozenSlotEvidence(slot),row=rows.get(key)
+            // The initial weighted candidate and its approval are untouched.
+            let result
+            try { result=await measureRows([row],{...current.argumentsForWindow,preparation:current.preparation}) }
+            catch(error){
+              if(searchSignal.aborted||!(error instanceof measurement.CandidateMeasurementError))throw error
+              trace?.('frozen-slot-receipt-unresolved',{key,slot,reason:error.message})
+              return undefined
+            }
+            if(result.tuningWindowEvidence?.recordedSlots!==1){
+              trace?.('frozen-slot-receipt-unresolved',{key,slot,reason:'missing-strict-window-receipt'})
+              return undefined
+            }
+            receiptCache.delete(JSON.stringify([key,slot]))
+            return readFrozenReceipt(key,slot)
+          }
+          frozenAction=await fidelityProgress.priceFrozenPair(next,readFrozenReceipt,key=>rateFor(key,next.window)*evidence.binding.sampledDurationSeconds)
+          if(frozenAction.missing?.length===0){
+            if(await fidelityProgress.advanceFrozenPair(frozenAction,readFrozenReceipt)){
+              if(!tuningEvidence.some(w=>w.startSeconds===next.window.startSeconds&&w.durationSeconds===next.window.durationSeconds))tuningEvidence.push({...next.window,label:'frozen-refinement'})
+              trace?.('frozen-slot-pair',{key:next.key,slot:next.slot,status:'reused-matched'})
+              return true
+            }
+          }
+          if(frozenAction.kind==='frozen-slot-pair'&&frozenAction.costSeconds<=remainingTuning()){
+            coldActions.push(frozenAction);bootstrap.push(frozenAction)
+          }
+        }
+      }
+      if(frozenAction?.kind==='frozen-slot-pair'){
+        const index=pairedFrozenSlots.findIndex(row=>row.key===frozenAction.key)
+        pairedFrozenSlots[index]={...pairedFrozenSlots[index],costSeconds:frozenAction.costSeconds,
+          reason:frozenAction.costSeconds>remainingTuning()?'frozen-slot-pair-unaffordable':'unpriced-frozen-slot-value'}
+      }
       const fidelityDomain=summarizeMeasuredActionDomain('fidelity',[...fidelityActions,...pairedFrozenSlots].map(row=>row.key),[...fidelityActions.map(({key,status})=>{
         const price=fidelityPrices.get(key)
         return {key,status,costSeconds:price?.costSeconds,gainPerSecond:price?.gainPerSecond,
@@ -4132,6 +4218,17 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         qualificationDomain, eligible: qualificationCandidates.length, unpricedReasons: unpricedAuditReasons, opportunityRate, probe: proposedAcquisition, qualification:qualificationEstimates, choice,
       }))
       if(deferToFinalists)return 'defer-to-finalists'
+      if(choice?.kind==='frozen-slot-pair'){
+        if(choice!==frozenAction)throw new Error('Frozen-slot selection lost its prepared receipt')
+        if(!tuningEvidence.some(w=>w.startSeconds===choice.window.startSeconds&&w.durationSeconds===choice.window.durationSeconds))tuningEvidence.push({...choice.window,label:'frozen-refinement'})
+        const started=performance.now()
+        const complete=await fidelityProgress.executeFrozenPair(choice,readFrozenReceipt,measureFrozenReceipt,remainingTuning)
+        trace?.('frozen-slot-pair',{key:choice.key,slot:choice.slot,status:complete?'matched':'incomplete',elapsedMs:performance.now()-started})
+        // The selected action consumed real time even if only one side was
+        // recorded or the candidate failed. Never dispatch a stale probe.
+        latestJointEconomics=undefined
+        return remainingTuning()>0?true:'defer-to-finalists'
+      }
       if(choice?.kind==='model-refinement'){
         const started=performance.now()
         subsetState??=createMeasuredSubsetRefinement(points,{effortReference:set.effortReference})
@@ -4868,8 +4965,13 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
           durationMs:analysis.durationMs,referenceFilter},costWindowSlots[index],window,source,reference)
         for(const receipt of await authority.hydrate(binding,prepared.metricBasis,point=>{const legal=resolvePoint(policy.candidateEncodingKey(point));return legal&&commandFor(legal)})){
           const point=resolvePoint(receipt.candidateKey)
-          if(point)rememberWindowTiming(point,{slot:receipt.binding.slot,durationSeconds:receipt.binding.sampledDurationSeconds,elapsedMs:receipt.elapsedMs})
+          if(point)rememberWindowTiming(point,{slot:receipt.binding.slot,durationSeconds:receipt.binding.sampledDurationSeconds,elapsedMs:receipt.elapsedMs,binding:receipt.binding})
         }
+      }
+      for(const row of measured){
+        const saved=windowCosts.get(policy.candidateEncodingKey(row))?.windows
+        const bindings=costWindowSlots.map(slot=>saved?.get(slot)?.binding)
+        if(bindings.every(Boolean))fidelityProgress.recordFrozenPrefix(row,{plannedSlots:costWindowSlots.length,recordedSlots:bindings.length,bindings},probeWallMsByCandidate.get(policy.candidateEncodingKey(row)))
       }
       const resolved=policy.resolvedOptimizationCoordinateKeys(measured,sampledSavingsRejections,new Set())
       for(const [key,state] of windowCosts){state.settled=resolved.has(key);if(!state.settled){attempted.add(key);probeAdmission.restoreStrictWindow(state.point)}}

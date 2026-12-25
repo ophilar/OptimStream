@@ -1008,7 +1008,7 @@ const fidelityPanelKey=(scope,windows)=>JSON.stringify([scope,windows.map(w=>[w.
 /** Read-only candidate projections, with planned and failed actions keyed by
  * the exact scoped parent and child panels, not by the number of refinements. */
 export function createNestedFidelityProgression({candidateKey,baseWindows,baseScope,planNext,frozenPanel}){
-  const states=new Map(),plans=new Map(),unavailable=new Set(),failed=new Map()
+  const states=new Map(),plans=new Map(),unavailable=new Set(),failed=new Map(),frozenPairs=new Map()
   const read=(origin,wallMs)=>states.get(candidateKey(origin))??
     {origin,row:origin,windows:baseWindows,scope:baseScope,wallMs,level:0,terminal:false}
   const parentKey=state=>fidelityPanelKey(state.scope,state.windows)
@@ -1044,22 +1044,90 @@ export function createNestedFidelityProgression({candidateKey,baseWindows,baseSc
       const reason=matched?'missing-compatible-frozen-slot-value-and-cost':
         a.frozenPrefix&&b.frozenPrefix?'incompatible-frozen-slot-prefix':'unverified-frozen-slot-prefix'
       const candidates=[candidateKey(a.origin),candidateKey(b.origin)]
-      const aBounds=a.origin.stratifiedPanelEvidence?.finitePanelBounds,bBounds=b.origin.stratifiedPanelEvidence?.finitePanelBounds
+      const progress=frozenPairs.get(JSON.stringify(candidates))
+      const [aBounds,bBounds]=progress?.bounds??[a.origin.stratifiedPanelEvidence?.finitePanelBounds,b.origin.stratifiedPanelEvidence?.finitePanelBounds]
       const interval=(x,y)=>[y[0]-x[1],y[1]-x[0]]
       const difference=(x,y)=>({mean:interval(x.mean,y.mean),p5:interval(x.p5,y.p5)})
       const pairedBounds=matched?{target:aBounds.target,statisticalCoverage:false,
         primary:difference(aBounds.primary,bBounds.primary),
         ...(aBounds.structural&&bBounds.structural?{structural:difference(aBounds.structural,bBounds.structural)}:{})}:undefined
-      const observed=new Set(matched?a.frozenPrefix.map(binding=>binding.slot):baseSlots)
+      const observed=new Set(matched?progress?.slots??a.frozenPrefix.map(binding=>binding.slot):baseSlots)
       for(const [stratum,plan] of frozenPanel.strata.entries()){
         const slot=plan.revealOrder.find(slot=>!observed.has(slot))
         if(slot===undefined)continue
         actions.push({kind:'refine',status:'unresolved',key:JSON.stringify(['frozen-slot-pair',frozenPanel.identity,candidates,slot]),
           candidates,stratum,slot,window:frozenPanel.candidateWindows[slot],panelIdentity:frozenPanel.identity,
-          plannedPrefixSlots:[...baseSlots],reason,...(matched?{observedSlots:[...observed]}:{}),...(pairedBounds?{pairedBounds}:{})})
+          plannedPrefixSlots:[...baseSlots],reason:progress?.failedSlots?.has(slot)?'failed-frozen-slot-receipt':reason,...(matched?{observedSlots:[...observed]}:{}),...(pairedBounds?{pairedBounds}:{})})
       }
     }
     return actions
+  }
+  // The only durable evidence is the strict physical window receipt. The
+  // progression keeps a compact matched-prefix projection, never raw scores.
+  async function advanceFrozenPair(action,readReceipt){
+    const pairKey=JSON.stringify(action.candidates),prior=frozenPairs.get(pairKey)
+    const prefix=prior?.slots??baseSlots
+    if(!frozenPanel||action.panelIdentity!==frozenPanel.identity||!action.observedSlots||
+      JSON.stringify(action.observedSlots)!==JSON.stringify(prefix)||
+      frozenPanel.strata[action.stratum]?.revealOrder.find(slot=>!prefix.includes(slot))!==action.slot)
+      throw new Error('Frozen-slot pair lost its matched prefix')
+    const slots=[...prefix,action.slot],windows=slots.map(slot=>frozenPanel.candidateWindows[slot])
+    const sides=[[],[]]
+    for(const [index,slot] of slots.entries()){
+      const receipts=await Promise.all(action.candidates.map(key=>readReceipt(key,slot)))
+      if(receipts.some(row=>!row))return false
+      const [a,b]=receipts
+      if(!frozenPanel.sameBinding(a.binding,b.binding)||a.binding.sourceKey!==frozenPanel.sourceKey||
+        a.binding.slot!==slot||a.binding.startSeconds!==windows[index].startSeconds||a.binding.durationSeconds!==windows[index].durationSeconds)
+        throw new Error('Incompatible frozen-slot receipts')
+      for(const [side,receipt] of receipts.entries())sides[side].push(receipt.sample)
+    }
+    const bounds=sides.map(samples=>frozenPanel.bounds(samples,{candidateWindows:frozenPanel.candidateWindows,selected:slots,windows,complete:true}))
+    if(bounds.some(bound=>!frozenPanel.validBounds(bound)||bound.status!=='bounded'||bound.observedSlots!==slots.length))
+      throw new Error('Invalid observed frozen-slot bounds')
+    frozenPairs.set(pairKey,{...prior,slots,bounds})
+    return true
+  }
+  // Existing cold selector prices only a missing physical side, not its
+  // unknown utility. A completed side is never dispatched again.
+  async function priceFrozenPair(action,readReceipt,priceSide){
+    if(!action.observedSlots||action.reason==='failed-frozen-slot-receipt')return action
+    const pairKey=JSON.stringify(action.candidates),prior=frozenPairs.get(pairKey)
+    if(!prior?.verifiedBase){
+      for(const key of action.candidates){
+        const state=states.get(key),samples=[]
+        for(const [index,slot] of baseSlots.entries()){
+          const receipt=await readReceipt(key,slot)
+          if(!receipt||!frozenPanel.sameBinding(state.frozenPrefix[index],receipt.binding))
+            throw new Error('Frozen-slot anchor lost its strict base receipt')
+          samples.push(receipt.sample)
+        }
+        if(!frozenPanel.sameBase(state.origin,samples))throw new Error('Frozen-slot anchor differs from its ordinary base response')
+      }
+      frozenPairs.set(pairKey,{...prior,verifiedBase:true})
+    }
+    const missing=[]
+    for(const key of action.candidates)if(!await readReceipt(key,action.slot)){
+      const costSeconds=priceSide(key)
+      if(!(Number.isFinite(costSeconds)&&costSeconds>0))return action
+      missing.push({key,costSeconds})
+    }
+    if(!missing.length)return {...action,missing}
+    return {...action,kind:'frozen-slot-pair',missing,costSeconds:missing.reduce((sum,side)=>sum+side.costSeconds,0),
+      pairSupport:action.candidates.length-missing.length,reason:'unpriced-frozen-slot-value',evidence:'bounded-boundary-pair-bootstrap'}
+  }
+  async function executeFrozenPair(action,readReceipt,measureReceipt,remainingSeconds){
+    for(const side of action.missing){
+      if(await readReceipt(side.key,action.slot))continue
+      if(side.costSeconds>remainingSeconds())return false
+      if(!await measureReceipt(side.key,action.slot)){
+        const key=JSON.stringify(action.candidates),prior=frozenPairs.get(key)
+        const failedSlots=new Set(prior?.failedSlots);failedSlots.add(action.slot)
+        frozenPairs.set(key,{...prior,failedSlots})
+        return false
+      }
+    }
+    return advanceFrozenPair(action,readReceipt)
   }
   const failedFor=state=>failed.get(candidateKey(state.origin))
   const available=state=>!state.terminal&&!unavailable.has(parentKey(state))
@@ -1092,7 +1160,7 @@ export function createNestedFidelityProgression({candidateKey,baseWindows,baseSc
     return plans.get(parent)
   }
   return {
-    read,recordFrozenPrefix,pairedFrozenSlots,
+    read,recordFrozenPrefix,pairedFrozenSlots,priceFrozenPair,executeFrozenPair,advanceFrozenPair,
     project(rows,{nominationEvidence=false}={}){
       const coordinates=nominationEvidence?[]:undefined
       const projected=states.size?rows.map(row=>{
