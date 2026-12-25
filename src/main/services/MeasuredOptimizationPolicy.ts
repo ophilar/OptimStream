@@ -18,6 +18,7 @@ import type { MediaItem } from '@main/types/database'
 import { normalizeVideoCodec } from './MediaNormalizer'
 import { OPTIMIZATION_QUALITY_PROFILES, OPTIMIZATION_QUALITY_PROFILE_LABELS, type OptimizationQualityProfile } from '../../shared/optimizationQualityProfiles'
 import { projectMeasuredOutputBytes, projectMeasuredSavingsBytes } from './OptimizationSavingsService'
+import { meaningfulSavingsDifference, type OptimizationOutcomeResolution } from './OptimizationOutcomeResolution.mjs'
 import { candidateDeviceKey, candidateFamilyKey, candidateEncodingKey } from './transcoding/OptimStreamSourceIdentity.mjs'
 import { recommendationQuality, recommendationVideoRate } from './OptimStreamRecommendationSet.mjs'
 export { candidateDeviceKey, candidateFamilyKey, candidateEncodingKey } from './transcoding/OptimStreamSourceIdentity.mjs'
@@ -1802,4 +1803,27 @@ export function isEligibleOptimStreamRecommendation(
       !(Number.isFinite(recommendationVideoRate(candidate)) && recommendationVideoRate(candidate) > 0)) return false
   const rate = recommendationVideoRate(candidate)
   return Number.isFinite(rate) && rate > 0 && rate < maximumOutputBytesPerSecond
+}
+
+/** Build the one admission policy used by discovery and finalist validation.
+ * Maximum-savings rows below the balanced gate remain conditional until the
+ * existing outcome-resolution policy proves their extra byte reduction is
+ * meaningful against the best balanced row. */
+export function createOptimStreamRecommendationAdmission(
+  candidates: readonly MeasuredCandidate[], profile: OptimizationQualityProfile,
+  maximumOutputBytesPerSecond: number, outcomeResolution?: OptimizationOutcomeResolution,
+): (candidate: MeasuredCandidate) => boolean {
+  const balanced = candidates.filter(row => isEligibleOptimStreamRecommendation(row, 'balanced', maximumOutputBytesPerSecond))
+  const balancedLeader = [...balanced].sort((a, b) => recommendationVideoRate(a) - recommendationVideoRate(b))[0]
+  return candidate => {
+    if (isEligibleOptimStreamRecommendation(candidate, profile, maximumOutputBytesPerSecond)) return true
+    if (profile !== 'maximum_savings' || !balancedLeader || !outcomeResolution) return false
+    if (!isEligibleOptimStreamRecommendation(candidate, 'maximum_savings', maximumOutputBytesPerSecond)) return false
+    const sourceBytes = outcomeResolution.sourceBytes
+    const meaningful = meaningfulSavingsDifference({
+      beforeBytes: balancedLeader.outputBytes, afterBytes: candidate.outputBytes,
+      sourceBytes, resolution: outcomeResolution,
+    })
+    return meaningful === true
+  }
 }

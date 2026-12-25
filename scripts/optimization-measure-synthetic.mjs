@@ -4347,8 +4347,8 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       await settleAuditReveal(capture,[receipt],capture?.joint?performance.now()-started:receipt.elapsedMs)
       return receipt
     }
-    const nominationAdmission = row => policy.isEligibleOptimStreamRecommendation(
-      row, qualityProfile, maximumOutputBytesPerSecond)
+    const nominationAdmission = row => policy.createOptimStreamRecommendationAdmission(
+      measured, qualityProfile, maximumOutputBytesPerSecond, outcomeResolution)(row)
     const buildTuningRecommendationSet = rows => {
       const admittedRows = rows.filter(nominationAdmission)
       const initial = !capture && isNativeVmafModel(metricBasis?.model)
@@ -4643,8 +4643,8 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
           traceDispatchedForecasts: Boolean(trace),
           fidelityDiscrepancies,auditDiscrepancies,completedOutputDiscrepancies:outputFeedback,matchedOutputErrors,recommendationRefinement,
           recommendationEvidence:rows=>fidelityProgress.project(rows),
-          recommendationAdmission:row => policy.isEligibleOptimStreamRecommendation(
-            row, qualityProfile, maximumOutputBytesPerSecond),
+          recommendationAdmission:row => policy.createOptimStreamRecommendationAdmission(
+            measured, qualityProfile, maximumOutputBytesPerSecond, outcomeResolution)(row),
           recommendationQualityBasis: grainPolicy === 'remove' ? 'primary-reference' : 'symmetric-filtered',
           recommendationSource: { sourceRate: Number(input.size) * 1000 / analysis.durationMs, retainedRate: retainedBytesPerSecond,
             effortReference: frozenEffortReference },
