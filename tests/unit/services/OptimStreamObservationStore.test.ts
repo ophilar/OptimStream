@@ -11,7 +11,7 @@ import { SDR_VMAF_V1_MODEL, sameOptimizationMetricContract, type OptimizationMet
 import { sourcePacketMetricsCacheKey } from '@main/services/utils/ffprobePacketScanner'
 import { MEASUREMENT_VERSION, OPTIMIZATION_SEARCH_VERSION } from '@main/services/MeasuredOptimizationPolicy'
 import { qualifiedPanelSealedEvidence } from '../../../src/shared/optimstream-protocol.mjs'
-import { resolveOptimStreamSourceIdentity, optimStreamMeasurementKey } from '@main/services/transcoding/OptimStreamSourceIdentity.mjs'
+import { resolveOptimStreamSourceIdentity, optimStreamMeasurementKey, optimStreamMeasurementScope } from '@main/services/transcoding/OptimStreamSourceIdentity.mjs'
 
 
 const identity = 'a'.repeat(64)
@@ -261,6 +261,70 @@ describe('OptimStreamObservationStore', () => {
     } finally { await rm(directory,{recursive:true,force:true}) }
   })
 
+  it('publishes strict pathless tuning windows exactly once without admitting them as full or audit observations', async () => {
+    const directory = await mkdtemp(path.join(os.tmpdir(), 'optimstream-tuning-window-'))
+    try {
+      const command = ['-c:v','hevc_nvenc']
+      const binding = {sourceKey:'a'.repeat(64), preparationIdentity:'b'.repeat(64), slot:2,
+        startSeconds:10,durationSeconds:1,referenceFrames:2,sampledDurationSeconds:1}
+      const sample = {encoder:candidate.encoder,gpuId:candidate.gpuId,preset:candidate.preset,quality:candidate.quality,
+        measuredBitDepth:candidate.measuredBitDepth,measuredEncoderControl:candidate.measuredEncoderControl,
+        metricBasis:candidate.metricBasis,sampleIndex:2,outputBytes:100,sampledDurationSeconds:1,encodingDurationMs:5,
+        vmafScores:[94,100],cambiScores:[2,2],structuralVmafScores:[94,100],sourceSelfVmaf:100,sourceCambiMean:0,
+        grainDiagnostic:{sampleIndex:2,source:{status:'unavailable' as const},acceptanceEvaluated:false as const},samplePath:'unused.mkv'}
+      const receipt = {binding,sample,elapsedMs:42,decodeWallMs:4,decodeStatus:'passed' as const,
+        stageTimings: (['encode','decode','score'] as const).map(stage=>({stage,queueMs:0,serviceMs:4,peakStages:1,peakScores:stage==='score'?1:0,status:'completed' as const}))}
+      const store=createOptimStreamObservationStore(directory)
+      const {createTuningWindowReceiptAuthority}=await import('../../../scripts/optimization-measure-synthetic.mjs')
+      const window={startSeconds:binding.startSeconds,durationSeconds:binding.durationSeconds}
+      const scopeForWindows=(windows:readonly {startSeconds:number;durationSeconds:number}[],purpose:string)=>optimStreamMeasurementScope({
+        sourceSha256:binding.sourceKey,measurementVersion:MEASUREMENT_VERSION,capabilityFingerprint:'c'.repeat(64),measurementFingerprint:'d'.repeat(64),
+        metricBasis:candidate.metricBasis,windows,outputExtension:'.mkv',grainPolicy:'preserve',purpose})
+      const identity=scopeForWindows([window],'tuning-window-v1')
+      let unchanged=true
+      const before=createTuningWindowReceiptAuthority({sourceKey:binding.sourceKey,windows:[window],slots:[2],scopeForWindows,
+        timingMode:'isolated',observationStore:store,sourceUnchanged:async()=>unchanged})
+      expect(await before.record(receipt,command)).toMatchObject({binding,elapsedMs:42,sample:{sampleIndex:2,samplePath:''}})
+      expect(before.summary()).toEqual({plannedSlots:1,recordedSlots:1,reusedSlots:0,recordedWindowElapsedMs:42})
+      const reopened=createOptimStreamObservationStore(directory)
+      const after=createTuningWindowReceiptAuthority({sourceKey:binding.sourceKey,windows:[{startSeconds:4,durationSeconds:1},window],
+        slots:[0,2],scopeForWindows,timingMode:'isolated',observationStore:reopened,sourceUnchanged:async()=>unchanged})
+      expect(await after.read(binding,sample,candidate.metricBasis,command)).toMatchObject({binding,elapsedMs:42,sample:{sampleIndex:2,samplePath:''}})
+      expect(after.wasReused(1)).toBe(true);expect(after.wasReused(0)).toBe(false)
+      expect(after.summary()).toEqual({plannedSlots:2,recordedSlots:1,reusedSlots:1,recordedWindowElapsedMs:42})
+      await expect(after.read({...binding,startSeconds:11},sample,candidate.metricBasis,command)).rejects.toThrow('source-bound plan')
+      await expect(after.read({...binding,slot:1},sample,candidate.metricBasis,command)).rejects.toThrow('source-bound plan')
+      unchanged=false
+      await expect(after.record(receipt,command)).rejects.toThrow('Source changed before recording')
+      unchanged=true
+      expect(await reopened.recordTuningWindow(identity,{...receipt,elapsedMs:100},'isolated',command)).toMatchObject({elapsedMs:42})
+      expect(await reopened.readTuningWindow(identity,binding,sample,candidate.metricBasis,'isolated',command)).toMatchObject({binding,sample:{vmafScores:[94,100]}})
+      expect(await reopened.readTuningWindow(identity,binding,sample,candidate.metricBasis,'parallel-devices',command)).toBeUndefined()
+      expect(await reopened.readTuningWindow(identity,binding,sample,candidate.metricBasis,'isolated',['other'])).toBeUndefined()
+      await expect(reopened.readTuningWindow(identity,{...binding,slot:1},sample,candidate.metricBasis,'isolated',command)).rejects.toThrow(/binding/)
+      await expect(reopened.recordTuningWindow(identity,{...receipt,sample:{...sample,structuralVmafScores:[80,90]}},'isolated',command)).rejects.toThrow(/Conflicting/)
+      await expect(reopened.recordTuningWindow(identity,{...receipt,decodeWallMs:100},'isolated',command)).rejects.toThrow(/Invalid/)
+      expect(await reopened.readProgressiveAuditBlock(identity,sample,candidate.metricBasis,'isolated',command)).toBeUndefined()
+      expect((await reopened.readExact(identity,[sample],candidate.metricBasis,'isolated',undefined,()=>command)).measurements).toEqual([])
+      expect((await reopened.read(identity))).toHaveLength(1)
+      // A resumed physical slot enters the canonical local sample order, not its
+      // earlier reveal ordinal. Compare the shared aggregators against fresh data.
+      const {reindexMeasuredWindowSample,samplePanelResponseFingerprint}=await import('@main/services/transcoding/SamplePanelResponse')
+      const {poolMeasuredStructuralVmaf,isSampledSavingsImpossible,summarizeStratifiedPanel}=await import('@main/services/MeasuredOptimizationService')
+      const saved=(await reopened.readTuningWindow(identity,binding,sample,candidate.metricBasis,'isolated',command))!
+      const fresh={...sample,sampleIndex:0,outputBytes:60,vmafScores:[91,95],structuralVmafScores:[90,94]}
+      const expected=[fresh,reindexMeasuredWindowSample(sample,1)]
+      const resumed=[fresh,reindexMeasuredWindowSample(saved.sample,1)]
+      expect(samplePanelResponseFingerprint(resumed,candidate.metricBasis.model)).toBe(samplePanelResponseFingerprint(expected,candidate.metricBasis.model))
+      expect(poolMeasuredStructuralVmaf(resumed,[2,2])).toEqual(poolMeasuredStructuralVmaf(expected,[2,2]))
+      expect(summarizeStratifiedPanel(resumed,[.5,.25])).toEqual(summarizeStratifiedPanel(expected,[.5,.25]))
+      expect(summarizeStratifiedPanel([resumed[1]],[.5,.25])).toBeUndefined()
+      // Both cached and fresh bytes enter the original whole-plan denominator.
+      expect(isSampledSavingsImpossible(saved.sample.outputBytes,2,80)).toBe(false)
+      expect(isSampledSavingsImpossible(saved.sample.outputBytes+fresh.outputBytes,2,80)).toBe(false)
+      expect(isSampledSavingsImpossible(saved.sample.outputBytes+fresh.outputBytes,2,79)).toBe(true)
+    } finally { await rm(directory,{recursive:true,force:true}) }
+  })
   it('imports valid historical evidence once without relying on the old JSON afterward', async () => {
     const directory = await mkdtemp(path.join(os.tmpdir(), 'optimstream-observations-'))
     const store = createOptimStreamObservationStore(directory, { maxBytes: 4096 })

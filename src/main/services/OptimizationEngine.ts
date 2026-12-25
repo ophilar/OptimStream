@@ -189,6 +189,17 @@ export interface MixedProbeCompanion {
   settle: (result: {probeResolved: boolean; companionCompleted: boolean; elapsedMs: number}) => Promise<void>
 }
 
+/** Only uninterrupted fresh probe timing can estimate a future cold batch.
+ * A reassembled batch still contributes actual incremental utility/spend. */
+export function recordCompatibleConcurrentProbeTiming(history: Map<string,{elapsedMs:number;predictedMaxMs:number;scoreCapacity:number}[]>,key:string,
+  receipt:{elapsedMs:number;predictedMaxMs:number;scoreCapacity:number;compatibleTiming:boolean}) {
+  if(!receipt.compatibleTiming)return
+  const rows=history.get(key)??[]
+  const {elapsedMs,predictedMaxMs,scoreCapacity}=receipt
+  rows.push({elapsedMs,predictedMaxMs,scoreCapacity})
+  history.set(key,rows)
+}
+
 export interface OptimizationEngineRun {
   resumeAfterFinalistAudit?: boolean
   concurrentProbes?: boolean
@@ -215,7 +226,7 @@ export interface OptimizationEngineRun {
   onDispatchBlocked?: (point: CandidateEncodingParameters, reason: 'deadline' | 'predicted-no-fit', remainingMs: number, estimateMs: number | undefined) => void
   onProbeStart?: (point: CandidateEncodingParameters, remainingMs: number) => void
   onAdmissionRejected?: (point: CandidateEncodingParameters, status: 'unsupported' | 'unverified') => void
-  measure: (point: CandidateEncodingParameters, dispatchStartedAt: number, dispatchDecision?: Parameters<NonNullable<OptimStreamProbeOptions['onDecision']>>[0]) => Promise<void>
+  measure: (point: CandidateEncodingParameters, dispatchStartedAt: number, dispatchDecision?: Parameters<NonNullable<OptimStreamProbeOptions['onDecision']>>[0]) => Promise<void | { reusedWindowCount: number }>
   /** One alternative measurement action, or an explicit end to tuning without a whole-domain stopping claim. */
   refineBeforeProbe?: (decision: Parameters<NonNullable<OptimStreamProbeOptions['onDecision']>>[0] | undefined,
     probeNomination: { points: readonly CandidateEncodingParameters[]; scoreCapacity: number; dispatchEstimates: readonly (number | undefined)[] }) => Promise<boolean | MixedProbeCompanion | 'defer-to-finalists' | 'return-audited-finalists'>
@@ -224,7 +235,7 @@ export interface OptimizationEngineRun {
   initialConcurrentBatchCosts?: ReadonlyMap<string, readonly { elapsedMs: number; predictedMaxMs: number; scoreCapacity: number }[]>
   /** Observe the actual dispatched probe batch, with its pre-reveal state. */
   onConcurrentBatchStart?: (points: readonly CandidateEncodingParameters[], scoreCapacity: number) => void
-  onConcurrentBatch?: (receipt: { keys: string[]; completedKeys: string[]; deviceIds: (string | null)[]; individualPredictedMs: (number | undefined)[]; elapsedMs: number; predictedMaxMs?: number; scoreCapacity: number; utility?: MarginalUtilityReceipt }) => unknown
+  onConcurrentBatch?: (receipt: { keys: string[]; completedKeys: string[]; reusedKeys: string[]; compatibleTiming: boolean; deviceIds: (string | null)[]; individualPredictedMs: (number | undefined)[]; elapsedMs: number; predictedMaxMs?: number; scoreCapacity: number; utility?: MarginalUtilityReceipt }) => unknown
   onConcurrentChoice?: (receipt: { keys: string[]; selected: boolean; estimatedBatchSeconds: number; costEvidence: string;
     costSamples: number; scoreCapacity: number; capacityTrial: boolean; firstGain: number; secondGain: number; pairGain: number; scenarios: number;
     inferenceMs?: number; quadratureOrder?: number; evaluations?: number; numericalChange?: number;
@@ -578,7 +589,7 @@ export function createOptimizationEngine(deadline: number | (() => number), solv
           const batchStartedAt = performance.now()
           const beforeBatch = [...measurements]
           const epoch = revealEpoch++
-          const completedKeys = new Set<string>()
+          const completedKeys = new Set<string>(), reusedKeys = new Set<string>()
           const dispatch = async (point: CandidateEncodingParameters) => {
           const receipt = batchDecisions.get(candidateEncodingKey(point))
           const estimate = receipt ? receipt.estimateMs : dispatchEstimateMs
@@ -605,7 +616,11 @@ export function createOptimizationEngine(deadline: number | (() => number), solv
             return
           }
           const before = measurements.length
-          await options.measure(point, dispatchStartedAt, receipt?.decision)
+          const evidence=await options.measure(point, dispatchStartedAt, receipt?.decision)
+          if(evidence){
+            if(!Number.isSafeInteger(evidence.reusedWindowCount)||evidence.reusedWindowCount<0)throw new Error('Invalid tuning window reuse evidence')
+            if(evidence.reusedWindowCount>0)reusedKeys.add(candidateEncodingKey(point))
+          }
           if (solver.kind === 'anchored-replacement-experimental') {
             const key = candidateEncodingKey(point)
             if (!liveObservationOrder.has(key)) liveObservationOrder.set(key, epoch)
@@ -706,12 +721,11 @@ export function createOptimizationEngine(deadline: number | (() => number), solv
             }
             const estimates=points.map(point=>batchDecisions.get(candidateEncodingKey(point))?.estimateMs)
             const predictedMaxMs=estimates.every(ms=>ms!==undefined&&Number.isFinite(ms)&&ms>0)?Math.max(...estimates as number[]):undefined
-            if(utility&&predictedMaxMs!==undefined){
-              const key=devicePair(points),history=batchCosts.get(key)??[]
-              history.push({elapsedMs,predictedMaxMs,scoreCapacity:nextScoreCapacity})
-              batchCosts.set(key,history)
-            }
-            await options.onConcurrentBatch?.({ keys: points.map(candidateEncodingKey), completedKeys:[...completedKeys], deviceIds:points.map(point=>point.gpuId??null),
+            const compatibleTiming=reusedKeys.size===0
+            if(utility&&predictedMaxMs!==undefined)recordCompatibleConcurrentProbeTiming(batchCosts,devicePair(points),
+              {elapsedMs,predictedMaxMs,scoreCapacity:nextScoreCapacity,compatibleTiming})
+            await options.onConcurrentBatch?.({ keys: points.map(candidateEncodingKey), completedKeys:[...completedKeys], reusedKeys:[...reusedKeys],compatibleTiming,
+              deviceIds:points.map(point=>point.gpuId??null),
               individualPredictedMs:estimates,elapsedMs,predictedMaxMs,scoreCapacity:nextScoreCapacity,utility })
           }
           if(concurrent)options.deviceScheduler!.setScoreCapacity(1)

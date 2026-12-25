@@ -27,3 +27,39 @@ export function summarizeFrameScores(vmafScores: readonly number[], cambiScores:
     vmafP5: [...vmafScores].sort((a, b) => a - b)[Math.floor(vmafScores.length * VMAF_LOW_PERCENTILE)],
     cambiMean: cambiScores.reduce((sum, score) => sum + score, 0) / cambiScores.length }
 }
+
+/** Binding of one strictly decoded window to its immutable source preparation. */
+export interface TuningWindowBinding {
+  sourceKey: string
+  preparationIdentity: string
+  slot: number
+  startSeconds: number
+  durationSeconds: number
+  referenceFrames: number
+  sampledDurationSeconds: number
+}
+export interface TuningWindowReceipt {
+  binding: TuningWindowBinding
+  sample: MeasuredCandidateSample
+  elapsedMs: number
+  decodeStatus: 'passed'
+  decodeWallMs: number
+  stageTimings: import('../OptimizationEngine').OptimizationStageTiming[]
+}
+
+export function validTuningWindowBinding(b: TuningWindowBinding): boolean {
+  return Boolean(b && /^[a-f0-9]{64}$/.test(b.sourceKey) && /^[a-f0-9]{64}$/.test(b.preparationIdentity) &&
+    Number.isSafeInteger(b.slot) && b.slot >= 0 && Number.isFinite(b.startSeconds) && b.startSeconds >= 0 &&
+    Number.isFinite(b.durationSeconds) && b.durationSeconds > 0 && Number.isFinite(b.sampledDurationSeconds) && b.sampledDurationSeconds > 0 &&
+    Number.isSafeInteger(b.referenceFrames) && b.referenceFrames > 0)
+}
+export function sameTuningWindowBinding(a: TuningWindowBinding, b: TuningWindowBinding): boolean {
+  return validTuningWindowBinding(a) && validTuningWindowBinding(b) && a.sourceKey === b.sourceKey &&
+    a.preparationIdentity === b.preparationIdentity && a.slot === b.slot && a.startSeconds === b.startSeconds &&
+    a.durationSeconds === b.durationSeconds && a.referenceFrames === b.referenceFrames &&
+    a.sampledDurationSeconds === b.sampledDurationSeconds
+}
+/** Rebind only ordinal metadata when a physical receipt enters another panel. */
+export function reindexMeasuredWindowSample(sample: MeasuredCandidateSample, sampleIndex: number): MeasuredCandidateSample {
+  return { ...sample, sampleIndex, ...(sample.grainDiagnostic ? { grainDiagnostic: { ...sample.grainDiagnostic, sampleIndex } } : {}) }
+}

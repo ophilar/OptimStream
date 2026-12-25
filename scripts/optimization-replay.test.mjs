@@ -1924,6 +1924,11 @@ test('software decode time divides successful elapsed checks by successful plann
     completed: 3, passed: 2, failed: 1, successfulCheckWallMs: 375,
     successfulPlannedSampleSeconds: 2, wallMsPerPlannedSampleSecond: 187.5,
   })
+  assert.deepEqual(summarizeSoftwareDecodeChecks([{...good[0],reused:true},bad,good[1]]),{
+    completed:3,passed:2,failed:1,reused:1,historicalSuccessfulCheckWallMs:125,
+    successfulCheckWallMs:250,successfulPlannedSampleSeconds:1.5,wallMsPerPlannedSampleSecond:250/1.5,
+  })
+  assert.equal(summarizeSoftwareDecodeChecks([{...good[0],reused:true}]).wallMsPerPlannedSampleSecond,undefined)
   assert.equal(summarizeSoftwareDecodeChecks([bad]).wallMsPerPlannedSampleSecond, undefined)
   assert.equal(summarizeSoftwareDecodeChecks([]).completed, 0)
 })
@@ -3281,6 +3286,7 @@ test('accepted native-engine dispatch links its frozen forecast to complete fres
               [{ result: { ...settled.result, candidates: [row] } }, 'coordinate-mismatch'],
               [{ result: { ...settled.result, candidates: [], sampledSavingsRejections: [{}] } }, 'size-censored'],
               [{ result: { ...settled.result, candidates: [] } }, 'unmeasured'],
+              [{ result: { ...settled.result, tuningWindowEvidence:{reusedSlots:1} } }, 'reused-samples'],
             ]) {
               const rejected = settleDispatchedTuningForecast(frozen, { ...settled, ...override })
               assert.equal(rejected.status, expected)

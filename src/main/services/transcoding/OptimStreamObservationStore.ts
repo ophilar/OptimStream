@@ -1,5 +1,6 @@
 import {isCambiEncoding,sameCambiEncoding} from '../OptimizationMetricContract.mjs'
 import { createHash } from 'node:crypto'
+import { isDeepStrictEqual } from 'node:util'
 import { access as fsAccess, mkdir, readFile, readdir } from 'node:fs/promises'
 import Database from 'better-sqlite3'
 import type { OptimStreamStorage } from './OptimStreamDataDirectory.mjs'
@@ -10,7 +11,7 @@ import type { OptimizationStageTiming } from '../OptimizationEngine'
 import { recommendationQuality, recommendationVideoRate, recommendationEncodeEffort, type MarginalUtilityTrajectory } from '../OptimStreamRecommendationSet.mjs'
 import type { OptimStreamSizeLowerBound, OptimStreamTransferObservation } from '../OptimStreamObjective'
 import type { FileAnalysisResult } from '../MediaFileAnalyzer'
-import { samplePanelResponseFingerprint, summarizeFrameScores, isValidFrameScoreVector } from './SamplePanelResponse'
+import { samplePanelResponseFingerprint, summarizeFrameScores, isValidFrameScoreVector, validTuningWindowBinding, sameTuningWindowBinding, type TuningWindowBinding, type TuningWindowReceipt } from './SamplePanelResponse'
 import { validMeasuredRateControl, parseMeasuredEncoderControl } from './OptimizationEncoderPolicy'
 import { hasValidMeasuredCandidateMetrics, isOptimizationMetricBasis, sameOptimizationMetricContract, type OptimizationMetricBasis, VMAF_SCORE_MAXIMUM } from '../OptimizationMetricBasis'
 import { optimStreamCommandFingerprint, optimStreamMeasurementKey, optimStreamObservationMatches } from './OptimStreamSourceIdentity.mjs'
@@ -74,6 +75,8 @@ export interface OptimStreamObservation {
   warmSource?: OptimStreamWarmSource
   /** Exact pathless frame vectors for a reserved single audit block. */
   auditSample?: Omit<MeasuredCandidateSample, 'samplePath' | 'grainDiagnostic' | 'fidelityReference'>
+  /** Strict decode witness for a pathless tuning-window row; never a full tuning observation. */
+  tuningWindow?: { binding: TuningWindowBinding; decodeStatus: 'passed'; decodeWallMs: number }
 }
 
 export interface OptimStreamObservationStoreOptions {
@@ -278,6 +281,16 @@ function validateAuditSample(candidate: CachedOptimStreamCandidate, value: unkno
   return candidate.sampleResponseFingerprint === samplePanelResponseFingerprint([sample], candidate.metricBasis?.model)
 }
 
+function validTuningWindowObservation(row: OptimStreamObservation): boolean {
+  const evidence = row.tuningWindow, sample = row.auditSample
+  return Boolean(evidence && validTuningWindowBinding(evidence.binding) && sample &&
+    evidence.decodeStatus === 'passed' && isFiniteNonnegative(evidence.decodeWallMs) && evidence.decodeWallMs <= row.probeWallMs &&
+    row.stageTimings && ['encode','decode','score'].every(stage => row.stageTimings!.some(timing => timing.stage === stage && timing.status === 'completed')) &&
+    sample.vmafScores.length === evidence.binding.referenceFrames &&
+    sample.sampledDurationSeconds === evidence.binding.sampledDurationSeconds &&
+    row.warmSource === undefined && row.commandFingerprint && row.timingMode &&
+    row.candidate.grainDiagnostics?.length === 1)
+}
 function validateObservation(value: unknown): value is OptimStreamObservation {
   if (!value || typeof value !== 'object') return false
   const observation = value as Record<string, unknown>
@@ -287,6 +300,7 @@ function validateObservation(value: unknown): value is OptimStreamObservation {
       (source.content !== undefined && !isSourceContentDescriptor(source.content)))) return false
   return validateCandidate(observation.candidate) && isFinitePositive(observation.probeWallMs) &&
     (observation.auditSample === undefined || validateAuditSample(observation.candidate as CachedOptimStreamCandidate, observation.auditSample)) &&
+    (observation.tuningWindow === undefined || validTuningWindowObservation(observation as unknown as OptimStreamObservation)) &&
     (observation.dispatchWallMs === undefined || isFinitePositive(observation.dispatchWallMs) && observation.dispatchWallMs >= observation.probeWallMs) &&
     (observation.stageTimings === undefined || Array.isArray(observation.stageTimings) && observation.stageTimings.every(validateStageTiming)) &&
     (observation.timingMode === undefined || observation.timingMode === 'isolated' || observation.timingMode === 'parallel-devices' || observation.timingMode === 'parallel-stages-v1' || observation.timingMode === 'parallel-stages-score2-v1' || observation.timingMode === 'parallel-source-batch-v1' || observation.timingMode === 'parallel-source-adaptive-score-v2' || observation.timingMode === 'parallel-source-adaptive-pipeline-v1' || observation.timingMode === 'desktop-review') &&
@@ -308,7 +322,7 @@ function lacksLegacyColorRangeEvidence(value: unknown): boolean {
 }
 
 /** The same coordinate can have different commands and timing contexts. */
-function observationKey(item: OptimStreamObservation): string {
+function observationKey(item: {candidate: CandidateEncodingParameters; commandFingerprint?: string; timingMode?: OptimStreamObservation['timingMode']}): string {
   return JSON.stringify([candidateEncodingKey(item.candidate), item.commandFingerprint ?? null, item.timingMode ?? 'isolated'])
 }
 
@@ -626,6 +640,57 @@ export function createOptimStreamObservationStore(directory: string, options: Op
     return true
   }
 
+  const readTuningWindow = async (identity: string, binding: TuningWindowBinding, point: CandidateEncodingParameters,
+    metricBasis: OptimizationMetricBasis, timingMode: NonNullable<OptimStreamObservation['timingMode']>,
+    command: readonly string[]): Promise<TuningWindowReceipt | undefined> => {
+    if (!validTuningWindowBinding(binding)) throw new Error('Invalid tuning window binding')
+    assertIdentity(identity)
+    const key = observationKey({candidate: point, commandFingerprint: optimStreamCommandFingerprint(command), timingMode})
+    const saved = await withDatabase(db => db.prepare<[string,string],{payload:string}>('SELECT payload FROM observations WHERE identity=? AND candidate_key=?').get(identity,key))
+    if (!saved) return undefined
+    const row: unknown = JSON.parse(saved.payload)
+    if (!validateObservation(row)) throw new Error('Invalid stored tuning window receipt')
+    if (!row.tuningWindow || !row.auditSample || !sameTuningWindowBinding(row.tuningWindow.binding, binding) ||
+        !sameOptimizationMetricContract(metricBasis, row.candidate.metricBasis) || metricBasis.colorEvidence !== row.candidate.metricBasis?.colorEvidence || metricBasis.rangeEvidence !== row.candidate.metricBasis?.rangeEvidence)
+      throw new Error('Tuning window receipt differs from its expected binding')
+    return { binding, elapsedMs: row.probeWallMs, decodeStatus: row.tuningWindow.decodeStatus, decodeWallMs: row.tuningWindow.decodeWallMs, stageTimings: row.stageTimings!,
+      sample: { ...row.auditSample, sampleIndex: binding.slot, samplePath: '', grainDiagnostic: { ...row.candidate.grainDiagnostics![0], sampleIndex: binding.slot } } }
+  }
+  /** Immutable exact window publication in the existing observations table. */
+  const recordTuningWindow = async (identity: string, receipt: TuningWindowReceipt,
+    timingMode: NonNullable<OptimStreamObservation['timingMode']>, command: readonly string[]): Promise<TuningWindowReceipt> => {
+    assertIdentity(identity)
+    const { binding, sample, elapsedMs, decodeStatus, decodeWallMs, stageTimings } = receipt
+    if (sample.sampleIndex !== binding.slot || !sample.grainDiagnostic || !sample.metricBasis)
+      throw new Error('Incomplete tuning window receipt')
+    const { samplePath, fidelityReference, grainDiagnostic, ...raw } = sample
+    const auditSample = { ...raw, sampleIndex: 0 }
+    const { vmafScores, cambiScores, structuralVmafScores, sampleIndex, screeningOnly, ...coordinate } = auditSample
+    const structural = structuralVmafScores && summarizeFrameScores(structuralVmafScores,cambiScores)
+    const candidate = compactCandidate({ ...coordinate, ...summarizeFrameScores(vmafScores, cambiScores),
+      ...(structural ? { pooledStructuralVmaf: { frames: structuralVmafScores!.length, vmafMean: structural.vmafMean, vmafP5: structural.vmafP5 } } : {}),
+      grainDiagnostics: [{ ...grainDiagnostic, sampleIndex: 0 }], incompleteMeasurement: false,
+      sampleResponseFingerprint: samplePanelResponseFingerprint([auditSample], sample.metricBasis.model) })
+    const observation: OptimStreamObservation = { candidate, auditSample, tuningWindow: { binding, decodeStatus, decodeWallMs }, stageTimings,
+      probeWallMs: elapsedMs, timingMode, commandFingerprint: optimStreamCommandFingerprint(command) }
+    if (!validateObservation(observation) || !trimToBounds(identity, [observation], 1, Math.min(maxBytes, MAX_OBSERVATION_BYTES)).length)
+      throw new Error('Invalid or oversized tuning window receipt')
+    const key = observationKey(observation)
+    await withDatabase(db => db.transaction(() => {
+      const previous = db.prepare<[string, string], {payload: string}>('SELECT payload FROM observations WHERE identity=? AND candidate_key=?').get(identity, key)
+      if (previous) {
+        const existing: unknown = JSON.parse(previous.payload)
+        if (!validateObservation(existing) || !existing.tuningWindow || !sameTuningWindowBinding(existing.tuningWindow.binding, binding) ||
+            !sameOptimizationMetricContract(existing.candidate.metricBasis, sample.metricBasis) ||
+            !isDeepStrictEqual(existing.auditSample, JSON.parse(JSON.stringify(auditSample))) ||
+            !isDeepStrictEqual(existing.candidate, JSON.parse(JSON.stringify(candidate))))
+          throw new Error('Conflicting exact tuning window receipt')
+      } else db.prepare('INSERT INTO observations (identity,candidate_key,payload) VALUES (?,?,?)').run(identity,key,JSON.stringify(observation))
+    }).immediate())
+    const saved = await readTuningWindow(identity,binding,sample,sample.metricBasis,timingMode,command)
+    if (!saved) throw new Error('Tuning window receipt was not durably published')
+    return saved
+  }
   /** Same-source parameters survive metric/version invalidation. Old scores
    * only rank suggestions; they never become current measurements. */
   const readSameSourceWarmStarts = async (sourceSha256: string, maximumVideoRate: number): Promise<Array<{ candidateKey: string; probeWallMs: number; sameSource: true }>> => {
@@ -739,7 +804,7 @@ export function createOptimStreamObservationStore(directory: string, options: Op
     for (const compatibleTiming of [true, false]) {
       for (let index = observations.length - 1; index >= 0; index--) {
         const row = observations[index]
-        if (sameMode(row) !== compatibleTiming) continue
+        if (row.tuningWindow || sameMode(row) !== compatibleTiming) continue
         const { candidate, commandFingerprint, dispatchWallMs } = row
         const key = candidateEncodingKey(candidate)
         if (seen.has(key)) continue
@@ -781,7 +846,7 @@ export function createOptimStreamObservationStore(directory: string, options: Op
     const observations = await read(identity)
     for (let index = observations.length - 1; index >= 0; index--) {
       const row = observations[index]
-      if (!row.auditSample || (row.timingMode ?? 'isolated') !== timingMode ||
+      if (row.tuningWindow || !row.auditSample || (row.timingMode ?? 'isolated') !== timingMode ||
         !sameOptimizationMetricContract(metricBasis, row.candidate.metricBasis)) continue
       const key = candidateEncodingKey(row.candidate)
       if (hits.has(key)) continue
@@ -1465,5 +1530,5 @@ export function createOptimStreamObservationStore(directory: string, options: Op
     }).immediate())
   }
 
-  return { recordFidelityTransition, readFidelityTransitions, recordAuditRevealTransition, readAuditRevealTransitions, recordJointAuditReveal, readJointAuditReveals, recordTuningProbeReveal, readTuningProbeReveals, readVerifiedOutputFeedback, recordVerifiedOutputFeedback, readRejectedOutputFeedback, recordRejectedOutputFeedback, registerFullFileCalibrationPlan, readFullFileCalibrationPlan, recordFullFileCalibrationTrajectory, rejectFullFileCalibrationPlan, readActiveFullFileCalibration, readActiveFullFileCalibrationByFingerprint, readActiveOutputQualityCalibration, activateFullFileCalibration, readFullFileReferenceCoordinate, readContextPairByNomination, readMatchedContextShadowCorpus, recordFullFileReferenceCoordinate, readConcurrentBatchCosts, recordConcurrentBatchCost, trainingPriorFingerprint, readMuxProjection, recordMuxProjection, readSourcePacketMetrics, recordSourcePacketMetrics, readSamplingPlan, recordSamplingPlan, recordSelectionApprovals, hasSelectionApproval, read, readExact, readProgressiveAuditBlock, readProgressiveAuditBlocks, upsert, upsertMany, upsertMeasured, readWarmStarts, readSameSourceWarmStarts, readTransferObservations, upsertSizeRejection, readSizeRejections, archivedObservationCount, upsertMarginalUtilityTrajectory, readMarginalUtilityHistory }
+  return { recordFidelityTransition, readFidelityTransitions, recordAuditRevealTransition, readAuditRevealTransitions, recordJointAuditReveal, readJointAuditReveals, recordTuningProbeReveal, readTuningProbeReveals, readVerifiedOutputFeedback, recordVerifiedOutputFeedback, readRejectedOutputFeedback, recordRejectedOutputFeedback, registerFullFileCalibrationPlan, readFullFileCalibrationPlan, recordFullFileCalibrationTrajectory, rejectFullFileCalibrationPlan, readActiveFullFileCalibration, readActiveFullFileCalibrationByFingerprint, readActiveOutputQualityCalibration, activateFullFileCalibration, readFullFileReferenceCoordinate, readContextPairByNomination, readMatchedContextShadowCorpus, recordFullFileReferenceCoordinate, readConcurrentBatchCosts, recordConcurrentBatchCost, trainingPriorFingerprint, readMuxProjection, recordMuxProjection, readSourcePacketMetrics, recordSourcePacketMetrics, readSamplingPlan, recordSamplingPlan, recordSelectionApprovals, hasSelectionApproval, read, readExact, readProgressiveAuditBlock, readProgressiveAuditBlocks, readTuningWindow, recordTuningWindow, upsert, upsertMany, upsertMeasured, readWarmStarts, readSameSourceWarmStarts, readTransferObservations, upsertSizeRejection, readSizeRejections, archivedObservationCount, upsertMarginalUtilityTrajectory, readMarginalUtilityHistory }
 }

@@ -286,6 +286,7 @@ export function settleDispatchedTuningForecast(forecast, { phase, scope, point, 
   if (phase !== forecast.phase || scope !== forecast.scope || candidateEncodingKey(point) !== forecast.coordinate)
     return status('scope-mismatch')
   if (!result.candidates.length) return status(result.sampledSavingsRejections?.length ? 'size-censored' : 'unmeasured')
+  if (result.tuningWindowEvidence?.reusedSlots > 0) return status('reused-samples')
   if (!sourceUnchanged) return status('source-changed')
   if (result.candidates.length !== 1 || candidateEncodingKey(result.candidates[0]) !== forecast.coordinate)
     return status('coordinate-mismatch')
@@ -1257,12 +1258,51 @@ export async function calibrateLocalVmaf(measurement, modules, reference, distor
 /** Time from the existing sample check, not decoder throughput or target playback. */
 export function summarizeSoftwareDecodeChecks(checks) {
   const passed = checks.filter(check => check.status === 'passed')
-  const successfulCheckWallMs = passed.reduce((total, check) => total + check.wallMs, 0)
-  const successfulPlannedSampleSeconds = passed.reduce((total, check) => total + check.plannedSampleSeconds, 0)
+  const fresh = passed.filter(check => !check.reused), reused = passed.filter(check => check.reused)
+  const successfulCheckWallMs = fresh.reduce((total, check) => total + check.wallMs, 0)
+  const successfulPlannedSampleSeconds = fresh.reduce((total, check) => total + check.plannedSampleSeconds, 0)
   return {
     completed: checks.length, passed: passed.length, failed: checks.length - passed.length,
+    ...(reused.length ? { reused:reused.length,historicalSuccessfulCheckWallMs:reused.reduce((total,check)=>total+check.wallMs,0) } : {}),
     successfulCheckWallMs, successfulPlannedSampleSeconds,
     ...(successfulPlannedSampleSeconds > 0 ? { wallMsPerPlannedSampleSecond: successfulCheckWallMs / successfulPlannedSampleSeconds } : {}),
+  }
+}
+
+/** One ordinary strict tuning receipt adapter. The store owns immutable raw
+ * evidence; this run-local accounting keeps only timing/reuse flags, not a
+ * second sample cache. Scope is the physical window, never its panel order. */
+export function createTuningWindowReceiptAuthority({sourceKey,windows,slots,scopeForWindows,timingMode,observationStore,sourceUnchanged}) {
+  if(!Array.isArray(windows)||!windows.length||!Array.from(windows).every(w=>w&&Number.isFinite(w.startSeconds)&&w.startSeconds>=0&&Number.isFinite(w.durationSeconds)&&w.durationSeconds>0)||
+    !Array.isArray(slots)||slots.length!==windows.length||new Set(slots).size!==slots.length||!Array.from(slots).every(slot=>Number.isSafeInteger(slot)&&slot>=0))
+    throw new Error('Invalid strict tuning window slots')
+  const bySlot=new Map(slots.map((slot,index)=>[slot,windows[index]])),observed=new Map()
+  const scope=binding=>{
+    const window=bySlot.get(binding?.slot)
+    if(!window||binding.sourceKey!==sourceKey||binding.startSeconds!==window.startSeconds||binding.durationSeconds!==window.durationSeconds)
+      throw new Error('Strict tuning window differs from its source-bound plan')
+    return scopeForWindows([window],'tuning-window-v1')
+  }
+  return {
+    slots,
+    async read(binding,candidate,metricBasis,command){
+      const receipt=await observationStore.readTuningWindow(scope(binding),binding,candidate,metricBasis,timingMode,command)
+      if(receipt)observed.set(binding.slot,{reused:true,elapsedMs:receipt.elapsedMs})
+      return receipt
+    },
+    async record(receipt,command){
+      const identity=scope(receipt.binding)
+      if(!await sourceUnchanged())throw new Error('Source changed before recording strict tuning window')
+      const saved=await observationStore.recordTuningWindow(identity,receipt,timingMode,command)
+      observed.set(receipt.binding.slot,{reused:false,elapsedMs:saved.elapsedMs})
+      return saved
+    },
+    wasReused(localIndex){return observed.get(slots[localIndex])?.reused===true},
+    summary(){
+      const rows=[...observed.values()]
+      return {plannedSlots:slots.length,recordedSlots:rows.length,reusedSlots:rows.filter(row=>row.reused).length,
+        recordedWindowElapsedMs:rows.reduce((sum,row)=>sum+row.elapsedMs,0)}
+    }
   }
 }
 
@@ -2751,7 +2791,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     }
     const traceScores = (phase, point, result, wallMs, dispatchWallMs, forecastPair) => {
       trace?.('probe-result', { phase, point, probeWallMs: wallMs, dispatchWallMs,
-        scores: result.candidates.map(candidate => compactTraceCandidate(observableCandidate(candidate))), savingsRejections: result.sampledSavingsRejections ?? [],
+        ...(result.tuningWindowEvidence?{tuningWindowEvidence:result.tuningWindowEvidence}:{}),scores: result.candidates.map(candidate => compactTraceCandidate(observableCandidate(candidate))), savingsRejections: result.sampledSavingsRejections ?? [],
         ...(forecastPair ? { forecastPair } : {}) })
     }
     const validateReviewPlayback = async (filePath, phase, requestSignal, record = () => {}) => {
@@ -2789,6 +2829,12 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       const weightedPanel=phase==='tuning'&&contentSampling?.probabilitySampling===true
       const retainReview = Boolean(reviewDirectory && phase === 'tuning')
       const keepSamples=Boolean(retainReview||contextDirectory)
+      const tuningWindowAuthority=phase==='tuning'&&!selection&&stagingDiscovery&&!keepSamples&&rows.length===1&&
+        !modules.options.parallelSearch&&(!concurrentProbes||automaticPipeline)&&sourceIdentity.kind==='filesystem-v1'&&
+        canPersistComparisonTuning(measurementKey,comparisonMux)
+        ?createTuningWindowReceiptAuthority({sourceKey,windows,slots:samplingPlanKey?
+          contentSampling.strata.map(row=>row.selected):windows.map((_,index)=>index),scopeForWindows,timingMode,
+          observationStore:modules.observationStore,sourceUnchanged}):undefined
       // Each concurrent request owns its sample and control-log paths.
       // Reference clips remain shared and independently managed.
       const probeDirectory = concurrentProbes ? await mkdtemp(path.join(directory,'probe-')) : undefined
@@ -2796,6 +2842,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       try {
         const result = await service.measure({
           metricMode, referenceFilter, sourceSha256: sourceKey, stageScheduler: measurementStageScheduler,
+          ...(tuningWindowAuthority?{tuningWindows:tuningWindowAuthority}:{}),
           onStageTiming: receipt => { stageTimings.push(receipt); trace?.('stage-timing',{phase,point:policy.candidateEncodingKey(rows[0]),...receipt}) },
           inputPath: sourcePath, outputDirectory: contextDirectory??(retainReview ? reviewDirectory : reviewDirectory ? path.join(reviewDirectory, 'audit') : probeDirectory ?? directory), durationMs: analysis.durationMs,
           outputExtension, sourcePreparation: preparation, referenceClips, signal: requestSignal,
@@ -2835,15 +2882,15 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
             const scoreSummary = measurement.summarizeFrameScores(vmafScores, cambiScores)
             trace('sample-scores', { phase, point: policy.candidateEncodingKey(rows[0]), sampleIndex, window: windows[sampleIndex],
               model: metricBasis?.model, outputBytes, encodingDurationMs, screeningOnly, frames: vmafScores.length,
-              ...scoreSummary, sourceSelfVmaf, sourceCambiMean,
+              ...(tuningWindowAuthority?.wasReused(sampleIndex)?{reused:true}:{}), ...scoreSummary, sourceSelfVmaf, sourceCambiMean,
               ...(grainDiagnostic?.structural ? { structural: grainDiagnostic.structural } : {}) })
           } : undefined,
           samplePositions: positions, sampleDurationSeconds: durationSeconds, sampleWindows: windows, qualityProfile, retainSamples: keepSamples,
           maximumSampleOutputBytesPerSecond: keepSamples || weightedPanel ? undefined : sampleCutoff(maximumSampleRate),
           candidates: rows.map(row => ({ ...row, ffmpegArgs: commandFor(row) })),
-          onSampleSoftwareDecode: ({ sampleIndex, status, wallMs }) => {
+          onSampleSoftwareDecode: ({ sampleIndex, status, wallMs, reused }) => {
             const window = windows[sampleIndex]
-            if (window) checks.push({ status, wallMs, plannedSampleSeconds: window.durationSeconds, mode: 'combined-inspection' })
+            if (window) checks.push({ status, wallMs, plannedSampleSeconds: window.durationSeconds, mode: 'combined-inspection',...(reused?{reused:true}:{}) })
           },
           /* Retained artifacts use separate validation; the combined path
            * is deliberately restricted to fresh ephemeral samples. */
@@ -2864,9 +2911,13 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
           ?measurement.summarizeStratifiedPanel(panelSamples,contentSampling.strata.map(row=>row.inclusionProbability),
             samplingPlanKey?{candidateWindows:contentSampling.candidateWindows,selected:contentSampling.strata.map(row=>row.selected),
               windows,complete:result.candidates[0].incompleteMeasurement===false}:undefined):undefined
+        const tuningWindowEvidence=tuningWindowAuthority?.summary()
+        if(tuningWindowEvidence&&result.candidates.some(row=>policy.isComparableOptimStreamObservation(row))&&
+          tuningWindowEvidence.recordedSlots!==tuningWindowEvidence.plannedSlots)
+          throw new Error('Complete ordinary tuning lacks strict durable window receipts')
         // Use one observation representation for live decisions, traces and
         // durable receipts. Never persist an unweighted substitute.
-        return {...result,stageTimings,candidates:weightedPanel?result.candidates.map(row=>({
+        return {...result,stageTimings,...(tuningWindowEvidence?{tuningWindowEvidence}:{}),candidates:weightedPanel?result.candidates.map(row=>({
           ...row,stratifiedPanelEvidence:weightedEvidence??null
         })):result.candidates}
       } catch(error) {
@@ -2876,6 +2927,8 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         }
         throw error
       } finally {
+        const reusedSlots=tuningWindowAuthority?.summary().reusedSlots??0
+        if(reusedSlots>0)resumedTuningKeys.set(policy.candidateEncodingKey(rows[0]),reusedSlots)
         if(probeDirectory&&!preserveProbeDirectory)await cleanMeasurementDirectory(probeDirectory)
         if (checks.length) {
           const { encoder, preset, quality, gpuId, measuredRateControlMode, measuredTargetRateKbps, measuredBitDepth } = rows[0]
@@ -2987,6 +3040,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     }
     let searchTimedOut = false
     const probeWallMsByCandidate = new Map()
+    const resumedTuningKeys = new Map()
     const attempted = new Set()
     const probeFailures = []
     const codecOf = point => modules.registry.ENCODER_PROBES[point.encoder].codec
@@ -3170,6 +3224,9 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     }
     const persistBatchCost=async(kind,receipt)=>{
       if(!batchCostScope)return
+      if(receipt.keys.some((key,index)=>(kind==='probe'||receipt.actionKinds?.[index]==='probe')&&resumedTuningKeys.has(key))){
+        trace?.('historical-cost-unavailable',{kind,keys:receipt.keys,reason:'resumed-tuning-window-receipts'});return
+      }
       if(!await sourceUnchanged())throw new Error('Source changed before recording concurrent timing')
       const {keys,deviceIds,elapsedMs,predictedMaxMs,individualPredictedMs,scoreCapacity}=receipt
       await modules.observationStore.recordConcurrentBatchCost(batchCostScope,
@@ -4234,14 +4291,18 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
             const evidence=history.slice(before)
             await settleJointAcquisition(jointAcquisition,evidence,elapsedMs,probeResolved)
             const usable=probeResolved&&companionCompleted&&evidence.length===1&&evidence[0].status==='paired'&&!evidence[0].reused
+            const freshProbe=!resumedTuningKeys.has(policy.candidateEncodingKey(choice.probeAction.row))
             const receipt={actionKind:choice.actionKind,actionKinds:choice.actions.map(a=>a.kind),
               keys:choice.actions.map(a=>policy.candidateEncodingKey(a.row)),deviceIds:choice.actions.map(a=>a.row.gpuId??null),
               individualPredictedMs:choice.actions.map(a=>a.costSeconds*1000),elapsedMs,predictedMaxMs:choice.predictedMaxMs,
               scoreCapacity:1,planningCostSeconds:choice.planningCostSeconds,estimatedJointGain:choice.gain,
-              scenarios:choice.scenarios,compatibleTiming:usable,statisticalCoverage:false}
+              scenarios:choice.scenarios,compatibleTiming:usable&&freshProbe,statisticalCoverage:false,
+              ...(!freshProbe?{timingUnavailableReason:'resumed-tuning-window-receipts'}:{})}
             if(usable){
-              const rows=measuredBatchHistory[choice.actionKind].get(choice.key)??[]
-              rows.push(receipt);measuredBatchHistory[choice.actionKind].set(choice.key,rows)
+              if(freshProbe){
+                const rows=measuredBatchHistory[choice.actionKind].get(choice.key)??[]
+                rows.push(receipt);measuredBatchHistory[choice.actionKind].set(choice.key,rows)
+              }
               await persistBatchCost(choice.actionKind,receipt)
               observeActionUtility(mixedPanel,actualMixedPanel(),elapsedMs/1000+(choice.planningCostSeconds??0))
             }
@@ -4570,6 +4631,9 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     }
     const settleJointAcquisition=async(capture,receipts,elapsedMs,probeResolved=true,completedKeys)=>{
       if(!capture||!Number.isFinite(elapsedMs)||elapsedMs<=0||receipts.some(r=>r.reused))return
+      if(capture.ordered.some(m=>m.kind==='probe'&&resumedTuningKeys.has(m.key))){
+        trace?.('historical-cost-unavailable',{kind:'joint-acquisition',keys:capture.ordered.map(m=>m.key),reason:'resumed-tuning-window-receipts'});return
+      }
       const members=capture.ordered.map(m=>{
         const {key,lane,kind,block,commandFingerprint,prefix,anchorResponseFingerprint}=m
         const receipt=receipts.find(r=>r.key===key)
@@ -5030,10 +5094,11 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
           })
           const probeWallMs = performance.now() - probeStarted
           const dispatchWallMs = performance.now() - dispatchStartedAt
-          if (audit && result.candidates.some(row => !row.incompleteMeasurement && !row.qualityRejectedReason && !row.playbackBlockers?.length)) {
+          const resumedTuning=result.tuningWindowEvidence?.reusedSlots>0
+          if (!resumedTuning&&audit && result.candidates.some(row => !row.incompleteMeasurement && !row.qualityRejectedReason && !row.playbackBlockers?.length)) {
             completeProbeMs.push(probeWallMs)
           }
-          probeWallMsByCandidate.set(policy.candidateEncodingKey(point), dispatchWallMs)
+          if(!resumedTuning)probeWallMsByCandidate.set(policy.candidateEncodingKey(point), dispatchWallMs)
           measured.push(...result.candidates.map(row => capture ? { ...row, probeWallMs } : row))
           if (collectFidelityFrames) rememberFrames(policy.candidateEncodingKey(point),frames)
           sampledSavingsRejections.push(...result.sampledSavingsRejections ?? [])
@@ -5071,27 +5136,34 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
           }
           if (canPersistComparisonTuning(measurementKey,comparisonMux)) for (const candidate of result.candidates) {
             try {
-              if (await modules.observationStore.upsertMeasured(measurementKey, candidate, { probeWallMs, dispatchWallMs, timingMode, warmSource,stageTimings:result.stageTimings },
+              // Reassembled windows retain their measured encode/score evidence,
+              // but the resumed dispatch is not a cold uninterrupted timing.
+              const costReceipt=resumedTuning?{probeWallMs:result.tuningWindowEvidence.recordedWindowElapsedMs}:
+                {probeWallMs,dispatchWallMs,stageTimings:result.stageTimings}
+              if (await modules.observationStore.upsertMeasured(measurementKey, candidate, { ...costReceipt, timingMode, warmSource },
                 () => commandFor(candidate))) measurementCache.saved++
             } catch (error) {
               throw new Error('Could not persist OptimStream observations: ' + error.message, { cause: error })
             }
           }
-          await persistProbeReveal(point,result.candidates.find(row=>policy.candidateEncodingKey(row)===policy.candidateEncodingKey(point)),dispatchWallMs/1000)
+          if(!resumedTuning)await persistProbeReveal(point,result.candidates.find(row=>policy.candidateEncodingKey(row)===policy.candidateEncodingKey(point)),dispatchWallMs/1000)
           if (reviewDirectory) {
             if (!await sourceUnchanged()) throw new Error('Source changed before review candidate checkpoint')
             await reviewEvent('review-candidates-measured', { candidates: result.candidates })
           }
+          return result.tuningWindowEvidence?{reusedWindowCount:result.tuningWindowEvidence.reusedSlots}:undefined
         } catch (error) {
           if (signal.aborted || !(error instanceof measurement.CandidateMeasurementError)) {
             if (forecast && !forecastSettled) trace('probe-end', { point, forecastPair: { version: forecast.version, id: forecast.id, status: 'interrupted-or-failed' } })
             throw error
           }
-          await persistProbeReveal(point,undefined,(performance.now()-dispatchStartedAt)/1000)
+          if(!resumedTuningKeys.has(policy.candidateEncodingKey(point)))await persistProbeReveal(point,undefined,(performance.now()-dispatchStartedAt)/1000)
           const failure = { point, reason: error.message }
           probeFailures.push(failure)
           trace?.('probe-end', { ...failure, outcome: 'candidate-unscored',
             ...(forecast ? { forecastPair: { version: forecast.version, id: forecast.id, status: 'unmeasured' } } : {}) })
+          const reusedWindowCount=resumedTuningKeys.get(policy.candidateEncodingKey(point))
+          return reusedWindowCount===undefined?undefined:{reusedWindowCount}
         }
       },
     }).catch(error => {
@@ -5398,9 +5470,14 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         interrupted:retainedCompletedPanel||searchTimedOut||search.noProbeFits,economicStop:Boolean(search.economicStop),blockedReason:completionBoundary}):undefined
     const partialSearch = retainedCompletedPanel||Boolean(completionBoundary)||(jointCompletion?jointCompletion.status==='incomplete':!policy.isOptimizationSearchComplete(stopping))
     if (marginalUtilityScope && search.recommendationMarginalUtility.length) {
-      if (!await sourceUnchanged()) throw new Error('Source changed before persisting marginal utility evidence')
-      await modules.observationStore.upsertMarginalUtilityTrajectory(marginalUtilityScope,{
-        sourceKey,complete:!partialSearch,receipts:search.recommendationMarginalUtility})
+      // The trajectory has no per-coordinate provenance to remove resumed
+      // actions; keep actual current utility but do not transfer mixed costs.
+      if(resumedTuningKeys.size)trace?.('historical-cost-unavailable',{kind:'marginal-utility-trajectory',reason:'resumed-tuning-window-receipts'})
+      else {
+        if (!await sourceUnchanged()) throw new Error('Source changed before persisting marginal utility evidence')
+        await modules.observationStore.upsertMarginalUtilityTrajectory(marginalUtilityScope,{
+          sourceKey,complete:!partialSearch,receipts:search.recommendationMarginalUtility})
+      }
     }
     const searchStop = completionBoundary??(retainedCompletedPanel?'optional-panel-incomplete-retained-completed-panel':stopping.reason === 'operational-budget' ? 'measurement-deadline'
       : reentryStoppedForValue ? 'recycled-reserve-no-comparable-continuation'

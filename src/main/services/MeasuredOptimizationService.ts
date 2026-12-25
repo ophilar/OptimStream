@@ -19,7 +19,7 @@ export { resolveOptimizationMetricBasis, type OptimizationMetricBasis } from './
 import { fullRangePlanar420Filter, nativeOptimizationBitDepth, normalizeFfmpegPixelEvidence } from './utils/ffprobeMetadata'
 export { nativeOptimizationBitDepth } from './utils/ffprobeMetadata'
 
-import { samplePanelResponseFingerprint, summarizeFrameScores } from './transcoding/SamplePanelResponse'
+import { samplePanelResponseFingerprint, summarizeFrameScores, sameTuningWindowBinding, reindexMeasuredWindowSample, type TuningWindowBinding, type TuningWindowReceipt } from './transcoding/SamplePanelResponse'
 export { summarizeFrameScores } from './transcoding/SamplePanelResponse'
 import { CandidateMeasurementError } from './transcoding/CandidateMeasurementError'
 import { ENCODER_PROBES } from './TranscodingCapabilities'
@@ -185,7 +185,14 @@ export interface MeasuredSampleRequest {
   onProgress?: (phase: string) => Promise<void> | void
   validateSample?: (filePath: string) => Promise<string[]>
   /** Fresh standalone samples: combine bounded inspection with strict full-stream decode. */
-  onSampleSoftwareDecode?: (receipt: { sampleIndex: number; status: 'passed' | 'failed'; wallMs: number }) => void
+  onSampleSoftwareDecode?: (receipt: { sampleIndex: number; status: 'passed' | 'failed'; wallMs: number; reused?: true }) => void
+  /** Ordinary strict tuning windows: source-bound pathless receipts; caller owns durable scope and source readback. */
+  tuningWindows?: {
+    /** Stable frozen pool ordinals, in local sample-window order. */
+    slots: readonly number[]
+    read(binding: TuningWindowBinding, candidate: CandidateEncodingParameters, metricBasis: OptimizationMetricBasis, command: readonly string[]): Promise<TuningWindowReceipt | undefined>
+    record(receipt: TuningWindowReceipt, command: readonly string[]): Promise<TuningWindowReceipt>
+  }
   previouslyMeasuredSamples?: MeasuredCandidateSample[]
   onSampleMeasured?: (sample: MeasuredCandidateSample) => Promise<void>
   /** Read-only diagnostics, including censored/savings-pruned runs. */
@@ -598,6 +605,20 @@ export function measurementSourcePreparationIdentity(request: {
   })).digest('hex')
 }
 
+/** One physical window, independently of its enclosing sampled panel or reveal order. */
+export function tuningWindowBinding(request: Omit<Parameters<typeof measurementSourcePreparationIdentity>[0], 'samplePositions'|'sampleDurationSeconds'|'windows'>,
+  slot: number, window: SampleWindow, source: SampleTimingEvidence & {durationSeconds:number}, reference: SampleTimingEvidence): TuningWindowBinding {
+  if (source.frameChecksums?.length !== source.frames || reference.frameChecksums?.length !== reference.frames)
+    throw new Error('Tuning window receipt requires exact prepared reference frame identities')
+  const physicalPreparation = measurementSourcePreparationIdentity({ ...request,
+    samplePositions: [(window.startSeconds + window.durationSeconds / 2) / (request.durationMs / 1000)],
+    sampleDurationSeconds: window.durationSeconds, windows:[window] })
+  const preparationIdentity = createHash('sha256').update(JSON.stringify([physicalPreparation,
+    [source.frameChecksums, source.timestamps, source.timestampPrecisionSeconds],
+    [reference.frameChecksums, reference.timestamps, reference.timestampPrecisionSeconds]])).digest('hex')
+  return { sourceKey: request.sourceSha256, preparationIdentity, slot, startSeconds: window.startSeconds,
+    durationSeconds: window.durationSeconds, referenceFrames: reference.frames, sampledDurationSeconds: source.durationSeconds }
+}
 /** The prepared reference must preserve the source frame population. */
 export function sourceReferenceFrameCountsMatch(source: SampleTimingEvidence, reference: SampleTimingEvidence): boolean {
   return Number.isSafeInteger(source.frames) && source.frames > 0 && source.frames === reference.frames
@@ -1513,10 +1534,16 @@ export class MeasuredOptimizationService {
   async measure(request: MeasuredSampleRequest): Promise<MeasuredSampleResult> {
     request.signal?.throwIfAborted()
     const binary = await this.environment.getFFmpegPath()
+    let tuningStageTimings: import('./OptimizationEngine').OptimizationStageTiming[] | undefined
+    const recordStageTiming = (receipt: import('./OptimizationEngine').OptimizationStageTiming) => {
+      tuningStageTimings?.push(receipt)
+      request.onStageTiming?.(receipt)
+    }
+    const stageTiming = request.tuningWindows || request.onStageTiming ? recordStageTiming : undefined
     const stage = async <T>(kind: import('./OptimizationEngine').OptimizationMeasurementStage,
       gpuId: string | undefined, work: () => Promise<T>): Promise<T> => {
-      if (request.stageScheduler) return request.stageScheduler.runStage(kind, gpuId, request.signal, work, request.onStageTiming)
-      if (!request.onStageTiming) return work()
+      if (request.stageScheduler) return request.stageScheduler.runStage(kind, gpuId, request.signal, work, stageTiming)
+      if (!stageTiming) return work()
       const started = performance.now()
       let status: import('./OptimizationEngine').OptimizationStageTiming['status'] = 'failed'
       try {
@@ -1528,7 +1555,7 @@ export class MeasuredOptimizationService {
         if (request.signal?.aborted && error === request.signal.reason) status = 'cancelled'
         throw error
       } finally {
-        request.onStageTiming({stage:kind,gpuId,queueMs:0,serviceMs:performance.now()-started,
+        stageTiming({stage:kind,gpuId,queueMs:0,serviceMs:performance.now()-started,
           peakStages:1,peakScores:kind==='score'?1:0,status})
       }
     }
@@ -1551,6 +1578,9 @@ export class MeasuredOptimizationService {
         (request.retainSamples !== false || request.onSampleMeasured || request.onCandidateMeasured || request.previouslyMeasuredSamples?.length)) {
       throw new Error('Unscored savings-proof observations cannot populate a scored sample cache')
     }
+    if (request.tuningWindows && (legacyAudit || !request.sourceSha256 || !request.onSampleSoftwareDecode ||
+        request.retainSamples !== false || request.validateSample || request.previouslyMeasuredSamples?.length))
+      throw new Error('Tuning window receipts require ordinary strict ephemeral decode and a bound source')
     const filterListing = await this.getFilterListing(binary, request.signal)
     const availableFilters = new Set(parseFfmpegFilterNames(filterListing))
     const grainFiltersAvailable = [GRAIN_REMOVAL_FILTER_NAME, 'psnr', 'metadata'].every(name => availableFilters.has(name))
@@ -1566,9 +1596,14 @@ export class MeasuredOptimizationService {
     const length = windows[0].durationSeconds
     const starts = windows.map(window => window.startSeconds)
     await fs.mkdir(request.outputDirectory, { recursive: true })
+    if (request.tuningWindows && (request.tuningWindows.slots.length !== windows.length ||
+        new Set(request.tuningWindows.slots).size !== windows.length ||
+        request.tuningWindows.slots.some(slot => !Number.isSafeInteger(slot) || slot < 0)))
+      throw new Error('Tuning receipt slots must identify distinct frozen windows')
+    const preparationFingerprint = request.sourceSha256 ? await this.fingerprintBinary(binary, request.signal) : undefined
     const sourcePreparationKey = request.sourceSha256 && measurementSourcePreparationIdentity({
       sourceSha256: request.sourceSha256,
-      measurement: await this.fingerprintBinary(binary, request.signal),
+      measurement: preparationFingerprint!,
       metricMode: request.metricMode,
       durationMs: request.durationMs,
       referenceFilter: request.referenceFilter,
@@ -1708,11 +1743,43 @@ export class MeasuredOptimizationService {
         let observedSampleBytes = 0
         for (const index of starts.keys()) {
           request.signal?.throwIfAborted()
+          tuningStageTimings = request.tuningWindows ? [] : undefined
+          const windowStarted = performance.now()
+          const binding = request.tuningWindows && tuningWindowBinding({sourceSha256:request.sourceSha256!,
+            measurement:preparationFingerprint!, metricMode:request.metricMode, durationMs:request.durationMs,
+            referenceFilter:request.referenceFilter, referenceInputArgs:request.referenceInputArgs},
+            request.tuningWindows.slots[index], windows[index], sourceSamples[index], referenceSamples[index])
+          const cached = binding && await request.tuningWindows!.read(binding, candidate, metricBasis!, candidate.ffmpegArgs)
+          if (cached && (!sameTuningWindowBinding(cached.binding, binding!) || cached.sample.sampleIndex !== binding!.slot ||
+              candidateEncodingKey(cached.sample) !== candidateEncodingKey(candidate) ||
+              !sameOptimizationMetricContract(metricBasis, cached.sample.metricBasis) || metricBasis?.colorEvidence !== cached.sample.metricBasis?.colorEvidence ||
+              metricBasis?.rangeEvidence !== cached.sample.metricBasis?.rangeEvidence || cached.decodeStatus !== 'passed' || cached.sample.screeningOnly ||
+              cached.sample.vmafScores.length !== binding!.referenceFrames ||
+              cached.sample.sampledDurationSeconds !== binding!.sampledDurationSeconds || cached.sample.samplePath !== '' ||
+              !cached.sample.grainDiagnostic || cached.sample.metricBasis?.cambiContract && !isCambiEncoding(cached.sample.cambiEncoding)))
+            throw new Error('Cached tuning window differs from its prepared reference')
           const stem = measuredSampleStem(candidate, index)
           const outputPath = path.join(request.outputDirectory, `${stem}${request.outputExtension ?? '.mkv'}`)
           let decodeReceipt: { sampleIndex: number; status: 'passed' | 'failed'; wallMs: number; blocker?: string; identity: import('node:fs').BigIntStats } | undefined
-          let sample = request.onSampleSoftwareDecode ? undefined : findReusableMeasuredSample(measuredSamples, candidate, index, referenceSamples[index].frames)
+          let sample = cached ? { ...reindexMeasuredWindowSample(cached.sample, index), ...(request.captureFidelityFrames && referenceSamples[index].frameChecksums ? {
+            fidelityReference: { checksums: referenceSamples[index].frameChecksums!, timestamps: referenceSamples[index].timestamps,
+              precision: referenceSamples[index].timestampPrecisionSeconds },
+          } : {}) } : request.onSampleSoftwareDecode ? undefined : findReusableMeasuredSample(measuredSamples, candidate, index, referenceSamples[index].frames)
           if (sample && (!sample.grainDiagnostic||sample.metricBasis?.cambiContract&&!isCambiEncoding(sample.cambiEncoding))) sample = undefined
+          const recordSizeProof = (outputBytes: number): boolean => {
+            const maxBytesPerSecond = request.maximumSampleOutputBytesPerSecond
+            if (maxBytesPerSecond === undefined || !isSampledSavingsImpossible(observedSampleBytes + outputBytes, plannedSampleDurationSeconds, maxBytesPerSecond)) return false
+            const { encoder, gpuId, preset, quality, measuredRateControlMode, measuredTargetRateKbps, measuredBitDepth, measuredEncoderControl } = candidate
+            const rejection: SampledSavingsRejection = { encoder, gpuId, preset, quality, measuredRateControlMode, measuredTargetRateKbps, measuredBitDepth, measuredEncoderControl,
+              reason: 'sampled-projection-proven-no-savings', prefixOutputBytes: observedSampleBytes + outputBytes,
+              plannedSampleDurationSeconds, maximumSampleOutputBytesPerSecond: maxBytesPerSecond,
+              encodedWindows: index + 1, scoredWindows: candidateSamples.length }
+            sampledSavingsRejections.push(rejection)
+            this.environment.log?.info('[MeasuredOptimization]', 'Exact sampled-savings bound reached before scoring', { ...rejection })
+            savingsRejected = true
+            return true
+          }
+          if (cached && recordSizeProof(cached.sample.outputBytes)) break
           if (!sample) {
             await request.onProgress?.(`Encoding sample ${index + 1} of ${starts.length} with ${candidate.encoder} (${candidate.quality})`)
             ownedPaths.add(outputPath)
@@ -1760,21 +1827,7 @@ export class MeasuredOptimizationService {
               throw new CandidateMeasurementError(error)
             }
             const outputBytes = (await fs.stat(outputPath)).size
-            const maxBytesPerSecond = request.maximumSampleOutputBytesPerSecond
-            if (maxBytesPerSecond !== undefined && isSampledSavingsImpossible(observedSampleBytes + outputBytes, plannedSampleDurationSeconds, maxBytesPerSecond)) {
-              const { encoder, gpuId, preset, quality, measuredRateControlMode, measuredTargetRateKbps, measuredBitDepth, measuredEncoderControl } = candidate
-              const rejection: SampledSavingsRejection = {
-                encoder, gpuId, preset, quality, measuredRateControlMode, measuredTargetRateKbps, measuredBitDepth, measuredEncoderControl,
-                reason: 'sampled-projection-proven-no-savings',
-                prefixOutputBytes: observedSampleBytes + outputBytes, plannedSampleDurationSeconds,
-                maximumSampleOutputBytesPerSecond: maxBytesPerSecond,
-                encodedWindows: index + 1, scoredWindows: candidateSamples.length,
-              }
-              sampledSavingsRejections.push(rejection)
-              this.environment.log?.info('[MeasuredOptimization]', 'Exact sampled-savings bound reached before scoring', { ...rejection })
-              savingsRejected = true
-              break
-            }
+            if (recordSizeProof(outputBytes)) break
             const logPath = path.join(request.outputDirectory, `${stem}.json`)
             ownedPaths.add(logPath)
             const totalFrames = referenceSamples.reduce((sum, sample) => sum + sample.frames, 0)
@@ -1864,7 +1917,7 @@ export class MeasuredOptimizationService {
                   JSON.stringify([await this.getMeasurementFingerprint(request.signal), metric, referenceSamples[index].width,referenceSamples[index].height,
                     referenceSamples[index].pixelFormat,outputSample.width,outputSample.height,outputSample.pixelFormat,expectedFrames,scoringWindow.durationSeconds,GRAIN_REMOVAL_FILTER,
                     scoringReferences[index] ? 'ffv1' : 'unverified-reference-decoder', ENCODER_PROBES[candidate.encoder]?.codec]),
-                  request.signal, admission => score(admission.capacity), request.onStageTiming) : await score(2)
+                  request.signal, admission => score(admission.capacity), stageTiming) : await score(2)
                 const validated = { primary: this.validateFrameScores(raw, expectedFrames),
                   structural: this.validateFrameScores(structural, expectedFrames) }
                 this.environment.log?.debug('[MeasuredOptimization]', 'Primary and structural scoring batch timing', {
@@ -1954,6 +2007,10 @@ export class MeasuredOptimizationService {
             await request.onSampleMeasured?.(structuredClone(sample))
             if (request.onSampleMeasured && request.retainSamples !== false) retainedPaths.add(outputPath)
           }
+          if (cached) {
+            request.onSampleScored?.(structuredClone(sample))
+            request.onSampleSoftwareDecode?.({ sampleIndex: index, status: 'passed', wallMs: cached.decodeWallMs, reused: true })
+          }
           observedSampleBytes += sample.outputBytes
           candidateSamples.push(sample)
           qualityRejectedReason = legacyAudit && request.qualityProfile ? getImpossibleQualityReason(request.qualityProfile, candidateSamples.flatMap(sample => sample.vmafScores), candidateSamples.flatMap(sample => sample.cambiScores), referenceSamples.reduce((sum, sample) => sum + sample.frames, 0)) : undefined
@@ -1966,6 +2023,11 @@ export class MeasuredOptimizationService {
               const { sampleIndex, status, wallMs, blocker } = decodeReceipt
               request.onSampleSoftwareDecode?.({ sampleIndex, status, wallMs })
               if (blocker) playbackBlockers.add(blocker)
+              if (binding && status === 'passed' && !sample.screeningOnly && sample.vmafScores.length === binding.referenceFrames) {
+                const receipt = await request.tuningWindows!.record({ binding, sample: reindexMeasuredWindowSample(structuredClone(sample), binding.slot),
+                  elapsedMs: performance.now() - windowStarted, decodeStatus: status, decodeWallMs: wallMs, stageTimings: tuningStageTimings! }, candidate.ffmpegArgs)
+                if (!sameTuningWindowBinding(receipt.binding, binding)) throw new Error('Published tuning window binding changed')
+              }
             }
             if (request.validateSample) for (const blocker of await stage('playback', undefined, () => request.validateSample!(sample!.samplePath))) playbackBlockers.add(blocker)
             this.environment.log?.info('[MeasuredOptimization]', `stage=playback-validation encoder=${candidate.encoder} preset=${candidate.preset} quality=${candidate.quality} sample=${index} durationMs=${Math.round(performance.now() - validationStartedAt)}`)
@@ -2010,7 +2072,7 @@ export class MeasuredOptimizationService {
         await request.onCandidateMeasured?.(structuredClone(measured), measured.length === request.candidates.length)
         if (request.retainSamples === false) {
           for (const sample of candidateSamples) {
-            await fs.rm(sample.samplePath, { force: true })
+            if (sample.samplePath) await fs.rm(sample.samplePath, { force: true })
             retainedPaths.delete(sample.samplePath)
             ownedPaths.delete(sample.samplePath)
           }

@@ -11,6 +11,19 @@ import { SDR_VMAF_V1_MODEL } from '@main/services/OptimizationMetricBasis'
 import { parseContentWindowFeatures, selectContentRepresentatives, stratifyContentPanel, summarizeStratifiedPanel, isFinitePanelBounds, EqualGapTuningWindowPlanner, planMeasuredSampleWindows, planTuningWindows, resolveMeasuredSampleWindows } from '@main/services/transcoding/MeasuredSamplePlan'
 import { ChildProcessMeasurementRunner, fullWindowScorer, createMeasurementReferenceCache, matchesMeasurementSourcePreparation, createShowinfoInspection, inspectGrainShowinfo, compareAv1DecodedGrain, FullOutputQualityRegressionError, MeasuredOptimizationService, assertLegacySdrQualityBasis, isSampledSavingsImpossible, buildMeasuredCandidateArgs, findReusableMeasuredSample, measuredSampleStem, poolSourceControlMetrics, runMeasuredSearchRounds, resolveOptimizationMetricBasis, verifyOptimStreamEncoderFrameProduction, verifyQsvQualityMode, verifySampleFrameAlignment, verifyReferenceBoundScoredOutput, type SampleTimingEvidence } from '@main/services/MeasuredOptimizationService'
 
+it('binds a physical tuning window independently of local panel position and rejects changed prepared frames', async () => {
+  const { tuningWindowBinding } = await import('@main/services/MeasuredOptimizationService')
+  const { sameTuningWindowBinding } = await import('@main/services/transcoding/SamplePanelResponse')
+  const request={sourceSha256:'a'.repeat(64),measurement:'b'.repeat(64),durationMs:180000}
+  const source={frames:2,frameChecksums:['DEADBEEF','1234ABCD'],timestamps:[0,.5],timestampPrecisionSeconds:.000001,durationSeconds:1}
+  const window={startSeconds:20,durationSeconds:1}
+  const selected=tuningWindowBinding(request,17,window,source,source)
+  // The physical address never contains a local panel index or reveal order.
+  expect(sameTuningWindowBinding(selected,tuningWindowBinding(request,17,{...window},structuredClone(source),structuredClone(source)))).toBe(true)
+  expect(sameTuningWindowBinding(selected,tuningWindowBinding(request,18,window,source,source))).toBe(false)
+  expect(sameTuningWindowBinding(selected,tuningWindowBinding(request,17,window,source,{...source,frameChecksums:['DEADBEEF','1234ABCE']}))).toBe(false)
+  expect(() => tuningWindowBinding(request,17,window,source,{...source,frameChecksums:undefined})).toThrow(/frame identities/)
+})
 it.skipIf(process.env.TOTALITY_FFMPEG_SMOKE !== '1')('runs real sample encoding and admission through the injectable encoder boundary', async () => {
   const directory = await mkdtemp(resolve(tmpdir(), 'optimstream-encoder-adapter-'))
   try {

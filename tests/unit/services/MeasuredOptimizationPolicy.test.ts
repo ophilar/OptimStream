@@ -4,7 +4,7 @@ import { buildTranscodingCapabilities } from '@main/services/TranscodingCapabili
 import { CandidateMeasurementError } from '@main/services/transcoding/CandidateMeasurementError'
 import { applyMeasuredEncoderControl, isPresetCoverageSeed, verifiedOptimizationDevices, declaredCqDomain, hasDeclaredCqDomains } from '@main/services/transcoding/OptimizationEncoderPolicy'
 import { optimStreamGrainRankingBasis, rankAlternativeMeasuredFinalists, summarizeMeasuredOptimizationQualityChoices, matchesCurrentMeasurementCacheScope, MEASUREMENT_VERSION, OPTIMIZATION_SEARCH_VERSION } from '@main/services/MeasuredOptimizationPolicy'
-import { createOptimizationEngine } from '@main/services/OptimizationEngine'
+import { createOptimizationEngine, recordCompatibleConcurrentProbeTiming } from '@main/services/OptimizationEngine'
 import { createOptimizationSolver, optimizationSolverKinds, LexicographicOptimizationSolver, CurrentAdaptiveOptimizationSolver, ConstrainedParetoOptimizationSolver, HierarchicalFamilyOptimizationSolver } from '@main/services/OptimizationSolver'
 import { activeOptimStreamSearchCatalogue, indexActiveOptimStreamSearchCatalogue, buildOptimStreamControlCatalogue, createOptimStreamControlVerification, bestInBudgetOptimStreamObservation, inBudgetOptimStreamTradeoffs, inBudgetOptimStreamChoices, buildMeasuredSearchCatalogue, nextOptimStreamProbeAsync, buildJointComparisonLadder, eligibleCalibrationSeeds, buildAvailableCandidateLadder, buildCandidateLadder, isCompleteCalibrationObservation, calibrationInventoryKey, candidateDeviceKey, candidateFamilyKey, candidateEncodingKey, buildValidatedCalibrationEntries, summarizeCalibrationCoverage, findLongestContinuousLowVmafRun, getImpossibleQualityReason, getNonDominatedMeasuredCandidates, isMeasuredCandidateValidForCalibration, meetsConfiguredQualityGate, isEligibleOptimStreamRecommendation, createOptimStreamRecommendationAdmission, isValidOptimizationCalibrationEntry, nextCandidateSearch, scopedCalibrationEntries, selectCalibrationRepresentatives, selectMeasuredCandidate, type CalibrationCandidateEvidence, type CandidateEncodingParameters, type MeasuredCandidate, type OptimizationCalibrationEntry } from '@main/services/MeasuredOptimizationPolicy'
 
@@ -88,6 +88,17 @@ describe('OptimStream search catalogue', () => {
     expect(select([],unknown,[],8)).toEqual([other,depth,controlOnly,root])
     expect(select([],unknown)).toEqual([other,controlOnly,root])
     expect(() => activeOptimStreamSearchCatalogue([...catalogue], [], undefined, undefined, undefined,index)).toThrow('does not belong')
+  })
+
+  it('retains only uninterrupted fresh concurrent timing for cold batch prediction',()=>{
+    const history=new Map<string,{elapsedMs:number;predictedMaxMs:number;scoreCapacity:number}[]>()
+    const fresh={elapsedMs:120,predictedMaxMs:100,scoreCapacity:1,compatibleTiming:true}
+    recordCompatibleConcurrentProbeTiming(history,'devices',fresh)
+    recordCompatibleConcurrentProbeTiming(history,'devices',{...fresh,elapsedMs:12,compatibleTiming:false})
+    recordCompatibleConcurrentProbeTiming(history,'other',{...fresh,elapsedMs:5,compatibleTiming:false})
+    recordCompatibleConcurrentProbeTiming(history,'devices',{...fresh,elapsedMs:110})
+    expect([...history]).toEqual([['devices',[{elapsedMs:120,predictedMaxMs:100,scoreCapacity:1},
+      {elapsedMs:110,predictedMaxMs:100,scoreCapacity:1}]]])
   })
 
   it.each(optimizationSolverKinds)('delegates both the first and subsequent choices to the live %s solver', async solverKind => {
