@@ -1500,6 +1500,27 @@ test('cold quality discovery accounts for resolved zero-gain probes and the firs
  assert.equal(first.before,0)
  assert.ok(Math.abs(first.gain-.72)<1e-12)
  assert.ok(Math.abs(first.gainPerSecond-.36)<1e-12)
+ // Actual cold search93 receipt and immediately proposed continuation.
+ // Keep the measured startup gain; it cannot price an improvement on an
+ // already nonempty frontier. No independent price is not a zero price.
+ const startup={phase:'quality-discovery',before:0,after:.9051593294187935,
+   costSeconds:2.8576047,gain:.9051593294187935,gainPerSecond:.31675456350515996}
+ const probe={kind:'probe',costSeconds:2.930386585208898,gainPerSecond:.009856064987048902}
+ assert.ok((1-startup.after)/2.848493419253182<startup.gainPerSecond)
+ assert.equal(estimateMarginalUtilityRate([startup],'quality-discovery'),undefined)
+ const historical=[{sourceKey:'cold-title',complete:false,receipts:[startup]}]
+ assert.equal(estimateTitleMarginalUtilityRate([startup],historical,'quality-discovery'),undefined)
+ assert.deepEqual(selectRecommendationAction({probe,remainingSeconds:174.4188828,
+   opportunityRate:estimateTitleMarginalUtilityRate([startup],historical,'quality-discovery')?.rate,allowColdLearning:false}),probe)
+ assert.equal(selectRecommendationAction({probe,remainingSeconds:2,allowColdLearning:false}),undefined)
+ assert.equal(selectRecommendationAction({probe,remainingSeconds:174.4188828,
+   opportunityRate:startup.gainPerSecond,allowColdLearning:false}),undefined)
+ const continuation={phase:'quality-discovery',before:startup.after,after:.9251593294187935,
+   costSeconds:4,gain:.02,gainPerSecond:.005}
+ assert.deepEqual(estimateMarginalUtilityRate([startup,continuation],'quality-discovery'),{samples:1,rate:.005})
+ assert.deepEqual(estimateTitleMarginalUtilityRate([], [{...historical[0],receipts:[startup,continuation]}],
+   'quality-discovery'),{samples:1,rate:.005,historicalTitles:1,incompleteTitles:1,currentTitle:false,evidence:'observed-title-prefixes'})
+ assert.deepEqual(estimateMarginalUtilityRate([startup,zero],'quality-discovery'),{samples:1,rate:0})
  const action={phase:'quality-discovery',selectionMs:100,resolved:true}
  assert.equal(measureBatchMarginalUtility([],[],[action,action],800).gain,0)
  assert.equal(measureBatchMarginalUtility([],[],[action,{...action,resolved:false}],800),undefined)

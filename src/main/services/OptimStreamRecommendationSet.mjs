@@ -923,9 +923,13 @@ const median=values=>{
 }
 
 /** Experimental current-title opportunity-cost proxy. Compare only matching
- * phase and frozen effort reference. Missing observations are not zero. */
+ * phase and frozen effort reference. The first positive quality frontier
+ * from zero is startup acquisition, not the price of a later marginal
+ * improvement. Retain its receipt but do not price continuation with it.
+ * Missing observations are not zero. */
 export function estimateMarginalUtilityRate(receipts, phase, effortReference) {
   const values = receipts.filter(row => row.phase === phase && row.effortReference === effortReference &&
+    !(phase === 'quality-discovery' && row.before === 0 && row.after > 0) &&
     Number.isFinite(row.gainPerSecond)).map(row => row.gainPerSecond)
   if (!values.length) return undefined
   return { samples: values.length, rate: Math.max(0, median(values)) }
