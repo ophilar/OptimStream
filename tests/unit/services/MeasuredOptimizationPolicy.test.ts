@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { CandidateMeasurementError } from '@main/services/transcoding/CandidateMeasurementError'
-import { applyMeasuredEncoderControl } from '@main/services/transcoding/OptimizationEncoderPolicy'
+import { applyMeasuredEncoderControl, isPresetCoverageSeed, verifiedOptimizationDevices } from '@main/services/transcoding/OptimizationEncoderPolicy'
 import { optimStreamGrainRankingBasis, rankAlternativeMeasuredFinalists, summarizeMeasuredOptimizationQualityChoices, matchesCurrentMeasurementCacheScope, MEASUREMENT_VERSION, OPTIMIZATION_SEARCH_VERSION } from '@main/services/MeasuredOptimizationPolicy'
 import { createOptimizationEngine } from '@main/services/OptimizationEngine'
 import { createOptimizationSolver, optimizationSolverKinds, LexicographicOptimizationSolver, CurrentAdaptiveOptimizationSolver, ConstrainedParetoOptimizationSolver, HierarchicalFamilyOptimizationSolver } from '@main/services/OptimizationSolver'
@@ -1300,4 +1300,29 @@ it('reports all three profile roles and merges coincident diagnostic winners wit
     { sourceDurationSeconds: 10, bytesPerComputeSecond: .5 })).toHaveLength(1)
   expect(inBudgetOptimStreamChoices(evidence, 30)).toEqual([])
   expect(selectMeasuredCandidate('balanced', evidence, 100)).toEqual(evidence[0])
+})
+
+
+it('uses declared presets in the joint catalogue without widening quality bounds or mandatory coverage', () => {
+  const snapshot = { gpus: [{ id: 'gpu', vendor: 'NVIDIA' as const }],
+    deviceEncoders: { gpu: ['nvenc_h265'] },
+    declaredPresetDomains: { nvenc_h265: ['p1','p2','p3','p4','p5','p6','p7'] } }
+  const device = verifiedOptimizationDevices('hevc', snapshot)[0]
+  const expanded = buildMeasuredSearchCatalogue(buildJointComparisonLadder('hevc', [device], true))
+  const legacy = buildMeasuredSearchCatalogue(buildJointComparisonLadder('hevc', [{ encoder:device.encoder, gpuId:device.gpuId }], true))
+  const ordinary = expanded.filter(point => !point.measuredRateControlMode)
+  expect(new Set(ordinary.map(point => point.preset))).toEqual(new Set(snapshot.declaredPresetDomains.nvenc_h265))
+  const bounds = (points: CandidateEncodingParameters[]) => [
+    Math.min(...points.filter(point => !point.measuredRateControlMode).map(point => point.quality)),
+    Math.max(...points.filter(point => !point.measuredRateControlMode).map(point => point.quality)),
+  ]
+  expect(bounds(expanded)).toEqual(bounds(legacy))
+  expect(expanded.length - legacy.length).toBe(177)
+  expect(snapshot.declaredPresetDomains.nvenc_h265.filter(preset => isPresetCoverageSeed('nvenc_h265', preset))).toEqual(['p4','p5','p6','p7'])
+  expect(isPresetCoverageSeed('qsv_h265', 'veryfast')).toBe(false)
+  expect(isPresetCoverageSeed('qsv_h265', 'medium')).toBe(true)
+  // The actual declared subset owns the catalogue: don't inject a P4 lane
+  // absent from the declaration.
+  expect(new Set(buildJointComparisonLadder('hevc', [{ ...device, declaredPresets: ['p1','p2'] }], true).map(point => point.preset)))
+    .toEqual(new Set(['p1','p2']))
 })

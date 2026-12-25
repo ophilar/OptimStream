@@ -68,6 +68,7 @@ async function verifyRequestedOutput(policy, measurement, modules, request, sign
 const capabilitySnapshot = z.strictObject({
   gpus: z.array(z.strictObject({ id: z.string().min(1), vendor: z.enum(['NVIDIA', 'Intel', 'AMD', 'Apple', 'Unknown']) })).max(8),
   deviceEncoders: z.record(z.string(), z.array(z.string().min(1)).max(16)),
+  declaredPresetDomains: z.record(z.string(), z.array(z.string().min(1))).optional(),
 })
 const candidate = z.strictObject({
   encoder: z.string().min(1), gpuId: z.string().min(1).optional(), preset: z.string().min(1), quality: z.number().int(),
@@ -100,8 +101,8 @@ const inputSchema = z.strictObject({
  * not replace shared capability evidence with a snapshot they cannot admit. */
 export async function persistMatchingCapabilitySnapshot(snapshots, value, expectedFingerprint, fingerprintSnapshot) {
   if (expectedFingerprint) {
-    const { fingerprint, deviceEncoders } = JSON.parse(value)
-    const observed = fingerprintSnapshot({ snapshotFingerprint: fingerprint, deviceEncoders })
+    const { fingerprint, deviceEncoders, declaredPresetDomains } = JSON.parse(value)
+    const observed = fingerprintSnapshot({ snapshotFingerprint: fingerprint, deviceEncoders, declaredPresetDomains })
     if (observed !== expectedFingerprint) return false
   }
   await snapshots.write(value)
@@ -266,7 +267,7 @@ function replayWithPolicy(policy, encoderPolicy, raw) {
     // The optional snapshot includes software as well as all verified hardware.
     // Use the canonical automatic domain per device; priors cannot delete a device.
     const ladder = snapshot ? devices.flatMap(device => device.gpuId === undefined
-      ? policy.buildCandidateLadder(targetCodec, 'automatic', device.encoder, undefined, options)
+      ? policy.buildCandidateLadder(targetCodec, 'automatic', device.encoder, undefined, options, device.declaredPresets)
       : policy.buildCandidateLadder(targetCodec, 'automatic', undefined, [device], options))
       : policy.buildCandidateLadder(targetCodec, 'automatic', undefined, devices, options)
     const groups = Map.groupBy(ladder, policy.candidateFamilyKey)

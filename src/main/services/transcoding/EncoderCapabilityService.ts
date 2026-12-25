@@ -3,12 +3,14 @@ import { createHash } from 'node:crypto'
 import { ENCODER_CAPABILITY_SNAPSHOT_KEY } from './EncoderCapabilitySnapshotStore'
 import { FfmpegEncoderCapabilityProbe, type EncoderCapabilityProbe } from './EncoderCapabilityProbe'
 import type { GpuInfo } from '../utils/GpuDetector'
-import { buildTranscodingCapabilities, ENCODER_PROBES, isOptimizationTargetEncoder, resolveSelectedGpuId, type TranscodingCapabilities } from '../TranscodingCapabilities'
+import { buildTranscodingCapabilities, ENCODER_PROBES, isOptimizationTargetEncoder, resolveSelectedGpuId, type TranscodingCapabilities, type DeclaredPresetDomains } from '../TranscodingCapabilities'
+import { hasDeclaredPresetDomains } from './OptimizationEncoderPolicy'
 
 interface TranscodingCapabilitiesCacheRecord {
   fingerprint: string
   detectedAt: string
   deviceEncoders: Record<string, string[]>
+  declaredPresetDomains?: DeclaredPresetDomains
 }
 
 export interface EncoderCapabilityEnvironment {
@@ -73,17 +75,31 @@ export class EncoderCapabilityService {
       const fingerprint = this.experimentalProbe ? createHash('sha256').update(JSON.stringify(['experimental-capability-probe', probeFingerprint])).digest('hex') : probeFingerprint
       if (!availability.ffmpeg) {
         this.environment.log?.('warn', '[TranscodingService]', 'FFmpeg is unavailable; no encoders were probed')
-        return { ...buildTranscodingCapabilities(availability, gpus, selectedGpuId, { software: [] }), snapshotFingerprint: fingerprint }
+        return { ...buildTranscodingCapabilities(availability, gpus, selectedGpuId, { software: [] }, {}), snapshotFingerprint: fingerprint }
       }
       if (!options.refresh && !this.experimentalProbe) {
         const cachedSnapshot = await this.environment.storage?.get(ENCODER_CAPABILITY_SNAPSHOT_KEY)
         if (cachedSnapshot) {
           const cached = JSON.parse(cachedSnapshot) as TranscodingCapabilitiesCacheRecord
           if (cached.fingerprint === fingerprint && hasDurableEncoderEvidence(gpus, cached.deviceEncoders)) {
-            this.environment.log?.('info', '[TranscodingService]', `Reusing verified encoder capabilities captured at ${cached.detectedAt}`)
-            reusable = true
-            const capabilities = buildTranscodingCapabilities(availability, gpus, selectedGpuId, cached.deviceEncoders)
-            return { ...capabilities, detectedAt: cached.detectedAt, snapshotFingerprint: fingerprint }
+            let domains = cached.declaredPresetDomains
+            if (!hasDeclaredPresetDomains(cached.deviceEncoders, domains) && this.probe.declarePresets) {
+              // Upgrade the same matching snapshot from help only. No repeat
+              // of an already proven hardware/default-encode capability.
+              const declaration = await this.probe.declarePresets(cached.deviceEncoders)
+              domains = declaration.declaredPresetDomains
+              if (declaration.failures.length) this.environment.log?.('warn', '[TranscodingService]', declaration.failures.join('; '))
+              if (hasDeclaredPresetDomains(cached.deviceEncoders, domains))
+                await this.environment.storage?.set(ENCODER_CAPABILITY_SNAPSHOT_KEY, JSON.stringify({ ...cached, declaredPresetDomains: domains }))
+            }
+            if (hasDeclaredPresetDomains(cached.deviceEncoders, domains)) {
+              for (const [encoder, presets] of Object.entries(domains)) if (!presets.length)
+                this.environment.log?.('warn', '[TranscodingService]', `No explicit declared preset domain for ${encoder}; not admitting guessed presets`)
+              this.environment.log?.('info', '[TranscodingService]', `Reusing verified encoder capabilities captured at ${cached.detectedAt}`)
+              reusable = true
+              const capabilities = buildTranscodingCapabilities(availability, gpus, selectedGpuId, cached.deviceEncoders, domains)
+              return { ...capabilities, detectedAt: cached.detectedAt, snapshotFingerprint: fingerprint }
+            }
           }
           this.environment.log?.('info', '[TranscodingService]', 'Encoder capability environment changed or prior hardware probe found no target encoders; probing again')
         }
@@ -98,10 +114,13 @@ export class EncoderCapabilityService {
       if (encoderProbe.failures.length > 0) {
         this.environment.log?.('warn', '[TranscodingService]', `FFmpeg capability detection: ${encoderProbe.failures.join('; ')}`)
       }
-      const capabilities = buildTranscodingCapabilities(availability, gpus, selectedGpuId, encoderProbe.deviceEncoders)
+      const domains = encoderProbe.declaredPresetDomains
+      if (!this.experimentalProbe && !hasDeclaredPresetDomains(encoderProbe.deviceEncoders, domains))
+        throw new Error('Current encoder capability probe lacks complete preset declaration evidence')
+      const capabilities = buildTranscodingCapabilities(availability, gpus, selectedGpuId, encoderProbe.deviceEncoders, domains)
       const durable = !encoderProbe.hardwareTimedOut && hasDurableEncoderEvidence(gpus, capabilities.deviceEncoders)
       if (durable && !this.experimentalProbe) {
-        await this.environment.storage?.set(ENCODER_CAPABILITY_SNAPSHOT_KEY, JSON.stringify({ fingerprint, detectedAt: capabilities.detectedAt, deviceEncoders: capabilities.deviceEncoders } satisfies TranscodingCapabilitiesCacheRecord))
+        await this.environment.storage?.set(ENCODER_CAPABILITY_SNAPSHOT_KEY, JSON.stringify({ fingerprint, detectedAt: capabilities.detectedAt, deviceEncoders: capabilities.deviceEncoders, declaredPresetDomains: domains } satisfies TranscodingCapabilitiesCacheRecord))
       }
       reusable = durable
       this.environment.log?.('info', '[TranscodingService]', `Hardware snapshot captured at ${capabilities.detectedAt}: ${gpus.length} GPU(s), device encoders=${JSON.stringify(capabilities.deviceEncoders)}`)
@@ -125,7 +144,10 @@ export class EncoderCapabilityService {
   getCapabilitySnapshotFingerprint(capabilities: TranscodingCapabilities): string {
     if (!capabilities.snapshotFingerprint) throw new Error('Transcoding capability snapshot has no environment fingerprint')
     const deviceEncoders = Object.entries(capabilities.deviceEncoders).sort(([a], [b]) => a.localeCompare(b)).map(([id, encoders]) => [id, [...encoders].sort()])
-    return createHash('sha256').update(JSON.stringify({ environment: capabilities.snapshotFingerprint, deviceEncoders })).digest('hex')
+    const declaredPresetDomains = capabilities.declaredPresetDomains === undefined ? undefined :
+      Object.entries(capabilities.declaredPresetDomains).sort(([a], [b]) => a.localeCompare(b))
+    return createHash('sha256').update(JSON.stringify({ environment: capabilities.snapshotFingerprint, deviceEncoders,
+      ...(declaredPresetDomains === undefined ? {} : { declaredPresetDomains }) })).digest('hex')
   }
 
   async setSelectedGpu(gpuId: string | null): Promise<TranscodingCapabilities> {

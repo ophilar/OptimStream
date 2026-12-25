@@ -6,12 +6,16 @@ export interface TranscodingAvailability {
   ffmpeg: boolean
 }
 
+/** Binary-declared syntax only; device and source-specific encode proof remains separate. */
+export type DeclaredPresetDomains = Record<string, readonly string[]>
+
 export interface TranscodingCapabilities extends TranscodingAvailability {
   detectedAt: string
   snapshotFingerprint?: string
   gpus: GpuInfo[]
   selectedGpuId: string | null
   deviceEncoders: Record<string, string[]>
+  declaredPresetDomains?: DeclaredPresetDomains
   encodingMatrix: EncodingMatrix
   engines: Array<'ffmpeg'>
 }
@@ -98,7 +102,8 @@ export function buildTranscodingCapabilities(
   availability: TranscodingAvailability,
   gpus: GpuInfo[],
   selectedGpuId: string | null = null,
-  deviceEncoders: Record<string, string[]>
+  deviceEncoders: Record<string, string[]>,
+  declaredPresetDomains?: DeclaredPresetDomains,
 ): TranscodingCapabilities {
   const devices = [
     { id: 'software', name: 'Software', kind: 'software' as const },
@@ -123,6 +128,7 @@ export function buildTranscodingCapabilities(
     gpus,
     selectedGpuId,
     deviceEncoders,
+    ...(declaredPresetDomains === undefined ? {} : { declaredPresetDomains }),
     encodingMatrix,
     engines: availability.ffmpeg ? ['ffmpeg'] : []
   }

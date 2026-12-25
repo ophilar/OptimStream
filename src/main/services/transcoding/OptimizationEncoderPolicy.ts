@@ -1,7 +1,7 @@
 import type { OptimizationEncoderPolicy } from '../../../shared/optimizationEncoderPolicies'
 import type { APP_CONFIG } from '@main/config'
 import type { GpuInfo } from '../utils/GpuDetector'
-import { ENCODER_PROBES, getHardwareEncoder } from '../TranscodingCapabilities'
+import { ENCODER_PROBES, getHardwareEncoder, type DeclaredPresetDomains } from '../TranscodingCapabilities'
 import { OPTIMIZATION_VIDEO_CODECS, getOptimizationVideoCodec, playbackProfileSupportsOptimizationCodec, type OptimizationVideoCodec } from './OptimizationCodecPolicy'
 
 export const OPTIMSTREAM_ENCODER_CONTROLS = {
@@ -223,9 +223,80 @@ export function supportsMeasuredOptimizationEncoder(encoder: string): boolean {
   })
 }
 
+/** Expand only encoder preset syntax whose FFmpeg declaration is machine-readable.
+ * This is not a promise that a preset works for a particular adapter/input. */
+export function usesDeclaredPresetDomain(encoder: string): boolean {
+  return optimStreamUsesNvenc(encoder) || encoder === 'qsv_h265' ||
+    encoder === 'qsv_av1' || encoder === 'svt_av1'
+}
+
+export function declaredPresetDomain(encoder: string, help: string): string[] {
+  if (!usesDeclaredPresetDomain(encoder)) return []
+  const lines = help.split(/\r?\n/)
+  const index = lines.findIndex(line => /^\s*-preset\s+<int>\s/.test(line))
+  if (index < 0) return []
+  const option = lines[index]
+  const range = /\(from (-?\d+) to (-?\d+)\)/.exec(option)
+  if (!range) return []
+  const min = Number(range[1]), max = Number(range[2])
+  if (!Number.isSafeInteger(min) || !Number.isSafeInteger(max) || max < min) return []
+  if (encoder === 'svt_av1') {
+    // Exclude the declared negative default sentinel, not other explicit
+    // integers in the binary's own range. Real-input admission still applies.
+    const defaultValue = /\(default (-?\d+)\)/.exec(option)
+    const sentinel = defaultValue && Number(defaultValue[1]) < 0 ? Number(defaultValue[1]) : undefined
+    return Array.from({ length: max - min + 1 }, (_, i) => min + i)
+      .filter(value => value !== sentinel).map(String)
+  }
+  const options: string[] = []
+  const values = new Set<number>()
+  for (const line of lines.slice(index + 1)) {
+    if (/^\s*-\S+\s+</.test(line)) break
+    const entry = /^\s+([a-z][a-z0-9_-]*)\s+(-?\d+)\s+[A-Z.]+(?:\s|$)/i.exec(line)
+    if (!entry) continue
+    const [, name, raw] = entry, value = Number(raw)
+    if (value < min || value > max || values.has(value) || /^auto(?:matic)?$|^default$/i.test(name)) continue
+    // NVENC's modern P-series is canonical; legacy slow/medium/fast
+    // selectors are not independent modern preset coordinates.
+    if (optimStreamUsesNvenc(encoder) && !/^p[1-9]\d*$/.test(name)) continue
+    values.add(value); options.push(name)
+  }
+  return options
+}
+
+export function hasDeclaredPresetDomains(
+  deviceEncoders: Readonly<Record<string, readonly string[]>>, domains: unknown,
+): domains is DeclaredPresetDomains {
+  if (!domains || typeof domains !== 'object' || Array.isArray(domains)) return false
+  const entries = domains as Record<string, unknown>
+  const expected = new Set(Object.values(deviceEncoders).flat().filter(usesDeclaredPresetDomain))
+  return Object.keys(entries).every(encoder => expected.has(encoder)) &&
+    [...expected].every(encoder => {
+      const values = entries[encoder]
+      // Empty means the declaration was inspected but unavailable; never
+      // substitute guessed presets for that device in a real snapshot.
+      return Array.isArray(values) && new Set(values).size === values.length && values.every(value =>
+        typeof value === 'string' && (encoder === 'svt_av1' ? /^(0|-?[1-9]\d*)$/.test(value) :
+          optimStreamUsesNvenc(encoder) ? /^p[1-9]\d*$/.test(value) : /^[a-z][a-z0-9_-]*$/.test(value)))
+    })
+}
+
+/** Retain the existing explored-domain coverage seeds, not a requirement
+ * to exhaust every newly declared preset before objective acquisition. */
+export function isPresetCoverageSeed(encoder: string, preset: string): boolean {
+  if (!usesDeclaredPresetDomain(encoder)) return true
+  const codec = ENCODER_PROBES[encoder].codec
+  if (codec === 'h264') return false
+  return measuredOptimizationEncoderSpec(encoder, codec).presets.includes(preset) ||
+    (optimStreamUsesNvenc(encoder) && preset === 'p4')
+}
+
+export type OptimizationDevice = { encoder: string; gpuId?: string; declaredPresets?: readonly string[] }
+
 export interface OptimizationEncoderAvailability {
   gpus: readonly Pick<GpuInfo, 'id' | 'vendor'>[]
   deviceEncoders: Readonly<Record<string, readonly string[]>>
+  declaredPresetDomains?: DeclaredPresetDomains
   selectedGpuId?: string | null
   encoderPolicy?: OptimizationEncoderPolicy | ''
   playbackCodecs?: readonly string[]
@@ -233,14 +304,24 @@ export interface OptimizationEncoderAvailability {
 }
 
 /** One capability-filtered device catalogue for UI, production search and calibration. */
-export function verifiedOptimizationDevices(codec: OptimizationVideoCodec, input: OptimizationEncoderAvailability): Array<{ encoder: string; gpuId?: string }> {
-  const devices: Array<{ encoder: string; gpuId?: string }> = []
+export function verifiedOptimizationDevices(codec: OptimizationVideoCodec, input: OptimizationEncoderAvailability): OptimizationDevice[] {
+  const devices: OptimizationDevice[] = []
+  const add = (encoder: string, gpuId?: string) => {
+    // Historical/synthetic snapshots can lack the declaration property. A
+    // real current snapshot always contains it; missing/empty declarations
+    // cannot silently admit an expanded encoder domain.
+    const declaration = usesDeclaredPresetDomain(encoder) && input.declaredPresetDomains !== undefined
+      ? input.declaredPresetDomains[encoder] ?? [] : undefined
+    if (declaration?.length === 0) return
+    devices.push({ encoder, ...(gpuId === undefined ? {} : { gpuId }),
+      ...(declaration === undefined ? {} : { declaredPresets: declaration }) })
+  }
   for (const encoder of input.deviceEncoders.software ?? []) {
-    if (isMeasuredSoftwareEncoder(encoder) && ENCODER_PROBES[encoder].codec === codec) devices.push({ encoder })
+    if (isMeasuredSoftwareEncoder(encoder) && ENCODER_PROBES[encoder].codec === codec) add(encoder)
   }
   for (const gpu of input.gpus) {
     const encoder = getHardwareEncoder(gpu.vendor, codec)
-    if (encoder && supportsMeasuredOptimizationEncoder(encoder) && input.deviceEncoders[gpu.id]?.includes(encoder)) devices.push({ encoder, gpuId: gpu.id })
+    if (encoder && supportsMeasuredOptimizationEncoder(encoder) && input.deviceEncoders[gpu.id]?.includes(encoder)) add(encoder, gpu.id)
   }
   return devices
 }

@@ -3,7 +3,9 @@ import type { FileAnalysisResult } from '@main/services/MediaFileAnalyzer'
 import { assertVideoCodecConversion, measuredOptimizationTargetCodecs } from '@main/services/transcoding/OptimizationCodecPolicy'
 import { TranscodeCommandFactory } from '@main/services/transcoding/TranscodeCommandFactory'
 import { describeRetainedStreamRejection, RetainedStreamVerificationError, verifyCompletedOutputStreams, verifyPlannedStreams } from '@main/services/transcoding/VerifyPlannedStreams'
-import { encoderDeviceInitializationArgs } from '@main/services/TranscodingCapabilities'
+import { buildTranscodingCapabilities, encoderDeviceInitializationArgs } from '@main/services/TranscodingCapabilities'
+import { declaredPresetDomain, hasDeclaredPresetDomains, verifiedOptimizationDevices } from '@main/services/transcoding/OptimizationEncoderPolicy'
+import { EncoderCapabilityService } from '@main/services/transcoding/EncoderCapabilityService'
 import { optimStreamCommandFingerprint, optimStreamMeasurementScope } from '@main/services/transcoding/OptimStreamSourceIdentity.mjs'
 import { MEASUREMENT_VERSION } from '@main/services/MeasuredOptimizationPolicy'
 
@@ -252,4 +254,50 @@ it('rejects invalid duration evidence before invoking the full-file decode bound
   await expect(verifyCompletedOutputStreams({...request,sourceAnalysis:withAudio,timingAnalysis:withAudio,
     outputAnalysis:{...withAudio,audioTracks:[{...audio,durationMs:90_000}]}})).rejects.toThrow(/Audio stream 1 duration/)
   expect(decodeRuns).toBe(1)
+})
+
+
+it('normalizes binary-declared explicit presets without claiming device admission', () => {
+  // Relevant lines from the installed FFmpeg 9.1 encoder help.
+  const nvenc = `-preset <int> E..V....... Set the encoding preset (from 0 to 9) (default p4)
+     slow 0 E..V....... hq 2 passes
+     medium 1 E..V....... hq 1 pass
+     fast 2 E..V....... hp 1 pass
+     p1 3 E..V....... fastest
+     p2 4 E..V....... faster
+     p3 5 E..V....... fast
+     p4 6 E..V....... medium
+     p5 7 E..V....... slow
+     p6 8 E..V....... slower
+     p7 9 E..V....... slowest
+  -cq <float> E..V....... (from 0 to 51) (default 0)`
+  const qsv = `-preset <int> E..V....... (from 0 to 7) (default 0)
+     veryfast 7 E..V.......
+     faster 6 E..V.......
+     fast 5 E..V.......
+     medium 4 E..V.......
+     slow 3 E..V.......
+     slower 2 E..V.......
+     veryslow 1 E..V....... `
+  expect(declaredPresetDomain('nvenc_h265', nvenc)).toEqual(['p1','p2','p3','p4','p5','p6','p7'])
+  expect(declaredPresetDomain('qsv_h265', qsv)).toEqual(['veryfast','faster','fast','medium','slow','slower','veryslow'])
+  expect(declaredPresetDomain('svt_av1', '-preset <int> E..V....... (from -2 to 13) (default -2)'))
+    .toEqual(Array.from({ length: 15 }, (_, i) => String(i - 1)))
+  expect(declaredPresetDomain('nvenc_av1', 'Encoder help unavailable')).toEqual([])
+  const input = { gpus: [{ id: 'gpu', vendor: 'NVIDIA' as const }], deviceEncoders: { gpu: ['nvenc_h265'] } }
+  expect(hasDeclaredPresetDomains(input.deviceEncoders, undefined)).toBe(false)
+  expect(hasDeclaredPresetDomains(input.deviceEncoders, { nvenc_h265: [] })).toBe(true)
+  expect(verifiedOptimizationDevices('hevc', { ...input, declaredPresetDomains: { nvenc_h265: [] } })).toEqual([])
+  expect(verifiedOptimizationDevices('hevc', { ...input, deviceEncoders: {},
+    declaredPresetDomains: { nvenc_h265: ['p1'] } })).toEqual([])
+  expect(verifiedOptimizationDevices('hevc', { ...input, declaredPresetDomains: { nvenc_h265: ['p1','p2'] } }))
+    .toEqual([{ encoder:'nvenc_h265', gpuId:'gpu', declaredPresets:['p1','p2'] }])
+})
+
+it('binds exact declared presets into the same capability snapshot identity', () => {
+  const base = { ...buildTranscodingCapabilities({ ffmpeg: true }, [], null,
+    { software: ['svt_av1'] }, { svt_av1: ['0','1'] }), snapshotFingerprint: 'current-binary' }
+  const fingerprint = (snapshot: typeof base) => EncoderCapabilityService.prototype.getCapabilitySnapshotFingerprint(snapshot)
+  expect(fingerprint(base)).not.toBe(fingerprint({ ...base, declaredPresetDomains: { svt_av1: ['0','1','2'] } }))
+  expect(fingerprint(base)).not.toBe(fingerprint({ ...base, declaredPresetDomains: undefined }))
 })

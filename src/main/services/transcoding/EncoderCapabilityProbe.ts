@@ -9,7 +9,8 @@ import { APP_CONFIG } from '@main/config'
 import { PathUtils } from '../utils/PathUtils'
 import { GpuDetector, type GpuInfo } from '../utils/GpuDetector'
 import { getErrorMessage } from '../utils/errorUtils'
-import { ENCODER_PROBES, isOptimizationTargetEncoder, encoderDeviceInitializationArgs, type EncoderProbeDefinition } from '../TranscodingCapabilities'
+import { ENCODER_PROBES, isOptimizationTargetEncoder, encoderDeviceInitializationArgs, type EncoderProbeDefinition, type DeclaredPresetDomains } from '../TranscodingCapabilities'
+import { declaredPresetDomain, usesDeclaredPresetDomain } from './OptimizationEncoderPolicy'
 import type { EncoderCapabilityEnvironment } from './EncoderCapabilityService'
 
 /** The same platform hardware-probe boundary reads live scoring headroom.
@@ -60,6 +61,7 @@ export interface EncoderProbeOptions {
 
 export interface EncoderProbeResult {
   deviceEncoders: Record<string, string[]>
+  declaredPresetDomains?: DeclaredPresetDomains
   failures: string[]
   hardwareTimedOut: boolean
 }
@@ -70,6 +72,7 @@ export interface EncoderCapabilityProbe {
   discover(options: EncoderProbeOptions, cacheFresh: boolean): Promise<GpuInfo[]>
   fingerprint(ffmpegAvailable: boolean, gpus: GpuInfo[]): Promise<string>
   probe(gpus: GpuInfo[]): Promise<EncoderProbeResult>
+  declarePresets?(deviceEncoders: Record<string, string[]>): Promise<{ declaredPresetDomains: DeclaredPresetDomains; failures: string[] }>
 }
 
 /** One synthetic one-frame capability command; real-input admission uses the measured sample encoder. */
@@ -287,7 +290,24 @@ export class FfmpegEncoderCapabilityProbe implements EncoderCapabilityProbe {
     }
     deviceEncoders.software = softwareEncoders
 
-    return { deviceEncoders, failures, hardwareTimedOut }
+    const declarations = await this.declarePresets(deviceEncoders)
+    return { deviceEncoders, declaredPresetDomains: declarations.declaredPresetDomains,
+      failures: [...failures, ...declarations.failures], hardwareTimedOut }
+  }
+
+  /** One syntax inspection per proven encoder/binary, not one encode per preset or adapter. */
+  async declarePresets(deviceEncoders: Record<string, string[]>) {
+    const ffmpegPath = this.environment.getFFmpegPath()
+    if (!ffmpegPath) throw new Error('FFmpeg path is unavailable for preset declaration')
+    const declaredPresetDomains: DeclaredPresetDomains = {}
+    const failures: string[] = []
+    for (const encoder of new Set(Object.values(deviceEncoders).flat().filter(usesDeclaredPresetDomain))) {
+      const declaration = await this.runCapabilityProcess(ffmpegPath, ['-hide_banner', '-h', `encoder=${ENCODER_PROBES[encoder].ffmpegName}`])
+      const presets = declaration.code === 0 ? declaredPresetDomain(encoder, declaration.output) : []
+      declaredPresetDomains[encoder] = presets
+      if (!presets.length) failures.push(`No explicit declared preset domain for ${encoder}; not admitting guessed presets`)
+    }
+    return { declaredPresetDomains, failures }
   }
 
   private getEncoderDeviceInitializationArgs(gpu: GpuInfo): string[] | undefined {
