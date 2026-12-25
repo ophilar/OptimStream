@@ -823,7 +823,7 @@ export class MeasuredOptimizationService {
     for (const window of candidates) {
       request.signal?.throwIfAborted()
       const output = await this.processRunner.run(binary, ['-v','error','-nostdin','-ss',String(window.startSeconds),
-        '-noautorotate','-i',PathUtils.sanitizeAbsolutePath(request.inputPath),'-map','0:v:0','-an','-sn','-dn',
+        '-noautorotate','-i',PathUtils.sanitizeAbsolutePath(request.inputPath),'-map','0:V:0','-an','-sn','-dn',
         '-vf','scale=160:-2,format=yuv420p,signalstats,metadata=print:file=-:direct=1',
         '-t',String(window.durationSeconds),'-frames:v','4','-fps_mode','passthrough','-f','null','-'],request.signal)
       const feature = parseContentWindowFeatures(output)
@@ -940,13 +940,13 @@ export class MeasuredOptimizationService {
     let streamed = false
     const output = await this.processRunner.run(binary, strictFullDecode ? [
       '-hide_banner', '-nostats', '-v', 'info', '-xerror', '-threads', '1', '-i', PathUtils.sanitizeAbsolutePath(filePath),
-      '-filter_complex', `[0:v:0]split=2[full][window];[window]${filter}[inspect]`,
+      '-filter_complex', `[0:V:0]split=2[full][window];[window]${filter}[inspect]`,
       '-map', '[inspect]', '-fps_mode', 'passthrough', '-an', '-sn', '-dn', '-f', 'null', '-',
       '-map', '[full]', '-fps_mode', 'passthrough', '-an', '-sn', '-dn', '-f', 'null', '-',
     ] : [
       '-hide_banner', '-nostats', '-v', 'info', ...inputArgs,
       '-ss', String(window.startSeconds), '-i', PathUtils.sanitizeAbsolutePath(filePath),
-      '-map', '0:v:0', '-vf', filter, '-fps_mode', 'passthrough',
+      '-map', '0:V:0', '-vf', filter, '-fps_mode', 'passthrough',
       '-t', String(window.durationSeconds), '-an', '-sn', '-dn', '-f', 'null', '-',
     ], signal, undefined, chunk => { streamed = true; assessment.consume(chunk) })
     if (!streamed) assessment.consume(output)
@@ -976,7 +976,7 @@ export class MeasuredOptimizationService {
     const layoutFilter = fullRangePlanar420Filter(pixelFormat, colorRange)
     const trim = 'trim=duration=' + window.durationSeconds + ',setpts=PTS-STARTPTS'
     await this.processRunner.run(binary, buildMeasuredCandidateArgs([
-      '-n', '-v', 'error', '-noauto_conversion_filters', '-i', '<input>', '-map', '0:v:0',
+      '-n', '-v', 'error', '-noauto_conversion_filters', '-i', '<input>', '-map', '0:V:0',
       '-fps_mode', 'passthrough', '-c:v', 'ffv1', '-threads', '1', '-pix_fmt', pixelFormat,
       ...(layoutFilter ? ['-vf', layoutFilter, '-color_range', 'pc'] : []), '<output>',
     ], source, file, window), signal)
@@ -988,7 +988,7 @@ export class MeasuredOptimizationService {
       const output = await this.processRunner.run(binary, [
         ...(inspect ? ['-hide_banner', '-nostats', '-v', 'info', '-xerror'] : ['-v', 'error']),
         '-ss', String(startSeconds), '-i', PathUtils.sanitizeAbsolutePath(input),
-        '-noauto_conversion_filters', '-map', '0:v:0', '-vf', trim + (inspect ? ',showinfo' : ''), '-fps_mode', 'passthrough',
+        '-noauto_conversion_filters', '-map', '0:V:0', '-vf', trim + (inspect ? ',showinfo' : ''), '-fps_mode', 'passthrough',
         '-c:v', 'rawvideo', '-threads', '1', ...(prepared || !layoutFilter ? ['-pix_fmt', pixelFormat] : []),
         '-an', '-sn', '-dn', '-f', 'framehash', '-hash', 'sha256', '-',
       ], signal)
@@ -1099,7 +1099,7 @@ export class MeasuredOptimizationService {
     if (!bitDepth) throw new Error('Residual measurement requires native 8/10-bit 4:2:0')
     const layoutFilter = fullRangePlanar420Filter(timing.pixelFormat, timing.colorRange)
     const prefix = `trim=duration=${window.durationSeconds},settb=AVTB,setpts=N,${layoutFilter ? layoutFilter + ',' : ''}`
-    const graph = `[0:v]${prefix}format=pix_fmts=${timing.pixelFormat}[a];[1:v]${prefix}${rightFilter ? rightFilter + ',' : ''}format=pix_fmts=${timing.pixelFormat}[b];[a][b]psnr=shortest=1:repeatlast=0,metadata=print:file=-:direct=1`
+    const graph = `[0:V:0]${prefix}format=pix_fmts=${timing.pixelFormat}[a];[1:V:0]${prefix}${rightFilter ? rightFilter + ',' : ''}format=pix_fmts=${timing.pixelFormat}[b];[a][b]psnr=shortest=1:repeatlast=0,metadata=print:file=-:direct=1`
     const input = (args: string[]) => [...args, '-ss', String(window.startSeconds), '-noautorotate', '-i', PathUtils.sanitizeAbsolutePath(file)]
     const output = await this.processRunner.run(binary, [
       '-v', 'error', ...input(leftArgs), ...input(rightArgs), '-noauto_conversion_filters',

@@ -435,7 +435,7 @@ function inspectSourceAdmission(measurement,modules,sourcePath,metadata){
 
 async function countCalibrationVideoFrames(measurement,binary,file,inputArgs,signal){
   const info=await readProbeMetadata(measurement,binary,
-    ['-v','error',...inputArgs,'-count_frames','-select_streams','v:0','-show_streams','-of','json',file],signal)
+    ['-v','error',...inputArgs,'-count_frames','-select_streams','V:0','-show_streams','-of','json',file],signal)
   const count=Number(info.streams?.[0]?.nb_read_frames)
   if(!Number.isSafeInteger(count)||count<1)throw new Error('Full-frame count unavailable')
   return count
@@ -2721,7 +2721,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     }
     const validateReviewPlayback = async (filePath, phase, requestSignal, record = () => {}) => {
       try {
-        await runner.run(modules.ffmpeg, ['-v', 'error', '-xerror', '-threads', '1', '-i', filePath, '-map', '0:v:0', '-f', 'null', '-'], requestSignal)
+        await runner.run(modules.ffmpeg, ['-v', 'error', '-xerror', '-threads', '1', '-i', filePath, '-map', '0:V:0', '-f', 'null', '-'], requestSignal)
         record('passed')
       } catch (error) {
         if (!measurement.isMediaDecodeFailure(error)) throw error
@@ -4725,13 +4725,13 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       else {
         const identityPrefix=['-v','error','-xerror','-noauto_conversion_filters']
         const cropArgs=(file,start,offset,n,keepPts=false)=>[...identityPrefix,...(keepPts?['-copyts']:[]),'-ss',String(start),'-i',file,
-          '-map','0:v:0','-vf','trim=start_frame='+offset+':end_frame='+(offset+n)+(keepPts?'':',setpts=PTS-STARTPTS'),
+          '-map','0:V:0','-vf','trim=start_frame='+offset+':end_frame='+(offset+n)+(keepPts?'':',setpts=PTS-STARTPTS'),
           '-fps_mode','passthrough','-frames:v',String(n),'-an','-sn','-dn']
         const measureFrames=async(file,start,offset,n,keepPts=false)=>parseTemporalContextFrameHashes(await runner.run(modules.ffmpeg,
           [...cropArgs(file,start,offset,n,keepPts),'-c:v','rawvideo','-threads','1','-enc_time_base','demux',
             '-f','framehash','-hash','sha256','-'],contextSignal))
         const tags=async file=>{
-          const info=await readProbeMetadata(measurement,modules.ffprobe,['-v','error','-select_streams','v:0',
+          const info=await readProbeMetadata(measurement,modules.ffprobe,['-v','error','-select_streams','V:0',
             '-show_entries','stream=width,height,pix_fmt,color_range,color_space,color_transfer,color_primaries','-of','json',file],contextSignal)
           const stream=info.streams?.[0]
           if(!stream?.pix_fmt||!(stream.width>0)||!(stream.height>0))throw new Error('Missing native crop video properties')

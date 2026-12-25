@@ -150,6 +150,7 @@ export function buildStreamSelectionPlan(analysis: FileAnalysisResult, options: 
 
 export function appendStreamMappingArgs(args: string[], analysis: FileAnalysisResult, options: TranscodeOptions): StreamSelectionPlan {
   if (!analysis.video) throw new Error('Transcoding requires an analyzed video stream')
+  if (analysis.embeddedArtwork?.length) throw new Error('Attached artwork retention is not yet qualified for the target container; refusing to drop it')
   const plan = buildStreamSelectionPlan(analysis, options)
   args.push('-map', `0:${analysis.video.index}`)
   for (const index of plan.audioStreamIndexes) args.push('-map', `0:${index}`)

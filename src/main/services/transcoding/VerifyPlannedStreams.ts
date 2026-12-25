@@ -226,6 +226,6 @@ export async function verifyCompletedOutputStreams(request: {
     if (Math.abs(source.durationMs - output.durationMs) > toleranceMs) throw new RetainedStreamVerificationError(`Audio stream ${sourceIndex} duration changed beyond its timestamp or coded sample precision`)
   }
   await request.runner.run(request.binary, ['-v', 'error', '-xerror', '-err_detect', 'explode', '-i', request.outputPath,
-    '-map', '0:v:0', '-map', '0:a?', '-f', 'null', '-'], request.signal)
+    '-map', '0:V:0', '-map', '0:a?', '-f', 'null', '-'], request.signal)
   return { sourceVideoDurationMs: sourceVideo.durationMs, streamPlan }
 }

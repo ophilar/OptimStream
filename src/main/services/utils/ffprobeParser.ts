@@ -74,7 +74,7 @@ export interface FFprobeOutput {
   format: FFprobeFormat
 }
 
-export const FFPROBE_METADATA_VERSION = 1
+export const FFPROBE_METADATA_VERSION = 2
 
 export function parseFFprobeOutput(filePath: string, output: FFprobeOutput, log?: (message: string) => void): FileAnalysisResult {
   const result: FileAnalysisResult = {
@@ -164,12 +164,11 @@ export function parseFFprobeOutput(filePath: string, output: FFprobeOutput, log?
   // Parse streams
   for (const stream of output.streams) {
     // Check for embedded artwork (attached picture)
-    if (stream.disposition?.attached_pic === 1) {
-      result.embeddedArtwork = {
-        hasArtwork: true,
+    if (stream.codec_type === 'video' && stream.disposition?.attached_pic === 1) {
+      (result.embeddedArtwork ??= []).push({
         mimeType: getArtworkMimeType(stream.codec_name),
         streamIndex: stream.index,
-      }
+      })
       continue // Skip adding as video stream
     }
 
@@ -243,14 +242,14 @@ export function parseFFprobeOutput(filePath: string, output: FFprobeOutput, log?
 /**
  * Get MIME type for artwork based on codec name
  */
-function getArtworkMimeType(codecName?: string): string {
-  if (!codecName) return 'image/jpeg'
-  const codec = codecName.toLowerCase()
+function getArtworkMimeType(codecName?: string): string | undefined {
+  const codec = codecName?.toLowerCase()
+  if (codec === 'mjpeg' || codec === 'jpeg') return 'image/jpeg'
   if (codec === 'png') return 'image/png'
   if (codec === 'bmp') return 'image/bmp'
   if (codec === 'gif') return 'image/gif'
   if (codec === 'webp') return 'image/webp'
-  return 'image/jpeg' // Default to JPEG (most common for album art)
+  return undefined // Unknown picture codec is not evidence of JPEG
 }
 
 function parseStreamTimestampPrecision(stream: FFprobeStream): { timestampPrecisionMs?: number } {

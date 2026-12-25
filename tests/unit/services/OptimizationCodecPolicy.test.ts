@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { FileAnalysisResult } from '@main/services/MediaFileAnalyzer'
+import { parseFFprobeOutput, type FFprobeOutput } from '@main/services/utils/ffprobeParser'
 import { assertVideoCodecConversion, measuredOptimizationTargetCodecs } from '@main/services/transcoding/OptimizationCodecPolicy'
 import { TranscodeCommandFactory } from '@main/services/transcoding/TranscodeCommandFactory'
 import { describeRetainedStreamRejection, RetainedStreamVerificationError, verifyCompletedOutputStreams, verifyPlannedStreams } from '@main/services/transcoding/VerifyPlannedStreams'
@@ -16,6 +17,28 @@ const analysis = (codec: string): FileAnalysisResult => ({
 })
 const streamCounts = { expectedAudioCount: 0, expectedSubtitleCount: 0 }
 
+it('keeps every attached picture distinct from playable video and rejects unqualified artwork mapping', () => {
+  const attached = { default: 0, dub: 0, original: 0, comment: 0, lyrics: 0, karaoke: 0, forced: 0,
+    hearing_impaired: 0, visual_impaired: 0, clean_effects: 0, attached_pic: 1, timed_thumbnails: 0 }
+  const probe: FFprobeOutput = {
+    streams: [
+      { index: 0, codec_type: 'video', codec_name: 'png', width: 32, height: 32, disposition: attached },
+      { index: 1, codec_type: 'video', codec_name: 'h264', width: 160, height: 120, pix_fmt: 'yuv420p', avg_frame_rate: '4/1' },
+      { index: 2, codec_type: 'video', codec_name: 'unrecognized', width: 24, height: 24, disposition: attached },
+    ],
+    format: { filename: 'artwork.mp4', nb_streams: 3, nb_programs: 0, format_name: 'mov,mp4,m4a,3gp,3g2,mj2',
+      format_long_name: 'QuickTime / MOV', duration: '2', size: '30000', probe_score: 100 },
+  }
+  const actual = parseFFprobeOutput('artwork.mp4', probe)
+  expect(actual.video).toMatchObject({ index: 1, codec: 'h264', width: 160, height: 120 })
+  expect(actual.embeddedArtwork).toEqual([{ streamIndex: 0, mimeType: 'image/png' }, { streamIndex: 2, mimeType: undefined }])
+  const options = TranscodeCommandFactory.resolveMeasuredCandidateOptions({ encoder: 'x265', preset: 'medium', quality: 24, measuredBitDepth: 8 }, [], { optimizationMode: 'transcode', targetCodec: 'hevc' })
+  expect(() => TranscodeCommandFactory.buildMeasuredCandidateTemplate(options, actual, '.mp4')).toThrow(/artwork retention is not yet qualified/)
+  expect(() => TranscodeCommandFactory.buildMeasuredCandidateTemplate(options, actual, '.mkv')).toThrow(/artwork retention is not yet qualified/)
+  const withoutArtwork = parseFFprobeOutput('plain.mp4', { ...probe, streams: [probe.streams[1]] })
+  const args = TranscodeCommandFactory.buildMeasuredCandidateTemplate(options, withoutArtwork, '.mp4')
+  expect(args[args.indexOf('-map') + 1]).toBe('0:1')
+})
 describe('measured same-codec recompression route', () => {
   it('pins Windows hardware commands to stable PCI identity instead of adapter order', () => {
     expect(encoderDeviceInitializationArgs('NVIDIA', {

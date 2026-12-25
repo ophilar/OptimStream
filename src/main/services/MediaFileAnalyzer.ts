@@ -50,9 +50,8 @@ export interface AnalyzedSubtitleStream {
 }
 
 export interface EmbeddedArtwork {
-  hasArtwork: boolean
   mimeType?: string
-  streamIndex?: number
+  streamIndex: number
 }
 
 /**
@@ -94,7 +93,7 @@ export interface FileAnalysisResult {
   video?: AnalyzedVideoStream
   audioTracks: AnalyzedAudioStream[]
   subtitleTracks: AnalyzedSubtitleStream[]
-  embeddedArtwork?: EmbeddedArtwork
+  embeddedArtwork?: EmbeddedArtwork[]
   embeddedMetadata?: EmbeddedMetadataTags
   streamBytes?: Record<number, number>
   deepAnalysis?: {
