@@ -190,6 +190,10 @@ export interface MeasuredSampleRequest {
   tuningWindows?: {
     /** Stable frozen pool ordinals, in local sample-window order. */
     slots: readonly number[]
+    /** An explicitly unpriced cold action may acquire one fresh strict window before repricing. */
+    pauseAfterFreshWindow?: true
+    /** All exact slots already exist; any missing receipt is an integrity failure, never a new encode. */
+    reassembleOnly?: true
     read(binding: TuningWindowBinding, candidate: CandidateEncodingParameters, metricBasis: OptimizationMetricBasis, command: readonly string[]): Promise<TuningWindowReceipt | undefined>
     record(receipt: TuningWindowReceipt, command: readonly string[]): Promise<TuningWindowReceipt>
   }
@@ -201,6 +205,8 @@ export interface MeasuredSampleRequest {
   onCandidateMeasured?: (candidates: MeasuredCandidate[], complete: boolean) => Promise<void>
   /** Calibration consumes statistics only; samples may be released after each candidate. */
   retainSamples?: boolean
+  /** Use the existing source preparation path without dispatching an encoder. */
+  prepareOnly?: true
   candidates: Array<MeasuredCandidate & { ffmpegArgs: string[] }>
   sampleDurationSeconds?: number
   samplePositions?: readonly number[]
@@ -225,6 +231,7 @@ export interface MeasuredSampleResult {
   vmafAvailable: boolean
   cambiAvailable: boolean
   sampledSavingsRejections?: SampledSavingsRejection[]
+  partialTuning?: true
 }
 
 /** Exact lower bound for an unchanged sampled projection, not a full-file prediction. */
@@ -1570,7 +1577,9 @@ export class MeasuredOptimizationService {
       }
       metricBasis = observed
     }
-    if (!request.candidates.length) throw new Error('At least one measured encoder candidate is required')
+    if (!request.candidates.length && !request.prepareOnly) throw new Error('At least one measured encoder candidate is required')
+    if (request.prepareOnly && (request.candidates.length || !request.sourcePreparation || !request.sourceSha256))
+      throw new Error('Preparation-only request requires a bound source and no candidates')
     if (request.onSampleSoftwareDecode && (request.retainSamples !== false || request.previouslyMeasuredSamples?.length || request.onSampleMeasured || request.onCandidateMeasured)) {
       throw new Error('Combined strict sample inspection requires fresh ephemeral samples')
     }
@@ -1729,6 +1738,7 @@ export class MeasuredOptimizationService {
       return { providedSourcePreparation, scoringReferences }
       })
       const measured: MeasuredCandidate[] = []
+      let partialTuning = false
       const sampledSavingsRejections: SampledSavingsRejection[] = []
       const plannedSampleDurationSeconds = sourceSamples.length === windows.length &&
         sourceSamples.every(sample => Number.isFinite(sample.durationSeconds) && sample.durationSeconds > 0)
@@ -1741,6 +1751,7 @@ export class MeasuredOptimizationService {
         let qualityRejectedReason: string | undefined
         let savingsRejected = false
         let observedSampleBytes = 0
+        let freshRecordedWindows = 0
         for (const index of starts.keys()) {
           request.signal?.throwIfAborted()
           tuningStageTimings = request.tuningWindows ? [] : undefined
@@ -1780,6 +1791,11 @@ export class MeasuredOptimizationService {
             return true
           }
           if (cached && recordSizeProof(cached.sample.outputBytes)) break
+          if (!sample && request.tuningWindows?.reassembleOnly) throw new Error('Committed tuning window missing during exact reassembly')
+          if (!sample && request.tuningWindows?.pauseAfterFreshWindow && freshRecordedWindows > 0) {
+            partialTuning = true
+            break
+          }
           if (!sample) {
             await request.onProgress?.(`Encoding sample ${index + 1} of ${starts.length} with ${candidate.encoder} (${candidate.quality})`)
             ownedPaths.add(outputPath)
@@ -2027,6 +2043,7 @@ export class MeasuredOptimizationService {
                 const receipt = await request.tuningWindows!.record({ binding, sample: reindexMeasuredWindowSample(structuredClone(sample), binding.slot),
                   elapsedMs: performance.now() - windowStarted, decodeStatus: status, decodeWallMs: wallMs, stageTimings: tuningStageTimings! }, candidate.ffmpegArgs)
                 if (!sameTuningWindowBinding(receipt.binding, binding)) throw new Error('Published tuning window binding changed')
+                freshRecordedWindows++
               }
             }
             if (request.validateSample) for (const blocker of await stage('playback', undefined, () => request.validateSample!(sample!.samplePath))) playbackBlockers.add(blocker)
@@ -2037,6 +2054,7 @@ export class MeasuredOptimizationService {
             break
           }
         }
+        if (partialTuning) break
         if (savingsRejected) continue
         if (legacyAudit && request.includeSdrV1Diagnostic) {
           for (const sample of candidateSamples) {
@@ -2080,6 +2098,7 @@ export class MeasuredOptimizationService {
       }
       if (!request.onCandidateMeasured) for (const candidate of measured) for (const samplePath of candidate.samplePaths ?? []) retainedPaths.add(samplePath)
       result = { metricBasis: metricBasis!, candidates: measured, vmafAvailable: true, cambiAvailable: true,
+        ...(partialTuning ? { partialTuning: true as const } : {}),
         ...(legacyAudit && request.includeSdrV1Diagnostic ? { sdrV1Diagnostics } : {}),
         ...(sampledSavingsRejections.length ? { sampledSavingsRejections } : {}) }
     } catch (error) {

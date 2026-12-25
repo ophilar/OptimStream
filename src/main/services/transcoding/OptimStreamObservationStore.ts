@@ -650,11 +650,36 @@ export function createOptimStreamObservationStore(directory: string, options: Op
     if (!saved) return undefined
     const row: unknown = JSON.parse(saved.payload)
     if (!validateObservation(row)) throw new Error('Invalid stored tuning window receipt')
+    return restoreTuningWindow(row,binding,metricBasis)
+  }
+  function restoreTuningWindow(row: OptimStreamObservation, binding: TuningWindowBinding, metricBasis: OptimizationMetricBasis): TuningWindowReceipt {
     if (!row.tuningWindow || !row.auditSample || !sameTuningWindowBinding(row.tuningWindow.binding, binding) ||
         !sameOptimizationMetricContract(metricBasis, row.candidate.metricBasis) || metricBasis.colorEvidence !== row.candidate.metricBasis?.colorEvidence || metricBasis.rangeEvidence !== row.candidate.metricBasis?.rangeEvidence)
       throw new Error('Tuning window receipt differs from its expected binding')
     return { binding, elapsedMs: row.probeWallMs, decodeStatus: row.tuningWindow.decodeStatus, decodeWallMs: row.tuningWindow.decodeWallMs, stageTimings: row.stageTimings!,
       sample: { ...row.auditSample, sampleIndex: binding.slot, samplePath: '', grainDiagnostic: { ...row.candidate.grainDiagnostics![0], sampleIndex: binding.slot } } }
+  }
+  /** Hydrate only one currently prepared physical slot, not unrelated title history. */
+  const readTuningWindows = async (identity: string, binding: TuningWindowBinding, metricBasis: OptimizationMetricBasis,
+    timingMode: NonNullable<OptimStreamObservation['timingMode']>, commandFor: (point: CandidateEncodingParameters) => readonly string[] | undefined) => {
+    if (!validTuningWindowBinding(binding)) throw new Error('Invalid tuning window binding')
+    assertIdentity(identity)
+    // Stream only this indexed physical identity/timing. Validate each full
+    // receipt once, retain only the immutable timing projection for hydration.
+    return withDatabase(db => {
+      const hits: {binding:TuningWindowBinding;candidateKey:string;elapsedMs:number}[] = []
+      const rows=db.prepare<[string,string],{payload:string}>(`SELECT payload FROM observations
+        WHERE identity=? AND json_extract(payload,'$.timingMode')=? AND json_type(payload,'$.tuningWindow')='object'`).iterate(identity,timingMode)
+      for (const {payload} of rows) {
+        const row:unknown=JSON.parse(payload)
+        if(!validateObservation(row))throw new Error('Invalid stored tuning window receipt')
+        const command=commandFor(row.candidate)
+        if(!command||!optimStreamObservationMatches(row.commandFingerprint,command))continue
+        const receipt=restoreTuningWindow(row,binding,metricBasis)
+        hits.push({binding:receipt.binding,candidateKey:candidateEncodingKey(row.candidate),elapsedMs:receipt.elapsedMs})
+      }
+      return hits
+    })
   }
   /** Immutable exact window publication in the existing observations table. */
   const recordTuningWindow = async (identity: string, receipt: TuningWindowReceipt,
@@ -1530,5 +1555,5 @@ export function createOptimStreamObservationStore(directory: string, options: Op
     }).immediate())
   }
 
-  return { recordFidelityTransition, readFidelityTransitions, recordAuditRevealTransition, readAuditRevealTransitions, recordJointAuditReveal, readJointAuditReveals, recordTuningProbeReveal, readTuningProbeReveals, readVerifiedOutputFeedback, recordVerifiedOutputFeedback, readRejectedOutputFeedback, recordRejectedOutputFeedback, registerFullFileCalibrationPlan, readFullFileCalibrationPlan, recordFullFileCalibrationTrajectory, rejectFullFileCalibrationPlan, readActiveFullFileCalibration, readActiveFullFileCalibrationByFingerprint, readActiveOutputQualityCalibration, activateFullFileCalibration, readFullFileReferenceCoordinate, readContextPairByNomination, readMatchedContextShadowCorpus, recordFullFileReferenceCoordinate, readConcurrentBatchCosts, recordConcurrentBatchCost, trainingPriorFingerprint, readMuxProjection, recordMuxProjection, readSourcePacketMetrics, recordSourcePacketMetrics, readSamplingPlan, recordSamplingPlan, recordSelectionApprovals, hasSelectionApproval, read, readExact, readProgressiveAuditBlock, readProgressiveAuditBlocks, readTuningWindow, recordTuningWindow, upsert, upsertMany, upsertMeasured, readWarmStarts, readSameSourceWarmStarts, readTransferObservations, upsertSizeRejection, readSizeRejections, archivedObservationCount, upsertMarginalUtilityTrajectory, readMarginalUtilityHistory }
+  return { recordFidelityTransition, readFidelityTransitions, recordAuditRevealTransition, readAuditRevealTransitions, recordJointAuditReveal, readJointAuditReveals, recordTuningProbeReveal, readTuningProbeReveals, readVerifiedOutputFeedback, recordVerifiedOutputFeedback, readRejectedOutputFeedback, recordRejectedOutputFeedback, registerFullFileCalibrationPlan, readFullFileCalibrationPlan, recordFullFileCalibrationTrajectory, rejectFullFileCalibrationPlan, readActiveFullFileCalibration, readActiveFullFileCalibrationByFingerprint, readActiveOutputQualityCalibration, activateFullFileCalibration, readFullFileReferenceCoordinate, readContextPairByNomination, readMatchedContextShadowCorpus, recordFullFileReferenceCoordinate, readConcurrentBatchCosts, recordConcurrentBatchCost, trainingPriorFingerprint, readMuxProjection, recordMuxProjection, readSourcePacketMetrics, recordSourcePacketMetrics, readSamplingPlan, recordSamplingPlan, recordSelectionApprovals, hasSelectionApproval, read, readExact, readProgressiveAuditBlock, readProgressiveAuditBlocks, readTuningWindow, readTuningWindows, recordTuningWindow, upsert, upsertMany, upsertMeasured, readWarmStarts, readSameSourceWarmStarts, readTransferObservations, upsertSizeRejection, readSizeRejections, archivedObservationCount, upsertMarginalUtilityTrajectory, readMarginalUtilityHistory }
 }

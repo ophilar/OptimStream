@@ -1298,15 +1298,24 @@ export function createTuningWindowReceiptAuthority({sourceKey,windows,slots,scop
       return saved
     },
     wasReused(localIndex){return observed.get(slots[localIndex])?.reused===true},
+    async hydrate(binding,metricBasis,commandFor){
+      return observationStore.readTuningWindows(scope(binding),binding,metricBasis,timingMode,commandFor)
+    },
     summary(){
       const rows=[...observed.values()]
       return {plannedSlots:slots.length,recordedSlots:rows.length,reusedSlots:rows.filter(row=>row.reused).length,
         recordedWindowElapsedMs:rows.reduce((sum,row)=>sum+row.elapsedMs,0),
-        bindings:slots.flatMap(slot=>observed.has(slot)?[observed.get(slot).binding]:[])}
+        bindings:slots.flatMap(slot=>observed.has(slot)?[observed.get(slot).binding]:[]),
+        timingRows:rows.map(row=>({slot:row.binding.slot,durationSeconds:row.binding.sampledDurationSeconds,elapsedMs:row.elapsedMs,reused:row.reused}))}
     }
   }
 }
 
+/** Price the full planned panel using the same observed/forecast per-media-second rate. */
+export function scaleRemainingTuningCost(costMs, measuredSeconds, fullPanelSeconds){
+  if(!Number.isFinite(costMs)||costMs<=0||!Number.isFinite(measuredSeconds)||measuredSeconds<=0||!Number.isFinite(fullPanelSeconds)||fullPanelSeconds<measuredSeconds)return undefined
+  return costMs/measuredSeconds*fullPanelSeconds
+}
 /** Trace each export stage separately, without permitting publication after cancellation. */
 /** Exercise the actual atomic no-overwrite delivery operation before an encode.
  * Do not substitute a copy that exposes an incompletely written destination. */
@@ -2826,7 +2835,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     const strictTuningWindowEligible=()=>!selection&&stagingDiscovery&&!modules.options.parallelSearch&&
       (!concurrentProbes||automaticPipeline)&&sourceIdentity.kind==='filesystem-v1'&&
       canPersistComparisonTuning(measurementKey,comparisonMux)
-    const measureRows = async (rows, { positions, durationSeconds, preparation, requestSignal, maximumSampleRate, onSourcePrepared, phase = 'tuning', sampleWindows, onFidelityFrames, onScoredSample, contextDirectory }) => {
+    const measureRows = async (rows, { positions, durationSeconds, preparation, requestSignal, maximumSampleRate, onSourcePrepared, phase = 'tuning', sampleWindows, onFidelityFrames, onScoredSample, contextDirectory, prepareOnly, pauseAfterFreshWindow, reassembleOnly }) => {
       // Local search and audit both submit a single coordinate and visit its windows in planner order.
       const windows = sampleWindows ?? (phase === 'tuning' ? searchWindows :
         measurement.planMeasuredSampleWindows(analysis.durationMs, positions, durationSeconds))
@@ -2846,8 +2855,9 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       try {
         const result = await service.measure({
           metricMode, referenceFilter, sourceSha256: sourceKey, stageScheduler: measurementStageScheduler,
-          ...(tuningWindowAuthority?{tuningWindows:tuningWindowAuthority}:{}),
-          onStageTiming: receipt => { stageTimings.push(receipt); trace?.('stage-timing',{phase,point:policy.candidateEncodingKey(rows[0]),...receipt}) },
+          ...(tuningWindowAuthority?{tuningWindows:{...tuningWindowAuthority,...(pauseAfterFreshWindow?{pauseAfterFreshWindow:true}:{}),...(reassembleOnly?{reassembleOnly:true}:{})}}:{}),
+          ...(prepareOnly?{prepareOnly:true}:{}),
+          onStageTiming: receipt => { stageTimings.push(receipt); trace?.('stage-timing',{phase,...(rows.length?{point:policy.candidateEncodingKey(rows[0])}:{}),...receipt}) },
           inputPath: sourcePath, outputDirectory: contextDirectory??(retainReview ? reviewDirectory : reviewDirectory ? path.join(reviewDirectory, 'audit') : probeDirectory ?? directory), durationMs: analysis.durationMs,
           outputExtension, sourcePreparation: preparation, referenceClips, signal: requestSignal,
           previouslyMeasuredSamples: retainReview ? resumedPartialSamples.get(policy.candidateEncodingKey(rows[0])) : undefined,
@@ -2867,7 +2877,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
           } : undefined,
           onProgress: (trace || reviewDirectory || progress) ? async stage => {
             progress?.(phase + ': ' + stage)
-            trace?.('probe-stage', { phase, point: policy.candidateEncodingKey(rows[0]), stage })
+            trace?.('probe-stage', { phase, ...(rows.length?{point:policy.candidateEncodingKey(rows[0])}:{}), stage })
             if (reviewDirectory) await reviewEvent('review-progress', { phase, stage })
           } : undefined,
           allowSdrBitDepthChange: metricBasis?.domain === 'sdr',
@@ -3044,6 +3054,26 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     }
     let searchTimedOut = false
     const probeWallMsByCandidate = new Map()
+    const costWindowSlots=samplingPlanKey?contentSampling.strata.map(row=>row.selected):searchWindows.map((_,index)=>index)
+    const strictWindowCosts=strictTuningWindowEligible()&&!reviewDirectory&&!capture&&!qualification&&!session&&!modules.options.jointPanelCapture&&searchBudgetMs!==undefined
+    const windowCosts=new Map()
+    let costCatalogueIndex, costWindowDurations
+    const rememberWindowTiming=(point,row)=>{
+      const key=policy.candidateEncodingKey(point),state=windowCosts.get(key)??{point,windows:new Map(),settled:false}
+      state.windows.set(row.slot,{durationSeconds:row.durationSeconds,elapsedMs:row.elapsedMs})
+      windowCosts.set(key,state)
+    }
+    const tuningWindowCosts={
+      *observations(){for(const state of windowCosts.values()){
+        const values=[...state.windows.values()]
+        if(values.length)yield {point:state.point,elapsedMs:values.reduce((sum,row)=>sum+row.elapsedMs,0),
+          durationSeconds:values.reduce((sum,row)=>sum+row.durationSeconds,0)}
+      }},
+      remainingSeconds(key){const present=windowCosts.get(key)?.windows
+        return costWindowDurations?.reduce((sum,duration,index)=>sum+(present?.has(costWindowSlots[index])?0:duration),0)},
+      isPending(key){const state=windowCosts.get(key);return Boolean(state?.windows.size&&!state.settled)}
+    }
+
     const resumedTuningKeys = new Map()
     const attempted = new Set()
     const probeFailures = []
@@ -4684,13 +4714,26 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       return keys ? measuredRecommendationSet(admittedRows,{...recommendationOptions,preferredKeysByCardinality:keys}) : initial
     }
     const auditBatchHistory=historyForKind('audit'),auditBatches=[]
+    // A continuation dispatch estimate prices only unseen windows. Audit reserve
+    // needs a distinct full-panel projection in the same actual timing units.
+    const strictWindowFullPanelMs=(key,dispatchMs)=>{
+      if(!costWindowDurations)return undefined
+      const total=costWindowDurations.reduce((sum,duration)=>sum+duration,0)
+      const remaining=tuningWindowCosts.remainingSeconds(key)
+      if(Number.isFinite(dispatchMs)&&dispatchMs>0&&remaining>0)return scaleRemainingTuningCost(dispatchMs,remaining,total)
+      const rows=[...(windowCosts.get(key)?.windows.values()??[])]
+      const observed=rows.reduce((sum,row)=>sum+row.durationSeconds,0)
+      return observed>0?scaleRemainingTuningCost(rows.reduce((sum,row)=>sum+row.elapsedMs,0),observed,total):undefined
+    }
+
     const auditActionPrice=action=>{
       const progress=qualificationReceipts.progress(action.candidate,progressiveBlocks.length,measurement.poolProgressiveAuditCandidate)
       if(progress.rejected||progress.nextBlock>action.block)return undefined // replay existing receipt first
       const key=policy.candidateEncodingKey(action.candidate)
       const timings=qualificationReceipts.completedTimings().filter(r=>policy.candidateDeviceKey(r.candidate)===policy.candidateDeviceKey(action.candidate))
       const rates=timings.map(r=>r.elapsedMs/1000/r.candidate.sampledDurationSeconds).filter(v=>Number.isFinite(v)&&v>0).sort((a,b)=>a-b)
-      const rate=rates.length?rates[Math.floor(rates.length/2)]:(action.probeMs??probeWallMsByCandidate.get(key))/1000/action.candidate.sampledDurationSeconds
+      const strictMs=strictWindowFullPanelMs(key),strictDuration=costWindowDurations?.reduce((sum,duration)=>sum+duration,0)
+      const rate=rates.length?rates[Math.floor(rates.length/2)]:Number.isFinite(strictMs)&&strictDuration>0?strictMs/1000/strictDuration:(action.probeMs??probeWallMsByCandidate.get(key))/1000/action.candidate.sampledDurationSeconds
       return rate*action.window.durationSeconds
     }
     const reserveAuditActionPrice = action => {
@@ -4700,7 +4743,8 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         row.candidate.measuredBitDepth === action.candidate.measuredBitDepth &&
         row.candidate.sampledDurationSeconds >= action.window.durationSeconds)
       if (compatible.length) return Math.max(...compatible.map(row => row.elapsedMs / 1000))
-      const probeMs = action.probeMs ?? probeWallMsByCandidate.get(policy.candidateEncodingKey(action.candidate))
+      const key=policy.candidateEncodingKey(action.candidate)
+      const probeMs = action.probeMs ?? probeWallMsByCandidate.get(key) ?? strictWindowFullPanelMs(key)
       return coldAuditBlockSeconds(probeMs, action.tuningWindows ?? searchWindows, action.window.durationSeconds)
     }
     let lastFinalistReserve
@@ -4764,7 +4808,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         const baseMs = probeWallMsByCandidate.get(key)
         const candidate = byKey.get(key)
         const state = anchoredSolver ? fidelityProgress.read(candidate,baseMs) : undefined
-        return {key,probeMs:state?.wallMs ?? baseMs,tuningWindows:state?.windows,
+        return {key,probeMs:state?.wallMs ?? baseMs ?? strictWindowFullPanelMs(key),tuningWindows:state?.windows,
           ...(anchoredSolver?{candidate,nextBlock:auditProgressFor(candidate).nextBlock}:{})}
       }
       const roles = [...new Set(keys)].map(reserveRole)
@@ -4805,11 +4849,45 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         releasedMs:Math.max(0,previousMs-budget.reserveMs),availableMs:Math.max(0,budget.tuningDeadline-performance.now())}
       trace?.('finalist-reserve-planned',lastFinalistReserve)
     }
+    const prepareWindowCosts=async()=>{
+      if(!strictWindowCosts)return
+      const started=performance.now()
+      const prepared=await measureRows([], {positions:samplePositions,durationSeconds:sampleDurationSeconds,preparation:sourcePreparation,
+        requestSignal:searchSignal,prepareOnly:true})
+      coldPreparationMs=Math.max(coldPreparationMs,performance.now()-started)
+      if(!await sourceUnchanged())throw new Error('Source changed during tuning window hydration')
+      costCatalogueIndex=policy.indexActiveOptimStreamSearchCatalogue(catalogue)
+      costWindowDurations=sourcePreparation.samples.map(row=>row.source.durationSeconds)
+      const authority=createTuningWindowReceiptAuthority({sourceKey,windows:searchWindows,slots:costWindowSlots,scopeForWindows,timingMode,
+        observationStore:modules.observationStore,sourceUnchanged})
+      const resolvePoint=key=>{const position=costCatalogueIndex.exactPositions(key)[0];return position===undefined?undefined:catalogue[position]}
+      for(const [index,window] of searchWindows.entries()){
+        searchSignal.throwIfAborted()
+        const {source,reference}=sourcePreparation.samples[index]
+        const binding=measurement.tuningWindowBinding({sourceSha256:sourceKey,measurement:measurementFingerprint,metricMode,
+          durationMs:analysis.durationMs,referenceFilter},costWindowSlots[index],window,source,reference)
+        for(const receipt of await authority.hydrate(binding,prepared.metricBasis,point=>{const legal=resolvePoint(policy.candidateEncodingKey(point));return legal&&commandFor(legal)})){
+          const point=resolvePoint(receipt.candidateKey)
+          if(point)rememberWindowTiming(point,{slot:receipt.binding.slot,durationSeconds:receipt.binding.sampledDurationSeconds,elapsedMs:receipt.elapsedMs})
+        }
+      }
+      const resolved=policy.resolvedOptimizationCoordinateKeys(measured,sampledSavingsRejections,new Set())
+      for(const [key,state] of windowCosts){state.settled=resolved.has(key);if(!state.settled){attempted.add(key);probeAdmission.restoreStrictWindow(state.point)}}
+      trace?.('strict-window-cost-hydration',{coordinates:windowCosts.size,pending:[...windowCosts.keys()].filter(tuningWindowCosts.isPending).length,
+        sharedPreparationMs:coldPreparationMs})
+    }
+    // Hydrate exact strict timings before reserving a prior complete parent's
+    // independent audit. Otherwise a resumed parent with no uninterrupted
+    // dispatch timing could reserve away the entire preparation allowance.
+    if (!sizeAuthorityBlock && !selection) {
+      try { await prepareWindowCosts() }
+      catch(error){if(!isAbortFrom(error,searchSignal))throw error;parentSignal?.throwIfAborted();searchTimedOut=true}
+    }
     await reconcileFinalistReserve('initial-evidence')
     const admitProspectiveAuditExpansion = (decision,nomination) => {
       if(!stagingDiscovery||!evidenceDrivenReserve||searchBudgetMs===undefined||!committedAuditPanel||!nomination.points.length)return true
       const prospective=nomination.points.map((candidate,index)=>({key:policy.candidateEncodingKey(candidate),candidate,nextBlock:0,
-        probeMs:nomination.dispatchEstimates[index],tuningWindows:searchWindows}))
+        probeMs:strictWindowCosts?strictWindowFullPanelMs(policy.candidateEncodingKey(candidate),nomination.dispatchEstimates[index]):nomination.dispatchEstimates[index],tuningWindows:searchWindows}))
       const estimates=nomination.dispatchEstimates
       const dispatchMs=estimates.every(ms=>Number.isFinite(ms)&&ms>0)?
         (nomination.points.length>1&&Number.isFinite(decision?.concurrentProposal?.costSeconds)&&decision.concurrentProposal.costSeconds>0?
@@ -4941,6 +5019,8 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
 
     const concurrentBatches = [],concurrentChoices=[]
     let dispatchedProbeBatch
+    // The exact window receipt is the only pending-coordinate and timing authority.
+    // The run-local view contains only catalogue references and original slot timings.
     const runSearch=()=>search.run({
       resumeAfterFinalistAudit:reenteringAfterPanel,
       deviceScheduler: modules.deviceScheduler, concurrentProbes, pipelinedPairs:automaticPipeline,
@@ -4960,6 +5040,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       },
       onConcurrentChoice: receipt => { concurrentChoices.push(receipt); trace?.('concurrent-choice',receipt) },
       catalogue, measurements: measured, attempted, admission: probeAdmission,
+      ...(costCatalogueIndex?{activeCatalogueIndex:costCatalogueIndex}:{}),
       profile: qualityProfile, maximumOutputBytesPerSecond, nativeBitDepth,
       signal: searchSignal, ordered: Boolean(capture) || qualification || Boolean(modules.options.jointPanelCapture), enforceBudget: searchBudgetMs !== undefined,
       probeWallMs: probeWallMsByCandidate, sizeLowerBounds: sampledSavingsRejections, warmStarts,
@@ -4971,6 +5052,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       feasibilityPolicy: calibrationPath
         ? { ...calibratedPolicy, activateStopping: false, ...(outcomeResolution ? { outcomeResolution } : {}) }
         : { activateStopping: false, history: transferHistory, metricModel: metricBasis?.model, sourceContent, marginalUtilityHistory,
+          ...(strictWindowCosts?{tuningWindowCosts}:{}),
           traceDispatchedForecasts: Boolean(trace),
           fidelityDiscrepancies,auditDiscrepancies,completedOutputDiscrepancies:outputFeedback,matchedOutputErrors,recommendationRefinement,
           recommendationEvidence:rows=>fidelityProgress.project(rows),
@@ -5088,6 +5170,8 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
           const result = await measureRows(rows, {
             positions: samplePositions, durationSeconds: sampleDurationSeconds, preparation: sourcePreparation, requestSignal: searchSignal,
             maximumSampleRate: !capture && !modules.options.jointPanelCapture ? maximumOutputBytesPerSecond : undefined,
+            pauseAfterFreshWindow:strictWindowCosts&&(!Number.isFinite(dispatchDecision?.prediction?.probeWallMs??dispatchDecision?.expectedProbeMs)||tuningWindowCosts.isPending(policy.candidateEncodingKey(point))),
+            reassembleOnly:strictWindowCosts&&tuningWindowCosts.isPending(policy.candidateEncodingKey(point))&&tuningWindowCosts.remainingSeconds(policy.candidateEncodingKey(point))===0,
             onFidelityFrames: collectFidelityFrames ? (index, row) => { frames[index] = row } : undefined,
             onScoredSample: forecast?.status === 'available' ? (sample, window) => scored.push({
               coordinate: policy.candidateEncodingKey(sample), sampleIndex: sample.sampleIndex,
@@ -5103,6 +5187,19 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
           })
           const probeWallMs = performance.now() - probeStarted
           const dispatchWallMs = performance.now() - dispatchStartedAt
+          if(strictWindowCosts&&result.tuningWindowEvidence){
+            for(const row of result.tuningWindowEvidence.timingRows)rememberWindowTiming(point,row)
+            const state=windowCosts.get(policy.candidateEncodingKey(point))
+            if(state)state.settled=!result.partialTuning
+          }
+          if(result.partialTuning){
+            completedProbeWallMs+=dispatchWallMs
+            trace?.('partial-tuning',{point,windowEvidence:result.tuningWindowEvidence,dispatchWallMs})
+            progress?.('partial-tuning',{coordinate:acquisitionCoordinateToken(policy.candidateEncodingKey(point)),recordedSlots:result.tuningWindowEvidence.recordedSlots,
+              plannedSlots:result.tuningWindowEvidence.plannedSlots})
+            if(forecast)trace('probe-end',{point,forecastPair:{version:forecast.version,id:forecast.id,status:'incomplete-tuning-samples'}})
+            return {reusedWindowCount:result.tuningWindowEvidence.reusedSlots,partialTuning:true}
+          }
           const resumedTuning=result.tuningWindowEvidence?.reusedSlots>0
           if (!resumedTuning&&audit && result.candidates.some(row => !row.incompleteMeasurement && !row.qualityRejectedReason && !row.playbackBlockers?.length)) {
             completeProbeMs.push(probeWallMs)
@@ -5171,6 +5268,8 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
             throw error
           }
           if(!resumedTuningKeys.has(policy.candidateEncodingKey(point)))await persistProbeReveal(point,undefined,(performance.now()-dispatchStartedAt)/1000)
+          const state=windowCosts.get(policy.candidateEncodingKey(point))
+          if(state)state.settled=true
           const failure = { point, reason: error.message }
           probeFailures.push(failure)
           trace?.('probe-end', { ...failure, outcome: 'candidate-unscored',
@@ -5185,7 +5284,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       searchTimedOut = true
     })
     if(sizeAuthorityBlock)progress?.('acquisition-gate',{gate:sizeAuthorityBlock,wholeDomainStop:'not-evaluated'})
-    else if(!selection)await runSearch()
+    else if(!selection&&!searchTimedOut)await runSearch()
     let tuningElapsedMs = Math.round(performance.now() - startedAt)
     parentSignal?.throwIfAborted()
     // All distinct profile choices share one held-out panel; publication

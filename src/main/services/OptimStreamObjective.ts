@@ -192,6 +192,12 @@ export type OptimStreamFeasibilityPolicy = {
   recommendationSource?: { sourceRate: number; retainedRate?: number; effortReference?: number }
   sourceContent?: SourceContentDescriptor
   history: readonly OptimStreamTransferObservation[]
+  /** Strict physical-window timing, separate from historic whole-dispatch costs. */
+  tuningWindowCosts?: {
+    observations(): Iterable<{point: CandidateEncodingParameters; elapsedMs: number; durationSeconds: number}>
+    remainingSeconds(key: string): number | undefined
+    isPending(key: string): boolean
+  }
   unsupportedKeys?: ReadonlySet<string>
   /** Initial hardware coverage: rank the restricted seed domain, never stop globally. */
   coverageOnly?: boolean
@@ -706,7 +712,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
   const recommendationBasis = policy.recommendationAcquisition ? policy.recommendationQualityBasis ?? 'symmetric-filtered' : undefined
   const separatePrimary = recommendationBasis === 'symmetric-filtered' && !!policy.primaryQualityGate
   const filtered = recommendationBasis !== undefined ? recommendationBasis === 'symmetric-filtered' : measured.some(row => row.rankingP5 !== undefined)
-  const sampleSeconds = measured.length ? measured.reduce((sum, row) => sum + row.point.sampledDurationSeconds, 0) / measured.length : undefined
+  const meanSampleSeconds = measured.length ? measured.reduce((sum, row) => sum + row.point.sampledDurationSeconds, 0) / measured.length : undefined
   // Historical rows are never current-file observations or incumbents.
   for (const row of useContentHistory ? compatibleContentHistory : history) {
     const g = group(conditionalModelLaneKey(row.point))
@@ -723,7 +729,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
     if (Number.isFinite(p5)) g.quality.push({ ...x, value: p5! / 100 })
     if (policy.economics && Number.isFinite(mean)) g.mean.push({ ...x, value: mean! / 100 })
     if (includeBanding && policy.economics && Number.isFinite(row.cambi) && row.cambi! >= 0) g.banding.push({ ...x, value: Math.log1p(row.cambi!) })
-    if (Number.isFinite(row.probeSecondsPerSampleSecond) && row.probeSecondsPerSampleSecond! > 0)
+    if (!policy.tuningWindowCosts && Number.isFinite(row.probeSecondsPerSampleSecond) && row.probeSecondsPerSampleSecond! > 0)
       g.time.push({ ...x, value: Math.log(row.probeSecondsPerSampleSecond!) })
     if (encodingEffort && Number.isFinite(row.encodeSecondsPerSampleSecond) && row.encodeSecondsPerSampleSecond! > 0)
       g.encode.push({ ...x, value: Math.log1p(row.encodeSecondsPerSampleSecond!) })
@@ -752,8 +758,14 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
       const effort = measuredEncodeEffort(point)
       if (effort !== undefined) g.encode.push({ ...x, value: Math.log1p(effort) })
     }
-    if (Number.isFinite(probeMs) && probeMs! > 0)
+    if (!policy.tuningWindowCosts && Number.isFinite(probeMs) && probeMs! > 0)
       g.time.push({ ...x, value: Math.log(probeMs! / 1000 / point.sampledDurationSeconds) })
+  }
+  // Only observed strict window wall time prices ordinary missing windows.
+  // Each coordinate contributes one aggregate, never independent copies per slot.
+  for (const row of policy.tuningWindowCosts?.observations() ?? []) {
+    if (Number.isFinite(row.elapsedMs) && row.elapsedMs > 0 && Number.isFinite(row.durationSeconds) && row.durationSeconds > 0)
+      group(conditionalModelLaneKey(row.point)).time.push({ ...current(row.point), value: Math.log(row.elapsedMs / 1000 / row.durationSeconds) })
   }
   for (const row of bounds) {
     const ratio = row.prefixOutputBytes / row.plannedSampleDurationSeconds / cap
@@ -1078,6 +1090,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
     yield
     candidatesVisited++
     const key = conditionalModelLaneKey(candidate), encodingKey = candidateEncodingKey(candidate)
+    const sampleSeconds = policy.tuningWindowCosts?.remainingSeconds(encodingKey) ?? meanSampleSeconds
     const numeric = numericCoordinate(candidate)
     let cached = laneCache.get(key)
     if (!cached) {
@@ -1368,7 +1381,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
       ...(budget && Number.isFinite(seconds) ? { completionProbability: Math.exp(logFinish), expectedProbeMs: seconds * 1000 } : {}) }
     }
     if (jointQuality && validJointForecast && q && mean) {
-      const probeSeconds = Number.isFinite(seconds) && seconds > 0 ? seconds : meanMeasuredSeconds
+      const probeSeconds = Number.isFinite(seconds) && seconds > 0 ? seconds : undefined
       if (probeSeconds !== undefined && probeSeconds > 0) {
         const widen = (g: Gaussian, residual: number | undefined) => ({ mean: g.mean, sd: g.sd + (residual ?? 0) / z })
         const discoveryChannels = [
@@ -1407,7 +1420,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
       }
     }
     if (replacement && scope && q && mean && (replacement.effortReference === undefined || encode)) {
-      const probeSeconds = Number.isFinite(seconds) && seconds > 0 ? seconds : meanMeasuredSeconds
+      const probeSeconds = Number.isFinite(seconds) && seconds > 0 ? seconds : undefined
       if (probeSeconds !== undefined && probeSeconds > 0) {
         const residual = qualityResidual
         const widen = (g: Gaussian, miss: number | undefined, transform: GaussianUtilityAxis['transform']): GaussianUtilityAxis =>
@@ -1488,7 +1501,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
     // The nominal rectangle guides acquisition; only calibrated bounds certify.
     const corner = optimisticParetoPoint(forecast, 0)
     const gap = hasIncumbent && corner ? paretoCoverGap(measuredFrontier, { x: corner.quality, y: corner.savings }) : 0
-    const probeSeconds = logSeconds === undefined ? meanMeasuredSeconds : seconds
+    const probeSeconds = logSeconds === undefined ? policy.recommendationAcquisition ? undefined : meanMeasuredSeconds : seconds
     const logGain = logCostAwareImprovement(hasIncumbent ? gap : 0, logP, logFinish, probeSeconds)
     const discovery = !hasIncumbent
     const probability = logP + logFinish

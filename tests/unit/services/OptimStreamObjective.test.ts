@@ -1545,3 +1545,26 @@ it('admits four-axis fast feasible alternatives before whole-domain quality cove
   expect(noEffort.phase.phase).toBe('quality-discovery')
   expect(noEffort.result?.prediction?.recommendationAcquisition).toBeUndefined()
 })
+
+it('prices only missing strict windows after Freedom cold-lane timing and keeps an unpriced legal coordinate unresolved', () => {
+  const cheap=point('fast',24), cheapNext=point('fast',25)
+  const cold:CandidateEncodingParameters={encoder:'libaom_av1',preset:'0',quality:56,measuredBitDepth:10}
+  const row=measured(cheap,{vmafMean:95,vmafP5:90,outputBytes:60,sampledDurationSeconds:3})
+  const cap=100, cheapMs=13000, coldSlotMs=56906
+  const run=(eligible:CandidateEncodingParameters[],coldMeasured:boolean)=>solveOptimStreamProbe([cheap,cheapNext,cold],eligible,[row],
+    [{point:row,probeMs:cheapMs}],cap,{remainingMs:300000,enforceDispatchFit:true},false,createOptimStreamPosteriorCache(),[],{
+      history:[],metricModel:'vmaf_v1.0.16_3d0h',recommendationQualityBasis:'primary-reference',recommendationAcquisition:true,
+      recommendationSource:{sourceRate:cap,retainedRate:0},economics:{sourceDurationSeconds:180},
+      tuningWindowCosts:{observations:()=>[{point:cheap,elapsedMs:cheapMs,durationSeconds:3},...(coldMeasured?[{point:cold,elapsedMs:coldSlotMs,durationSeconds:1}]:[])],
+        remainingSeconds:key=>key===candidateEncodingKey(cold)&&coldMeasured?2:3,
+        isPending:key=>key===candidateEncodingKey(cold)&&coldMeasured}})
+  const unknown=run([cold],false)
+  expect(unknown?.point).toEqual(cold)
+  expect(unknown?.expectedProbeMs).toBeUndefined()
+  expect(unknown?.completionProbability).toBeUndefined()
+  expect(unknown?.gainPerSecond).toBeUndefined()
+  const pending=run([cold],true), affordable=run([cheapNext],true)
+  expect(pending?.point).toEqual(cold)
+  expect(pending?.expectedProbeMs).toBeGreaterThan(coldSlotMs)
+  expect(affordable?.expectedProbeMs).toBeLessThan(pending!.expectedProbeMs!)
+})

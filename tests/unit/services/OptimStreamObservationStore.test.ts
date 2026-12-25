@@ -285,13 +285,16 @@ describe('OptimStreamObservationStore', () => {
       const before=createTuningWindowReceiptAuthority({sourceKey:binding.sourceKey,windows:[window],slots:[2],scopeForWindows,
         timingMode:'isolated',observationStore:store,sourceUnchanged:async()=>unchanged})
       expect(await before.record(receipt,command)).toMatchObject({binding,elapsedMs:42,sample:{sampleIndex:2,samplePath:''}})
-      expect(before.summary()).toEqual({plannedSlots:1,recordedSlots:1,reusedSlots:0,recordedWindowElapsedMs:42,bindings:[binding]})
+      expect(before.summary()).toEqual({plannedSlots:1,recordedSlots:1,reusedSlots:0,recordedWindowElapsedMs:42,bindings:[binding],timingRows:[{slot:2,durationSeconds:1,elapsedMs:42,reused:false}]})
       const reopened=createOptimStreamObservationStore(directory)
       const after=createTuningWindowReceiptAuthority({sourceKey:binding.sourceKey,windows:[{startSeconds:4,durationSeconds:1},window],
         slots:[0,2],scopeForWindows,timingMode:'isolated',observationStore:reopened,sourceUnchanged:async()=>unchanged})
       expect(await after.read(binding,sample,candidate.metricBasis,command)).toMatchObject({binding,elapsedMs:42,sample:{sampleIndex:2,samplePath:''}})
       expect(after.wasReused(1)).toBe(true);expect(after.wasReused(0)).toBe(false)
-      expect(after.summary()).toEqual({plannedSlots:2,recordedSlots:1,reusedSlots:1,recordedWindowElapsedMs:42,bindings:[binding]})
+      expect(await after.hydrate(binding,candidate.metricBasis,()=>command)).toMatchObject([{binding,elapsedMs:42}])
+      expect(Object.keys((await after.hydrate(binding,candidate.metricBasis,()=>command))[0]).sort()).toEqual(['binding','candidateKey','elapsedMs'])
+      expect(await after.hydrate(binding,candidate.metricBasis,()=>['other'])).toEqual([])
+      expect(after.summary()).toEqual({plannedSlots:2,recordedSlots:1,reusedSlots:1,recordedWindowElapsedMs:42,bindings:[binding],timingRows:[{slot:2,durationSeconds:1,elapsedMs:42,reused:true}]})
       await expect(after.read({...binding,startSeconds:11},sample,candidate.metricBasis,command)).rejects.toThrow('source-bound plan')
       await expect(after.read({...binding,slot:1},sample,candidate.metricBasis,command)).rejects.toThrow('source-bound plan')
       unchanged=false
@@ -321,6 +324,18 @@ describe('OptimStreamObservationStore', () => {
       expect(summarizeStratifiedPanel([resumed[1]],[.5,.25])).toBeUndefined()
       // Both cached and fresh bytes enter the original whole-plan denominator.
       expect(isSampledSavingsImpossible(saved.sample.outputBytes,2,80)).toBe(false)
+      const {scaleRemainingTuningCost}=await import('../../../scripts/optimization-measure-synthetic.mjs')
+      expect(scaleRemainingTuningCost(56906,1,3)).toBe(170718)
+      expect(scaleRemainingTuningCost(56906,0,3)).toBeUndefined()
+      expect(scaleRemainingTuningCost(undefined,1,3)).toBeUndefined()
+      // Both strict physical slots can be committed before the aggregate parent.
+      const secondBinding={...binding,slot:0,startSeconds:4}
+      const secondSaved=await after.record({...receipt,binding:secondBinding,sample:{...fresh,sampleIndex:0}},command)
+      expect(secondSaved.binding).toEqual(secondBinding)
+      const restartStore=createOptimStreamObservationStore(directory)
+      expect(await restartStore.readTuningWindow(identity,binding,sample,candidate.metricBasis,'isolated',command)).toBeDefined()
+      expect(await restartStore.readTuningWindow(scopeForWindows([{startSeconds:4,durationSeconds:1}],'tuning-window-v1'),secondBinding,fresh,candidate.metricBasis,'isolated',command)).toBeDefined()
+      expect((await restartStore.readExact(scopeForWindows([{startSeconds:4,durationSeconds:1},window],'tuning'),[sample],candidate.metricBasis,'isolated',undefined,()=>command)).measurements).toEqual([])
       // Pair the actual stored physical receipts; no new native probe or cost is invented.
       const {candidateEncodingKey,candidateFamilyKey,isComparableOptimStreamObservation}=await import('@main/services/MeasuredOptimizationPolicy')
       const {sameTuningWindowBinding}=await import('@main/services/transcoding/SamplePanelResponse')

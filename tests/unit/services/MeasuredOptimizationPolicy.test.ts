@@ -214,6 +214,39 @@ describe('OptimStream search catalogue', () => {
     expect(search.stoppingEvidence(1, 0, false).reason).not.toBe('catalogue-exhausted')
   })
 
+  it('resumes only the admitted partial coordinate at the cap and reassembles a committed prefix without price', async () => {
+    const a:CandidateEncodingParameters={encoder:'nvenc_h265',gpuId:'gpu',preset:'p4',quality:20}
+    const b={...a,quality:21},catalogue=[a,b]
+    for(const restart of [false,true]){
+      const pending=new Set<string>(),attempted=new Set<string>(),measurements:MeasuredCandidate[]=[]
+      const admission=createOptimStreamControlVerification(async()=>{throw new Error('Unexpected native admission')},[],undefined,()=>undefined)
+      const events:string[]=[]
+      let first:CandidateEncodingParameters|undefined
+      if(restart){first=a;pending.add(candidateEncodingKey(a));attempted.add(candidateEncodingKey(a));admission.restoreStrictWindow(a)}
+      const engine=createOptimizationEngine(Infinity,'anchored-replacement-experimental')
+      await engine.run({catalogue,measurements,attempted,admission,profile:'balanced',ordered:false,enforceBudget:true,
+        maximumCandidates:1,maximumOutputBytesPerSecond:100,probeWallMs:new Map(),
+        feasibilityPolicy:{history:[],metricModel:'vmaf_v1.0.16_3d0h',recommendationQualityBasis:'primary-reference',
+          recommendationAcquisition:true,recommendationSource:{sourceRate:100,retainedRate:0},economics:{sourceDurationSeconds:180},
+          tuningWindowCosts:{observations:()=>first?[{point:first,elapsedMs:56906,durationSeconds:1}]:[],
+            remainingSeconds:key=>pending.has(key)?restart?0:2:3,isPending:key=>pending.has(key)}},
+        async measure(point,_,decision){
+          const key=candidateEncodingKey(point)
+          events.push(key)
+          if(!first){first=point;pending.add(key);return {reusedWindowCount:0,partialTuning:true}}
+          expect(point).toEqual(first)
+          if(restart){expect(decision?.expectedProbeMs).toBeUndefined();expect(decision?.prediction).toBeUndefined()}
+          pending.delete(key)
+          measurements.push({...point,outputBytes:60,sampledDurationSeconds:3,encodingDurationMs:20,vmafMean:95,vmafP5:90,cambiMean:0,incompleteMeasurement:false})
+          return {reusedWindowCount:restart?3:1}
+        }})
+      expect(events).toEqual(Array(restart?1:2).fill(candidateEncodingKey(first!)))
+      expect(admission.liveProbeCount).toBe(1)
+      expect(attempted.size).toBe(1)
+      expect(measurements).toHaveLength(1)
+      expect(pending.size).toBe(0)
+    }
+  })
   it('runs the same ordered and adaptive dispatch lifecycle through the production engine', async () => {
     const first: CandidateEncodingParameters = { encoder: 'nvenc_h265', gpuId: 'gpu', preset: 'p7', quality: 20, measuredBitDepth: 8 }
     const second = { ...first, quality: 24 }

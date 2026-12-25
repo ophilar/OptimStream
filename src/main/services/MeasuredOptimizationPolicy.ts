@@ -34,7 +34,7 @@ export { OPTIMIZATION_QUALITY_PROFILES, type OptimizationQualityProfile } from '
 // Version 36 binds model-aware active-picture geometry; version 37 binds encoded-side integrated CAMBI.
 // Version 38 binds stock seekable local decoding and mandatory verified native scoring references.
 export const MEASUREMENT_VERSION = 38
-export const OPTIMIZATION_SEARCH_VERSION = 95
+export const OPTIMIZATION_SEARCH_VERSION = 96
 export const OPTIMSTREAM_DEFAULT_SEARCH_BUDGET_MS = 5 * 60 * 1000
 /** Hard bound on expensive full-sample evaluations in each encoder/preset domain. */
 export const MAX_MEASURED_CANDIDATES_PER_PRESET = 5
@@ -861,17 +861,20 @@ export function createOptimStreamControlVerification(
     weightedPrediction(point) ? unsupported.get(candidateDeviceKey(point)) : undefined
   const cachedSlots = new Set(observed.map(candidateEncodingKey)).size
   let liveProbeCount = 0
+  const admittedKeys = new Set<string>()
+  const accepted = (coordinate: string) => { if (!admittedKeys.has(coordinate)) { admittedKeys.add(coordinate); liveProbeCount++ }; return true }
   async function admit(point: CandidateEncodingParameters, signal: AbortSignal | undefined): Promise<boolean> {
+    const coordinate = candidateEncodingKey(point)
+    if (admittedKeys.has(coordinate)) return true
+
     if (!point.encoder.startsWith('qsv') && !point.measuredEncoderControl &&
         (nativeBitDepth === undefined || point.measuredBitDepth === undefined || point.measuredBitDepth === nativeBitDepth)) {
-      liveProbeCount += 1
-      return true
+      return accepted(coordinate)
     }
     const family = candidateFamilyKey(point)
     if (unsupportedReason(point)) return false
     if (checked.has(family)) {
-      liveProbeCount += 1
-      return true
+      return accepted(coordinate)
     }
     const timeout = AbortSignal.timeout(12_000)
     try {
@@ -892,11 +895,12 @@ export function createOptimStreamControlVerification(
     checked.add(family)
     if (weightedPrediction(point)) verifiedWeightedPrediction.add(candidateDeviceKey(point))
     report({ point, status: 'verified-encode' })
-    liveProbeCount += 1
-    return true
+    return accepted(coordinate)
   }
   return {
     admit,
+    /** Caller has admitted the exact source/command/metric/timing-bound strict execution receipt. */
+    restoreStrictWindow: (point: CandidateEncodingParameters) => accepted(candidateEncodingKey(point)),
     unsupportedReason,
     get firstProbe() { return liveProbeCount === 0 },
     get liveProbeCount() { return liveProbeCount },
@@ -1019,10 +1023,12 @@ export async function nextOptimStreamProbeAsync(
     const key = candidateEncodingKey(point)
     if (options.unsupportedKeys?.has(key)) continue
     if (hybrid && baselineHardware(point)) hardwareFamilies.add(candidateFamilyKey(point))
-    if (!attempted.has(key)) {
+    if (!attempted.has(key) || options.feasibilityPolicy?.tuningWindowCosts?.isPending(key)) {
       if (!options.candidateKeys || options.candidateKeys.has(key)) pending.push(point)
-      continue
+      if (!attempted.has(key)) continue
     }
+    // A partial coordinate has already established its admitted lane/family;
+    // keep this coverage while its remaining slots remain eligible.
     explored.push(point)
     activeKeys.add(key)
     const measurement = measureByKey.get(key)

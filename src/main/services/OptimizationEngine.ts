@@ -206,6 +206,7 @@ export interface OptimizationEngineRun {
   pipelinedPairs?: boolean
   deviceScheduler?: OptimizationDeviceScheduler
   catalogue: CandidateEncodingParameters[]
+  activeCatalogueIndex?: ReturnType<typeof indexActiveOptimStreamSearchCatalogue>
   measurements: MeasuredCandidate[]
   attempted: Set<string>
   admission: ReturnType<typeof createOptimStreamControlVerification>
@@ -226,7 +227,7 @@ export interface OptimizationEngineRun {
   onDispatchBlocked?: (point: CandidateEncodingParameters, reason: 'deadline' | 'predicted-no-fit', remainingMs: number, estimateMs: number | undefined) => void
   onProbeStart?: (point: CandidateEncodingParameters, remainingMs: number) => void
   onAdmissionRejected?: (point: CandidateEncodingParameters, status: 'unsupported' | 'unverified') => void
-  measure: (point: CandidateEncodingParameters, dispatchStartedAt: number, dispatchDecision?: Parameters<NonNullable<OptimStreamProbeOptions['onDecision']>>[0]) => Promise<void | { reusedWindowCount: number }>
+  measure: (point: CandidateEncodingParameters, dispatchStartedAt: number, dispatchDecision?: Parameters<NonNullable<OptimStreamProbeOptions['onDecision']>>[0]) => Promise<void | { reusedWindowCount: number; partialTuning?: true }>
   /** One alternative measurement action, or an explicit end to tuning without a whole-domain stopping claim. */
   refineBeforeProbe?: (decision: Parameters<NonNullable<OptimStreamProbeOptions['onDecision']>>[0] | undefined,
     probeNomination: { points: readonly CandidateEncodingParameters[]; scoreCapacity: number; dispatchEstimates: readonly (number | undefined)[] }) => Promise<boolean | MixedProbeCompanion | 'defer-to-finalists' | 'return-audited-finalists'>
@@ -406,7 +407,7 @@ export function createOptimizationEngine(deadline: number | (() => number), solv
         batchCosts.clear()
         for (const [key, rows] of options.initialConcurrentBatchCosts ?? []) batchCosts.set(key,[...rows])
       }
-      let activeCatalogueIndex: ReturnType<typeof indexActiveOptimStreamSearchCatalogue> | undefined
+      let activeCatalogueIndex = options.activeCatalogueIndex
       let nextScoreCapacity=1
       let mixedCompanion: MixedProbeCompanion | undefined
       const devicePair = (points: readonly CandidateEncodingParameters[]) => JSON.stringify(points.map(p=>p.gpuId??null).sort())
@@ -429,10 +430,28 @@ export function createOptimizationEngine(deadline: number | (() => number), solv
       await runMeasuredSearchRounds({
         signal,
         async nextRound() {
+          if (currentDeadline()<=performance.now()) { noProbeFits=true; return [] }
+          const pendingKeys = new Set([...attempted].filter(key=>feasibilityPolicy?.tuningWindowCosts?.isPending(key)))
+          const slotLimitReached=maximumCandidates!==undefined&&!admission.hasMeasurementSlot(maximumCandidates)
+          if (slotLimitReached&&!pendingKeys.size) return []
+          // A crash can leave every strict slot committed but no aggregate row.
+          // Reassemble existing evidence without inventing a zero-price probe.
+          const completePrefix=[...pendingKeys].find(key=>feasibilityPolicy?.tuningWindowCosts?.remainingSeconds(key)===0&&!unsupportedKeys.has(key))
+          if (completePrefix!==undefined) {
+            const index=(activeCatalogueIndex??=indexActiveOptimStreamSearchCatalogue(catalogue)).exactPositions(completePrefix)[0]
+            if(index!==undefined){
+              const point=catalogue[index]
+              dispatchEstimateMs=undefined;lastPrediction=undefined;lastRecommendationPhase=undefined
+              latestDecision={reason:'objective-coverage',point,pending:pendingKeys.size,observations:measurements.length}
+              batchDecisions.clear();batchDecisions.set(completePrefix,{decision:latestDecision,estimateMs:undefined,selectionMs:undefined})
+              nextScoreCapacity=1;options.onDecision?.(latestDecision)
+              return [point]
+            }
+          }
           if (engine.noProbeFits) return []
-          if (maximumCandidates !== undefined && !admission.hasMeasurementSlot(maximumCandidates)) return []
           if (ordered) {
-            const point = catalogue.find(row => !attempted.has(candidateEncodingKey(row)))
+            const point = catalogue.find(row => slotLimitReached?pendingKeys.has(candidateEncodingKey(row)):
+              !attempted.has(candidateEncodingKey(row))||pendingKeys.has(candidateEncodingKey(row)))
             options.onOrderedChoice?.(point)
             return point ? [point] : []
           }
@@ -444,6 +463,7 @@ export function createOptimizationEngine(deadline: number | (() => number), solv
               activeCatalogueIndex ??= indexActiveOptimStreamSearchCatalogue(catalogue)),
             measurements, attempted, profile, maximumOutputBytesPerSecond,
             probeOptions: {
+              ...(slotLimitReached?{candidateKeys:pendingKeys}:{}),
               firstProbe: admission.firstProbe,
               reserveSoftwareProbe: !calibrated && maximumCandidates !== undefined &&
                 !admission.hasMeasurementSlot(maximumCandidates - 1),
@@ -472,7 +492,7 @@ export function createOptimizationEngine(deadline: number | (() => number), solv
             for (const point of catalogue) {
               if (!(pipelinedPairs ? point.gpuId !== undefined || first.gpuId !== undefined : point.gpuId !== undefined && point.gpuId !== first.gpuId)) continue
               const key = candidateEncodingKey(point)
-              if (key !== firstKey && !attempted.has(key)) allowed.add(key)
+              if (key !== firstKey && (slotLimitReached?pendingKeys.has(key):!attempted.has(key)||pendingKeys.has(key))) allowed.add(key)
             }
             if (!allowed.size) return proposed
             // Nominate a second lane from the same revealed observations.
@@ -620,7 +640,16 @@ export function createOptimizationEngine(deadline: number | (() => number), solv
           if(evidence){
             if(!Number.isSafeInteger(evidence.reusedWindowCount)||evidence.reusedWindowCount<0)throw new Error('Invalid tuning window reuse evidence')
             if(evidence.reusedWindowCount>0)reusedKeys.add(candidateEncodingKey(point))
+            if(evidence.partialTuning) {
+              unresolvedReasons.set(candidateEncodingKey(point),'partial-tuning')
+              return
+            }
           }
+          const resolvedKey=candidateEncodingKey(point)
+          if(measurements.slice(before).some(row=>candidateEncodingKey(row)===resolvedKey&&isComparableOptimStreamObservation(row))||
+              maximumOutputBytesPerSecond!==undefined&&options.sizeLowerBounds?.some(row=>candidateEncodingKey(row)===resolvedKey&&
+                isSampledSavingsImpossible(row.prefixOutputBytes,row.plannedSampleDurationSeconds,maximumOutputBytesPerSecond)))
+            unresolvedReasons.delete(resolvedKey)
           if (solver.kind === 'anchored-replacement-experimental') {
             const key = candidateEncodingKey(point)
             if (!liveObservationOrder.has(key)) liveObservationOrder.set(key, epoch)
@@ -721,7 +750,7 @@ export function createOptimizationEngine(deadline: number | (() => number), solv
             }
             const estimates=points.map(point=>batchDecisions.get(candidateEncodingKey(point))?.estimateMs)
             const predictedMaxMs=estimates.every(ms=>ms!==undefined&&Number.isFinite(ms)&&ms>0)?Math.max(...estimates as number[]):undefined
-            const compatibleTiming=reusedKeys.size===0
+            const compatibleTiming=reusedKeys.size===0&&completedKeys.size===points.length
             if(utility&&predictedMaxMs!==undefined)recordCompatibleConcurrentProbeTiming(batchCosts,devicePair(points),
               {elapsedMs,predictedMaxMs,scoreCapacity:nextScoreCapacity,compatibleTiming})
             await options.onConcurrentBatch?.({ keys: points.map(candidateEncodingKey), completedKeys:[...completedKeys], reusedKeys:[...reusedKeys],compatibleTiming,
