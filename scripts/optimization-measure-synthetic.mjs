@@ -1,5 +1,5 @@
 import { measuredRecommendationSet, selectAnchoredRecommendationSet, prepareJointQualityDiscovery, isFeasibleAnchoredRecommendation, provisionalRecommendationSet, summarizeRecommendationProjection, recommendationQuality, measuredFidelityPair, matchedFidelityFrameEvidence, estimateFidelityAction, estimateJointFidelityAction, fidelityTransferGeometry, fidelityPairSupport, historicalFidelityPairs, nominateConcurrentRefinement, buildMixedMeasuredActionPanel, summarizeMixedConcurrentDomain, summarizeProbeMeasuredConcurrentDomain, combineConcurrentActionDomains, summarizeConcurrentActionDomain, measuredAuditPair, nominateAuditReplacementPool, selectRecommendationAction, nominateBoundaryFidelityBootstrap, accumulatePairedDiscrepancy, completedOutputDiscrepancies, modelMatchedOutputErrors, stagedOutputScenarios, priceStagedOutputAction, evaluateOutputContinuation, linkedFidelityOutputEvidence, priceAuditCompletion, priceProbeAuditCompletion, priceRefinementAuditCompletion, refinementContinuationHistory, priceJointAuditReveal, priceJointAcquisitionCompletion, priceAdaptiveAuditReveal, shadowQualificationChoice, outputRevealUtility, estimateOutputOpportunityRate, recommendationVideoRate, recommendationEncodeEffort, evaluateJointActionEconomics, jointEconomicStopReceipt, jointSearchCompletion, preferredProbeAcquisition, createNestedFidelityProgression, collapseEquivalentRecommendationPoints, estimateTitleMarginalUtilityRate, createMeasuredSubsetRefinement, measuredRecommendationPoints, compatibleRefinedKeys, summarizeMeasuredActionDomain } from '../src/main/services/OptimStreamRecommendationSet.mjs'
-import { independentComparisonPlan, independentValidationPlan, validateFrozenSamplingPlan, orderIndependentAuditPlan, isAbortFrom, createOptimizationTimeBudget, estimateFinalistPanelMs, planActionableFinalistReserve, approvedAuditScope, approvedTuningScope, coldAuditBlockSeconds, planProgressiveReserve, prospectiveFinalistReserveAdmission, initialIndependentPanelHandoff, retainCompletedFinalistPanel, hasSealedFinalistPanel, selectSealedFinalistUnion, persistQualifiedSelectionApprovals, progressiveAuditHasPendingWork, recycleProgressiveAuditReserve, finalistPanelMayStart, FINALIST_VALIDATION_POSITIONS, FINALIST_VALIDATION_WINDOW_SECONDS, COMPLETED_OUTPUT_VALIDATION_POSITIONS, createIndependentFinalistPanel, selectIndependentPanelFinalist, evaluateFinalistMeasurement, validateSelectionBindings, selectionApprovalBinding, qualifiedObservationBinding, chooseProgressiveAuditBatch, auditProgressiveRecommendationSet, captureMatchedCataloguePanels, createProgressiveAuditReceiptCache } from '../src/main/services/OptimizationFinalistValidation.mjs'
+import { independentComparisonPlan, independentValidationPlan, validateFrozenSamplingPlan, resolveFrozenSamplingPlanIdentity, freezeSamplingRevealOrder, weightedTuningMeasurementScope, orderIndependentAuditPlan, isAbortFrom, createOptimizationTimeBudget, estimateFinalistPanelMs, planActionableFinalistReserve, approvedAuditScope, approvedTuningScope, coldAuditBlockSeconds, planProgressiveReserve, prospectiveFinalistReserveAdmission, initialIndependentPanelHandoff, retainCompletedFinalistPanel, hasSealedFinalistPanel, selectSealedFinalistUnion, persistQualifiedSelectionApprovals, progressiveAuditHasPendingWork, recycleProgressiveAuditReserve, finalistPanelMayStart, FINALIST_VALIDATION_POSITIONS, FINALIST_VALIDATION_WINDOW_SECONDS, COMPLETED_OUTPUT_VALIDATION_POSITIONS, createIndependentFinalistPanel, selectIndependentPanelFinalist, evaluateFinalistMeasurement, validateSelectionBindings, selectionApprovalBinding, qualifiedObservationBinding, chooseProgressiveAuditBatch, auditProgressiveRecommendationSet, captureMatchedCataloguePanels, createProgressiveAuditReceiptCache } from '../src/main/services/OptimizationFinalistValidation.mjs'
 import { link, lstat, mkdir, mkdtemp, open, readFile, readdir, rmdir, stat, statfs, unlink } from 'node:fs/promises'
 import { randomInt, randomUUID } from 'node:crypto'
 import { createOptimStreamScratch, createOptimStreamOutputStage, pruneOptimStreamScratch, cleanOptimStreamScratch } from '../src/main/services/transcoding/OptimStreamScratch.mjs'
@@ -2497,34 +2497,44 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       const count=samplePositions.length,poolCount=3*count
       const outputWindows=measurement.planMeasuredSampleWindows(analysis.durationMs,
         COMPLETED_OUTPUT_VALIDATION_POSITIONS,modules.config.transcoding.sampleDurationSeconds)
-      const key=optimStreamMeasurementKey(['frozen-stratified-content-panel-v1',sourceKey,measurementFingerprint,
-        policy.MEASUREMENT_VERSION,analysis.durationMs,samplePositions,sampleDurationSeconds,outputWindows])
-      if(selection&&selection.samplingPlanKey!==key)throw new Error('Stale selection sampling plan identity')
-      const contract={durationSeconds:analysis.durationMs/1000,count,poolCount,
+      const planIdentity=resolveFrozenSamplingPlanIdentity({sourceKey,measurementFingerprint,measurementVersion:policy.MEASUREMENT_VERSION,
+        durationMs:analysis.durationMs,samplePositions,sampleDurationSeconds,outputWindows},selection?.samplingPlanKey)
+      const {key,version,legacyKey}=planIdentity
+      const contract={version,durationSeconds:analysis.durationMs/1000,count,poolCount,
         auditCount:FINALIST_VALIDATION_POSITIONS.length,reservedOutputWindows:outputWindows}
       let frozen=await modules.observationStore.readSamplingPlan(key)
       if(frozen===undefined&&selection)throw new Error('Authoritative frozen selection sampling plan is missing')
       if(frozen===undefined){
-        const outputExclusions=outputWindows.map((w,i)=>({...w,label:'output-'+i}))
-        const audit=independentComparisonPlan(measurement,analysis.durationMs,FINALIST_VALIDATION_POSITIONS,
-          FINALIST_VALIDATION_WINDOW_SECONDS,[...searchWindows.map(w=>({...w,label:'native-tuning'})),...outputExclusions])
-        const positions=Array.from({length:poolCount},(_,i)=>(i+.5)/poolCount)
-        const outputIndependent=outputWindows.every((w,i)=>!outputWindows.slice(0,i).some(other=>
-          w.startSeconds<other.startSeconds+other.durationSeconds&&other.startSeconds<w.startSeconds+w.durationSeconds))
-        const pool=outputIndependent&&audit.independent&&independentComparisonPlan(measurement,analysis.durationMs,
-          positions,searchWindows[0].durationSeconds,[...outputExclusions,...audit.windows.map(w=>({...w,label:'reserved-audit'}))])
-        if(pool?.independent&&pool.windows.every(w=>w.durationSeconds===searchWindows[0].durationSeconds)){
-          const result=await service.planContentTuningWindows(planningRequest,pool.windows)
-          const {windows,sourceContent:descriptor,...evidence}=result
-          if(windows&&evidence.strata&&descriptor){
-            const candidate={version:1,windows,auditPlan:orderIndependentAuditPlan(audit,size=>randomInt(size)),
-              sourceContent:descriptor,contentSampling:{...evidence,candidateWindows:pool.windows,featureVersion:1,
-                axes:['luma-mean','luma-contrast','luma-temporal-difference'],probabilitySampling:true,inferenceTarget:'declared-finite-panel'}}
-            validateFrozenSamplingPlan(candidate,contract)
-            if(!await sourceUnchanged())throw new Error('Source changed before freezing content sampling plan')
-            frozen=await modules.observationStore.recordSamplingPlan(key,candidate)
-          }else contentSampling={status:'insufficient-source-features',probabilitySampling:false}
-        }else contentSampling={status:'insufficient-disjoint-candidate-windows',probabilitySampling:false}
+        let candidate
+        // Migrate only the exact existing source-bound plan, not its scores.
+        // Unseen order is fresh and source-independent; initial measurements
+        // remain exactly compatible, without another feature probe or draw.
+        const historical=await modules.observationStore.readSamplingPlan(legacyKey)
+        if(historical!==undefined)candidate=freezeSamplingRevealOrder(historical,contract,size=>randomInt(size),'historical-plan-upgrade')
+        else {
+          const outputExclusions=outputWindows.map((w,i)=>({...w,label:'output-'+i}))
+          const audit=independentComparisonPlan(measurement,analysis.durationMs,FINALIST_VALIDATION_POSITIONS,
+            FINALIST_VALIDATION_WINDOW_SECONDS,[...searchWindows.map(w=>({...w,label:'native-tuning'})),...outputExclusions])
+          const positions=Array.from({length:poolCount},(_,i)=>(i+.5)/poolCount)
+          const outputIndependent=outputWindows.every((w,i)=>!outputWindows.slice(0,i).some(other=>
+            w.startSeconds<other.startSeconds+other.durationSeconds&&other.startSeconds<w.startSeconds+w.durationSeconds))
+          const pool=outputIndependent&&audit.independent&&independentComparisonPlan(measurement,analysis.durationMs,
+            positions,searchWindows[0].durationSeconds,[...outputExclusions,...audit.windows.map(w=>({...w,label:'reserved-audit'}))])
+          if(pool?.independent&&pool.windows.every(w=>w.durationSeconds===searchWindows[0].durationSeconds)){
+            const result=await service.planContentTuningWindows(planningRequest,pool.windows)
+            const {windows,sourceContent:descriptor,...evidence}=result
+            if(windows&&evidence.strata&&descriptor){
+              const initial={version:1,windows,auditPlan:orderIndependentAuditPlan(audit,size=>randomInt(size)),
+                sourceContent:descriptor,contentSampling:{...evidence,candidateWindows:pool.windows,featureVersion:1,
+                  axes:['luma-mean','luma-contrast','luma-temporal-difference'],probabilitySampling:true,inferenceTarget:'declared-finite-panel'}}
+              candidate=freezeSamplingRevealOrder(initial,contract,size=>randomInt(size),'before-initial-scoring')
+            }else contentSampling={status:'insufficient-source-features',probabilitySampling:false}
+          }else contentSampling={status:'insufficient-disjoint-candidate-windows',probabilitySampling:false}
+        }
+        if(candidate){
+          if(!await sourceUnchanged())throw new Error('Source changed before freezing content sampling plan')
+          frozen=await modules.observationStore.recordSamplingPlan(key,candidate)
+        }
       }
       if(frozen!==undefined){
         const plan=validateFrozenSamplingPlan(frozen,contract)
@@ -2895,8 +2905,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     })
     const nativeMeasurementScope = scopeForWindows(searchWindows,modules.options.jointPanelCapture?'joint-panel-tuning':'tuning')
     const weightedSampling = contentSampling?.probabilitySampling === true
-    const measurementScope = weightedSampling ? optimStreamMeasurementKey([nativeMeasurementScope,
-      'stratified-tuning-v1',contentSampling.candidateWindows,contentSampling.strata]) : nativeMeasurementScope
+    const measurementScope = weightedSampling ? weightedTuningMeasurementScope(nativeMeasurementScope,contentSampling) : nativeMeasurementScope
     // Qualification requires exact pinned observations, not access to the discovery cache.
     const canBindQualifiedObservations = Boolean(modules.observationStore && measurementScope &&
       sourceIdentity.kind === 'filesystem-v1')

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { approvedAuditScope, coldAuditBlockSeconds, planProgressiveReserve, prospectiveFinalistReserveAdmission, progressiveAuditHasPendingWork, validateFrozenSamplingPlan, chooseProgressiveAuditBatch, createIndependentFinalistPanel, auditProgressiveRecommendationSet, captureMatchedCataloguePanels, createProgressiveAuditReceiptCache, orderIndependentAuditPlan, selectionApprovalBinding, qualifiedObservationBinding } from '../src/main/services/OptimizationFinalistValidation.mjs'
-import { candidateEncodingKey, candidateFamilyKey } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
+import { approvedAuditScope, coldAuditBlockSeconds, planProgressiveReserve, prospectiveFinalistReserveAdmission, progressiveAuditHasPendingWork, validateFrozenSamplingPlan, resolveFrozenSamplingPlanIdentity, weightedTuningMeasurementScope, freezeSamplingRevealOrder, chooseProgressiveAuditBatch, createIndependentFinalistPanel, auditProgressiveRecommendationSet, captureMatchedCataloguePanels, createProgressiveAuditReceiptCache, orderIndependentAuditPlan, selectionApprovalBinding, qualifiedObservationBinding } from '../src/main/services/OptimizationFinalistValidation.mjs'
+import { candidateEncodingKey, candidateFamilyKey, optimStreamMeasurementKey } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
 import { test } from 'node:test'
 import { matchedQualityFidelityContext, controlContrastAuditProgress } from './optimization-measure-synthetic.mjs'
 import { evaluateJointGaussianPayoff } from '@fluxcommon/optimization'
@@ -2368,7 +2368,7 @@ test('frozen sampling plans bind disjoint windows, complete strata and exact pro
     sourceContent:{version:1,contract:'panel',values:[.1,.2,.3,0,0,0]},
     contentSampling:{probabilitySampling:true,featureVersion:1,inferenceTarget:'declared-finite-panel',
       candidateWindows:pool,strata:[{medoid:0,selected:1,members:[0,1,2],inclusionProbability:1/3}]}}
-  const contract={durationSeconds:12,count:1,poolCount:3,auditCount:1,reservedOutputWindows:[{startSeconds:9,durationSeconds:1}]}
+  const contract={version:1,durationSeconds:12,count:1,poolCount:3,auditCount:1,reservedOutputWindows:[{startSeconds:9,durationSeconds:1}]}
   assert.deepEqual(validateFrozenSamplingPlan(plan,contract),plan)
   const sparsePositions=structuredClone(plan);delete sparsePositions.auditPlan.positions[0]
   assert.throws(()=>validateFrozenSamplingPlan(sparsePositions,contract),/Invalid frozen/)
@@ -2380,6 +2380,45 @@ test('frozen sampling plans bind disjoint windows, complete strata and exact pro
   assert.throws(()=>validateFrozenSamplingPlan(changed,contract),/Invalid frozen/)
   assert.throws(()=>validateFrozenSamplingPlan({...plan,windows:[pool[0]]},contract),/Invalid frozen/)
   assert.throws(()=>validateFrozenSamplingPlan(plan,{...contract,reservedOutputWindows:[pool[2]]}),/Invalid frozen/)
+  const original=structuredClone(plan),currentContract={...contract,version:2}
+  const ids={sourceKey:'source',measurementFingerprint:'metric',measurementVersion:38,durationMs:12000,
+    samplePositions:[.25],sampleDurationSeconds:1,outputWindows:contract.reservedOutputWindows}
+  const legacyKey=optimStreamMeasurementKey(['frozen-stratified-content-panel-v1',ids.sourceKey,ids.measurementFingerprint,
+    ids.measurementVersion,ids.durationMs,ids.samplePositions,ids.sampleDurationSeconds,ids.outputWindows])
+  const identity=resolveFrozenSamplingPlanIdentity(ids)
+  assert.equal(identity.version,2);assert.equal(identity.legacyKey,legacyKey);assert.notEqual(identity.key,legacyKey)
+  assert.deepEqual(resolveFrozenSamplingPlanIdentity(ids,legacyKey),{key:legacyKey,version:1})
+  assert.deepEqual(resolveFrozenSamplingPlanIdentity(ids,identity.key),{key:identity.key,version:2})
+  assert.throws(()=>resolveFrozenSamplingPlanIdentity({...ids,durationMs:12001},identity.key),/Stale selection/)
+  const historical=freezeSamplingRevealOrder(plan,currentContract,()=>0,'historical-plan-upgrade')
+  const fresh=freezeSamplingRevealOrder(plan,currentContract,size=>size-1,'before-initial-scoring')
+  assert.deepEqual(plan,original)
+  assert.equal(historical.contentSampling.revealOrderOrigin,'historical-plan-upgrade')
+  assert.equal(fresh.contentSampling.revealOrderOrigin,'before-initial-scoring')
+  assert.deepEqual(historical.contentSampling.strata[0].revealOrder,[1,2,0])
+  assert.deepEqual(fresh.contentSampling.strata[0].revealOrder,[1,0,2])
+  assert.deepEqual(historical.windows,plan.windows);assert.deepEqual(historical.auditPlan,plan.auditPlan)
+  assert.deepEqual(historical.sourceContent,plan.sourceContent)
+  const initialScope=optimStreamMeasurementKey(['native','stratified-tuning-v1',pool,plan.contentSampling.strata])
+  assert.equal(weightedTuningMeasurementScope('native',plan.contentSampling),initialScope)
+  assert.equal(weightedTuningMeasurementScope('native',historical.contentSampling),initialScope)
+  assert.equal(weightedTuningMeasurementScope('native',fresh.contentSampling),initialScope)
+  const changedInitial={...fresh.contentSampling,strata:[{...fresh.contentSampling.strata[0],selected:0,revealOrder:[0,1,2]}]}
+  assert.notEqual(weightedTuningMeasurementScope('native',changedInitial),initialScope)
+  assert.deepEqual(validateFrozenSamplingPlan(JSON.parse(JSON.stringify(historical)),currentContract),historical)
+  assert.throws(()=>validateFrozenSamplingPlan(historical,contract),/Invalid frozen/)
+  assert.throws(()=>validateFrozenSamplingPlan(plan,currentContract),/Invalid frozen/)
+  for(const order of [[0,1,2],[1,2,2],[1,2,3],[1,2],Array(3)]){
+    const invalid=structuredClone(historical);invalid.contentSampling.strata[0].revealOrder=order
+    assert.throws(()=>validateFrozenSamplingPlan(invalid,currentContract),/Invalid frozen/)
+  }
+  const mislabeled=structuredClone(historical);mislabeled.contentSampling.revealOrderOrigin='unverified'
+  assert.throws(()=>validateFrozenSamplingPlan(mislabeled,currentContract),/Invalid frozen/)
+  assert.throws(()=>freezeSamplingRevealOrder(plan,currentContract,size=>size,'before-initial-scoring'),/random draw/)
+  const singleton={...plan,windows:[pool[0]],contentSampling:{...plan.contentSampling,candidateWindows:[pool[0]],
+    strata:[{medoid:0,selected:0,members:[0],inclusionProbability:1}]}}
+  assert.deepEqual(freezeSamplingRevealOrder(singleton,{...currentContract,poolCount:1},()=>assert.fail('singleton requires no draw'),
+    'before-initial-scoring').contentSampling.strata[0].revealOrder,[0])
 })
 
 

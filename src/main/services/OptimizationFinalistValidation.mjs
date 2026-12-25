@@ -265,16 +265,36 @@ export function independentComparisonPlan(measurement, durationMs, positions, wi
   return plan.independent ? plan : preferred
 }
 
+/** Current discoveries use the next frozen plan identity. A selected receipt
+ * may address only its exact prior or current identity, never a new draw. */
+export function resolveFrozenSamplingPlanIdentity({sourceKey,measurementFingerprint,measurementVersion,durationMs,samplePositions,sampleDurationSeconds,outputWindows},selectionKey){
+  const keyFor=version=>optimStreamMeasurementKey([`frozen-stratified-content-panel-v${version}`,sourceKey,measurementFingerprint,
+    measurementVersion,durationMs,samplePositions,sampleDurationSeconds,outputWindows])
+  const key=keyFor(2),legacyKey=keyFor(1)
+  if(selectionKey===undefined)return {key,version:2,legacyKey}
+  if(selectionKey===key)return {key,version:2}
+  if(selectionKey===legacyKey)return {key:legacyKey,version:1}
+  throw new Error('Stale selection sampling plan identity')
+}
+
+/** The unrevealed order does not change already observed initial windows or
+ * their weights. Preserve the existing initial measurement scope exactly. */
+export function weightedTuningMeasurementScope(nativeMeasurementScope,contentSampling){
+  const initialStrata=contentSampling.strata.map(({revealOrder,...stratum})=>stratum)
+  return optimStreamMeasurementKey([nativeMeasurementScope,'stratified-tuning-v1',contentSampling.candidateWindows,initialStrata])
+}
+
 /** Validate the frozen randomized sampling design before using cached
  * measurements or permitting selected execution. The finite population
- * and its inclusion probabilities are part of the measurement identity. */
-export function validateFrozenSamplingPlan(plan,{durationSeconds,count,poolCount,auditCount,reservedOutputWindows}){
+ * and its initial inclusion probabilities are part of the measurement identity. */
+export function validateFrozenSamplingPlan(plan,{version,durationSeconds,count,poolCount,auditCount,reservedOutputWindows}){
   const fail=()=>{throw new Error('Invalid frozen content sampling plan')}
   const validWindow=w=>w&&Number.isFinite(w.startSeconds)&&w.startSeconds>=0&&
     Number.isFinite(w.durationSeconds)&&w.durationSeconds>0&&w.startSeconds+w.durationSeconds<=durationSeconds
   const sameWindow=(a,b)=>a?.startSeconds===b?.startSeconds&&a?.durationSeconds===b?.durationSeconds
   const panel=plan?.contentSampling,audit=plan?.auditPlan,pool=panel?.candidateWindows,strata=panel?.strata
-  if(plan?.version!==1||!Array.isArray(plan.windows)||plan.windows.length!==count||
+  if(![1,2].includes(version)||plan?.version!==version||!Array.isArray(plan.windows)||plan.windows.length!==count||
+    (version===1?!!panel&&Object.hasOwn(panel,'revealOrderOrigin'):!['before-initial-scoring','historical-plan-upgrade'].includes(panel?.revealOrderOrigin))||
     panel?.probabilitySampling!==true||panel.featureVersion!==1||panel.inferenceTarget!=='declared-finite-panel'||
     !Array.isArray(pool)||pool.length!==poolCount||!Array.isArray(strata)||strata.length!==count||
     audit?.independent!==true||audit.overlaps?.length!==0||
@@ -290,6 +310,9 @@ export function validateFrozenSamplingPlan(plan,{durationSeconds,count,poolCount
       if(!Number.isSafeInteger(index)||index<0||index>=pool.length||members.has(index))fail()
       members.add(index)
     }
+    if(version===1?Object.hasOwn(s,'revealOrder'):
+      !Array.isArray(s.revealOrder)||s.revealOrder.length!==s.members.length||s.revealOrder[0]!==s.selected||
+      new Set(s.revealOrder).size!==s.members.length||!Array.from(s.revealOrder).every(index=>s.members.includes(index)))fail()
   }
   if(members.size!==pool.length)fail()
   const descriptor=plan.sourceContent
@@ -297,6 +320,25 @@ export function validateFrozenSamplingPlan(plan,{durationSeconds,count,poolCount
     !Array.isArray(descriptor.values)||descriptor.values.length!==6||
     !Array.from(descriptor.values).every(v=>Number.isFinite(v)&&v>=0&&v<=1))fail()
   return plan
+}
+
+function shuffleFrozenOrder(entries,draw,error){
+  for(let i=entries.length-1;i>0;i--){
+    const j=draw(i+1)
+    if(!Number.isSafeInteger(j)||j<0||j>i)throw new Error(error)
+    ;[entries[i],entries[j]]=[entries[j],entries[i]]
+  }
+  return entries
+}
+
+/** Keep the already uniformly selected first member. Randomize only unseen
+ * members, without candidate outcomes; the old plan remains unchanged. */
+export function freezeSamplingRevealOrder(plan,contract,draw,origin){
+  validateFrozenSamplingPlan(plan,{...contract,version:1})
+  const strata=plan.contentSampling.strata.map(s=>({...s,revealOrder:[s.selected,
+    ...shuffleFrozenOrder(s.members.filter(index=>index!==s.selected),draw,'Invalid stratum random draw')]}))
+  return validateFrozenSamplingPlan({...plan,version:2,
+    contentSampling:{...plan.contentSampling,strata,revealOrderOrigin:origin}},{...contract,version:2})
 }
 
 /** Freeze a uniformly randomized order of the already reserved blocks.
@@ -318,11 +360,7 @@ export function orderIndependentAuditPlan(plan,draw,replayWindows){
     })
     return {...plan,windows:ordered.map(row=>row.window),positions:ordered.map(row=>row.position)}
   }
-  for(let i=entries.length-1;i>0;i--){
-    const j=draw(i+1)
-    if(!Number.isSafeInteger(j)||j<0||j>i)throw new Error('Invalid audit random draw')
-    ;[entries[i],entries[j]]=[entries[j],entries[i]]
-  }
+  shuffleFrozenOrder(entries,draw,'Invalid audit random draw')
   return {...plan,windows:entries.map(row=>row.window),positions:entries.map(row=>row.position)}
 }
 
