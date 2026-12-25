@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { copyFile, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { GRAIN_REMOVAL_FILTER } from '@main/services/transcoding/GrainPolicy'
 import { resolve } from 'node:path'
@@ -113,6 +113,12 @@ it.skipIf(process.env.TOTALITY_FFMPEG_SMOKE !== '1')('matches independent primar
     ])
     expect(together).toEqual(separate)
     expect(together.every(scores => scores.vmafScores.length === 4 && scores.cambiScores.length === 4)).toBe(true)
+    // Reuse the actual native score vector to test the ordinary service's frame-count gate.
+    const service = new MeasuredOptimizationService({ getFFmpegPath: () => 'ffmpeg' }, runner)
+    const validator = service as unknown as {
+      validateFrameScores: (scores: typeof together[number], expectedFrames: number) => typeof together[number]
+    }
+    expect(() => validator.validateFrameScores(together[0], 5)).toThrow('VMAF scored 4 of 5 source frames')
     await expect(scorer.scoreMany([primary, { ...structural, window: { startSeconds: .5, durationSeconds: 1 } }]))
       .rejects.toThrow('identical input scope')
   } finally { await rm(directory, { recursive: true, force: true }) }
@@ -124,7 +130,7 @@ it.skipIf(process.env.TOTALITY_FFMPEG_SMOKE !== '1')('reuses a native lossless r
   try {
     const source = resolve(directory, 'source.nut')
     const runner = new ChildProcessMeasurementRunner()
-    await runner.run('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=size=128x96:rate=24',
+    await runner.run('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=size=320x240:rate=24',
       '-t', '2', '-c:v', 'ffv1', '-threads', '1', '-pix_fmt', 'yuv420p', source])
     const window = { startSeconds: .5, durationSeconds: 1 }
     const diagnostics = await runner.run('ffmpeg', ['-v', 'info', '-ss', '0.5', '-i', source,
@@ -133,13 +139,13 @@ it.skipIf(process.env.TOTALITY_FFMPEG_SMOKE !== '1')('reuses a native lossless r
     const timeBase = diagnostics.match(/config in time_base:\s*(\d+)\/(\d+)/)!
     const expected = { frames: 24, timestamps: Array.from({ length: 24 }, (_, index) => index / 24),
       timestampPrecisionSeconds: Number(timeBase[1]) / Number(timeBase[2]),
-      width: 128, height: 96, pixelFormat: 'yuv420p',
+      width: 320, height: 240, pixelFormat: 'yuv420p',
       colorRange: colorRange === 'unknown' ? undefined : colorRange }
     const commands: string[][] = []
     const service = new MeasuredOptimizationService({ getFFmpegPath: () => 'ffmpeg' }, {
-      run(binary, args, signal, cwd) {
+      run(binary, args, signal, cwd, diagnostic, progress) {
         commands.push(args)
-        return runner.run(binary, args, signal, cwd)
+        return runner.run(binary, args, signal, cwd, diagnostic, progress)
       },
     })
     const stages: string[] = []
@@ -154,6 +160,21 @@ it.skipIf(process.env.TOTALITY_FFMPEG_SMOKE !== '1')('reuses a native lossless r
     expect(await service.prepareVerifiedReferenceClip('ffmpeg', source, resolve(directory, 'range-mismatch.mkv'),
       window, { ...expected, colorRange: 'pc' }, undefined, stage => { stages.push(stage) })).toBe(false)
     expect(stages.at(-1)).toContain('colorRange')
+    // Both inputs are real lossless media; ordinary assessment must prove their native clips.
+    const output = resolve(directory, 'completed-output.nut')
+    await copyFile(source, output)
+    const request = { sourcePath: source, outputPath: output, outputDirectory: directory,
+      durationMs: 2000, samplePositions: [.25, .75], qualityProfile: 'balanced' as const }
+    const combined = await service.assessOutputQuality(request, 1, true)
+    expect(combined).toMatchObject({ windowCoverage: 'disjoint-samples', sampleCount: 2, frameCount: 48,
+      acceptanceEvaluated: false, publicationQualified: false, pooledStructuralVmaf: { frames: 48 } })
+    expect(combined.windows.map(({ startSeconds, durationSeconds, frames }) => ({ startSeconds, durationSeconds, frames })))
+      .toEqual([{ startSeconds: 0, durationSeconds: 1, frames: 24 }, { startSeconds: 1, durationSeconds: 1, frames: 24 }])
+    expect(combined.structuralWindows?.map(row => row.frames)).toEqual([24, 24])
+    const structural = await service.assessStructuralOutputQuality({ ...request, samplePositions: [.1, .2] }, 1)
+    expect(structural).toMatchObject({ windowCoverage: 'full-short-clip', sampleCount: 1, frameCount: 48,
+      acceptanceEvaluated: false, publicationQualified: false, pooledStructuralVmaf: { frames: 48 } })
+    expect(structural).not.toHaveProperty('vmafMean')
   } finally {
     await cache.dispose()
     await rm(directory, { recursive: true, force: true })
@@ -897,7 +918,7 @@ it('keeps displayed and grain-disabled VMAF diagnostics separate from acceptance
     expect(result.residualEnergy.synthesized?.normalizedRms).toEqual({ y: 2 / 255, u: 0, v: 1 / 255 })
     expect(run).toHaveBeenCalledTimes(4)
     expect(run.mock.calls[1][1]).toContain('-noauto_conversion_filters')
-    expect(run.mock.calls[1][1]).toContain('[0:v]trim=duration=1,settb=AVTB,setpts=N,format=pix_fmts=yuv420p[a];[1:v]trim=duration=1,settb=AVTB,setpts=N,format=pix_fmts=yuv420p[b];[a][b]psnr=shortest=1:repeatlast=0,metadata=print:file=-:direct=1')
+    expect(run.mock.calls[1][1]).toContain('[0:V:0]trim=duration=1,settb=AVTB,setpts=N,format=pix_fmts=yuv420p[a];[1:V:0]trim=duration=1,settb=AVTB,setpts=N,format=pix_fmts=yuv420p[b];[a][b]psnr=shortest=1:repeatlast=0,metadata=print:file=-:direct=1')
     run.mockResolvedValueOnce('frame:0 pts:0\nlavfi.psnr.mse.y=4')
     // A short or incomplete native diagnostic never becomes residual evidence.
     await expect(import('@main/services/MeasuredOptimizationService').then(({ parseNativeResidualMse }) =>
@@ -925,7 +946,7 @@ it('counts only explicit native AV1 grain side data and requires decoded-frame c
   expect(() => inspectGrainShowinfo([grain, grain, grain].join('\n'), [first, second])).toThrow('ambiguous')
 })
 
-it('assesses all selected completed-output windows without authorizing publication', async () => {
+it('rejects unproved native reference and overlapping assessment windows before scoring or publication', async () => {
   const directory = await mkdtemp(resolve(tmpdir(), 'optimstream-output-assessment-'))
   const video = { frames: 2, timestamps: [0, 0.5], timestampPrecisionSeconds: 0.001, durationSeconds: 1,
     width: 1920, height: 1080, pixelFormat: 'yuv420p', colorRange: 'tv', colorSpace: 'bt709',
@@ -937,57 +958,16 @@ it('assesses all selected completed-output windows without authorizing publicati
     measureFrameMetrics: (...args: unknown[]) => Promise<{ vmafScores: number[]; cambiScores: number[] }>
   }
   vi.spyOn(internal, 'getFilterListing').mockResolvedValue(' ... libvmaf VV->V\n T.. vaguedenoiser V->V')
-  const inspect = vi.spyOn(internal, 'inspectWindow').mockResolvedValue(video)
-  const score = vi.spyOn(internal, 'measureFrameMetrics').mockResolvedValueOnce({ vmafScores: [90, 92], cambiScores: [1, 2] })
-    .mockResolvedValueOnce({ vmafScores: [94, 96], cambiScores: [3, 4] })
-  vi.spyOn(service, 'getMeasurementFingerprint').mockResolvedValue('fixture')
-  try {
-    const result = await service.assessOutputQuality({
-      sourcePath: 'source.mkv', outputPath: 'encoded.mkv', outputDirectory: directory,
-      durationMs: 10000, samplePositions: [.2, .8], qualityProfile: 'balanced', referenceFilter: GRAIN_REMOVAL_FILTER,
-    }, 1)
-    expect(result).toMatchObject({ vmafMean: 93, vmafP5: 90, cambiMean: 2.5, sampleCount: 2, frameCount: 4,
-      acceptanceEvaluated: false, publicationQualified: false, measurementFingerprint: 'fixture' })
-    expect(inspect.mock.calls.map(args => args[4])).toEqual([GRAIN_REMOVAL_FILTER, undefined, GRAIN_REMOVAL_FILTER, undefined])
-    expect(score.mock.calls.map(args => [args[8], args[9]])).toEqual([[1.5, GRAIN_REMOVAL_FILTER], [7.5, GRAIN_REMOVAL_FILTER]])
-    await expect(service.verifyOutputQuality({ sourcePath: 'source.mkv', outputPath: 'encoded.mkv', outputDirectory: directory,
-      durationMs: 10000, samplePositions: [.2], qualityProfile: 'balanced', referenceFilter: GRAIN_REMOVAL_FILTER })).rejects.toThrow('refusing output activation')
-  } finally { await rm(directory, { recursive: true, force: true }) }
-})
-
-it('scores a short overlapping window plan once and rejects overlap beyond the assessment budget', async () => {
-  const directory = await mkdtemp(resolve(tmpdir(), 'optimstream-output-coverage-'))
-  const video = { frames: 2, timestamps: [0, .5], timestampPrecisionSeconds: .001, durationSeconds: 1,
-    width: 1920, height: 1080, pixelFormat: 'yuv420p', colorRange: 'tv', colorSpace: 'bt709',
-    colorTransfer: 'bt709', colorPrimaries: 'bt709' }
-  const service = new MeasuredOptimizationService({ getFFmpegPath: () => 'ffmpeg' }, { run: async () => '' })
-  const internal = service as unknown as {
-    getFilterListing: () => Promise<string>
-    inspectWindow: (...args: unknown[]) => Promise<typeof video>
-    measureFrameMetrics: (...args: unknown[]) => Promise<{ vmafScores: number[]; cambiScores: number[] }>
-  }
-  vi.spyOn(internal, 'getFilterListing').mockResolvedValue(' ... libvmaf VV->V\n T.. vaguedenoiser V->V')
   vi.spyOn(internal, 'inspectWindow').mockResolvedValue(video)
-  const score = vi.spyOn(internal, 'measureFrameMetrics').mockResolvedValue({ vmafScores: [95, 95], cambiScores: [1, 1] })
-  vi.spyOn(service, 'getMeasurementFingerprint').mockResolvedValue('fixture')
-  const request = { sourcePath: 'source.mkv', outputPath: 'encoded.mkv', outputDirectory: directory,
-    durationMs: 1000, samplePositions: [.1, .2], qualityProfile: 'balanced' as const }
+  const score = vi.spyOn(internal, 'measureFrameMetrics')
+  const request = { sourcePath: resolve(directory, 'missing-source.mkv'), outputPath: resolve(directory, 'missing-output.mkv'),
+    outputDirectory: directory, durationMs: 10000, samplePositions: [.2, .8], qualityProfile: 'balanced' as const,
+    referenceFilter: GRAIN_REMOVAL_FILTER }
   try {
-    const result = await service.assessOutputQuality(request, 1)
-    expect(result).toMatchObject({ windowCoverage: 'full-short-clip', frameCount: 2, sampleCount: 1 })
-    expect(score).toHaveBeenCalledTimes(1)
-    expect(result.windows[0]).toMatchObject({ startSeconds: 0, durationSeconds: 1 })
-    const combined=await service.assessOutputQuality(request,1,true)
-    score.mockClear()
-    const structural=await service.assessStructuralOutputQuality(request,1)
-    expect(structural).toMatchObject({pooledStructuralVmaf:combined.pooledStructuralVmaf,
-      metricBasis:combined.metricBasis,measurementFingerprint:combined.measurementFingerprint,frameCount:2})
-    expect(structural).not.toHaveProperty('vmafMean')
-    expect(score).toHaveBeenCalledTimes(1)
-    expect(score.mock.calls[0]?.[9]).toBe(GRAIN_REMOVAL_FILTER)
-    await expect(service.assessOutputQuality({ ...request, durationMs: 10000, samplePositions: [.1, .1] }, 1)).rejects.toThrow('overlap')
-    score.mockResolvedValueOnce({ vmafScores: [95], cambiScores: [1] })
-    await expect(service.assessOutputQuality(request, 1)).rejects.toThrow('one score per aligned frame')
+    await expect(service.assessOutputQuality(request, 1)).rejects.toThrow('Verified native scoring reference unavailable')
+    await expect(service.assessOutputQuality({ ...request, samplePositions: [.1, .1] }, 1)).rejects.toThrow('overlap')
+    await expect(service.verifyOutputQuality(request)).rejects.toThrow('refusing output activation')
+    expect(score).not.toHaveBeenCalled()
   } finally { await rm(directory, { recursive: true, force: true }) }
 })
 
@@ -1106,6 +1086,9 @@ it('uses one score aggregation rule for full, partial and diagnostic frame evide
   const scores = [100, 80, 90, 98]
   expect(summarizeFrameScores(scores, [0, 2, 4, 6])).toEqual({ vmafMean: 92, vmafP5: 80, cambiMean: 3 })
   expect(scores).toEqual([100, 80, 90, 98])
+  const frames = 172_800, lows = 8_641
+  expect(summarizeFrameScores(Array.from({ length: frames }, (_, i) => i < lows ? 70 : 99),
+    Array(frames).fill(2))).toEqual({ vmafMean: (70 * lows + 99 * (frames - lows)) / frames, vmafP5: 70, cambiMean: 2 })
   for (const [vmaf, cambi] of [[[], []], [[90], []], [[101], [0]], [[90], [-1]], [[NaN], [0]], [Array(1), [0]], [[90], Array(1)]]) {
     expect(() => summarizeFrameScores(vmaf, cambi)).toThrow('outside the model range')
   }
@@ -1248,6 +1231,9 @@ it('pools denoised frame scores rather than taking a percentile of window percen
   expect(poolMeasuredStructuralVmaf(samples,[10,90])).toEqual({frames:100,vmafMean:90,vmafP5:90})
   expect(poolMeasuredStructuralVmaf(samples,[10,91])).toBeUndefined()
   expect(poolMeasuredStructuralVmaf(samples.slice(0,1),[10,90])).toBeUndefined()
+  const frames = 172_800, lows = 8_641
+  const long = sample(0, Array.from({ length: frames }, (_, i) => i < lows ? 75 : 97))
+  expect(poolMeasuredStructuralVmaf([long], [frames])).toEqual({ frames, vmafMean: (75 * lows + 97 * (frames - lows)) / frames, vmafP5: 75 })
 })
 
 it('parses bounded source content and chooses distinct representative clusters',()=>{
@@ -1592,35 +1578,6 @@ it('preserves the ordinary media cap and error tail when native diagnostics stre
   expect(error).toMatchObject({code:23,stderr:expect.stringMatching(/final diagnostic$/)})
   expect(error.stderr).toHaveLength(64)
   expect(chunks).toBeGreaterThan(5 * 1024 * 1024)
-})
-
-it('pools every primary and structural score on a 172,800-frame output window', async () => {
-  const directory = await mkdtemp(resolve(tmpdir(), 'optimstream-long-output-'))
-  const frames=172_800, durationSeconds=7_200, lows=8_641
-  const video = { frames, timestamps: Array.from({length:frames},(_,i)=>i/24), timestampPrecisionSeconds:1/24,
-    durationSeconds,width:1920,height:1080,pixelFormat:'yuv420p',colorRange:'tv',colorSpace:'bt709',
-    colorTransfer:'bt709',colorPrimaries:'bt709' }
-  const service = new MeasuredOptimizationService({getFFmpegPath:()=> 'ffmpeg'},{run:async()=>''})
-  const internal=service as unknown as {
-    getFilterListing:()=>Promise<string>
-    inspectWindow:()=>Promise<typeof video>
-    measureFrameMetrics:()=>Promise<{vmafScores:number[];cambiScores:number[]}>
-  }
-  vi.spyOn(internal,'getFilterListing').mockResolvedValue(' ... libvmaf VV->V\n T.. vaguedenoiser V->V')
-  vi.spyOn(internal,'inspectWindow').mockResolvedValue(video)
-  const scores=vi.spyOn(internal,'measureFrameMetrics').mockResolvedValueOnce({
-    vmafScores:Array.from({length:frames},(_,i)=>i<lows?70:99),cambiScores:Array(frames).fill(2)
-  }).mockResolvedValueOnce({
-    vmafScores:Array.from({length:frames},(_,i)=>i<lows?75:97),cambiScores:Array(frames).fill(1)
-  })
-  vi.spyOn(service,'getMeasurementFingerprint').mockResolvedValue('fixture')
-  try {
-    const result=await service.assessOutputQuality({sourcePath:'source.mkv',outputPath:'encoded.mkv',
-      outputDirectory:directory,durationMs:durationSeconds*1000,samplePositions:[.5],qualityProfile:'balanced'},durationSeconds,true)
-    expect(result).toMatchObject({frameCount:frames,vmafMean:(70*lows+99*(frames-lows))/frames,vmafP5:70,cambiMean:2,
-      pooledStructuralVmaf:{frames,vmafMean:(75*lows+97*(frames-lows))/frames,vmafP5:75}})
-    expect(scores).toHaveBeenCalledTimes(2)
-  } finally { await rm(directory,{recursive:true,force:true}) }
 })
 
 it('checks exact configured VMAFx decoder listing without implying bitstream qualification', async () => {
