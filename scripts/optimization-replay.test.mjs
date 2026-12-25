@@ -2365,6 +2365,26 @@ test('export stage reports completion and rejects a result produced after cancel
   assert.ok(events.filter(row => row.event === 'export-stage-end').every(row => row.wallMs >= 0))
 })
 
+test('export allowances are optional, aggregated across attempts, and respect parent cancellation', async () => {
+  const { createExportStageBudget }=await import('./optimization-measure-synthetic.mjs')
+  let now=0
+  const deadlines=[],events=[]
+  const controller=new AbortController()
+  const spend=createExportStageBudget({encodeTimeoutMs:2400000,verificationTimeoutMs:null,parentSignal:controller.signal,
+    now:()=>now,deadlineSignal:(ms,parent)=>{
+      deadlines.push(ms)
+      return AbortSignal.any([parent,AbortSignal.timeout(ms)])
+    }})
+  const trace=(event,details)=>events.push([event,details.stage,details.timeoutMs])
+  await assert.rejects(spend('encoding',async()=>{now+=1200000;throw Error('failed candidate')},trace),/failed candidate/)
+  assert.equal(await spend('encoding',async()=>{now+=1200000;return 1},trace),1)
+  await assert.rejects(spend('encoding',async()=>{throw Error('must not dispatch')},trace),/encoding budget exhausted/)
+  assert.equal(await spend('verification',async signal=>{assert.equal(signal,controller.signal);now+=3600000;return 2},trace),2)
+  assert.deepEqual(deadlines,[2400000,1200000])
+  assert.deepEqual(events,[['export-budget','encoding',2400000],['export-budget','encoding',1200000],['export-budget','verification',null]])
+  controller.abort(new Error('caller disconnected'))
+  await assert.rejects(spend('verification',async()=>{throw Error('must not dispatch')},trace),/caller disconnected/)
+})
 test('standalone export timeout options require output and positive bounded integers', () => {
   for (const flag of ['--encode-timeout-seconds', '--verification-timeout-seconds']) {
     const noOutput = runResearch(['--measure-file', path.resolve('fixture.mkv'), flag, '600'])

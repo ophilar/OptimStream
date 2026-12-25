@@ -45,6 +45,16 @@ test('output and retained review contracts preserve existing boundaries', () => 
   assert.equal(productionRequest.safeParse({ ...minimal, reviewDirectory: review.reviewDirectory }).success, false)
 })
 
+test('direct output admits the same explicit stage allowances as selected output', () => {
+  const outputPath = path.resolve('output.mkv')
+  const timed = { ...minimal, outputPath, encodeTimeoutSeconds: 2400, verificationTimeoutSeconds: 3600 }
+  assert.deepEqual(productionRequest.parse(timed), timed)
+  for (const field of ['encodeTimeoutSeconds', 'verificationTimeoutSeconds']) {
+    for (const invalid of [0, 1.5, 86401, '600'])
+      assert.equal(productionRequest.safeParse({ ...timed, [field]: invalid }).success, false)
+    assert.equal(productionRequest.safeParse({ ...minimal, [field]: 2400 }).success, false)
+  }
+})
 test('identity-only operation accepts only source binding inputs', () => {
   const request = { ...minimal, operation: 'identify-source' }
   assert.deepEqual(productionRequest.parse(request), request)

@@ -7,11 +7,14 @@ import { isOptimizationMetricBasis, sameOptimizationMetricContract } from '../ma
 export const codec = z.enum(['hevc', 'av1'])
 export const protocolVersion = 2
 const absoluteLocalPath = z.string().refine(value => path.isAbsolute(value), 'Expected an absolute path')
+const exportBudgetSeconds = z.number().int().min(1).max(86400).optional()
 export const optimizeRequest = z.strictObject({
   protocolVersion: z.literal(protocolVersion),
   sourcePath: absoluteLocalPath,
   expectedSourceKey: z.string().regex(/^[a-f0-9]{64}$/).optional(),
   outputPath: absoluteLocalPath.optional(),
+  encodeTimeoutSeconds: exportBudgetSeconds,
+  verificationTimeoutSeconds: exportBudgetSeconds,
   reviewDirectory: absoluteLocalPath.optional(),
   reviewResume: z.strictObject({
     scope: z.string().regex(/^[a-f0-9]{64}$/),
@@ -55,6 +58,8 @@ export const optimizeRequest = z.strictObject({
     ctx.addIssue({ code: 'custom', message: 'A GPU ID requires hardware encoder policy' })
   if (Boolean(request.ffmpegPath) !== Boolean(request.ffprobePath))
     ctx.addIssue({ code: 'custom', message: 'FFmpeg and FFprobe paths must be supplied together' })
+  if (!request.outputPath && (request.encodeTimeoutSeconds !== undefined || request.verificationTimeoutSeconds !== undefined))
+    ctx.addIssue({ code: 'custom', message: 'Export timeouts require an output path' })
   if (request.outputPath && request.videoRateCeiling !== undefined)
     ctx.addIssue({ code: 'custom', message: 'A video-rate ceiling is a measurement-only constraint' })
   if (request.outputPath && request.outputContainer && path.extname(request.outputPath).toLowerCase() !== '.' + request.outputContainer)
@@ -137,8 +142,8 @@ export const encodeSelectionRequest = z.strictObject({
   protocolVersion: z.literal(protocolVersion), operation: z.literal('encode-selection'),
   sourcePath: absoluteLocalPath, outputPath: absoluteLocalPath, expectedSourceKey: digest,
   selection: selectionReceipt,
-  encodeTimeoutSeconds: z.number().int().min(1).max(86400).optional(),
-  verificationTimeoutSeconds: z.number().int().min(1).max(86400).optional(),
+  encodeTimeoutSeconds: exportBudgetSeconds,
+  verificationTimeoutSeconds: exportBudgetSeconds,
   ffmpegPath: z.union([absoluteLocalPath,z.literal('ffmpeg')]).optional(),
   ffprobePath: z.union([absoluteLocalPath,z.literal('ffprobe')]).optional(),
 }).superRefine((request,ctx)=>{

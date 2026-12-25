@@ -3,7 +3,7 @@ import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { GRAIN_REMOVAL_FILTER } from '@main/services/transcoding/GrainPolicy'
 import { resolve } from 'node:path'
-import { MediaProcessExitError, OptimStreamTerminationError, runOptimStreamMediaProcess } from '@main/services/transcoding/OptimStreamMediaProcess'
+import { MediaProcessExitError, OptimStreamTerminationError, createMediaProcessDeadlineSignal, runOptimStreamMediaProcess } from '@main/services/transcoding/OptimStreamMediaProcess'
 import { createOptimizationDeviceScheduler, runOptimizationProbeBatch } from '@main/services/OptimizationEngine'
 import { FfmpegMeasuredSampleEncoder } from '@main/services/transcoding/MeasuredSampleEncoder'
 import { FfmpegFrameMetricScorer, VmafxFrameMetricScorer } from '@main/services/transcoding/FrameMetricScorer'
@@ -1506,6 +1506,39 @@ it('streams >4 MiB of frame diagnostics without changing timestamp, color, check
   expect(()=>{oversized.consume('a'.repeat(100*1024));oversized.consume('a'.repeat(40*1024))}).toThrow(/diagnostic line exceeded/)
 })
 
+it('honors one explicitly budgeted media lifetime without a hidden per-child cap', async () => {
+  const timeout = vi.spyOn(AbortSignal, 'timeout')
+  try {
+    const signal = createMediaProcessDeadlineSignal(4000)
+    const result = await runOptimStreamMediaProcess(process.execPath, ['-e', "setTimeout(()=>console.log('finished'), 50)"], signal)
+    expect(result.stdout.trim()).toBe('finished')
+    expect(timeout.mock.calls.map(([ms]) => ms)).toEqual([4000])
+    const parent = new AbortController()
+    const explicit = createMediaProcessDeadlineSignal(4000, parent.signal)
+    const stopped = new Error('caller cancelled')
+    const pending = runOptimStreamMediaProcess(process.execPath, ['-e', "setInterval(()=>{},100)"], explicit)
+    setTimeout(() => parent.abort(stopped), 100)
+    await expect(pending).rejects.toBe(stopped)
+    expect(timeout.mock.calls.map(([ms]) => ms)).toEqual([4000, 4000])
+    const cancellationOnly = new AbortController()
+    await runOptimStreamMediaProcess(process.execPath, ['-e', "console.log('finished')"], cancellationOnly.signal)
+    expect(timeout.mock.calls.map(([ms]) => ms)).toEqual([4000, 4000, 30 * 60 * 1000])
+  } finally { timeout.mockRestore() }
+})
+
+it('an explicit deadline still bounds real progressing and stalled child processes', async () => {
+  const signal = createMediaProcessDeadlineSignal(1200)
+  const pending = runOptimStreamMediaProcess(process.execPath,
+    ['-e', "let n=0;setInterval(()=>console.log(++n),40)"], signal, undefined,
+    { inactivityTimeoutMs: 1000, onStdout: (_chunk, heartbeat) => heartbeat() })
+  await expect(pending).rejects.toBeInstanceOf(DOMException)
+  expect(signal.aborted).toBe(true)
+  const generous = createMediaProcessDeadlineSignal(4000)
+  await expect(runOptimStreamMediaProcess(process.execPath,
+    ['-e', "setInterval(()=>console.log('unchanged'),40)"], generous, undefined,
+    { inactivityTimeoutMs: 500, onStdout: () => {} })).rejects.toThrow(/stopped advancing/)
+  expect(generous.aborted).toBe(false)
+})
 it('preserves the ordinary media cap and error tail when native diagnostics stream', async () => {
   const child = ['-e', "process.stderr.write('z'.repeat(5 * 1024 * 1024) + ' final diagnostic', () => { process.exitCode = 23 })"]
   await expect(runOptimStreamMediaProcess(process.execPath,child)).rejects.toThrow(/exceeded 4 MiB/)

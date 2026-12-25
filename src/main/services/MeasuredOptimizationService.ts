@@ -9,6 +9,7 @@ import { requireFfmpegFilters, parseFfmpegFilterNames, ffmpegVersionEvidence } f
 import { ensureOptimStreamWindowsAffinity, withOptimStreamCpuBudget, withSingleThreadX265Pool } from './transcoding/FfmpegCpuBudget'
 import { isMediaDecodeFailure, MediaProcessExitError, OptimStreamTerminationError, runOptimStreamMediaProcess, scopeLocalMediaInputs } from './transcoding/OptimStreamMediaProcess'
 export { runOptimStreamMediaProcess, scopeLocalMediaInputs, withSingleThreadX265Pool }
+export { createMediaProcessDeadlineSignal } from './transcoding/OptimStreamMediaProcess'
 export { isMediaDecodeFailure } from './transcoding/OptimStreamMediaProcess'
 export { OptimStreamTerminationError, MediaProcessExitError }
 import { isNativeVmafModel, isSdrVmafV1Model, normalizeScoringSar, scoringViewingGeometry, isCambiEncoding, sameCambiEncoding, type CambiEncoding } from './OptimizationMetricContract.mjs'

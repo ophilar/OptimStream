@@ -1287,6 +1287,23 @@ export async function preflightOptimStreamOutputDelivery(outputDirectory) {
   }
 }
 
+/** One aggregate allowance per export stage across all attempts. Without an
+ * explicit total, the child operation retains its configured progress/stall
+ * or opaque-process supervision, rather than acquiring a hidden job cap. */
+export function createExportStageBudget({encodeTimeoutMs,verificationTimeoutMs,parentSignal,deadlineSignal,now=()=>performance.now()}){
+  const remaining={encoding:encodeTimeoutMs,verification:verificationTimeoutMs}
+  const cancellation=parentSignal??new AbortController().signal
+  return async (kind,work,trace)=>{
+    const allowance=remaining[kind]
+    if(allowance!==null&&allowance<1)throw new DOMException(`OptimStream ${kind} budget exhausted`,'TimeoutError')
+    const started=now()
+    const timeoutMs=allowance===null?null:Math.floor(allowance)
+    const signal=timeoutMs===null?cancellation:deadlineSignal(timeoutMs,parentSignal)
+    trace?.('export-budget',{stage:kind,timeoutMs})
+    try{signal.throwIfAborted();return await work(signal)}
+    finally{if(allowance!==null)remaining[kind]-=now()-started}
+  }
+}
 export async function runLocalExportStage(stage, signal, trace, work) {
   const startedAt = performance.now()
   trace?.('export-stage-start', { stage })
@@ -5389,23 +5406,19 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         await preflightOptimStreamOutputDelivery(outputDirectory)
         const space = await statfs(outputDirectory, { bigint: true })
         if (space.bavail * space.bsize < input.size) throw new Error('Not enough free space to stage a verified output')
-        const encodeTimeoutMs = (modules.options.encodeTimeoutSeconds ?? 600) * 1000
-        const verificationTimeoutMs = (modules.options.verificationTimeoutSeconds ?? 600) * 1000
-        const remaining = { encoding: encodeTimeoutMs, verification: verificationTimeoutMs }
+        const encodeTimeoutMs = modules.options.encodeTimeoutSeconds===undefined?null:modules.options.encodeTimeoutSeconds*1000
+        const verificationTimeoutMs = modules.options.verificationTimeoutSeconds===undefined?null:modules.options.verificationTimeoutSeconds*1000
+        const exportBudget=createExportStageBudget({encodeTimeoutMs,verificationTimeoutMs,parentSignal,
+          deadlineSignal:measurement.createMediaProcessDeadlineSignal})
         let activeBudget
         let timingAnalysis, sourceRetainedMetrics
         let currentValidation = validation
         const auditedRejections = new Set()
-        // These are job allowances, not fresh timers per candidate. Selection,
-        // extra audit probes and output checks all spend the verification allowance.
-        const spend = async (kind, work) => {
-          if (remaining[kind] < 1) throw new DOMException(`OptimStream ${kind} budget exhausted`, 'TimeoutError')
-          const started = performance.now()
-          activeBudget = kind
-          signal = within(AbortSignal.timeout(Math.floor(remaining[kind])))
-          trace?.('export-budget', { stage: kind, timeoutMs: Math.floor(remaining[kind]) })
-          try { return await work() }
-          finally { remaining[kind] -= performance.now() - started }
+        // Selection, extra audit probes and output checks all spend the same
+        // explicitly supplied verification allowance across candidates.
+        const spend = (kind,work)=>{
+          activeBudget=kind
+          return exportBudget(kind,stageSignal=>{signal=stageSignal;return work()},trace)
         }
         const findNext = async () => {
           const rejected = new Set(outputRejections.map(row => row.coordinate))

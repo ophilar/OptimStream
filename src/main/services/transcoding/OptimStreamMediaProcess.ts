@@ -6,6 +6,18 @@ import { sameOptimStreamSourceStat } from './OptimStreamSourceIdentity.mjs'
 
 const MAX_DIAGNOSTIC_BYTES = 4 * 1024 * 1024
 const PROCESS_TIME_LIMIT_MS = 30 * 60 * 1_000
+// Provenance only: the caller owns the aggregate remaining allowance. A
+// cancellation-only signal must not disable opaque-child supervision.
+const callerDeadlineSignals = new WeakSet<AbortSignal>()
+
+export function createMediaProcessDeadlineSignal(remainingMs: number, parent?: AbortSignal): AbortSignal {
+  if (!Number.isSafeInteger(remainingMs) || remainingMs <= 0)
+    throw new Error('Media process deadline requires a positive remaining allowance')
+  const timeout = AbortSignal.timeout(remainingMs)
+  const signal = parent ? AbortSignal.any([parent, timeout]) : timeout
+  callerDeadlineSignals.add(signal)
+  return signal
+}
 const TERMINATION_TIME_LIMIT_MS = 5_000
 let terminationFailure: OptimStreamTerminationError | undefined
 
@@ -105,7 +117,7 @@ export async function runOptimStreamMediaProcess(binary: string, args: readonly 
   if (onStderr && !(Number.isSafeInteger(stderrTailBytes) && stderrTailBytes! > 0 && stderrTailBytes! <= MAX_DIAGNOSTIC_BYTES)) {
     throw new Error('Streamed media diagnostics require a bounded error tail')
   }
-  const deadline = inactivityTimeoutMs === undefined ? AbortSignal.timeout(PROCESS_TIME_LIMIT_MS) : undefined
+  const deadline = inactivityTimeoutMs === undefined && !(signal && callerDeadlineSignals.has(signal)) ? AbortSignal.timeout(PROCESS_TIME_LIMIT_MS) : undefined
   const lifetime = signal && deadline ? AbortSignal.any([signal, deadline]) : signal ?? deadline
   lifetime?.throwIfAborted()
   const startedAt = performance.now()
