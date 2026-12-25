@@ -788,6 +788,30 @@ describe('selectMeasuredCandidate', () => {
     expect(nextCandidateSearch(domain, contradictory, 'balanced')).toEqual([domain[2]])
   })
 
+  it.each(['x265', 'nvenc_h265', 'nvenc_av1'])('refines a half-step boundary and contradictory gap on the %s lattice', encoder => {
+    const family = { encoder, preset: encoder === 'x265' ? 'medium' : 'p6' }
+    const domain = [18, 18.5, 19].map(quality => ({ ...family, quality }))
+    const strong = candidate({ ...domain[0], vmafMean: 97, vmafP5: 95 })
+    const weak = candidate({ ...domain[2], vmafMean: 92, vmafP5: 88 })
+    const attempted = new Set([candidateEncodingKey(strong), candidateEncodingKey(weak)])
+    expect(nextCandidateSearch(domain, [strong, weak], 'balanced', Infinity, undefined, attempted)).toEqual([domain[1]])
+    expect(nextCandidateSearch([domain[0], domain[2]], [strong, weak], 'balanced')).toEqual([domain[1]])
+    const offset = [18.5, 19.5, 20.5].map(quality => ({ ...family, quality }))
+    const offsetMeasured = [candidate({ ...offset[0], vmafMean: 97, vmafP5: 95 }), candidate({ ...offset[2], vmafMean: 92, vmafP5: 88 })]
+    expect(nextCandidateSearch([offset[0], offset[2]], offsetMeasured, 'balanced')).toEqual([offset[1]])
+    const misses = [candidate({ ...domain[0], vmafMean: 90, vmafP5: 85 }), candidate({ ...domain[2], vmafMean: 93, vmafP5: 89 })]
+    expect(nextCandidateSearch(domain, misses, 'balanced', Infinity, undefined, attempted)).toEqual([domain[1]])
+  })
+
+  it('retains the integer lattice for QSV quality refinement', () => {
+    const family = { encoder: 'qsv_h265', preset: 'medium' }
+    const domain = [18, 19, 20].map(quality => ({ ...family, quality }))
+    const measured = [candidate({ ...domain[0], vmafMean: 97, vmafP5: 95 }), candidate({ ...domain[2], vmafMean: 92, vmafP5: 88 })]
+    expect(nextCandidateSearch(domain, measured, 'balanced')).toEqual([domain[1]])
+    const adjacent = [measured[0], candidate({ ...domain[1], vmafMean: 92, vmafP5: 88 })]
+    expect(nextCandidateSearch(domain.slice(0, 2), adjacent, 'balanced')).toEqual([])
+  })
+
   it('bounds contradictory quality measurements instead of enumerating every integer quality', () => {
     const domain: CandidateEncodingParameters[] = [18, 22, 26, 30, 34].map(quality => ({ encoder: 'x265', preset: 'medium', quality }))
     const measured = [

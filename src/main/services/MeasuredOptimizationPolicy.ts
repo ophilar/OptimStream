@@ -34,7 +34,7 @@ export { OPTIMIZATION_QUALITY_PROFILES, type OptimizationQualityProfile } from '
 // Version 36 binds model-aware active-picture geometry; version 37 binds encoded-side integrated CAMBI.
 // Version 38 binds stock seekable local decoding and mandatory verified native scoring references.
 export const MEASUREMENT_VERSION = 38
-export const OPTIMIZATION_SEARCH_VERSION = 89
+export const OPTIMIZATION_SEARCH_VERSION = 90
 export const OPTIMSTREAM_DEFAULT_SEARCH_BUDGET_MS = 5 * 60 * 1000
 /** Hard bound on expensive full-sample evaluations in each encoder/preset domain. */
 export const MAX_MEASURED_CANDIDATES_PER_PRESET = 5
@@ -658,14 +658,16 @@ export function nextCandidateSearch(
     // Partial windows do not measure the same population and cannot establish a numeric trend.
     const complete = ordered.filter(candidate => !candidate.incompleteMeasurement)
     const contradictory = passTransitions > 1 || complete.some((candidate, index) => index > 0 && (candidate.vmafMean > complete[index - 1].vmafMean || candidate.vmafP5 > complete[index - 1].vmafP5))
+    const qualityStep = optimStreamQualityStep(presetCandidate.encoder, presetCandidate.measuredRateControlMode)
+    const qualityMidpoint = (low: number, high: number) => Math.floor((low + high) / (2 * qualityStep)) * qualityStep
     // Agreeing anchors are not proof about an unmeasured interval. Reuse one
     // deterministic gap exploration rule for plateaus and contradictory results.
     const widestGap = (upper = qualities[qualities.length - 1]) => {
       const anchors = [...new Set([qualities[0], ...[...tested].filter(quality => quality <= upper), upper])].sort((a, b) => a - b)
       const gaps = anchors.slice(1).map((high, index) => ({
-        width: high - anchors[index], midpoint: Math.floor((anchors[index] + high) / 2),
+        width: high - anchors[index], midpoint: qualityMidpoint(anchors[index], high),
       }))
-      return gaps.filter(gap => gap.width > 1).sort((left, right) => right.width - left.width || left.midpoint - right.midpoint)[0]?.midpoint
+      return gaps.filter(gap => gap.width > qualityStep).sort((left, right) => right.width - left.width || left.midpoint - right.midpoint)[0]?.midpoint
     }
     if (!passFlags.some(Boolean)) {
       // Lower native CQ/CRF is the quality-improving direction of the
@@ -691,7 +693,7 @@ export function nextCandidateSearch(
     }
     for (let index = 1; index < gateObservations.length; index += 1) {
       if (passFlags[index] !== passFlags[index - 1]) {
-        const midpoint = Math.floor((gateObservations[index].quality + gateObservations[index - 1].quality) / 2)
+        const midpoint = qualityMidpoint(gateObservations[index - 1].quality, gateObservations[index].quality)
         if (!tested.has(midpoint)) next.add(midpoint)
       }
     }
