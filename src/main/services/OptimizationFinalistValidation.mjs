@@ -92,9 +92,10 @@ export function createOptimizationTimeBudget(totalMs, { reserveFinalist = true, 
     get searchSignal() { return searchSignal }, validationSignal,
     // The caller must have settled its held-out panel. Only the tuning
     // deadline is reopened; both passes share the original total deadline.
-    resumeTuningAfterAudit() {
-      if (!evidenceDrivenReserve || !reserveMs || !tuningController || validationSignal.aborted ||
+    resumeTuningAfterAudit(allowSettledZeroReserve=false) {
+      if (!evidenceDrivenReserve || !tuningController || validationSignal.aborted ||
           performance.now() >= startedAt + totalMs) return false
+      if(!reserveMs)return allowSettledZeroReserve&&!searchSignal.aborted
       clear()
       reserveMs = 0
       tuningController = new AbortController()
@@ -125,12 +126,14 @@ export function createOptimizationTimeBudget(totalMs, { reserveFinalist = true, 
 /** Reopen the same tuning budget only after a complete panel. Further
  * cycles require a strictly larger set of exact settled audit receipts;
  * cache-only reranking or unproductive work cannot repeat the handoff.
- * A fully admitted ordinary staging panel must be finalized instead of
- * exposing its useful result to further optional search. */
+ * A validated staging panel can only reopen after its exact selection
+ * receipts were durably sealed by the producer. The existing acquisition
+ * and reserve admission policies price each optional action in runCycle. */
 export async function recycleProgressiveAuditReserve(budget,state,runCycle){
-  while(state.blockedByReserve&&state.panel?.status==='panel-observed'&&state.stagingApproval?.status!=='validated'){
+  while(state.blockedByReserve&&state.panel?.status==='panel-observed'&&
+      (state.stagingApproval?.status!=='validated'||hasSealedFinalistPanel(state))){
     const releasedReserveMs=budget.reserveMs
-    if(!budget.resumeTuningAfterAudit())break
+    if(!budget.resumeTuningAfterAudit(hasSealedFinalistPanel(state)))break
     const next=await runCycle(state,{releasedReserveMs,remainingMs:Math.max(0,budget.tuningDeadline-performance.now())})
     const newAuditEvidence=next.settledAudits>state.settledAudits
     state=next
@@ -685,11 +688,84 @@ export function initialIndependentPanelHandoff({stagingDiscovery,evidenceDrivenR
     Number.isFinite(panel.plan.reserveMs)&&panel.plan.reserveMs>0&&panel.plan.reserveMs<=remainingMs)
 }
 
+/** Commit the existing immutable selection approval identities atomically.
+ * The caller has already verified all exact observation pins. Do not admit
+ * partial receipt sets or trust a write without readback. */
+export async function persistQualifiedSelectionApprovals(store,approval,receipts){
+  const keys=approval?.keys
+  if(approval?.status!=='validated'||!Array.isArray(keys)||!keys.length||
+      receipts.length!==keys.length||new Set(receipts.map(row=>row.candidateKey)).size!==keys.length||
+      !keys.every(key=>receipts.some(row=>row.candidateKey===key)))return []
+  const identities=receipts.map(receipt=>optimStreamMeasurementKey(selectionApprovalBinding(receipt)))
+  await store.recordSelectionApprovals(identities)
+  for(const identity of identities)
+    if(!await store.hasSelectionApproval(identity))throw new Error('Selected approval persistence could not be verified')
+  return receipts
+}
+/** The producer must already have persisted and read back these receipts.
+ * Check correspondence here; this does not itself create authorization. */
+export function hasSealedFinalistPanel(state) {
+  const keys=state?.stagingApproval?.keys
+  const receipts=state?.sealedReceipts
+  return state?.stagingApproval?.status==='validated'&&Array.isArray(keys)&&keys.length>0&&
+    Array.isArray(state.panel?.set?.keys)&&state.panel.set.keys.length===keys.length&&keys.every(key=>state.panel.set.keys.includes(key))&&
+    Array.isArray(receipts)&&receipts.length===keys.length&&new Set(keys).size===keys.length&&
+    new Set(receipts.map(receipt=>receipt.candidateKey)).size===keys.length&&
+    keys.every(key=>receipts.some(receipt=>receipt.candidateKey===key))
+}
+
+/** Re-select from the union of already independently qualified candidates.
+ * Every selected row retains its exact producer receipt; a changed quality
+ * anchor or speed role is decided by the existing selector, not a signed
+ * hypervolume comparison across different anchors. No new sample is implied. */
+export function selectSealedFinalistUnion(previous,next,options) {
+  if(!hasSealedFinalistPanel(previous)||!hasSealedFinalistPanel(next))return undefined
+  const old=previous.panel?.set, replacement=next.panel?.set
+  if(!old||!replacement||!Array.isArray(old.axes)||!Array.isArray(replacement.axes)||JSON.stringify(old.axes)!==JSON.stringify(replacement.axes)||
+      old.effortReference!==replacement.effortReference||
+      previous.stagingApproval.scope!==next.stagingApproval.scope)return undefined
+  // Audit scope itself is a per-coordinate observation pin. The other
+  // producer fields below define the shared comparison contract.
+  const common=['sourceKey','measurementScope','measurementVersion','searchVersion','capabilityFingerprint',
+    'measurementFingerprint','qualityProfile','grainPolicy','outputContainer','encoderPolicy','gpuId',
+    'targetCodec','sampleDurationSeconds','qualification','qualificationScope','calibrationFingerprint',
+    'samplingPlanKey','qualificationTimingMode','samplePositions','auditPlan']
+  const contract=receipt=>JSON.stringify(common.map(field=>receipt[field]))
+  const expected=contract(previous.sealedReceipts[0])
+  const rows=new Map(),receipts=new Map()
+  for(const state of [previous,next]){
+    const rowKeys=new Set()
+    for(const row of state.panel.recommendations??[]){
+      const key=candidateEncodingKey(row)
+      const receipt=state.sealedReceipts.find(value=>value.candidateKey===key)
+      if(!receipt||contract(receipt)!==expected||
+          row.sampleResponseFingerprint!==receipt.auditResponseFingerprint)return undefined
+      const existing=receipts.get(key)
+      if(existing&&JSON.stringify(existing)!==JSON.stringify(receipt))return undefined
+      if(rowKeys.has(key))return undefined
+      rowKeys.add(key)
+      rows.set(key,row)
+      receipts.set(key,receipt)
+    }
+    if(state.sealedReceipts.some(receipt=>!rowKeys.has(receipt.candidateKey)))return undefined
+  }
+  const set=measuredRecommendationSet([...rows.values()],{...options,
+    effortReference:old.effortReference,includeEffort:old.axes.includes('encode-effort'),
+    // Existing feasible cardinality subsets remain candidates of the same
+    // canonical selector when protected roles and axes still permit them.
+    preferredKeysByCardinality:old.bounds?.map(bound=>bound.keys)})
+  if(!set?.keys.length||JSON.stringify(set.axes)!==JSON.stringify(old.axes)||
+      set.effortReference!==old.effortReference||set.keys.some(key=>!receipts.has(key)))return undefined
+  return {set,recommendations:set.keys.map(key=>rows.get(key)),sealedReceipts:set.keys.map(key=>receipts.get(key))}
+}
 /** A later incomplete optional panel does not overwrite the last sealed,
  * complete and independently admitted panel or its frozen denominator. */
 export function retainCompletedFinalistPanel(previous,next,plannedBlocks) {
   const complete=result=>result?.panel?.status==='panel-observed'&&
     result.panel.prefixes?.at(-1)?.blocks===plannedBlocks
+  // A sealed prior is only replaceable by a canonical union selected by the caller.
+  if(complete(previous)&&hasSealedFinalistPanel(previous))
+    return {...previous,retainedCompletedPanel:true}
   if(complete(previous)&&previous.panel.recommendations?.length&&!complete(next))
     return {...previous,retainedCompletedPanel:true}
   return next

@@ -1,5 +1,5 @@
 import { measuredRecommendationSet, selectAnchoredRecommendationSet, prepareJointQualityDiscovery, isFeasibleAnchoredRecommendation, provisionalRecommendationSet, summarizeRecommendationProjection, recommendationQuality, measuredFidelityPair, matchedFidelityFrameEvidence, estimateFidelityAction, estimateJointFidelityAction, fidelityTransferGeometry, fidelityPairSupport, historicalFidelityPairs, nominateConcurrentRefinement, buildMixedMeasuredActionPanel, summarizeMixedConcurrentDomain, summarizeProbeMeasuredConcurrentDomain, combineConcurrentActionDomains, summarizeConcurrentActionDomain, measuredAuditPair, nominateAuditReplacementPool, selectRecommendationAction, nominateBoundaryFidelityBootstrap, accumulatePairedDiscrepancy, completedOutputDiscrepancies, modelMatchedOutputErrors, stagedOutputScenarios, priceStagedOutputAction, evaluateOutputContinuation, linkedFidelityOutputEvidence, priceAuditCompletion, priceProbeAuditCompletion, priceRefinementAuditCompletion, refinementContinuationHistory, priceJointAuditReveal, priceJointAcquisitionCompletion, priceAdaptiveAuditReveal, shadowQualificationChoice, outputRevealUtility, estimateOutputOpportunityRate, recommendationVideoRate, recommendationEncodeEffort, evaluateJointActionEconomics, jointEconomicStopReceipt, jointSearchCompletion, preferredProbeAcquisition, createNestedFidelityProgression, collapseEquivalentRecommendationPoints, estimateTitleMarginalUtilityRate, createMeasuredSubsetRefinement, measuredRecommendationPoints, compatibleRefinedKeys, summarizeMeasuredActionDomain } from '../src/main/services/OptimStreamRecommendationSet.mjs'
-import { independentComparisonPlan, independentValidationPlan, validateFrozenSamplingPlan, orderIndependentAuditPlan, isAbortFrom, createOptimizationTimeBudget, estimateFinalistPanelMs, planActionableFinalistReserve, approvedAuditScope, approvedTuningScope, coldAuditBlockSeconds, planProgressiveReserve, prospectiveFinalistReserveAdmission, initialIndependentPanelHandoff, retainCompletedFinalistPanel, progressiveAuditHasPendingWork, recycleProgressiveAuditReserve, finalistPanelMayStart, FINALIST_VALIDATION_POSITIONS, FINALIST_VALIDATION_WINDOW_SECONDS, COMPLETED_OUTPUT_VALIDATION_POSITIONS, createIndependentFinalistPanel, selectIndependentPanelFinalist, evaluateFinalistMeasurement, validateSelectionBindings, selectionApprovalBinding, qualifiedObservationBinding, chooseProgressiveAuditBatch, auditProgressiveRecommendationSet, captureMatchedCataloguePanels, createProgressiveAuditReceiptCache } from '../src/main/services/OptimizationFinalistValidation.mjs'
+import { independentComparisonPlan, independentValidationPlan, validateFrozenSamplingPlan, orderIndependentAuditPlan, isAbortFrom, createOptimizationTimeBudget, estimateFinalistPanelMs, planActionableFinalistReserve, approvedAuditScope, approvedTuningScope, coldAuditBlockSeconds, planProgressiveReserve, prospectiveFinalistReserveAdmission, initialIndependentPanelHandoff, retainCompletedFinalistPanel, hasSealedFinalistPanel, selectSealedFinalistUnion, persistQualifiedSelectionApprovals, progressiveAuditHasPendingWork, recycleProgressiveAuditReserve, finalistPanelMayStart, FINALIST_VALIDATION_POSITIONS, FINALIST_VALIDATION_WINDOW_SECONDS, COMPLETED_OUTPUT_VALIDATION_POSITIONS, createIndependentFinalistPanel, selectIndependentPanelFinalist, evaluateFinalistMeasurement, validateSelectionBindings, selectionApprovalBinding, qualifiedObservationBinding, chooseProgressiveAuditBatch, auditProgressiveRecommendationSet, captureMatchedCataloguePanels, createProgressiveAuditReceiptCache } from '../src/main/services/OptimizationFinalistValidation.mjs'
 import { link, lstat, mkdir, mkdtemp, open, readFile, readdir, rmdir, stat, statfs, unlink } from 'node:fs/promises'
 import { randomInt, randomUUID } from 'node:crypto'
 import { createOptimStreamScratch, createOptimStreamOutputStage, pruneOptimStreamScratch, cleanOptimStreamScratch } from '../src/main/services/transcoding/OptimStreamScratch.mjs'
@@ -5189,19 +5189,80 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         :undefined
       return {qualifiedOutputPlan,cachedAuditExposure,freshCompleteAudit,stagingApproval}
     }
+    // Seal exact qualified selection pins and approvals once, before optional work.
+    const sealQualifiedPanel=async(panel,approval)=>{
+      if(approval?.status!=='validated'||selection||output)return []
+      const prepared=[]
+      for(const candidate of panel.recommendations){
+        const key=policy.candidateEncodingKey(candidate)
+        const tuning=measured.find(row=>policy.candidateEncodingKey(row)===key)
+        const progress=qualificationReceipts.progress(candidate,progressiveBlocks.length,measurement.poolProgressiveAuditCandidate)
+        if(!tuning?.sampleResponseFingerprint||!candidate.sampleResponseFingerprint||!progress.complete||
+          progress.pooled?.sampleResponseFingerprint!==candidate.sampleResponseFingerprint||
+          !nominationAdmission(candidate)||!isFeasibleAnchoredRecommendation(candidate,recommendationOptions))continue
+        parentSignal?.throwIfAborted()
+        if(!await sourceUnchanged())throw new Error('Source changed before persisting qualified audit')
+        const scope=approvedAuditScope(auditMeasurementScope,exactQualificationObservation(candidate,tuning),true)
+        const saved=await modules.observationStore.upsertMeasured(scope,candidate,
+          {probeWallMs:progress.elapsedMs,timingMode},()=>commandFor(candidate))
+        const tuningScope=approvedTuningScope(measurementScope,scope)
+        const probeWallMs=probeWallMsByCandidate.get(key)
+        if(!saved)continue
+        if(configuredFrameMetricScorer&&!measurementKey){
+          if(!Number.isFinite(probeWallMs)||probeWallMs<=0||
+            !await modules.observationStore.upsertMeasured(tuningScope,tuning,{probeWallMs,timingMode},()=>commandFor(tuning)))continue
+        }else{
+          const tuningRead=await modules.observationStore.readExact(measurementScope,[candidate],metricBasis,timingMode,
+            weightedSampling?undefined:sampleCutoff(maximumOutputBytesPerSecond),commandFor,new Set(),
+            row=>acceptsSeedEvidence(row)&&row.sampleResponseFingerprint===tuning.sampleResponseFingerprint)
+          if(!tuningRead.measurements[0])continue
+          // Do not add the pin as a second example to the historical prior.
+          const {warmSource:unusedWarmSource,...tuningPin}=tuningRead.measurements[0].observation
+          await modules.observationStore.upsert(tuningScope,tuningPin)
+        }
+        const auditRead=await modules.observationStore.readExact(scope,[candidate],metricBasis,timingMode,
+          maximumOutputBytesPerSecond,commandFor,new Set(),row=>row.sampleResponseFingerprint===candidate.sampleResponseFingerprint)
+        const tuningRead=await modules.observationStore.readExact(tuningScope,[candidate],metricBasis,timingMode,
+          weightedSampling?undefined:sampleCutoff(maximumOutputBytesPerSecond),commandFor,new Set(),
+          row=>acceptsSeedEvidence(row)&&row.sampleResponseFingerprint===tuning.sampleResponseFingerprint)
+        const storedAudit=auditRead.measurements[0]?.candidate,storedTuning=tuningRead.measurements[0]?.candidate
+        if(storedAudit&&storedTuning&&
+          exactQualificationObservation(storedAudit,storedTuning)===exactQualificationObservation(candidate,tuning)){
+          prepared.push(selectionBinding(storedAudit,storedTuning,qualityProfile,approval))
+        }
+      }
+      if(prepared.length!==approval.keys.length)return []
+      parentSignal?.throwIfAborted()
+      if(!await sourceUnchanged())throw new Error('Source changed before recording calibrated approvals')
+      return persistQualifiedSelectionApprovals(modules.observationStore,approval,prepared)
+    }
     let recommendationPanel = !sizeAuthorityBlock&&auditDeadlineAvailable() ? await auditTuningPanel() : undefined
     let panelApproval=evaluatePanelApproval(recommendationPanel)
+    let sealedReceipts=stagingDiscovery?await sealQualifiedPanel(recommendationPanel,panelApproval.stagingApproval):[]
+    const qualifiedAlternativePanels=[]
+    const alternativeKeys=new Set()
+    const retainQualifiedAlternative=state=>{
+      if(!hasSealedFinalistPanel(state))return
+      const identity=optimStreamMeasurementKey(state.sealedReceipts.map(selectionApprovalBinding))
+      if(alternativeKeys.has(identity))return
+      alternativeKeys.add(identity)
+      qualifiedAlternativePanels.push({scope:state.stagingApproval.scope,set:state.panel.set,
+        recommendations:state.panel.recommendations.map(candidate=>({...observableCandidate(candidate),
+          candidateKey:policy.candidateEncodingKey(candidate),...summarizeRecommendationProjection(candidate,recommendationOptions)})),
+        selectionReceipts:state.sealedReceipts,reason:'separately-approved-optional-panel'})
+    }
     // A completed canonical panel makes its original reserve available,
     // not a requirement to fill time. Reprice tuning on the same solver
     // and retain the receipt cache for exact independent-audit reuse.
     const reserveBoundary=()=>!reentryStoppedForValue&&
       Boolean(searchTimedOut||search.noProbeFits||search.deferredToFinalists||reachedTuningDeadline)
     if(!sizeAuthorityBlock&&!selection&&stagingDiscovery&&evidenceDrivenReserve){
-      const last=await recycleProgressiveAuditReserve(budget,{panel:recommendationPanel,stagingApproval:panelApproval.stagingApproval,
+      const last=await recycleProgressiveAuditReserve(budget,{panel:recommendationPanel,panelApproval,
+        stagingApproval:panelApproval.stagingApproval,sealedReceipts,nominationCandidates,refinedNominationEvidence,tuningRecommendationSet,
         blockedByReserve:reserveBoundary(),settledAudits:qualificationReceipts.settledCount()},async (state,timing)=>{
         reenteringAfterPanel=true
-        // Only a completed prior panel earns re-entry; newly revealed rows
-        // can now compete through the same canonical selector.
+        // Only a complete prior panel earns reentry. Its durable selections
+        // and frozen objective projection are unaffected by optional probes.
         committedAuditPanel=undefined;pendingAuditExpansion=undefined;protectedAuditPanel=undefined
         searchSignal=budget.searchSignal
         searchTimedOut=false
@@ -5214,22 +5275,49 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
           newMeasurements:measured.length-priorMeasurements,refinements:fidelityHistory.length-priorRefinements}
         tuningElapsedMs+=cycle.tuningElapsedMs
         reachedTuningDeadline=performance.now()>=budget.tuningDeadline
-        let panel=state.panel
-        if(cycle.newMeasurements||cycle.refinements||priorModelRefinements!==modelRefinementHistory.length){
-          const previous={panel:state.panel,nominationCandidates,refinedNominationEvidence,tuningRecommendationSet}
-          // Reuse the same frozen nominations and raw tuning scope when a
-          // speculative dispatch was interrupted before reserve reconciliation.
+        let settled=state
+        if(cycle.newMeasurements||cycle.refinements||priorModelRefinements!==modelRefinementHistory.length||
+          qualificationReceipts.settledCount()>state.settledAudits){
           protectedAuditPanel??=pendingAuditExpansion
           ;({rows:nominationCandidates,refinedNominationEvidence}=protectedAuditPanel??projectFinalistPanel())
           tuningRecommendationSet=protectedAuditPanel?.tuningSet??buildTuningRecommendationSet(nominationCandidates)
-          const next={panel:await auditTuningPanel(),nominationCandidates,refinedNominationEvidence,tuningRecommendationSet}
-          const settled=retainCompletedFinalistPanel(previous,next,auditPlan.windows.length)
-          ;({panel,nominationCandidates,refinedNominationEvidence,tuningRecommendationSet}=settled)
+          const panel=await auditTuningPanel(), candidateApproval=evaluatePanelApproval(panel)
+          const next={panel,panelApproval:candidateApproval,stagingApproval:candidateApproval.stagingApproval,
+            sealedReceipts:await sealQualifiedPanel(panel,candidateApproval.stagingApproval),
+            nominationCandidates,refinedNominationEvidence,tuningRecommendationSet}
+          const union=selectSealedFinalistUnion(state,next,recommendationOptions)
+          if(union){
+            // Preserve original audit histories; selecting from their union
+            // does not create an additional independent panel or sampling claim.
+            const combined={...next.panel,set:union.set,recommendations:union.recommendations,
+              observations:[...new Map([...state.panel.observations,...next.panel.observations]
+                .map(row=>[policy.candidateEncodingKey(row.candidate),row])).values()],
+              qualifiedUnion:{previousKeys:state.panel.set.keys,successorKeys:next.panel.set.keys}}
+            const combinedApproval=evaluatePanelApproval(combined)
+            const merged={...next,panel:combined,panelApproval:combinedApproval,stagingApproval:combinedApproval.stagingApproval,
+              sealedReceipts:union.sealedReceipts}
+            // Select by the existing canonical selector (including its own
+            // meaningful-equivalence policy and protected role rules).
+            // Prior feasible subsets are candidates; there is no second
+            // scalar stopping threshold or signed-displacement test.
+            const canonicalChange=JSON.stringify(state.panel.set.keys)!==JSON.stringify(union.set.keys)
+            settled=hasSealedFinalistPanel(merged)&&canonicalChange?merged:{...state,retainedCompletedPanel:true}
+          }else if(hasSealedFinalistPanel(state)){
+            // Incompatible scope (or conflicting observations) cannot replace
+            // an existing approved result by a scalar utility comparison.
+            settled={...state,retainedCompletedPanel:true}
+          }else settled=retainCompletedFinalistPanel(state,next,auditPlan.windows.length)
+          for(const alternative of [state,next])
+            if(hasSealedFinalistPanel(alternative)&&alternative!==settled&&
+              alternative.sealedReceipts.some(receipt=>!settled.sealedReceipts?.some(kept=>
+                kept.qualificationObservationFingerprint===receipt.qualificationObservationFingerprint&&kept.candidateKey===receipt.candidateKey)))
+              retainQualifiedAlternative(alternative)
           if(settled.retainedCompletedPanel){
             retainedCompletedPanel=true
-            cycle.incompleteOptionalPanel=next.panel?.reason??next.panel?.status??'unavailable'
+            cycle.optionalPanelDisposition=hasSealedFinalistPanel(next)?'approved-but-not-selected':next.panel?.reason??next.panel?.status??'unavailable'
           }
         }
+        ;({nominationCandidates,refinedNominationEvidence,tuningRecommendationSet}=settled)
         const settledAudits=qualificationReceipts.settledCount()
         cycle.newAuditReceipts=settledAudits-state.settledAudits
         reserveReentry.tuningElapsedMs+=cycle.tuningElapsedMs
@@ -5237,15 +5325,16 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         reserveReentry.refinements+=cycle.refinements
         reserveReentry.cycles.push(cycle)
         trace?.('finalist-reserve-cycle-end',cycle)
-        panelApproval=evaluatePanelApproval(panel)
-        return {panel,stagingApproval:panelApproval.stagingApproval,settledAudits,blockedByReserve:!retainedCompletedPanel&&reserveBoundary()}
+        return {...settled,settledAudits,blockedByReserve:!retainedCompletedPanel&&reserveBoundary()}
       })
-      recommendationPanel=last.panel
+      ;({panel:recommendationPanel,panelApproval,sealedReceipts}=last)
     }
     parentSignal?.throwIfAborted()
-    const qualifiedPanelHandoff=!selection&&panelApproval.stagingApproval?.status==='validated'
+    const qualifiedPanelHandoff=!selection&&hasSealedFinalistPanel({panel:recommendationPanel,stagingApproval:panelApproval.stagingApproval,sealedReceipts})
     if(qualifiedPanelHandoff){
       const evidence={reason:'qualified-panel-handoff',qualifiedCandidates:panelApproval.stagingApproval.keys.length,
+        continuationReason:reentryStoppedForValue?'no-worthwhile-comparable-action':retainedCompletedPanel?'retained-sealed-panel':
+          budget.validationSignal.aborted||reachedTuningDeadline?'operational-budget':search.noProbeFits?'no-affordable-action':'existing-search-stop',
         optimalityCertified:false,publicationQualified:false}
       progress?.('qualified-panel-handoff',evidence)
       trace?.('qualified-panel-handoff',evidence)
@@ -5682,47 +5771,9 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     const tierChoiceOptions = anchoredSolver ? { ...choiceOptions, searchedProfile: undefined } : choiceOptions
     let qualityChoices=policy.summarizeMeasuredOptimizationQualityChoices(tierChoiceOptions)
     if(executionApproval?.status==='validated'&&!selection&&!output){
-      const prepared=[]
-      for(const candidate of recommendationPanel.recommendations){
-        const key=policy.candidateEncodingKey(candidate)
-        const tuning=measured.find(row=>policy.candidateEncodingKey(row)===key)
-        const progress=qualificationReceipts.progress(candidate,progressiveBlocks.length,measurement.poolProgressiveAuditCandidate)
-        if(!tuning?.sampleResponseFingerprint||!candidate.sampleResponseFingerprint||!progress.complete||
-          progress.pooled?.sampleResponseFingerprint!==candidate.sampleResponseFingerprint||
-          !nominationAdmission(candidate)||!isFeasibleAnchoredRecommendation(candidate,recommendationOptions))continue
-        if(!await sourceUnchanged())throw new Error('Source changed before persisting qualified audit')
-        const scope=approvedAuditScope(auditMeasurementScope,exactQualificationObservation(candidate,tuning),true)
-        const saved=await modules.observationStore.upsertMeasured(scope,candidate,
-          {probeWallMs:progress.elapsedMs,timingMode},()=>commandFor(candidate))
-        const tuningScope=approvedTuningScope(measurementScope,scope)
-        const probeWallMs=probeWallMsByCandidate.get(key)
-        if(!saved)continue
-        if(configuredFrameMetricScorer&&!measurementKey){
-          if(!Number.isFinite(probeWallMs)||probeWallMs<=0||
-            !await modules.observationStore.upsertMeasured(tuningScope,tuning,{probeWallMs,timingMode},()=>commandFor(tuning)))continue
-        }else{
-          const tuningRead=await modules.observationStore.readExact(measurementScope,[candidate],metricBasis,timingMode,
-            weightedSampling?undefined:sampleCutoff(maximumOutputBytesPerSecond),commandFor,new Set(),
-            row=>acceptsSeedEvidence(row)&&row.sampleResponseFingerprint===tuning.sampleResponseFingerprint)
-          if(!tuningRead.measurements[0])continue
-          // Do not add the pin as a second example to the historical prior.
-          const {warmSource:unusedWarmSource,...tuningPin}=tuningRead.measurements[0].observation
-          await modules.observationStore.upsert(tuningScope,tuningPin)
-        }
-        const auditRead=await modules.observationStore.readExact(scope,[candidate],metricBasis,timingMode,
-          maximumOutputBytesPerSecond,commandFor,new Set(),row=>row.sampleResponseFingerprint===candidate.sampleResponseFingerprint)
-        const tuningRead=await modules.observationStore.readExact(tuningScope,[candidate],metricBasis,timingMode,
-          weightedSampling?undefined:sampleCutoff(maximumOutputBytesPerSecond),commandFor,new Set(),
-          row=>acceptsSeedEvidence(row)&&row.sampleResponseFingerprint===tuning.sampleResponseFingerprint)
-        const storedAudit=auditRead.measurements[0]?.candidate,storedTuning=tuningRead.measurements[0]?.candidate
-        if(storedAudit&&storedTuning&&
-          exactQualificationObservation(storedAudit,storedTuning)===exactQualificationObservation(candidate,tuning)){
-          prepared.push(selectionBinding(storedAudit,storedTuning,qualityProfile,executionApproval))
-        }
-      }
-      if(prepared.length===executionApproval.keys.length){
-        if(!await sourceUnchanged())throw new Error('Source changed before recording calibrated approvals')
-        await modules.observationStore.recordSelectionApprovals(prepared.map(receipt=>optimStreamMeasurementKey(selectionApprovalBinding(receipt))))
+      const prepared=stagingDiscovery?sealedReceipts:await sealQualifiedPanel(recommendationPanel,executionApproval)
+      if(prepared.length===executionApproval.keys.length&&new Set(prepared.map(receipt=>receipt.candidateKey)).size===executionApproval.keys.length&&
+        executionApproval.keys.every(key=>prepared.some(receipt=>receipt.candidateKey===key))){
         selectionReceipts.push(...prepared)
       }else{
         executionApproval={status:'insufficient-validation',reason:'qualified-selection-receipt-unavailable',liveQualification:false}
@@ -5810,6 +5861,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       ...(terminalAuditShadow.length?{terminalAuditShadow}:{}),
       ...(selection?{selectedExecution:{candidateKey:selection.candidateKey,discoveryRepeated:false,qualificationReused:true}}:{}),
       ...(selectionReceipts.length?{selectionReceipts}:{}),
+      ...(qualifiedAlternativePanels.length?{qualifiedAlternativePanels}:{}),
       ...(reviewDirectory ? { reviewArtifacts: { directory: reviewDirectory, sampleCount: reviewSampleCount,
         playbackScope: 'software decode and target codec only; application playback qualification required' } } : {}),
       searchCompleteness: selection?'not-run-selected-execution':sizeAuthorityBlock?'incomplete':

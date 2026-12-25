@@ -1,4 +1,4 @@
-import { approvedAuditScope, approvedTuningScope } from '@main/services/OptimizationFinalistValidation.mjs'
+import { approvedAuditScope, approvedTuningScope, createOptimizationTimeBudget, persistQualifiedSelectionApprovals, recycleProgressiveAuditReserve, selectionApprovalBinding } from '@main/services/OptimizationFinalistValidation.mjs'
 import Database from 'better-sqlite3'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
@@ -26,6 +26,31 @@ const candidate = {
 }
 const observation: OptimStreamObservation = { candidate, probeWallMs: 42 }
 
+it('retains actual SQLite selection approvals when optional continuation is cancelled',async()=>{
+  const directory=await mkdtemp(path.join(os.tmpdir(),'optimstream-sealed-approval-'))
+  try{
+    const store=createOptimStreamObservationStore(directory)
+    const receipt={candidateKey:'coordinate-a',samplePositions:[0.5],auditPlan:{independent:true,
+      positions:[0.5],windows:[{startSeconds:5,durationSeconds:1}],overlaps:[]}}
+    const approval={status:'validated',keys:[receipt.candidateKey]}
+    const approvalIdentity=optimStreamMeasurementKey(selectionApprovalBinding(receipt))
+    expect(await persistQualifiedSelectionApprovals(store,approval,[])).toEqual([])
+    expect(await store.hasSelectionApproval(approvalIdentity)).toBe(false)
+    const sealedReceipts=await persistQualifiedSelectionApprovals(store,approval,[receipt])
+    expect(sealedReceipts).toEqual([receipt])
+    const controller=new AbortController()
+    const budget=createOptimizationTimeBudget(10000,{evidenceDrivenReserve:true,parentSignal:controller.signal})
+    budget.reserveForFinalists(1000)
+    const state={panel:{status:'panel-observed',set:{keys:approval.keys}},stagingApproval:approval,
+      sealedReceipts,settledAudits:3,blockedByReserve:true}
+    const reason=new DOMException('caller cancelled optional search','AbortError')
+    await expect(recycleProgressiveAuditReserve(budget,state,async()=>{
+      controller.abort(reason)
+      budget.validationSignal.throwIfAborted()
+    })).rejects.toBe(reason)
+    expect(await createOptimStreamObservationStore(directory).hasSelectionApproval(approvalIdentity)).toBe(true)
+  }finally{await rm(directory,{recursive:true,force:true})}
+})
 describe('OptimStreamObservationStore', () => {
   it('round-trips complete evidence and replaces the same candidate identity', async () => {
     const directory = await mkdtemp(path.join(os.tmpdir(), 'optimstream-observations-'))

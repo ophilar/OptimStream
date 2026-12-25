@@ -2970,6 +2970,93 @@ test('qualified independent staged panel finalizes before optional reserve reent
   assert.equal(await recycleProgressiveAuditReserve(budget,partial,()=>{throw Error('partial panel reopened tuning')}),partial)
 })
 
+test('sealed staged results may resume the original reserve but are not replaced by worse or incomparable panels',async()=>{
+  const {recycleProgressiveAuditReserve,retainCompletedFinalistPanel,hasSealedFinalistPanel}=await import('../src/main/services/OptimizationFinalistValidation.mjs')
+  const budget=createOptimizationTimeBudget(600000,{evidenceDrivenReserve:true})
+  const deadline=budget.totalDeadline
+  budget.reserveForFinalists(38517)
+  const state=(lower=0.2,{anchor='a',fastest='b',reference=4,keys=[anchor,fastest],sealed=true,status='validated',blocks=3}={})=>({
+    panel:{status:'panel-observed',prefixes:[{blocks}],recommendations:keys.map(key=>({key})),
+      set:{keys,axes:['mean','p5','savings','encode-effort'],effortReference:reference,
+        fastestObservedSampleKey:fastest,bounds:[{k:1,keys:[anchor],lower:0.1},{k:3,keys,lower}]}},
+    stagingApproval:{status,keys},sealedReceipts:sealed?keys.map(candidateKey=>({candidateKey})):[],
+    settledAudits:15,blockedByReserve:true
+  })
+  const prior=state()
+  assert.equal(hasSealedFinalistPanel(prior),true)
+  assert.equal(hasSealedFinalistPanel({...prior,sealedReceipts:[{candidateKey:'unknown'}]}),false)
+  for(const next of [state(0.19),state(0.2),state(0.3,{sealed:false}),state(0.3,{status:'insufficient-validation'}),
+    state(0.3,{blocks:2}),state(0.3,{anchor:'better-quality'}),state(0.3,{fastest:'faster'}),
+    state(0.3,{reference:5})]){
+    const result=retainCompletedFinalistPanel(prior,next,3)
+    assert.equal(result.retainedCompletedPanel,true)
+    assert.equal(result.panel,prior.panel)
+    assert.equal(result.sealedReceipts,prior.sealedReceipts)
+  }
+  const better=state(0.3,{keys:['a','b','c']})
+  assert.equal(retainCompletedFinalistPanel(prior,better,3).panel,prior.panel) // no second comparator outside the canonical union
+  // Actual acquisition authority declines unpriced, nonpositive and
+  // unaffordable optional work with cold learning disabled.
+  const {selectRecommendationAction}=await import('../src/main/services/OptimStreamRecommendationSet.mjs')
+  for(const probe of [{kind:'probe',costSeconds:1},{kind:'probe',costSeconds:1,gainPerSecond:0},
+    {kind:'probe',costSeconds:100,gainPerSecond:2}]){
+    assert.equal(selectRecommendationAction({probe,remainingSeconds:60,allowColdLearning:false}),undefined)
+  }
+  const priced={kind:'probe',costSeconds:1,gainPerSecond:2}
+  assert.equal(selectRecommendationAction({probe:priced,remainingSeconds:60,allowColdLearning:false}),priced)
+  let cycles=0
+  const result=await recycleProgressiveAuditReserve(budget,prior,previous=>{
+    cycles++
+    assert.equal(budget.totalDeadline,deadline)
+    return {...previous,blockedByReserve:false} // no worthwhile affordable action
+  })
+  assert.equal(cycles,1)
+  assert.equal(result.panel,prior.panel)
+  assert.equal(result.sealedReceipts,prior.sealedReceipts)
+  assert.equal(budget.totalDeadline,deadline)
+  // A fully cached sealed panel has zero reserve and an already active
+  // tuning signal. Optional pricing can run once without resetting it.
+  const cached=createOptimizationTimeBudget(600000,{evidenceDrivenReserve:true})
+  const signal=cached.searchSignal, total=cached.totalDeadline
+  let cachedCycles=0
+  await recycleProgressiveAuditReserve(cached,prior,previous=>{
+    cachedCycles++
+    assert.equal(cached.searchSignal,signal)
+    assert.equal(cached.totalDeadline,total)
+    return {...previous,blockedByReserve:false}
+  })
+  assert.equal(cachedCycles,1)
+})
+test('same-scope sealed panel union retains exact receipts while canonical selector changes protected quality anchor',async()=>{
+  const {selectSealedFinalistUnion}=await import('../src/main/services/OptimizationFinalistValidation.mjs')
+  const {measuredRecommendationSet}=await import('../src/main/services/OptimStreamRecommendationSet.mjs')
+  const options={sourceBytes:100000,durationSeconds:100,retainedBytesPerSecond:10,maximumVideoRate:900,
+    candidateKey:candidateEncodingKey,comparable:()=>true,includeEffort:false}
+  const row=(quality,mean,p5,outputBytes)=>({encoder:'libx265',preset:'medium',quality,vmafMean:mean,vmafP5:p5,
+    outputBytes,sampledDurationSeconds:1,sampleResponseFingerprint:String(quality).padStart(64,'0')})
+  const oldRow=row(30,94,90,200),newRow=row(20,99,98,800)
+  const scope='same-audit'
+  function sealed(rows,sourceKey='same-source'){
+    const set=measuredRecommendationSet(rows,options)
+    const recommendations=set.keys.map(key=>rows.find(row=>candidateEncodingKey(row)===key))
+    return {panel:{set,recommendations},stagingApproval:{status:'validated',scope,keys:set.keys},
+      sealedReceipts:recommendations.map(row=>({candidateKey:candidateEncodingKey(row),auditResponseFingerprint:row.sampleResponseFingerprint,
+        sourceKey,qualificationScope:scope,auditPlan:{independent:true,windows:[{startSeconds:10,durationSeconds:1}]}}))}
+  }
+  const prior=sealed([oldRow]),successor=sealed([newRow])
+  const merged=selectSealedFinalistUnion(prior,successor,options)
+  assert.ok(merged)
+  assert.equal(merged.set.keys[0],candidateEncodingKey(newRow))
+  assert.deepEqual(merged.set,measuredRecommendationSet([oldRow,newRow],options))
+  assert.ok(merged.sealedReceipts.includes(prior.sealedReceipts[0]))
+  assert.ok(merged.sealedReceipts.includes(successor.sealedReceipts[0]))
+  const worse=row(31,93,89,500)
+  const retained=selectSealedFinalistUnion(prior,sealed([worse]),options)
+  assert.deepEqual(retained.set.keys,prior.panel.set.keys)
+  assert.deepEqual(retained.sealedReceipts,prior.sealedReceipts)
+  assert.equal(selectSealedFinalistUnion(prior,sealed([newRow],'other-source'),options),undefined)
+  assert.equal(selectSealedFinalistUnion(prior,sealed([{...oldRow,sampleResponseFingerprint:'different'}]),options),undefined)
+})
 test('audit reserve cycles reopen only after new settled evidence and keep the original deadline', async () => {
   const {recycleProgressiveAuditReserve}=await import('../src/main/services/OptimizationFinalistValidation.mjs')
   const budget=createOptimizationTimeBudget(190_000,{evidenceDrivenReserve:true})
