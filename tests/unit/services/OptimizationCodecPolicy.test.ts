@@ -14,7 +14,7 @@ const analysis = (codec: string): FileAnalysisResult => ({
 })
 const streamCounts = { expectedAudioCount: 0, expectedSubtitleCount: 0 }
 
-describe('measured HEVC recompression route', () => {
+describe('measured same-codec recompression route', () => {
   it('pins Windows hardware commands to stable PCI identity instead of adapter order', () => {
     expect(encoderDeviceInitializationArgs('NVIDIA', {
       kind: 'directx', index: 0, vendorId: '10de', deviceId: '2c05',
@@ -31,19 +31,19 @@ describe('measured HEVC recompression route', () => {
     expect(() => encoderDeviceInitializationArgs('NVIDIA', { kind: 'directx', index: 0 } as never, 'win32'))
       .toThrow()
   })
-  it('offers HEVC and AV1 for ordinary HEVC sources, preserving explicit targets and excluding AV1-to-AV1', () => {
-    for (const source of ['H.265', 'hevc', 'HEVC']) {
+  it('offers both registered target codecs, including same-codec HEVC and AV1, preserving explicit targets', () => {
+    for (const source of ['H.265', 'hevc', 'HEVC', 'AV1', 'av1', 'av01']) {
       expect(measuredOptimizationTargetCodecs(source)).toEqual(['hevc', 'av1'])
       expect(measuredOptimizationTargetCodecs(source, 'hevc')).toEqual(['hevc'])
       expect(measuredOptimizationTargetCodecs(source, 'av1')).toEqual(['av1'])
     }
-    expect(measuredOptimizationTargetCodecs('AV1', 'av1')).toEqual([])
     expect(measuredOptimizationTargetCodecs('H.264')).toEqual(['hevc', 'av1'])
     expect(measuredOptimizationTargetCodecs(undefined)).toEqual([])
-    expect(() => assertVideoCodecConversion('AV1', 'av1')).toThrow(/Same-codec/)
+    expect(() => assertVideoCodecConversion('AV1', 'av1')).not.toThrow()
+    expect(() => assertVideoCodecConversion(undefined, 'av1')).toThrow(/verified source/)
   })
 
-  it('resolves an approved HEVC coordinate to an actual encoder rather than stream copy', () => {
+  it('resolves approved same-codec coordinates to actual encoders rather than stream copy', () => {
     const source = analysis('HEVC')
     const options = TranscodeCommandFactory.resolveMeasuredCandidateOptions({
       encoder: 'x265', preset: 'medium', quality: 24, measuredBitDepth: 10,
@@ -51,6 +51,12 @@ describe('measured HEVC recompression route', () => {
     const args = TranscodeCommandFactory.buildMeasuredCandidateTemplate(options, source, '.mkv')
     expect(args[args.indexOf('-c:v') + 1]).toBe('libx265')
     expect(args[args.indexOf('-crf') + 1]).toBe('24')
+    const av1Options = TranscodeCommandFactory.resolveMeasuredCandidateOptions({
+      encoder: 'svt_av1', preset: '8', quality: 24, measuredBitDepth: 10,
+    }, [], { optimizationMode: 'transcode', targetCodec: 'av1' })
+    const av1Args = TranscodeCommandFactory.buildMeasuredCandidateTemplate(av1Options, analysis('AV1'), '.mkv')
+    expect(av1Args[av1Args.indexOf('-c:v') + 1]).toBe('libsvtav1')
+    expect(av1Args[av1Args.indexOf('-crf') + 1]).toBe('24')
     expect(() => TranscodeCommandFactory.resolveMeasuredCandidateOptions({
       encoder: 'x265', preset: 'medium', quality: 24,
     }, [], { optimizationMode: 'transcode', targetCodec: 'av1' })).toThrow(/matching target encoder/)
@@ -110,7 +116,7 @@ describe('measured HEVC recompression route', () => {
       optimStreamMeasurementScope({ ...scope, measurementVersion: 33 }))
   })
 
-  it('verifies only planned HEVC recompression and preserves codec and stream-copy assertions', () => {
+  it('verifies only planned same-codec recompression and preserves codec and stream-copy assertions', () => {
     const source = analysis('H.265')
     const output = analysis('hevc')
     const approved = { optimizationMode: 'transcode', targetCodec: 'hevc' } as const
@@ -123,7 +129,13 @@ describe('measured HEVC recompression route', () => {
     })).toThrow(/expected 1 audio/)
     expect(() => verifyPlannedStreams(analysis('AV1'), analysis('AV1'), {
       ...approved, targetCodec: 'av1',
+    }, { ...streamCounts, encoder: 'svt_av1' })).not.toThrow()
+    expect(() => verifyPlannedStreams(analysis('AV1'), analysis('AV1'), {
+      optimizationMode: 'transcode',
     }, { ...streamCounts, encoder: 'svt_av1' })).toThrow(/supported approved recompression/)
+    expect(() => verifyPlannedStreams(analysis('AV1'), analysis('hevc'), {
+      ...approved, targetCodec: 'av1',
+    }, { ...streamCounts, encoder: 'svt_av1' })).toThrow(/approved video codec/)
     expect(() => verifyPlannedStreams(source, output, { optimizationMode: 'remux_only' }, {
       ...streamCounts, encoder: 'copy',
     })).not.toThrow()

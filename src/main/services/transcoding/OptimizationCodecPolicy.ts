@@ -65,12 +65,11 @@ export function preservesVideoForSavings(source: string | null | undefined, targ
     (normalizeVideoCodec(source) === 'AV1' && normalizeVideoCodec(target) === 'HEVC')
 }
 
-/** Measured discovery can consider recompressing HEVC; this is eligibility,
- * not evidence of savings or permission to use unqualified output. */
+/** Consider conversions and same-codec recompression for registered targets.
+ * Eligibility never establishes savings or permission to use unqualified output. */
 export function allowsMeasuredVideoConversion(source: string | null | undefined, target: OptimizationVideoCodec): boolean {
-  const normalizedSource = normalizeVideoCodec(source)
-  const normalizedTarget = getOptimizationVideoCodec(target).normalizedCodec
-  return Boolean(normalizedSource && (normalizedSource !== normalizedTarget || normalizedSource === 'HEVC'))
+  getOptimizationVideoCodec(target)
+  return Boolean(normalizeVideoCodec(source))
 }
 
 export function measuredOptimizationTargetCodecs(
@@ -82,8 +81,7 @@ export function measuredOptimizationTargetCodecs(
 
 export function assertVideoCodecConversion(source: string | null | undefined, target: OptimizationVideoCodec | undefined): void {
   if (!target) throw new Error('Target video codec must be explicitly selected.')
-  if (!normalizeVideoCodec(source)) throw new Error('A verified source video codec is required for encoding')
-  if (!allowsMeasuredVideoConversion(source, target)) throw new Error('Same-codec video recompression is not supported for this codec; select a different video codec or remux')
+  if (!allowsMeasuredVideoConversion(source, target)) throw new Error('A verified source video codec is required for encoding')
 }
 
 /** Calibration covers forward codec conversions only.

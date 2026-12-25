@@ -287,7 +287,7 @@ Discovery request fields:
 | `sourcePath` | absolute local path | Required; read-only input |
 | `expectedSourceKey` | 64 lowercase hex characters | Optional local filesystem identity key; no full-source hash |
 | `ffmpegPath`, `ffprobePath` | paired absolute paths or respective executable names | Optional; automatic PATH resolution otherwise |
-| `targetCodec` | `hevc` or `av1` | Optional; otherwise search eligible supported target codecs. HEVC sources may be measured against HEVC as well as AV1; AV1-to-AV1 is not eligible. |
+| `targetCodec` | `hevc` or `av1` | Optional; otherwise search eligible supported target codecs. HEVC and AV1 sources may also be measured against their own codec. The same technical eligibility, measured quality and meaningful savings rules apply; retain the original when no qualified gain is demonstrated. |
 | `outputContainer` | `mkv` or `mp4` | Optional; default MKV for discovery |
 | `grainPolicy` | `preserve` or `remove` | Optional, source processing requirement |
 | `videoRateCeiling` | positive finite bytes/second | Optional explicit output video-only rate constraint; not whole-file bitrate |
