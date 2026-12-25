@@ -7,16 +7,18 @@ import type { AnalyzedVideoStream, AnalyzedAudioStream, FileAnalysisResult } fro
 import { runOptimStreamMediaProcess } from '../transcoding/OptimStreamMediaProcess'
 import { StreamByteAccumulator } from '../transcoding/StreamByteAccounting'
 
-type PacketScanOptions = { videoStreamIndex?: number | 'first'; signal?: AbortSignal; inputArgs?: readonly string[] }
+type PacketScanOptions = { videoStreamIndex?: number | 'first'; orderedVideoStreamIndex?: number; signal?: AbortSignal; inputArgs?: readonly string[] }
 
 const packetArgs = (options: PacketScanOptions) => ['-v', 'error', ...options.inputArgs ?? [],
   ...(options.videoStreamIndex === 'first' ? ['-select_streams', 'v:0'] : []),
-  '-show_entries', 'packet=stream_index,size,pts,duration,duration_time:packet_side_data=', '-of', 'compact=p=1:nk=0']
+  ...(options.orderedVideoStreamIndex === undefined ? [] : ['-show_data_hash','sha256']),
+  '-show_entries', 'packet=stream_index,size,pts,duration,duration_time'+
+    (options.orderedVideoStreamIndex === undefined ? '' : ',dts,data_hash')+':packet_side_data=', '-of', 'compact=p=1:nk=0']
 
 /** Packet evidence depends on the source, pinned probe and scanner, not on VMAF or an encoder. */
 export function sourcePacketMetricsCacheKey(sourceKey: string, probe: { key: string; version: string }, options: PacketScanOptions = {}) {
   return optimStreamMeasurementKey(['source-packet-accounting-v3', sourceKey, probe.key, probe.version,
-    packetArgs(options), options.videoStreamIndex ?? null])
+    packetArgs(options), options.videoStreamIndex ?? null, ...(options.orderedVideoStreamIndex === undefined ? [] : [options.orderedVideoStreamIndex])])
 }
 
 async function resolvePacketProbe(executable: string, signal?: AbortSignal): Promise<string> {
@@ -59,7 +61,7 @@ export async function scanFFprobePacketMetrics(executable: string, filePath: str
   const { videoStreamIndex, signal } = options
   signal?.throwIfAborted()
   const args = [...packetArgs(options), filePath]
-  const accumulator = new StreamByteAccumulator(videoStreamIndex)
+  const accumulator = new StreamByteAccumulator(videoStreamIndex, options.orderedVideoStreamIndex)
   const { stderr } = await runOptimStreamMediaProcess(executable, args, signal, undefined, { onStdout: chunk => accumulator.write(chunk.toString()) })
   if (stderr.trim()) throw new Error(stderr.trim())
   return accumulator.finishWithBitrate()

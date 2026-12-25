@@ -716,6 +716,8 @@ test('source-only packet metrics hit across scorers and miss on binary, source, 
     expect(await a.readSourcePacketMetrics(packetKey(cpu))).toBeUndefined()
     await a.recordSourcePacketMetrics(packetKey(cpu), metrics)
     expect(packetKey(cpu)).toEqual(packetKey(cuda))
+    expect(packetKey(cpu)).toEqual(optimStreamMeasurementKey(['source-packet-accounting-v3',cpu.source,cpu.tool.key,cpu.tool.version,
+      ['-v','error',...scan.inputArgs,'-show_entries','packet=stream_index,size,pts,duration,duration_time:packet_side_data=','-of','compact=p=1:nk=0'],null]))
     expect(await b.readSourcePacketMetrics(packetKey(cuda))).toEqual(metrics)
     await writeFile(source, 'updated longer file source identity')
     await writeFile(probe, 'updated longer probe executable identity')
@@ -728,6 +730,7 @@ test('source-only packet metrics hit across scorers and miss on binary, source, 
       sourcePacketMetricsCacheKey(cuda.source, cuda.tool, { ...scan, inputArgs: ['-protocol_whitelist', 'file,crypto'] }),
       sourcePacketMetricsCacheKey(cuda.source, cuda.tool, { ...scan, videoStreamIndex: 'first' }),
       sourcePacketMetricsCacheKey(cuda.source, cuda.tool, { ...scan, videoStreamIndex: 0 }),
+      sourcePacketMetricsCacheKey(cuda.source, cuda.tool, { ...scan, orderedVideoStreamIndex: 0 }),
       optimStreamMeasurementKey(['source-packet-accounting-v1', cuda.source, 'old-scorer-fingerprint', probe, 1000, []]),
       optimStreamMeasurementKey(['source-packet-accounting-v2', cuda.source, cuda.tool.key, cuda.tool.version,
         ['-v','error',...scan.inputArgs,'-show_entries','packet=stream_index,size,pts,duration,duration_time:packet_side_data=','-of','compact=p=1:nk=0'],null]),

@@ -4,6 +4,8 @@ import { summarizeSoftwareDecodeChecks, auditAcquisitionProgress, controlContras
 import { auditRankedFinalists, independentComparisonPlan, independentValidationPlan, finalistValidationReserveMs, finalistPanelMayStart, createOptimizationTimeBudget, estimateFinalistPanelMs, planActionableFinalistReserve, evaluateFinalistMeasurement, validateSelectionBindings, createIndependentFinalistPanel, selectIndependentPanelFinalist } from '../src/main/services/OptimizationFinalistValidation.mjs'
 import { usesOrdinaryPacketAccounting, optimStreamReportBinding, isTemporalContextPacketStudy, projectedVideoRateCeiling, projectRetainedPacketBudget, retainedStreamAccounting, retainedAttachmentSignature, resolveTargetMuxPacketBudget, estimateIncrementalMuxOverhead, ordinaryStagingSizeAuthorityBlock, selectedOutputSizeRejection, matchedOutputQualityRejection, assessmentArtifactReceipt } from './optimization-measure-synthetic.mjs'
 import { spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import { StreamByteAccumulator } from '../src/main/services/transcoding/StreamByteAccounting.ts'
 import { requestErrorEnvelope } from '../src/shared/optimstream-protocol.mjs'
 import { nativeOptimStreamCacheDirectory, resolveOptimStreamStorage } from '../src/main/services/transcoding/OptimStreamDataDirectory.mjs'
 import { closeSync, openSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, rmdirSync, writeFileSync, statSync, symlinkSync } from 'node:fs'
@@ -2590,34 +2592,91 @@ test('cross-container packets cannot qualify a size ceiling without matched targ
 })
 
 test('matched target mux overhead charges only the additional packet-container residual',()=>{
-  const timing={videoStartTicks:0,videoDurationTicks:1000,videoTimeBase:'1/1000'}
-  const videoOnly={bytes:110,streamBytes:{0:100},incompleteStreamIndexes:[],...timing}
-  const withRetained={bytes:145,streamBytes:{0:100,1:20},incompleteStreamIndexes:[],...timing}
-  const pair={durationSeconds:1,inclusionProbability:1,videoOnly,withRetained}
+  const plannedTimedStreams=[{index:0,codecType:'video',codecName:'h264'},{index:1,codecType:'audio',codecName:'ac3'}]
+  // Deterministic packet fixture; not claimed as the captured media's raw
+  // packet hashes. Use the actual scanner for order and timing identities.
+  const packets=[{bytes:40,pts:0,dts:-500,duration:500,content:'frame-a'},
+    {bytes:60,pts:500,dts:0,duration:500,content:'frame-b'}]
+  const clip=(bytes,records,{offset=0,audio=0}={})=>{
+    const acc=new StreamByteAccumulator(undefined,0)
+    const lines=records.map(p=>'packet|stream_index=0|size='+p.bytes+'|pts='+(p.pts+offset)+
+      '|dts='+(p.dts===undefined?'N/A':p.dts+offset)+'|duration='+p.duration+
+      '|duration_time='+(p.duration/1000)+(p.sideData?'|side_data':'')+'|data_hash=SHA256:'+createHash('sha256').update(p.content).digest('hex'))
+    if(audio)lines.push('packet|stream_index=1|size='+audio+'|pts='+offset+'|duration=1000|duration_time=1')
+    acc.write(lines.join('\n'))
+    const metrics=acc.finishWithBitrate()
+    return {bytes,streamBytes:metrics.streamBytes,incompleteStreamIndexes:metrics.incompleteStreamIndexes??[],
+      videoStartTicks:offset,videoDurationTicks:metrics.streamDurationTicks?.[0],videoTimeBase:'1/1000',
+      orderedVideoPacketIdentity:metrics.orderedVideoPacketIdentity,timedStreams:audio?plannedTimedStreams:plannedTimedStreams.slice(0,1)}
+  }
+  const videoOnly=clip(110,packets),withRetained=clip(145,packets,{audio:20})
+  const pair={durationSeconds:1,inclusionProbability:1,plannedTimedStreams,videoOnly,withRetained}
   assert.equal(estimateIncrementalMuxOverhead([pair],10).additionalMuxAllowanceBytes,150)
   const second={...pair,inclusionProbability:.5,withRetained:{...withRetained,bytes:130}}
   assert.equal(estimateIncrementalMuxOverhead([pair,second],10).additionalMuxAllowanceBytes,50)
-  const longer={...pair,videoOnly:{...videoOnly,videoDurationTicks:5000},withRetained:{...withRetained,videoDurationTicks:5000}}
+  const extended=packets.map(p=>({...p,pts:p.pts*5,dts:p.dts*5,duration:p.duration*5}))
+  const longer={...pair,videoOnly:clip(110,extended),withRetained:clip(145,extended,{audio:20})}
   assert.equal(estimateIncrementalMuxOverhead([longer],10).additionalMuxAllowanceBytes,30)
   assert.equal(estimateIncrementalMuxOverhead([{...pair,withRetained:{...withRetained,videoDurationTicks:999}}],10),undefined)
   let witness
   const mismatched={...pair,withRetained:{...withRetained,videoStartTicks:1}}
   assert.equal(estimateIncrementalMuxOverhead([pair,mismatched],10,value=>{witness=value}),undefined)
-  assert.deepEqual(witness,{reason:'video-start-tick-mismatch',pairIndex:1,durationSeconds:1,inclusionProbability:1,
-    videoOnly,withRetained:mismatched.withRetained})
-  const source=projectRetainedPacketBudget({sourceBytes:33904780,durationMs:157256.667,videoIndex:0,retainedIndexes:[1],
+  assert.deepEqual(witness,{reason:'video-relative-stream-start-mismatch',pairIndex:1,durationSeconds:1,inclusionProbability:1,
+    plannedTimedStreams,videoOnly,withRetained:mismatched.withRetained})
+  const source=projectRetainedPacketBudget({sourceBytes:33904780,durationMs:157257,videoIndex:0,retainedIndexes:[1],
     streamBytes:{0:29445838,1:4402944},sameContainer:false})
   assert.equal(source.sourceContainerResidualBytes,55998)
-  const unresolved=resolveTargetMuxPacketBudget(source,undefined,157256.667,undefined,witness)
+  const unresolved=resolveTargetMuxPacketBudget(source,undefined,157257,undefined,witness)
   assert.deepEqual(unresolved.muxComparisonFailure,witness)
   assert.equal(unresolved.effectiveRetainedBytesPerSecond,undefined)
   assert.equal(ordinaryStagingSizeAuthorityBlock(true,undefined,
-    projectedVideoRateCeiling(33904780,157256.667,unresolved.effectiveRetainedBytesPerSecond)),
+    projectedVideoRateCeiling(33904780,157257,unresolved.effectiveRetainedBytesPerSecond)),
     'missing-measured-positive-video-budget')
   assert.equal(estimateIncrementalMuxOverhead([{...pair,withRetained:{...withRetained,videoTimeBase:'1/90000'}}],10),undefined)
   assert.equal(estimateIncrementalMuxOverhead([{...pair,withRetained:{...withRetained,streamBytes:{0:99,1:20}}}],10),undefined)
   assert.equal(estimateIncrementalMuxOverhead([{...pair,withRetained:{...withRetained,incompleteStreamIndexes:[1]}}],10),undefined)
   assert.equal(estimateIncrementalMuxOverhead([{...pair,withRetained:{...withRetained,bytes:119}}],10),undefined)
+
+  // Observed aggregate witness: both video packet sums 924543, spans
+  // 3203 ticks, first origin differs by 80 ticks at 1/1000. The packet
+  // labels below are deliberately synthetic and exercise B-frame order.
+  const observedSpanFixture=[
+    {bytes:300000,pts:0,dts:undefined,duration:1068,content:'I',sideData:true},
+    {bytes:300000,pts:2135,dts:0,duration:1068,content:'P'},
+    {bytes:324543,pts:1068,dts:1068,duration:1067,content:'B'},
+  ]
+  const observedVideo=clip(925870,observedSpanFixture)
+  const shifted=clip(1016298,observedSpanFixture,{offset:80,audio:89600})
+  const observedPair={durationSeconds:1,inclusionProbability:1,plannedTimedStreams,videoOnly:observedVideo,withRetained:shifted}
+  assert.equal(observedVideo.streamBytes[0],924543)
+  assert.equal(shifted.streamBytes[0],924543)
+  assert.equal(observedVideo.videoDurationTicks,3203)
+  assert.equal(shifted.videoDurationTicks,3203)
+  const projection=estimateIncrementalMuxOverhead([observedPair],157.257)
+  assert.equal(projection.additionalMuxAllowanceBytes,Math.ceil(828/3.203*157.257))
+  assert.deepEqual(projection.videoOriginOffsets,[{pairIndex:0,ticks:'80',timeBase:'1/1000'}])
+  const rejectArm=(arm,reason)=>{
+    let error
+    assert.equal(estimateIncrementalMuxOverhead([{...observedPair,withRetained:arm}],157.257,w=>{error=w}),undefined)
+    assert.equal(error.reason,reason)
+  }
+  rejectArm(clip(1016298,observedSpanFixture.toReversed(),{offset:80,audio:89600}),'ordered-video-packet-content-mismatch')
+  rejectArm(clip(1016298,observedSpanFixture.map((p,i)=>i===2?{...p,content:'altered'}:p),{offset:80,audio:89600}),
+    'ordered-video-packet-content-mismatch')
+  for(const altered of [
+    observedSpanFixture.map((p,i)=>i===2?{...p,pts:p.pts+1}:p),
+    observedSpanFixture.map((p,i)=>i===2?{...p,dts:p.dts+1}:p),
+    observedSpanFixture.map((p,i)=>i===2?{...p,duration:p.duration+1}:p),
+    observedSpanFixture.map((p,i)=>i===0?{...p,dts:-1068}:p),
+  ])rejectArm(clip(1016298,altered,{offset:80,audio:89600}),'ordered-video-relative-timing-mismatch')
+  rejectArm({...shifted,orderedVideoPacketIdentity:undefined},'missing-ordered-video-packet-identity')
+  rejectArm({...shifted,timedStreams:[plannedTimedStreams[0],{...plannedTimedStreams[1],codecName:'aac'}]},'retained-timed-stream-mismatch')
+  rejectArm({...shifted,streamBytes:{0:924543}},'retained-timed-stream-mismatch')
+  const wrongPlan=[plannedTimedStreams[0],{...plannedTimedStreams[1],codecName:'aac'}]
+  let wrongPlanFailure
+  assert.equal(estimateIncrementalMuxOverhead([{...observedPair,plannedTimedStreams:wrongPlan,
+    withRetained:{...shifted,timedStreams:wrongPlan}}],157.257,w=>{wrongPlanFailure=w},plannedTimedStreams),undefined)
+  assert.equal(wrongPlanFailure.reason,'planned-timed-stream-contract-mismatch')
 })
 
 test('matched mux comparison reverses exactly two native arms and isolates its frozen input', () => {

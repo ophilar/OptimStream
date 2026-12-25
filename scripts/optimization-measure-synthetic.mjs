@@ -117,20 +117,26 @@ export function resolveTargetMuxPacketBudget(packetBudget, projection, durationM
  * charge only the extra residual observed with copied retained streams.
  * Repeated clip headers and source-codec packetization make this a point
  * forecast, not a bound or an actual completed-file size. */
-export function estimateIncrementalMuxOverhead(pairs,durationSeconds,onInvalid){
+export function estimateIncrementalMuxOverhead(pairs,durationSeconds,onInvalid,expectedTimedStreams){
   const clipReceipt=clip=>clip&&typeof clip==='object'?{
     bytes:clip.bytes,streamBytes:clip.streamBytes,incompleteStreamIndexes:clip.incompleteStreamIndexes,
-    videoStartTicks:clip.videoStartTicks,videoDurationTicks:clip.videoDurationTicks,videoTimeBase:clip.videoTimeBase
+    videoStartTicks:clip.videoStartTicks,videoDurationTicks:clip.videoDurationTicks,videoTimeBase:clip.videoTimeBase,
+    orderedVideoPacketIdentity:clip.orderedVideoPacketIdentity,timedStreams:clip.timedStreams
   }:undefined
   const reject=(reason,pairIndex,pair)=>{
     onInvalid?.({reason,...(pairIndex===undefined?{}:{pairIndex,
-      durationSeconds:pair?.durationSeconds,inclusionProbability:pair?.inclusionProbability,
+      durationSeconds:pair?.durationSeconds,inclusionProbability:pair?.inclusionProbability,plannedTimedStreams:pair?.plannedTimedStreams,
       videoOnly:clipReceipt(pair?.videoOnly),withRetained:clipReceipt(pair?.withRetained)})})
     return undefined
   }
   if(!Array.isArray(pairs)||!pairs.length||!Number.isFinite(durationSeconds)||durationSeconds<=0)
     return reject('invalid-paired-mux-panel')
   let weightedBytes=0,weightedSeconds=0
+  const videoOriginOffsets=[]
+  const validPacketIdentity=identity=>identity?.version===1&&Number.isSafeInteger(identity.packetCount)&&identity.packetCount>0&&
+    Number.isSafeInteger(identity.firstPtsTicks)&&Number.isSafeInteger(identity.knownDtsCount)&&identity.knownDtsCount>0&&
+    identity.knownDtsCount<=identity.packetCount&&/^[a-f0-9]{64}$/.test(identity.contentSha256??'')&&
+    /^[a-f0-9]{64}$/.test(identity.relativeTimingSha256??'')
   const summarize=clip=>{
     if(!clip||!Number.isSafeInteger(clip.bytes)||clip.bytes<=0||!clip.streamBytes||
       !Array.isArray(clip.incompleteStreamIndexes)||clip.incompleteStreamIndexes.length||
@@ -147,13 +153,37 @@ export function estimateIncrementalMuxOverhead(pairs,durationSeconds,onInvalid){
     if(!a||!b)return reject('invalid-container-packet-accounting',pairIndex,pair)
     if(Object.keys(videoOnly.streamBytes).length!==1)return reject('video-only-arm-retains-other-packets',pairIndex,pair)
     if(a.video!==b.video)return reject('video-packet-byte-mismatch',pairIndex,pair)
-    if(!Number.isSafeInteger(videoOnly.videoStartTicks)||videoOnly.videoStartTicks!==withRetained.videoStartTicks)
-      return reject('video-start-tick-mismatch',pairIndex,pair)
+    const planned=pair.plannedTimedStreams
+    if(!Array.isArray(planned)||!planned.length||planned.some((stream,index)=>!stream||stream.index!==index||
+      (index===0?stream.codecType!=='video':!['audio','subtitle'].includes(stream.codecType))||
+      typeof stream.codecName!=='string'||!stream.codecName))return reject('invalid-planned-timed-streams',pairIndex,pair)
+    if(expectedTimedStreams!==undefined&&JSON.stringify(planned)!==JSON.stringify(expectedTimedStreams))
+      return reject('planned-timed-stream-contract-mismatch',pairIndex,pair)
+    if(JSON.stringify(videoOnly.timedStreams)!==JSON.stringify(planned.slice(0,1))||
+      JSON.stringify(withRetained.timedStreams)!==JSON.stringify(planned)||
+      Object.keys(withRetained.streamBytes).some(index=>!planned.some(stream=>stream.index===Number(index)))||
+      planned.some(stream=>stream.codecType==='audio'&&!(withRetained.streamBytes[stream.index]>0)))
+      return reject('retained-timed-stream-mismatch',pairIndex,pair)
+    const x=videoOnly.orderedVideoPacketIdentity,y=withRetained.orderedVideoPacketIdentity
+    if(!validPacketIdentity(x)||!validPacketIdentity(y))return reject('missing-ordered-video-packet-identity',pairIndex,pair)
+    if(x.packetCount!==y.packetCount||x.contentSha256!==y.contentSha256)
+      return reject('ordered-video-packet-content-mismatch',pairIndex,pair)
+    // Identical verified rational time bases make relative integer tick
+    // comparisons exact, including DTS/PTS reorder and every duration.
+    const timeBase=/^([1-9][0-9]*)\/([1-9][0-9]*)$/.exec(videoOnly.videoTimeBase??'')
+    if(!timeBase||videoOnly.videoTimeBase!==withRetained.videoTimeBase)return reject('video-time-base-mismatch',pairIndex,pair)
+    if(x.knownDtsCount!==y.knownDtsCount||x.relativeTimingSha256!==y.relativeTimingSha256)
+      return reject('ordered-video-relative-timing-mismatch',pairIndex,pair)
+    if(!Number.isSafeInteger(videoOnly.videoStartTicks)||!Number.isSafeInteger(withRetained.videoStartTicks)||
+      BigInt(videoOnly.videoStartTicks)-BigInt(x.firstPtsTicks)!==BigInt(withRetained.videoStartTicks)-BigInt(y.firstPtsTicks))
+      return reject('video-relative-stream-start-mismatch',pairIndex,pair)
     if(!Number.isSafeInteger(videoOnly.videoDurationTicks)||videoOnly.videoDurationTicks<=0||
       videoOnly.videoDurationTicks!==withRetained.videoDurationTicks)
       return reject('video-duration-tick-mismatch',pairIndex,pair)
-    const timeBase=/^([1-9][0-9]*)\/([1-9][0-9]*)$/.exec(videoOnly.videoTimeBase??'')
-    if(!timeBase||videoOnly.videoTimeBase!==withRetained.videoTimeBase)return reject('video-time-base-mismatch',pairIndex,pair)
+    // Absolute mux origin is not packet identity. Record the exact rational
+    // offset separately; do not alter final-file A/V sync verification.
+    videoOriginOffsets.push({pairIndex,ticks:(BigInt(withRetained.videoStartTicks)-BigInt(videoOnly.videoStartTicks)).toString(),
+      timeBase:videoOnly.videoTimeBase})
     if(!Number.isFinite(pair.durationSeconds)||pair.durationSeconds<=0||
       !Number.isFinite(pair.inclusionProbability)||pair.inclusionProbability<=0||pair.inclusionProbability>1)
       return reject('invalid-sample-design',pairIndex,pair)
@@ -171,7 +201,7 @@ export function estimateIncrementalMuxOverhead(pairs,durationSeconds,onInvalid){
   const additionalMuxAllowanceBytes=Math.ceil(weightedBytes/weightedSeconds*durationSeconds)
   if(!Number.isSafeInteger(additionalMuxAllowanceBytes)||additionalMuxAllowanceBytes<0)return reject('invalid-projected-mux-allowance')
   return {additionalMuxAllowanceBytes,muxEvidence:'matched-target-mux-packet-sample',samplePairs:pairs.length,
-    weightedSampleSeconds:weightedSeconds,statisticalCoverage:false}
+    weightedSampleSeconds:weightedSeconds,videoOriginOffsets,statisticalCoverage:false}
 }
 
 /** Ordinary staging cannot nominate a size-saving finalist without a
@@ -2422,7 +2452,16 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       const remuxTemplate=analysis=>modules.command.TranscodeCommandFactory.buildCommandTemplate(undefined,
         {optimizationMode:'remux_only'},analysis,outputExtension)
       const templates=[remuxTemplate({...analysis,audioTracks:[],subtitleTracks:[]}),remuxTemplate(analysis)]
-      const key=optimStreamMeasurementKey(['target-mux-paired-projection-v2',authoritativeSourceKey,measurementFingerprint,modules.ffprobe,
+      // Actual source mapping is the authority for retained stream identity.
+      const timedStream=(stream,index=stream.index)=>({index,codecType:stream.codec_type,codecName:stream.codec_name})
+      const plannedTimedStreams=templates[1].flatMap((arg,index)=>{
+        const mapped=arg==='-map'&&/^0:(\d+)$/.exec(templates[1][index+1]??'')
+        if(!mapped)return []
+        const stream=metadata.streams.find(row=>row.index===Number(mapped[1]))
+        if(!stream)throw new Error('Target mux template has no mapped source stream')
+        return [stream]
+      }).map((stream,index)=>timedStream(stream,index))
+      const key=optimStreamMeasurementKey(['target-mux-paired-projection-v3',authoritativeSourceKey,measurementFingerprint,modules.ffprobe,
         outputExtension,templates,searchWindows,probabilities])
       const started=performance.now()
       const comparisonKey=optimStreamMeasurementKey(['comparison-target-mux-v1',sourceKey,key,localInput])
@@ -2432,7 +2471,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       const reused=frozen ? frozen.reused : pairs!==undefined
       let projection,comparisonFailure
       const evaluatePairs=rows=>estimateIncrementalMuxOverhead(rows,analysis.durationMs/1000,
-        witness=>{comparisonFailure=witness})
+        witness=>{comparisonFailure=witness},plannedTimedStreams)
       if(!frozen&&pairs===undefined){
         pairs=[]
         let muxScratch
@@ -2446,15 +2485,18 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
               args.splice(args.indexOf('-i'),0,'-ss',String(window.startSeconds))
               args.splice(args.length-1,0,'-t',String(window.durationSeconds))
               await runner.run(modules.ffmpeg,args,signal)
-              const metrics=await modules.packetScanner.scanFFprobePacketMetrics(modules.ffprobe,file,{signal,inputArgs:localInput})
               const timing=await readProbeMetadata(measurement,modules.ffprobe,
-                ['-v','error',...localInput,'-select_streams','v:0','-show_entries','stream=index,start_pts,time_base','-of','json',file],signal)
-              const video=timing.streams?.[0]
+                ['-v','error',...localInput,'-show_entries','stream=index,codec_type,codec_name,start_pts,time_base','-of','json',file],signal)
+              const video=timing.streams?.find(row=>row.codec_type==='video')
+              const metrics=await modules.packetScanner.scanFFprobePacketMetrics(modules.ffprobe,file,{signal,inputArgs:localInput,
+                orderedVideoStreamIndex:video?.index})
               clips.push({bytes:Number((await stat(file,{bigint:true})).size),streamBytes:metrics.streamBytes,
                 incompleteStreamIndexes:metrics.incompleteStreamIndexes??[],videoDurationTicks:metrics.streamDurationTicks?.[video?.index],
-                videoStartTicks:video?.start_pts,videoTimeBase:video?.time_base})
+                videoStartTicks:video?.start_pts,videoTimeBase:video?.time_base,orderedVideoPacketIdentity:metrics.orderedVideoPacketIdentity,
+                timedStreams:timing.streams?.filter(row=>['video','audio','subtitle'].includes(row.codec_type)).map(row=>timedStream(row))})
             }
-            pairs.push({durationSeconds:window.durationSeconds,inclusionProbability:probabilities[index],videoOnly:clips[0],withRetained:clips[1]})
+            pairs.push({durationSeconds:window.durationSeconds,inclusionProbability:probabilities[index],plannedTimedStreams,
+              videoOnly:clips[0],withRetained:clips[1]})
           }
         }catch(error){
           terminationUnconfirmed ||= error instanceof measurement.OptimStreamTerminationError
