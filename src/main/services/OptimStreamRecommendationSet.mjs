@@ -1199,7 +1199,7 @@ export function estimateJointFidelityAction(measurements,actions,options){
     includeEffort:options.expectedAxes?.length!==3})
   const coldQuality=options.coldQualityDiscovery===true
   const qualityProjection=options.qualityDiscoveryProjection
-  if(!base||(!base.length&&!coldQuality)||coldQuality&&(base.length||probe||actions.length!==1)||
+  if(!base||(!base.length&&!coldQuality&&!qualityProjection)||coldQuality&&(base.length||probe||actions.length!==1)||
     qualityProjection&&(coldQuality||probe||actions.length!==1))return reject("incompatible-measurement-panel")
   const qualityFrontier=qualityProjection&&prepareJointQualityDiscovery(base)
   if(qualityProjection&&JSON.stringify(qualityFrontier.frontier)!==qualityProjection.frontierKey)return reject("quality-frontier-mismatch")
@@ -1267,21 +1267,23 @@ export function estimateJointFidelityAction(measurements,actions,options){
     // Replace the incumbent measurement in each outcome; do not count both,
     // and keep losses signed before averaging the paired reveal scenarios.
     const model=models[0]
-    let signedGain=0
+    let signedGain=0,gain=0
     for(const {row,weight} of model.outcomes){
       if(!canContinue())return reject("valuation-budget-exhausted")
       const actual=measuredRecommendationPoints([row],projection)
       if(!actual)return reject("scenario-metrics-unavailable")
       const peers=base.filter(point=>point.key!==model.key)
-      signedGain+=weight*(prepareJointQualityDiscovery([...peers,...actual]).baseline-qualityFrontier.baseline)
+      const displacement=prepareJointQualityDiscovery([...peers,...actual]).baseline-qualityFrontier.baseline
+      signedGain+=weight*displacement
+      gain+=weight*Math.max(0,displacement)
     }
     // Observed point displacement does not tell us which decisions become
     // admissible after qualification. Without that conditional decision
     // model, neither a nonpositive nor a positive shift prices this action.
     if(options.actionKind==='qualify')return reject('qualification-recourse-unmodeled',{
       signedPointFrontierGain:signedGain,costSeconds:model.costSeconds,scenarios:model.outcomes.length})
-    const gain=Math.max(0,signedGain)
-    return {keys:[model.key],gain,costSeconds:model.costSeconds,gainPerSecond:gain/model.costSeconds,
+    return {keys:[model.key],gain,signedGain,costSeconds:model.costSeconds,gainPerSecond:gain/model.costSeconds,
+      payoffKind:'expected-positive-part-hypervolume-improvement',
       scenarios:model.outcomes.length,axes:['mean','p5'],evidence:'paired-quality-frontier-acquisition',
       statisticalCoverage:false,optimalityCertified:false}
   }
@@ -2484,15 +2486,72 @@ export function preferredProbeAcquisition(single, pair) {
   return {...single,costSeconds:pair.costSeconds,gainPerSecond:pair.gainPerSecond,concurrent:true}
 }
 
+/** Nominate missing paired evidence only at an observed same-stratum size
+ * bracket. Hypothetical feasible quality is relevance, not a predicted
+ * feasible result or an expected payoff. Existing pair support is the stop.
+ */
+export function nominateBoundaryFidelityBootstrap(cold, rows, options, candidateFamilyKey, remainingSeconds) {
+  const feasible=measuredRecommendationPoints(rows,options)
+  if(!feasible?.length)return []
+  const frontier=prepareJointQualityDiscovery(feasible)
+  const fitting=new Set(feasible.map(point=>point.key)), groups=new Map(), bracketKeys=new Set()
+  for(const row of rows){
+    if(!options.comparable(row))continue
+    const family=candidateFamilyKey(row),bucket=groups.get(family)??[]
+    bucket.push(row);groups.set(family,bucket)
+  }
+  for(const bucket of groups.values()){
+    const fits=bucket.filter(row=>fitting.has(options.candidateKey(row)))
+    if(!fits.length)continue
+    const boundary=bucket.filter(row=>{
+      const q=recommendationQuality(row,options.qualityBasis),rate=recommendationVideoRate(row)
+      return q&&Number.isFinite(rate)&&rate>=options.maximumVideoRate&&!frontier.covers(q.mean/100,q.p5/100)
+    })
+    if(!boundary.length)continue
+    // Observed nearest rate endpoints, not a global monotonicity assumption.
+    const below=Math.max(...fits.map(recommendationVideoRate)),above=Math.min(...boundary.map(recommendationVideoRate))
+    for(const row of [...fits.filter(r=>recommendationVideoRate(r)===below),
+      ...boundary.filter(r=>recommendationVideoRate(r)===above)])bracketKeys.add(options.candidateKey(row))
+  }
+  const plans=new Map()
+  for(const action of cold){
+    if(!bracketKeys.has(options.candidateKey(action.row))||!action.pairGeometry||
+      !Number.isSafeInteger(action.pairSupport)||action.pairSupport<0||action.pairSupport>=2||
+      !(Number.isFinite(action.costSeconds)&&action.costSeconds>0&&action.costSeconds<=remainingSeconds))continue
+    const key=JSON.stringify([candidateFamilyKey(action.row),action.pairGeometry]),bucket=plans.get(key)??[]
+    bucket.push(action);plans.set(key,bucket)
+  }
+  return [...plans.values()].flatMap(bucket=>{
+    const byCandidate=new Map()
+    for(const action of bucket){
+      const key=options.candidateKey(action.row),prior=byCandidate.get(key)
+      if(!prior||action.costSeconds<prior.costSeconds)byCandidate.set(key,action)
+    }
+    const ordered=[...byCandidate.values()].sort((a,b)=>b.pairSupport-a.pairSupport||a.costSeconds-b.costSeconds)
+    const missing=2-(ordered[0]?.pairSupport??0)
+    // Do not start a pair set that cannot fit even its measured-cost estimate
+    // in the tuning allocation left after the independent audit reserve.
+    if(ordered.length<missing||ordered.slice(0,missing).reduce((sum,a)=>sum+a.costSeconds,0)>remainingSeconds)return []
+    return ordered.map(action=>({...action,evidence:'bounded-boundary-pair-bootstrap'}))
+  })
+}
+
 /** Compare priced actions on one frozen recommendation projection.
  * Cold actions are unpriced learning, not infinite expected utility.
  * All estimates remain research estimates, not stopping certificates. */
-export function selectRecommendationAction({probe, refinements=[], qualification=[], modelRefinement=[], cold=[], remainingSeconds=Infinity, opportunityRate, allowColdLearning=true}) {
+export function selectRecommendationAction({probe, refinements=[], qualification=[], modelRefinement=[], cold=[], bootstrap=[], remainingSeconds=Infinity, opportunityRate, allowColdLearning=true}) {
   const fits=a=>a&&Number.isFinite(a.costSeconds)&&a.costSeconds>0&&a.costSeconds<=remainingSeconds
   const priced=a=>fits(a)&&Number.isFinite(a.gainPerSecond)&&a.gainPerSecond>0
   const choices=[probe,...refinements,...qualification,...modelRefinement].filter(priced).sort((a,b)=>b.gainPerSecond-a.gainPerSecond)
   const best=choices[0]
-  if(best&&(!Number.isFinite(opportunityRate)||best.gainPerSecond>opportunityRate))return best
+  if(best&&(!Number.isFinite(opportunityRate)||best.gainPerSecond>opportunityRate)){
+    // Explicit conservative exploration cost rule, not a comparison of
+    // unknown expected value with positive EI. Finish existing pair support
+    // before opening another bracket; never displace a priced refinement.
+    const learn=allowColdLearning&&best.kind==='probe'&&bootstrap.filter(action=>fits(action)&&action.costSeconds<=best.costSeconds)
+      .sort((a,b)=>b.pairSupport-a.pairSupport||a.costSeconds-b.costSeconds)[0]
+    return learn||best
+  }
   if(!allowColdLearning)return undefined
   // An observed opportunity rate prices continuation; it does not price
   // a missing discrepancy model. The coordinator checks the whole-domain

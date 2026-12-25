@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { approvedAuditScope, coldAuditBlockSeconds, planProgressiveReserve, prospectiveFinalistReserveAdmission, progressiveAuditHasPendingWork, validateFrozenSamplingPlan, chooseProgressiveAuditBatch, createIndependentFinalistPanel, auditProgressiveRecommendationSet, captureMatchedCataloguePanels, createProgressiveAuditReceiptCache, orderIndependentAuditPlan, selectionApprovalBinding, qualifiedObservationBinding } from '../src/main/services/OptimizationFinalistValidation.mjs'
-import { candidateEncodingKey } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
+import { candidateEncodingKey, candidateFamilyKey } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
 import { test } from 'node:test'
+import { matchedQualityFidelityContext, controlContrastAuditProgress } from './optimization-measure-synthetic.mjs'
 import { evaluateJointGaussianPayoff } from '@fluxcommon/optimization'
 import { planColdTemporalContextPilot, parseTemporalContextFrameHashes, sameTemporalContextFrames, pairTemporalContextTrial, summarizeMatchedContextEvidence, observeMatchedContextCorpus, fullFileCalibrationPolicyScope, boundFullFileQualificationScope, installFullFileCalibration, assignFullFileCalibrationCohort, registerFullFileCalibrationPlan, collectFullFileCalibrationTrajectory, calibratedPanelEconomicHeadroom, calibratedFullFileEconomicHeadroom, evaluateFullFileApproval, evaluateAuditedStagingApproval, resolveCalibratedCardinality, applyCalibratedCardinality, captureFullFileReference, createFullFileReferenceObserver, assembleFullFileCalibration, resolveFullFileCalibration, canonicalPriorSourceKeys, assertReferenceTrainingContext, evaluateResearchAuditStop, assembleJointReferenceCalibration, usesIsolatedJointEvidence, createJointReferenceObserver, evaluateLiveJointEpoch, evaluateJointDecisionEnvelope, calibrateJointDecisionResolution, replayJointDecision, replayJointCatalogueTrajectory } from './optimstream-adaptive-calibration.mjs'
-import { evaluateOutputContinuation, shadowQualificationChoice, linkedFidelityOutputEvidence, priceAuditCompletion, priceProbeAuditCompletion, priceRefinementAuditCompletion, refinementContinuationHistory, priceJointAuditReveal, priceJointAcquisitionCompletion, priceAdaptiveAuditReveal, outputRevealUtility, estimateOutputOpportunityRate, stagedOutputScenarios, priceStagedOutputAction, fidelityTransferGeometry, fidelityPairSupport, historicalFidelityPairs, modelMatchedOutputErrors, expectedGainWithMatchedOutputErrors, matchedOutputContextPairs, provisionalRecommendationSet, isFeasibleAnchoredRecommendation, summarizeRecommendationProjection, summarizeMeasuredActionDomain, createMeasuredSubsetRefinement, compatibleRefinedKeys, createNestedFidelityProgression, chooseConcurrentScoreCapacity, summarizeConcurrentActionDomain, accumulatePairedDiscrepancy, completedOutputDiscrepancies, widenWithPairedDiscrepancy, evaluateJointActionEconomics, jointEconomicStopReceipt, jointSearchCompletion, preferredProbeAcquisition, measuredAuditPair, estimateConcurrentRecommendationPair, planConcurrentQuadratureRefinement, estimateConcurrentBatchCost, selectRecommendationAction, nominateAuditReplacementPool, measureBatchMarginalUtility, matchedRecommendationPanelEvidence, boundJointRecommendationGap, estimateFidelityAction, estimateJointFidelityAction, nominateConcurrentRefinement, buildMixedMeasuredActionPanel, summarizeMixedConcurrentDomain, summarizeProbeMeasuredConcurrentDomain, combineConcurrentActionDomains, matchedFidelityFrameEvidence, measuredFidelityPair, recommendationQuality, recommendationVideoRate, recommendationEncodeEffort, measuredRecommendationPoints, selectAnchoredRecommendationSet, measuredRecommendationSet, prepareAnchoredReplacementGain, prepareJointQualityDiscovery, measureMarginalUtility, estimateMarginalUtilityRate, estimateTitleMarginalUtilityRate, estimatedEconomicBound } from '../src/main/services/OptimStreamRecommendationSet.mjs'
+import { evaluateOutputContinuation, shadowQualificationChoice, linkedFidelityOutputEvidence, priceAuditCompletion, priceProbeAuditCompletion, priceRefinementAuditCompletion, refinementContinuationHistory, priceJointAuditReveal, priceJointAcquisitionCompletion, priceAdaptiveAuditReveal, outputRevealUtility, estimateOutputOpportunityRate, stagedOutputScenarios, priceStagedOutputAction, fidelityTransferGeometry, fidelityPairSupport, historicalFidelityPairs, modelMatchedOutputErrors, expectedGainWithMatchedOutputErrors, matchedOutputContextPairs, provisionalRecommendationSet, isFeasibleAnchoredRecommendation, summarizeRecommendationProjection, summarizeMeasuredActionDomain, createMeasuredSubsetRefinement, compatibleRefinedKeys, createNestedFidelityProgression, chooseConcurrentScoreCapacity, summarizeConcurrentActionDomain, accumulatePairedDiscrepancy, completedOutputDiscrepancies, widenWithPairedDiscrepancy, evaluateJointActionEconomics, jointEconomicStopReceipt, jointSearchCompletion, preferredProbeAcquisition, measuredAuditPair, estimateConcurrentRecommendationPair, planConcurrentQuadratureRefinement, estimateConcurrentBatchCost, selectRecommendationAction, nominateAuditReplacementPool, nominateBoundaryFidelityBootstrap, measureBatchMarginalUtility, matchedRecommendationPanelEvidence, boundJointRecommendationGap, estimateFidelityAction, estimateJointFidelityAction, nominateConcurrentRefinement, buildMixedMeasuredActionPanel, summarizeMixedConcurrentDomain, summarizeProbeMeasuredConcurrentDomain, combineConcurrentActionDomains, matchedFidelityFrameEvidence, measuredFidelityPair, recommendationQuality, recommendationVideoRate, recommendationEncodeEffort, measuredRecommendationPoints, selectAnchoredRecommendationSet, measuredRecommendationSet, prepareAnchoredReplacementGain, prepareJointQualityDiscovery, measureMarginalUtility, estimateMarginalUtilityRate, estimateTitleMarginalUtilityRate, estimatedEconomicBound } from '../src/main/services/OptimStreamRecommendationSet.mjs'
 import { estimateJointOutcomeCorrelation, estimateJointOutcomeCovariance, evaluateJointPosteriorHypervolumePayoff, compareJointPosteriorPayoffReplay } from '../src/main/services/OptimStreamRecommendationSet.mjs'
 
 const p = (key, mean, p5, savings, effort) => ({ key, mean, p5, savings, effort })
@@ -632,6 +633,62 @@ test('joint quality discovery uses compatible cross-axis covariance when availab
   assert.ok(Number.isFinite(search.expectedGain(gain(.9,.2),gain(.9,.2),gain(-.2,.1))))
 })
 
+test('cold control contrast admits size-boundary refinement on the actual feasible quality frontier', () => {
+  // Explicit deterministic scenario shaped like the observed weighted panel:
+  // a lower-tier size-feasible point and an oversized high-tier point.
+  const row=(key,mean,p5,rate)=>({key,encoder:'nvenc_av1',preset:'p5',measuredBitDepth:10,vmafMean:mean,vmafP5:p5,outputBytes:rate*3,
+    sampledDurationSeconds:3,encodingDurationMs:3000,stratifiedPanelEvidence:{target:'declared-finite-panel',
+      estimatedPopulationSeconds:9,vmafMean:mean,vmafP5:p5,videoBytesPerSecond:rate,encodeSecondsPerSampleSecond:1,statisticalCoverage:false}})
+  const feasible=row('low-quality-fit',93.38,89.12,123627.344)
+  const boundary=row('high-quality-oversize',96.17,92.05,171756.19)
+  const measured=[feasible,boundary], options={sourceBytes:55123018,durationSeconds:369.331,
+    retainedBytesPerSecond:12360.262203822587,maximumVideoRate:136890.72945406695,
+    candidateKey:r=>r.key,comparable:()=>true,qualityBasis:'primary-reference'}
+  const points=measuredRecommendationPoints(measured,options)
+  assert.deepEqual(points.map(p=>p.key),[feasible.key])
+  const frontierKey=JSON.stringify(prepareJointQualityDiscovery(points).frontier)
+  const decision={reason:'objective-improvement',point:{},acquisitionScope:{stage:'control-contrast'},
+    recommendationPhase:{phase:'quality-discovery'},prediction:{qualityDiscoveryAcquisition:{
+      qualityBasis:options.qualityBasis,frontierKey,costSeconds:10,gainPerSecond:.001}}}
+  const context=matchedQualityFidelityContext(decision,measured,options)
+  assert.deepEqual(context.modelRows,measured)
+  assert.deepEqual(controlContrastAuditProgress(decision,false,context.probe,true).blockers,[])
+  const cold=(row,costSeconds,pairSupport=0,pairGeometry='exact-transition')=>({kind:'refine',row,costSeconds,pairSupport,pairGeometry})
+  const first=cold(boundary,7),second=cold(feasible,8)
+  const bootstrap=(actions,remaining=20)=>nominateBoundaryFidelityBootstrap(actions,measured,options,candidateFamilyKey,remaining)
+  const proposed=bootstrap([first,second])
+  assert.equal(proposed.length,2)
+  const chosen=selectRecommendationAction({probe:context.probe,bootstrap:proposed,remainingSeconds:20})
+  assert.equal(chosen.row.key,boundary.key)
+  assert.equal(chosen.evidence,'bounded-boundary-pair-bootstrap')
+  assert.equal(chosen.gainPerSecond,undefined)
+  // One observed compatible pair allows the remaining coordinate to complete
+  // the existing two-pair evidence minimum instead of opening another group.
+  const remaining=bootstrap([cold(feasible,8,1)])
+  assert.equal(selectRecommendationAction({probe:context.probe,bootstrap:remaining,remainingSeconds:20}).row.key,feasible.key)
+  assert.deepEqual(bootstrap([first,second],14),[])
+  assert.deepEqual(bootstrap([first,cold(feasible,8,0,'other-transition')]),[])
+  assert.deepEqual(bootstrap([cold(boundary,7,2),cold(feasible,8,2)]),[])
+  assert.deepEqual(bootstrap([first,{...second,costSeconds:undefined}]),[])
+  assert.equal(selectRecommendationAction({probe:context.probe,bootstrap:bootstrap([cold(boundary,11),cold(feasible,12)],30),remainingSeconds:30}).kind,'probe')
+  assert.deepEqual(nominateBoundaryFidelityBootstrap([first,second],[feasible,{...boundary,preset:'p6'}],options,candidateFamilyKey,20),[])
+  const pair=(key,ratio)=>({key,qualityBasis:options.qualityBasis,deltaMean:0,deltaP5:0,
+    logRateRatio:Math.log(ratio),baselineWallMs:10000,refinedWallMs:10000})
+  // These are hypothetical paired outcomes, not measured Freedom evidence.
+  const pairs=[pair('fits',.70),pair('still-oversize',1)]
+  const estimate=estimateFidelityAction(context.modelRows,boundary,pairs,{...options,...context.valuation,baselineWallMs:10000})
+  assert.ok(estimate.gain>0&&estimate.gainPerSecond>context.probe.gainPerSecond)
+  assert.equal(estimate.statisticalCoverage,false)
+  assert.equal(selectRecommendationAction({probe:context.probe,refinements:[{kind:'refine',...estimate}]}).kind,'refine')
+  assert.equal(estimateFidelityAction(context.modelRows,boundary,pairs.slice(0,1),{...options,...context.valuation,baselineWallMs:10000}),undefined)
+  assert.equal(estimateFidelityAction(context.modelRows,boundary,pairs,{...options,...context.valuation}),undefined)
+  assert.equal(matchedQualityFidelityContext({...decision,prediction:{qualityDiscoveryAcquisition:{...decision.prediction.qualityDiscoveryAcquisition,frontierKey:'[]'}}},measured,options),undefined)
+  assert.equal(matchedQualityFidelityContext(decision,measured,{...options,outcomeResolution:{}}),undefined)
+  const emptyDecision={...decision,prediction:{qualityDiscoveryAcquisition:{...decision.prediction.qualityDiscoveryAcquisition,frontierKey:'[]'}}}
+  const empty=matchedQualityFidelityContext(emptyDecision,[boundary],options)
+  assert.ok(estimateFidelityAction(empty.modelRows,boundary,pairs,{...options,...empty.valuation,baselineWallMs:10000}).gain>0)
+})
+
 test('paired audit can beat a new probe on the same nonempty quality frontier without inventing price or a stop', () => {
   const row = { key: 'incumbent', outputBytes: 80, sampledDurationSeconds: 1, vmafMean: 80, vmafP5: 80 }
   const opts = { sourceBytes: 100, durationSeconds: 1, retainedBytesPerSecond: 0, maximumVideoRate: 100,
@@ -658,8 +715,11 @@ test('paired audit can beat a new probe on the same nonempty quality frontier wi
   }),undefined)
   assert.deepEqual(rejections,['insufficient-compatible-pair-support','missing-baseline-timing','valuation-budget-exhausted'])
   const risk = estimateFidelityAction([row],row,[pair('a',10),pair('b',10,Math.log(2))],opts)
-  assert.equal(risk.gain,0)
-  assert.equal(selectRecommendationAction({probe,qualification:[{kind:'qualify',...risk}]}).kind,'probe')
+  // EI is the mean positive part, not a clamp of the mean displacement.
+  assert.ok(Math.abs(risk.gain-.085)<1e-12)
+  assert.ok(Math.abs(risk.signedGain-(-.235))<1e-12)
+  assert.equal(risk.payoffKind,'expected-positive-part-hypervolume-improvement')
+  assert.equal(selectRecommendationAction({probe,refinements:[{kind:'refine',...risk}]}).kind,'probe')
   assert.equal(estimateFidelityAction([row],row,[pair('a',10),pair('b',10)],{
     ...opts,qualityDiscoveryProjection:{frontierKey:'[]'}, }),undefined)
 })
@@ -677,7 +737,9 @@ test('reports quality-audit recourse as unpriced when paired point shifts do not
   // coordinate in each scenario: .565 informed versus .49 best fixed.
   // These observations alone do not bind that admissibility policy.
   assert.ok(Math.abs((.64+.49)/2-Math.max(.64/2,.49)-.075)<1e-12)
-  assert.equal(estimateFidelityAction(measured,a,mixed,opts).gain,0)
+  const mixedValue=estimateFidelityAction(measured,a,mixed,opts)
+  assert.equal(mixedValue.gain,0)
+  assert.ok(Math.abs(mixedValue.signedGain-(-.075))<1e-12)
   const diagnostics=[]
   const qualification={...opts,actionKind:'qualify',onUnpriced:(reason,details)=>diagnostics.push({reason,...details})}
   assert.equal(estimateFidelityAction(measured,a,mixed,qualification),undefined)

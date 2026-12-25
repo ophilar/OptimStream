@@ -398,13 +398,13 @@ export function createOptimizationEngine(deadline: number | (() => number), solv
       let nextScoreCapacity=1
       let mixedCompanion: MixedProbeCompanion | undefined
       const devicePair = (points: readonly CandidateEncodingParameters[]) => JSON.stringify(points.map(p=>p.gpuId??null).sort())
-      const recommendationPoints = (rows: readonly MeasuredCandidate[]): RecommendationPoint[] => {
+      const recommendationPoints = (rows: readonly MeasuredCandidate[], phase?: string): RecommendationPoint[] => {
         const scope=options.feasibilityPolicy?.recommendationSource, cap=maximumOutputBytesPerSecond
         const basis=options.feasibilityPolicy?.recommendationQualityBasis??'symmetric-filtered'
         if(!scope||!Number.isFinite(scope.sourceRate)||scope.sourceRate<=0||scope.retainedRate===undefined||
           cap===undefined||cap<=0||scope.sourceRate-scope.retainedRate!==cap)return []
         const evidenceRows=feasibilityPolicy?.recommendationEvidence?.(rows)??rows
-        const decisionRows=feasibilityPolicy?.recommendationAdmission
+        const decisionRows=phase!=='quality-discovery'&&feasibilityPolicy?.recommendationAdmission
           ? evidenceRows.filter(feasibilityPolicy.recommendationAdmission) : evidenceRows
         return decisionRows.flatMap(row=>{
           const rate=recommendationVideoRate(row), quality=recommendationQuality(row,basis)
@@ -629,7 +629,7 @@ export function createOptimizationEngine(deadline: number | (() => number), solv
             // A proven sample-size rejection is a zero-gain observation.
             // Unresolved actions are excluded rather than imputed as zero.
             if (observed || rejected) {
-              const receipt = measureMarginalUtility(recommendationPoints(measurements.slice(0, before)), recommendationPoints(measurements), {
+              const receipt = measureMarginalUtility(recommendationPoints(measurements.slice(0, before),phase), recommendationPoints(measurements,phase), {
                 phase, effortReference: prediction?.recommendationAcquisition?.effortReference,
                 costSeconds: (performance.now() - dispatchStartedAt + (previousSelectionMs ?? 0)) / 1000,
               })
@@ -699,7 +699,7 @@ export function createOptimizationEngine(deadline: number | (() => number), solv
                   effortReference: receipt?.decision?.prediction?.recommendationAcquisition?.effortReference,
                   selectionMs: receipt?.selectionMs }
               })
-              utility = measureBatchMarginalUtility(recommendationPoints(beforeBatch), recommendationPoints(measurements), actions, elapsedMs)
+              utility = measureBatchMarginalUtility(recommendationPoints(beforeBatch,actions[0]?.phase), recommendationPoints(measurements,actions[0]?.phase), actions, elapsedMs)
               if (utility) marginalUtilityReceipts.push(utility)
             }
             const estimates=points.map(point=>batchDecisions.get(candidateEncodingKey(point))?.estimateMs)
