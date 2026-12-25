@@ -1206,6 +1206,97 @@ it('prices first admissible discovery on the actual BSG v98 prefix with a common
     .not.toEqual({point:old.result?.point,gain:old.result?.gainPerSecond})
 })
 
+it('keeps retained BSG optimistic coverage misses out of first-admission probability', () => {
+  // Actual chronological 24 completed weighted panels before the observed
+  // p6 CQ12 over-size dispatch, plus the controlled prequential residual
+  // reconstructed from 19 prior forecasts of those observed outcomes.
+  // This is a finite retained-domain counterfactual, not the full native catalogue.
+  const data = [
+    ["nvenc_av1","p1",31.5,10,302560,3.0000009,87.91020256666668,79.227952,1.2091939999999999,1559.8524000000016,5378.350699999997,9.0000027,87.91020256666667,79.227952,1.209194,100853.30307734241,0.5199506440148074,91.58370641111112,86.681966],
+    ["nvenc_av1","p1",31.5,8,309564,3.0000009,85.09351706666665,74.250776,4.550427711111112,1522.9141,5231.759199999999,9.0000027,85.09351706666665,74.250776,4.550427711111112,103187.9690436093,0.507637881041969,88.42330319999999,80.935322],
+    ["nvenc_h265","p1",25.5,8,433272,3.0000009,87.27525113333334,77.349729,3.7822882333333343,1438.3536999999997,5205.463300000005,9.0000027,87.27525113333333,77.349729,3.7822882333333334,144423.95667281302,0.47945108949800647,89.81328994444442,82.575049],
+    ["nvenc_h265","p1",25.5,10,427836,3.0000009,89.85916624444444,79.530279,1.070033655555556,1506.961800000001,5308.245600000006,9.0000027,89.85916624444444,79.530279,1.0700336555555556,142611.95721641285,0.5023204493038655,92.92043096666666,84.804833],
+    ["x265","medium",26,8,186125,3.0000009,78.51233091111114,67.055373,3.8049152222222213,1166.0240999999733,5848.267200000017,9.0000027,78.5123309111111,67.055373,3.804915222222223,62041.648054172256,0.38867458339761607,82.20494397777777,74.219641],
+    ["nvenc_av1","p2",63,8,32616,3.0000009,27.40158915555556,0.616384,3.0736388555555556,1545.631699999998,5267.3288000000175,9.0000027,27.401589155555556,0.616384,3.073638855555555,10871.99673840098,0.5152104121035423,32.99194476666666,2.818299],
+    ["nvenc_av1","p2",63,10,32670,3.0000009,28.642955888888896,1.826459,0.9480214777777778,1643.6454999999842,5431.578700000013,9.0000027,28.64295588888889,1.826459,0.9480214777777779,10889.99673300098,0.5478816689688274,34.81200129999999,5.430264],
+    ["nvenc_av1","p3",63,8,32298,3.0000009,27.54209798888889,0.78656,3.2444168222222225,1563.2713999999978,5343.420000000013,9.0000027,27.542097988888884,0.78656,3.2444168222222216,10765.996770200969,0.5210903103395729,33.093601522222215,4.244012],
+    ["nvenc_av1","p4",63,8,32595,3.0000009,28.723149488888893,3.453744,3.3384844111111116,1604.5922999999602,5443.9418000000005,9.0000027,28.72314948888888,3.453744,3.3384844111111107,10864.996740500977,0.5348639395408049,34.152556755555565,4.491951],
+    ["nvenc_av1","p5",63,8,32669,3.0000009,28.32369032222222,1.518902,3.2861201666666666,1587.735799999995,5346.227599999984,9.0000027,28.32369032222222,1.518902,3.2861201666666666,10889.663399767647,0.5292451078931326,33.7116408,4.658852],
+    ["nvenc_av1","p6",63,8,32519,3.0000009,28.38879977777778,0.249152,3.391413544444444,1572.514600000024,5345.5113999999885,9.0000027,28.388799777777777,0.249152,3.391413544444444,10839.663414767643,0.5241713760819285,33.90088848888889,4.194758],
+    ["nvenc_av1","p7",63,8,32122,3.0000009,28.445988666666672,3.061032,3.3739129444444447,1566.1094000000157,5322.909100000019,9.0000027,28.445988666666665,3.061032,3.3739129444444433,10707.330121134297,0.5220363100557789,33.81734038888888,4.160732],
+    ["nvenc_av1","p7",63,10,32437,3.0000009,29.167700022222228,1.579827,1.0005177888888888,1568.1019999999844,5377.47570000001,9.0000027,29.16770002222222,1.579827,1.0005177888888888,10812.330089634306,0.5227005098565085,35.48400371111111,5.723314],
+    ["nvenc_av1","p3",63,10,32417,3.0000009,28.51874127777778,2.068409,0.9423990222222224,1788.0040000000154,6379.842000000004,9.0000027,28.518741277777778,2.068409,0.942399022222222,10805.663424967639,0.5960011545329921,34.73686608888889,4.680642],
+    ["nvenc_av1","p5",61.5,10,36009,3.0000009,33.417366744444436,5.509914,1.0044049888888888,1801.010500000004,5862.748399999982,9.0000027,33.41736674444444,5.509914,1.0044049888888888,12002.99639910108,0.6003366532323386,39.410391999999995,7.849003],
+    ["nvenc_av1","p6",55,10,55137,3.0000009,51.00862419999998,35.065116,1.064423922222222,1834.4774000000325,6064.7886,9.0000027,51.00862419999999,35.065116,1.0644239222222223,18378.994486301654,0.6114922832189925,57.417736966666666,37.510327],
+    ["nvenc_av1","p4",27.5,10,418556,3.0000009,91.4067526111111,82.433842,1.2393699888888892,1975.142199999973,6431.004099999991,9.0000027,91.4067526111111,82.433842,1.239369988888889,139518.62481107924,0.6583805358191636,94.1671032,88.93414],
+    ["nvenc_av1","p1",63,8,31951,3.0000009,24.5383533,0,3.211479444444444,1880.9159999999974,6350.87030000001,9.0000027,24.538353299999997,0,3.2114794444444437,10650.330138234292,0.6269718119084556,29.949116999999998,0],
+    ["nvenc_av1","p1",23.5,8,613642,3.0000009,90.59099576666665,80.058403,4.584477266666666,1888.3292000000074,6234.284699999989,9.0000027,90.59099576666665,80.058403,4.584477266666667,204547.27196915174,0.6294428778338058,92.65630506666665,85.227136],
+    ["nvenc_av1","p6",21.5,10,719437,3.0000009,94.59191345555556,87.612634,1.2264758111111114,1811.5368000000017,6446.095700000005,9.0000027,94.59191345555557,87.612634,1.2264758111111111,239812.26138965492,0.6038454188463749,96.07418525555556,91.605318],
+    ["nvenc_av1","p4",18.5,10,929485,3.0000009,95.55874421111112,89.343595,1.2043791666666668,1664.127300000022,6112.347899999993,9.0000027,95.5587442111111,89.343595,1.2043791666666666,309828.24038486124,0.5547089335873272,96.63069594444443,92.148534],
+    ["nvenc_av1","p6",16,10,1139676,3.0000009,96.24752767777778,90.730354,1.1951327888888887,1595.8470999999845,5563.391200000013,9.0000027,96.24752767777778,90.730354,1.195132788888889,379891.8860324342,0.5319488737486661,97.04258920000001,92.647354],
+    ["nvenc_h265","p1",49,8,37413,3.0000009,35.20112816666666,9.205003,2.8348720777777783,1474.524199999927,5183.256200000003,9.0000027,35.20112816666666,9.205003,2.834872077777777,12470.996258701123,0.4915079192142666,40.77693599999999,14.601327],
+    ["nvenc_h265","p1",19,8,918986,3.0000009,92.72838181111112,84.87489,3.8041167555555533,1544.1071999999695,5589.512800000026,9.0000027,92.72838181111109,84.87489,3.8041167555555555,306328.57476809423,0.5147022455893162,93.83343589999998,87.658634],
+  ] as const
+  const gpuId='win-d3d11-10de-2c05',cap=157978.4176182708,sourceRate=42742464/245.2
+  const rows=data.map(([encoder,preset,quality,measuredBitDepth,outputBytes,sampledDurationSeconds,vmafMean,vmafP5,cambiMean,
+    encodingDurationMs,probeMs,estimatedPopulationSeconds,weightedMean,weightedP5,weightedCambi,videoBytesPerSecond,encodeSecondsPerSampleSecond,structuralMean,structuralP5])=>({
+    point:measured({encoder,preset,quality,measuredBitDepth,...(encoder==='x265'?{}:{gpuId})},{
+      outputBytes,sampledDurationSeconds,vmafMean,vmafP5,cambiMean,encodingDurationMs,incompleteMeasurement:false,
+      stratifiedPanelEvidence:{target:'declared-finite-panel',statisticalCoverage:false,estimatedPopulationSeconds,
+        vmafMean:weightedMean,vmafP5:weightedP5,cambiMean:weightedCambi,videoBytesPerSecond,encodeSecondsPerSampleSecond,
+        structural:{vmafMean:structuralMean,vmafP5:structuralP5}}}),
+    probeMs
+  }))
+  const measuredPoints=rows.map(r=>r.point)
+  const domain:CandidateEncodingParameters[]=[...(['p4','p6'] as const).flatMap(preset=>
+    Array.from({length:126},(_,i)=>({encoder:'nvenc_av1',gpuId,preset,quality:(i+1)/2,measuredBitDepth:10 as const}))),
+    ...Array.from({length:102},(_,i)=>({encoder:'nvenc_h265',gpuId,preset:'p1',quality:(i+1)/2,measuredBitDepth:10 as const}))]
+  const x265Domain=[18,26].map(quality=>({encoder:'x265',preset:'medium',quality,measuredBitDepth:8 as const}))
+  const catalogue=[...new Map([...measuredPoints,...domain,...x265Domain].map(point=>[candidateEncodingKey(point),point])).values()]
+  const attempted=new Set(measuredPoints.map(candidateEncodingKey)), eligible=domain.filter(point=>!attempted.has(candidateEncodingKey(point)))
+  const falsePositive=domain.find(point=>point.encoder==='nvenc_av1'&&point.preset==='p6'&&point.quality===12)!
+  const miss={logRate:1.564167735849117,p5:.21452716704030506,mean:.14943991780504162,logCambi:0}
+  const run=(observedResiduals:typeof miss)=>{
+    let phase:import('@main/services/OptimStreamObjective').OptimStreamRecommendationPhase|undefined
+    let target:import('@main/services/OptimStreamObjective').OptimStreamAdaptiveForecast|undefined
+    const result=solveOptimStreamProbe(catalogue,eligible,measuredPoints,rows,cap,{remainingMs:300000,enforceDispatchFit:true},false,
+      createOptimStreamPosteriorCache(),[],{
+        history:[],metricModel:'vmaf_v1.0.16_3d0h',recommendationQualityBasis:'symmetric-filtered',recommendationAcquisition:true,
+        primaryQualityGate:{vmafMean:95,vmafP5:92},recommendationSource:{sourceRate,retainedRate:sourceRate-cap},
+        economics:{sourceDurationSeconds:245.2,observedResiduals},deferRestrictedForecasts:true,
+        traceDispatchedForecasts:true,collectForecastMarginals:true,
+        onForecast:value=>{if(candidateEncodingKey(value.point)===candidateEncodingKey(falsePositive))target=value},
+        onRecommendationPhase:value=>{phase=value}})
+    return {result,phase,target}
+  }
+  const withMiss=run(miss),withoutMiss=run({logRate:0,p5:0,mean:0,logCambi:0})
+  expect(withMiss.phase?.phase).toBe('quality-discovery')
+  expect(withMiss.phase?.firstAdmissibleDiscovery?.evaluated).toBe(348)
+  expect(withMiss.phase?.firstAdmissibleDiscovery?.boundedNumericalOmissions).toBe(0)
+  expect(withMiss.result?.gainPerSecond).toBeUndefined()
+  expect(withMiss.result?.point).toEqual(withoutMiss.result?.point)
+  expect(withMiss.phase!.blocking).toBeGreaterThan(withoutMiss.phase!.blocking)
+  const traced=withMiss.result?.prediction?.firstAdmissionForecast
+  expect(traced?.globalCoverageResidual).toEqual(miss)
+  expect(traced?.pricedChannels).toEqual(traced?.fittedChannels)
+  const raw=withMiss.target!.jointMarginals!
+  const fitted=[raw.mean!,raw.p5!,raw.logRate,raw.primaryMean!,raw.primaryP5!]
+  const covariance=withMiss.phase!.recommendationStability!.jointOutcomeModel!.covariance!.slice(0,5).map(row=>row.slice(0,5))
+  const prior=fitted.map((g,i)=>({...g,sd:g.sd+([miss.mean,miss.p5,miss.logRate,0,0][i])/1.6448536269514722}))
+  const scope={baselinePoints:[],candidateKey:candidateEncodingKey(falsePositive),axes:['mean','p5','log-rate','primary-mean','primary-p5'],
+    primaryQualityGate:{vmafMean:95,vmafP5:92},covariance,rateScale:cap/sourceRate,objective:'quality-discovery' as const}
+  expect(Math.exp(raw.logRate.mean)*cap).toBeGreaterThan(3*cap)
+  expect(prior[2].sd/raw.logRate.sd).toBeGreaterThan(1000)
+  const oldPayoff=recommendations.evaluateJointPosteriorHypervolumePayoff({...scope,channels:prior})
+  const corrected=recommendations.evaluateJointPosteriorHypervolumePayoff({...scope,channels:fitted})
+  expect(oldPayoff?.expectedRawGain).toBeGreaterThan(0)
+  expect(oldPayoff?.feasibleProbability).toBeGreaterThan(0)
+  expect(corrected?.expectedRawGain).toBe(0)
+  expect(corrected?.feasibleProbability).toBe(0)
+  expect(withMiss.phase?.optimalityCertified).toBe(false)
+})
+
+
 it('preserves the raw quality frontier when no measured observation is recommendation-admitted', () => {
   const a=point('p5',20), b=point('p5',25), c=point('p5',35)
   const rows=[

@@ -274,7 +274,8 @@ export function traceDispatchedTuningForecast({ id, point, decision, scope, wind
     qualityBasis: prediction?.qualityBasis, support: prediction?.support, calibration: prediction?.calibration,
     provenance: prediction?.jointCenter ? 'anchored-posterior-marginal-centers-at-dispatch' : undefined,
     axisUnits: ['ln(video byte rate / video rate ceiling)', 'VMAF mean / 100', 'VMAF P5 / 100', 'ln(1 + encode seconds / sample second)'],
-    stage: decision?.acquisitionScope?.stage, vector }
+    stage: decision?.acquisitionScope?.stage, vector,
+    ...(prediction?.firstAdmissionForecast?{firstAdmissionForecast:prediction.firstAdmissionForecast}:{}) }
 }
 
 /** Link complete fresh measured tuning evidence, not cache, audit or censored work. */

@@ -42,7 +42,7 @@ export type OptimStreamAdaptiveForecast = {
   qualityUpper: number
   jointCenter?: { logRate: number; mean?: number; p5?: number; logEncodeEffort?: number }
   /** Nominal model marginals on their native latent axes; probe cost is not an outcome axis. */
-  jointMarginals?: { logRate: Gaussian; mean?: Gaussian; p5?: Gaussian; logEncodeEffort?: Gaussian; logProbeEffort?: Gaussian }
+  jointMarginals?: { logRate: Gaussian; mean?: Gaussian; p5?: Gaussian; primaryMean?: Gaussian; primaryP5?: Gaussian; logEncodeEffort?: Gaussian; logProbeEffort?: Gaussian }
 }
 export type OptimStreamAdaptiveCalibration = { residual: number; toleranceParetoPercent: number }
 export type { OptimizationOutcomeResolution } from './OptimizationOutcomeResolution.mjs'
@@ -252,6 +252,8 @@ export type OptimStreamProbePrediction = {
   selectionMode?: 'conservative' | 'feasibility-discovery'
   materialImprovementProbability?: number
   jointCenter?: OptimStreamAdaptiveForecast['jointCenter']
+  firstAdmissionForecast?: { axes: readonly string[]; fittedChannels: readonly Gaussian[]; pricedChannels: readonly Gaussian[];
+    globalCoverageResidual?: OptimStreamForecastResiduals }
   materialGainBasis?: 'quality-topology-frechet-lower-bound' | 'joint-hypervolume-frechet-lower-bound'
   materialProbabilityRange?: readonly [number, number]
   /** Joint posterior payoff evidence. Acquisition steering is explicit and
@@ -1170,6 +1172,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
       ? { logRate: rate.mean, mean: mean?.mean, p5: q?.mean, logEncodeEffort: encode?.mean } : undefined
     const jointMarginals = policy.collectForecastMarginals && policy.onForecast && jointCenter ? {
       logRate: { ...rate }, ...(mean ? { mean: { ...mean } } : {}), ...(q ? { p5: { ...q } } : {}),
+      ...(primaryMean?{primaryMean:{...primaryMean}}:{}),...(primaryP5?{primaryP5:{...primaryP5}}:{}),
       ...(encode ? { logEncodeEffort: { ...encode } } : {}), ...(cost ? { logProbeEffort: { ...cost } } : {}),
     } : undefined
     const forecast = { point: candidate, ...(policy.onForecast && jointCenter ? { jointCenter, ...(jointMarginals ? { jointMarginals } : {}) } : {}), logRateLower: rate.mean - z * rate.sd,
@@ -1178,18 +1181,17 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
     policy.onForecast?.(forecast)
     const meanUpper = mean && Math.min(1, Math.max(0, mean.mean + z * mean.sd))
     const cambiLower = includeBanding && banding ? Math.max(0, banding.mean - z * banding.sd) : undefined
+    const fidelityDiscrepancy=policy.fidelityDiscrepancies?.get(key),auditDiscrepancy=policy.auditDiscrepancies?.get(key)
+    const outputDiscrepancy=policy.completedOutputDiscrepancies?.get(key)
     const qualityResidual = policy.recommendationAcquisition
-      ? widenWithPairedDiscrepancy(modelEconomics?.observedResiduals,
-        policy.fidelityDiscrepancies?.get(key), policy.auditDiscrepancies?.get(key),
-        policy.completedOutputDiscrepancies?.get(key))
+      ? widenWithPairedDiscrepancy(modelEconomics?.observedResiduals,fidelityDiscrepancy,auditDiscrepancy,outputDiscrepancy)
       : modelEconomics?.observedResiduals
     // Apply only to isolated experimental acquisition. Concurrent prices
     // still use the original shared Gaussian scenario contract.
     const matchedOutputError = policy.recommendationAcquisition && !policy.concurrentAcquisition
       ? policy.matchedOutputErrors?.get(encodingKey) : undefined
     const acquisitionResidual = matchedOutputError
-      ? widenWithPairedDiscrepancy(modelEconomics?.observedResiduals,
-        policy.fidelityDiscrepancies?.get(key), policy.auditDiscrepancies?.get(key))
+      ? widenWithPairedDiscrepancy(modelEconomics?.observedResiduals,fidelityDiscrepancy,auditDiscrepancy)
       : qualityResidual
     let devicePrice: { gpuId: string | null; pending: number; priced: number; minimumCostSeconds?: number } | undefined
     if (policy.concurrentAcquisition && (candidate.gpuId !== undefined||policy.pipelinedPairs)) {
@@ -1383,6 +1385,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
     }
     const tier = upperLogRate <= 0 ? 1 : 0
     const estimatedRate = Math.exp(rate.mean)
+    let firstAdmissionChannels: readonly Gaussian[] | undefined
     const proposal = (): HierarchicalPrediction => {
       const x = coordinate(candidate)
       return { point: candidate,
@@ -1393,6 +1396,11 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
           (row.numeric - x.numeric) ** 2 < Number.EPSILON) ? 'observed-categories' : 'unobserved-categories',
         calibration: 'unvalidated', sizeFeasibility: Math.exp(logP),
         ...(policy.traceDispatchedForecasts && jointCenter ? { jointCenter } : {}),
+        ...(policy.traceDispatchedForecasts&&firstAdmissionChannels&&mean&&q?{firstAdmissionForecast:{
+          axes:jointMarginalAxes,fittedChannels:[mean,q,rate,...(primaryChannels??[])],
+          pricedChannels:[...firstAdmissionChannels,...(primaryChannels??[])],
+          ...(modelEconomics?.observedResiduals?{globalCoverageResidual:{...modelEconomics.observedResiduals}}:{})
+        }}:{}),
         ...(materialImprovementProbability===undefined?{}:{materialImprovementProbability,
           materialGainBasis,
           ...(materialProbabilityRange?{materialProbabilityRange}:{}),
@@ -1413,10 +1421,20 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
       const probeSeconds = Number.isFinite(seconds) && seconds > 0 ? seconds : undefined
       if (probeSeconds !== undefined && probeSeconds > 0) {
         const widen = (g: Gaussian, residual: number | undefined) => ({ mean: g.mean, sd: g.sd + (residual ?? 0) / z })
+        // The run-wide maximum optimistic miss widens coverage diagnostics,
+        // not the fitted probability of a first qualifying setting. A single
+        // earlier miss cannot justify Gaussian tail mass at every local CQ.
+        // Keep genuinely measured fidelity/output discrepancies separate.
+        const discoveryRateResidual=firstAdmissibleDiscovery
+          ? widenWithPairedDiscrepancy(undefined,fidelityDiscrepancy,auditDiscrepancy,outputDiscrepancy):qualityResidual
+        const discoveryQualityResidual=firstAdmissibleDiscovery
+          ? matchedOutputError?widenWithPairedDiscrepancy(undefined,fidelityDiscrepancy,auditDiscrepancy):discoveryRateResidual
+          : acquisitionResidual
         const discoveryChannels = [
-          widen(mean, acquisitionResidual?.mean), widen(q, acquisitionResidual?.p5),
-          widen(rate, qualityResidual?.logRate),
+          widen(mean, discoveryQualityResidual?.mean), widen(q, discoveryQualityResidual?.p5),
+          widen(rate, discoveryRateResidual?.logRate),
         ]
+        if(firstAdmissibleDiscovery)firstAdmissionChannels=discoveryChannels
         const discoveryStartedAt = performance.now()
         // With the empty admission frontier, adding the primary mask can
         // only remove nonnegative gain. The existing three-dimensional
