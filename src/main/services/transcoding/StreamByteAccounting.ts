@@ -9,26 +9,37 @@ export interface PacketByteRecord {
   dtsTicks?: number
   durationTicks?: number
   dataHash?: string
+  sideData?: Record<string, string>[]
 }
 
-export function parsePacketByteLine(line: string): PacketByteRecord | null {
+export function parsePacketByteLine(line: string, includeSideData = false): PacketByteRecord | null {
   const normalizedLine = line.trim()
   if (!normalizedLine) return null
   const fields = normalizedLine.split('|')
   if (fields[0] !== 'packet') throw new Error(`Invalid FFprobe packet section: ${normalizedLine}`)
 
   const packetFields = new Map<string, string>()
-  let sideData = false
+  const sideData: Record<string, string>[] | undefined = includeSideData ? [] : undefined
+  let insideSideData = false
+  let side: Record<string, string> | undefined
   for (const field of fields.slice(1)) {
     if (!field) continue
-    if (field === 'side_data' || field.startsWith('side_data_')) { sideData = true; continue }
-    // Packet side-data contents are excluded by the scanner; FFprobe may
-    // emit the packet's data_hash after the nested section marker.
-    if (sideData && !field.startsWith('data_hash=')) continue
+    if (!field.includes('=') && (field === 'side_data' || field.startsWith('side_data_'))) {
+      insideSideData = true
+      if(sideData){side = Object.create(null) as Record<string, string>;sideData.push(side)}
+      continue
+    }
+    if(insideSideData&&!sideData&&!field.startsWith('data_hash='))continue
     if (!field.includes('=')) throw new Error(`Invalid FFprobe packet field '${field}': ${normalizedLine}`)
     const separator = field.indexOf('=')
     const key = field.slice(0, separator)
     const value = field.slice(separator + 1)
+    // FFprobe emits the packet's data_hash after nested side-data fields.
+    if (side && key !== 'data_hash') {
+      if (Object.hasOwn(side,key)) throw new Error(`Duplicate FFprobe side-data field '${key}'`)
+      side[key] = value
+      continue
+    }
     if (packetFields.has(key)) throw new Error(`Duplicate FFprobe packet field '${key}': ${normalizedLine}`)
     packetFields.set(key, value)
   }
@@ -46,7 +57,8 @@ export function parsePacketByteLine(line: string): PacketByteRecord | null {
   if (bytes !== null && (!Number.isSafeInteger(bytes) || bytes < 0)) {
     throw new Error(`Invalid packet byte value: ${normalizedLine}`)
   }
-  const timing: Pick<PacketByteRecord, 'ptsTicks' | 'dtsTicks' | 'durationTicks' | 'dataHash'> = {}
+  const timing: Pick<PacketByteRecord, 'ptsTicks' | 'dtsTicks' | 'durationTicks' | 'dataHash' | 'sideData'> = {}
+  if(sideData?.length)timing.sideData=sideData
   const dataHash = packetFields.get('data_hash')
   if (dataHash && /^SHA256:[a-f0-9]{64}$/i.test(dataHash)) timing.dataHash = dataHash.slice(7).toLowerCase()
   for (const [field, property] of [['pts', 'ptsTicks'], ['dts', 'dtsTicks'], ['duration', 'durationTicks']] as const) {
@@ -175,6 +187,76 @@ class PacketBitrateAccumulator {
   }
 }
 
+/** One exact ordered packet-payload digest, shared by mux and final
+ * retained-stream verification. The digest binds packet boundaries/order. */
+export interface OrderedPacketPayloadIdentity {
+  version: 1
+  packetCount: number
+  bytes: number
+  contentSha256: string
+}
+
+class OrderedPacketPayloadAccumulator {
+  private readonly content = createHash('sha256')
+  private complete = true
+  private count = 0
+  private bytes = 0
+
+  add(record: PacketByteRecord): void {
+    if (!this.complete) return
+    if (record.bytes === null || !record.dataHash || !Number.isSafeInteger(this.bytes+record.bytes)) {
+      this.complete = false
+      return
+    }
+    this.content.update(JSON.stringify([record.bytes,record.dataHash]) + '\n')
+    this.count++
+    this.bytes += record.bytes
+  }
+
+  finish(): OrderedPacketPayloadIdentity | undefined {
+    if(!this.complete)return undefined
+    return {version:1,packetCount:this.count,bytes:this.bytes,contentSha256:this.content.digest('hex')}
+  }
+}
+
+/** The supported semantic side-data fields are bound to packet order.
+ * Unknown side data remains explicit, never silently discarded. Audio
+ * service type may move to stream-level metadata when AC3 is remuxed. */
+export interface OrderedRetainedPacketIdentity extends OrderedPacketPayloadIdentity {
+  sideDataSha256: string
+  unsupportedSideData: string[]
+  audioServiceType?: { packetIndex: number; fields: Record<string,string> }
+}
+
+class OrderedRetainedPacketAccumulator {
+  private readonly payload = new OrderedPacketPayloadAccumulator()
+  private readonly sideData = createHash('sha256')
+  private readonly unsupported = new Set<string>()
+  private audioServiceType: OrderedRetainedPacketIdentity['audioServiceType']
+  private count = 0
+
+  add(record: PacketByteRecord): void {
+    this.payload.add(record)
+    for (const entry of record.sideData ?? []) {
+      const type = entry.side_data_type ?? 'unknown'
+      const fields = Object.fromEntries(Object.entries(entry).sort(([a],[b])=>a.localeCompare(b)))
+      if (type === 'Audio Service Type' && this.count === 0 && !this.audioServiceType) {
+        this.audioServiceType={packetIndex:this.count,fields}
+      } else if (type === 'Skip Samples' &&
+          ['skip_samples','discard_padding','skip_reason','discard_reason'].every(key=>/^\d+$/.test(entry[key]??''))) {
+        this.sideData.update(JSON.stringify([this.count,fields])+'\n')
+      } else this.unsupported.add(type)
+    }
+    this.count++
+  }
+
+  finish(): OrderedRetainedPacketIdentity | undefined {
+    const payload=this.payload.finish()
+    return payload&&{...payload,sideDataSha256:this.sideData.digest('hex'),
+      unsupportedSideData:[...this.unsupported].sort(),...(this.audioServiceType?{audioServiceType:this.audioServiceType}:{})}
+  }
+}
+
 /** Streaming identity for one video packet sequence. Relative timestamps are
  * integral ticks in the independently verified stream time base, not floats.
  * Packet order and missing-DTS positions are part of the digest. */
@@ -188,7 +270,7 @@ export interface OrderedVideoPacketIdentity {
 }
 
 class OrderedVideoPacketAccumulator {
-  private readonly content = createHash('sha256')
+  private readonly content = new OrderedPacketPayloadAccumulator()
   private readonly timing = createHash('sha256')
   private complete = true
   private count = 0
@@ -205,7 +287,7 @@ class OrderedVideoPacketAccumulator {
     this.firstPts ??= record.ptsTicks
     const origin = BigInt(this.firstPts)
     const relative = (value: number) => (BigInt(value) - origin).toString()
-    this.content.update(JSON.stringify([record.bytes,record.dataHash]) + '\n')
+    this.content.add(record)
     this.timing.update(JSON.stringify([relative(record.ptsTicks),
       record.dtsTicks === undefined ? null : relative(record.dtsTicks),record.durationTicks]) + '\n')
     this.count++
@@ -214,8 +296,10 @@ class OrderedVideoPacketAccumulator {
 
   finish(): OrderedVideoPacketIdentity | undefined {
     if (!this.complete || !this.count || this.firstPts === undefined || !this.knownDts) return undefined
+    const content=this.content.finish()
+    if(!content)return undefined
     return {version:1,packetCount:this.count,firstPtsTicks:this.firstPts,knownDtsCount:this.knownDts,
-      contentSha256:this.content.digest('hex'),relativeTimingSha256:this.timing.digest('hex')}
+      contentSha256:content.contentSha256,relativeTimingSha256:this.timing.digest('hex')}
   }
 }
 
@@ -228,8 +312,13 @@ export class StreamByteAccumulator {
   private bitrate: PacketBitrateAccumulator | null = null
   private readonly orderedVideo: OrderedVideoPacketAccumulator | undefined
   private readonly orderedVideoStreamIndex: number | undefined
+  private readonly orderedRetained = new Map<number,OrderedRetainedPacketAccumulator>()
 
-  constructor(videoStreamIndex?: number | 'first', orderedVideoStreamIndex?: number) {
+  constructor(videoStreamIndex?: number | 'first', orderedVideoStreamIndex?: number, orderedRetainedStreamIndexes?: readonly number[]) {
+    for(const index of orderedRetainedStreamIndexes??[]){
+      if(!Number.isSafeInteger(index)||index<0||this.orderedRetained.has(index))throw new Error('Invalid ordered retained stream index')
+      this.orderedRetained.set(index,new OrderedRetainedPacketAccumulator())
+    }
     this.orderedVideoStreamIndex = orderedVideoStreamIndex
     if (orderedVideoStreamIndex !== undefined) {
       if (!Number.isSafeInteger(orderedVideoStreamIndex) || orderedVideoStreamIndex < 0) throw new Error('Invalid ordered video stream index')
@@ -254,21 +343,27 @@ export class StreamByteAccumulator {
     return Object.fromEntries([...this.totals].filter(([, total]) => total.complete).map(([index, total]) => [index, total.bytes]))
   }
 
-  finishWithBitrate(): { streamBytes: Record<number, number>; bitrate?: PacketBitrateMetrics; streamDurationTicks?: Record<number, number>; incompleteStreamIndexes?: number[]; orderedVideoPacketIdentity?: OrderedVideoPacketIdentity } {
+  finishWithBitrate(): { streamBytes: Record<number, number>; bitrate?: PacketBitrateMetrics; streamDurationTicks?: Record<number, number>; incompleteStreamIndexes?: number[]; orderedVideoPacketIdentity?: OrderedVideoPacketIdentity; orderedRetainedPacketIdentities?: Record<number,OrderedRetainedPacketIdentity> } {
     const streamBytes = this.finish()
     const bitrate = this.bitrate?.finish()
     const streamDurationTicks = Object.fromEntries([...this.timings].filter(([, t]) => t.complete && t.lastHasDuration && Number.isSafeInteger(t.end - t.first) && t.end > t.first).map(([index, t]) => [index, t.end - t.first]))
     const incompleteStreamIndexes = [...this.totals].filter(([, total]) => !total.complete).map(([index]) => index)
     const orderedVideoPacketIdentity = this.orderedVideo?.finish()
+    const orderedRetainedPacketIdentities=Object.fromEntries([...this.orderedRetained].flatMap(([index,accumulator])=>{
+      const identity=accumulator.finish()
+      return identity?[[index,identity]]:[]
+    }))
     return { streamBytes, ...(bitrate ? { bitrate } : {}), ...(Object.keys(streamDurationTicks).length ? { streamDurationTicks } : {}),
-      ...(incompleteStreamIndexes.length ? { incompleteStreamIndexes } : {}), ...(orderedVideoPacketIdentity ? {orderedVideoPacketIdentity} : {}) }
+      ...(incompleteStreamIndexes.length ? { incompleteStreamIndexes } : {}), ...(orderedVideoPacketIdentity ? {orderedVideoPacketIdentity} : {}),
+      ...(this.orderedRetained.size?{orderedRetainedPacketIdentities}:{}) }
   }
 
   private addLine(line: string): void {
-    const record = parsePacketByteLine(line)
+    const record = parsePacketByteLine(line,this.orderedRetained.size>0)
     if (!record) return
     addPacketByteRecord(this.totals, record)
     if (record.streamIndex === this.orderedVideoStreamIndex) this.orderedVideo?.add(record)
+    this.orderedRetained.get(record.streamIndex)?.add(record)
     const timing = this.timings.get(record.streamIndex) ?? { first: Infinity, last: -Infinity, end: -Infinity, lastHasDuration: false, complete: true }
     // An initial AAC priming packet in Matroska can have no duration.
     // Presentation extent requires every PTS and a known terminal packet end,

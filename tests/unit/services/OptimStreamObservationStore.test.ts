@@ -719,6 +719,14 @@ test('source-only packet metrics hit across scorers and miss on binary, source, 
     expect(packetKey(cpu)).toEqual(optimStreamMeasurementKey(['source-packet-accounting-v3',cpu.source,cpu.tool.key,cpu.tool.version,
       ['-v','error',...scan.inputArgs,'-show_entries','packet=stream_index,size,pts,duration,duration_time:packet_side_data=','-of','compact=p=1:nk=0'],null]))
     expect(await b.readSourcePacketMetrics(packetKey(cuda))).toEqual(metrics)
+    const retainedKey=sourcePacketMetricsCacheKey(cuda.source,cuda.tool,{...scan,orderedRetainedStreamIndexes:[1]})
+    const retained={...metrics,orderedRetainedPacketIdentities:{1:{version:1 as const,packetCount:2,bytes:200,
+      contentSha256:'a'.repeat(64),sideDataSha256:'b'.repeat(64),unsupportedSideData:[]}}}
+    await a.recordSourcePacketMetrics(retainedKey,retained)
+    expect(await b.readSourcePacketMetrics(retainedKey)).toEqual(retained)
+    await expect(a.recordSourcePacketMetrics(retainedKey,{...retained,orderedRetainedPacketIdentities:{1:{
+      ...retained.orderedRetainedPacketIdentities[1],bytes:199}}})).rejects.toThrow(/Invalid source packet accounting/)
+
     await writeFile(source, 'updated longer file source identity')
     await writeFile(probe, 'updated longer probe executable identity')
     const changedSource = await resolveOptimStreamSourceIdentity(source)
@@ -731,6 +739,7 @@ test('source-only packet metrics hit across scorers and miss on binary, source, 
       sourcePacketMetricsCacheKey(cuda.source, cuda.tool, { ...scan, videoStreamIndex: 'first' }),
       sourcePacketMetricsCacheKey(cuda.source, cuda.tool, { ...scan, videoStreamIndex: 0 }),
       sourcePacketMetricsCacheKey(cuda.source, cuda.tool, { ...scan, orderedVideoStreamIndex: 0 }),
+      sourcePacketMetricsCacheKey(cuda.source, cuda.tool, { ...scan, orderedRetainedStreamIndexes: [2] }),
       optimStreamMeasurementKey(['source-packet-accounting-v1', cuda.source, 'old-scorer-fingerprint', probe, 1000, []]),
       optimStreamMeasurementKey(['source-packet-accounting-v2', cuda.source, cuda.tool.key, cuda.tool.version,
         ['-v','error',...scan.inputArgs,'-show_entries','packet=stream_index,size,pts,duration,duration_time:packet_side_data=','-of','compact=p=1:nk=0'],null]),

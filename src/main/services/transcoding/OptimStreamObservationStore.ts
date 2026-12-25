@@ -964,7 +964,18 @@ export function createOptimStreamObservationStore(directory: string, options: Op
     const integerMap=(map: unknown)=>Boolean(map&&typeof map==='object'&&!Array.isArray(map)&&
       Object.entries(map).every(([index,n])=>/^\d+$/.test(index)&&Number.isSafeInteger(Number(index))&&
         Number.isSafeInteger(n)&&Number(n)>=0))
-    return integerMap(row.streamBytes)&&
+    const digest=(value:unknown)=>typeof value==='string'&&/^[a-f0-9]{64}$/.test(value)
+    const retained=row.orderedRetainedPacketIdentities
+    const validRetained=retained===undefined||Boolean(retained&&typeof retained==='object'&&!Array.isArray(retained)&&
+      Object.entries(retained).every(([index,identity])=>/^\d+$/.test(index)&&Number.isSafeInteger(Number(index))&&
+        identity?.version===1&&Number.isSafeInteger(identity.packetCount)&&identity.packetCount>=0&&
+        Number.isSafeInteger(identity.bytes)&&identity.bytes>=0&&identity.bytes===(row.streamBytes?.[Number(index)]??0)&&
+        (identity.packetCount>0||identity.bytes===0)&&digest(identity.contentSha256)&&digest(identity.sideDataSha256)&&
+        Array.isArray(identity.unsupportedSideData)&&identity.unsupportedSideData.every(type=>typeof type==='string'&&type.length>0)&&
+        (identity.audioServiceType===undefined||identity.audioServiceType.packetIndex===0&&identity.packetCount>0&&
+          identity.audioServiceType.fields?.side_data_type==='Audio Service Type'&&
+          Object.values(identity.audioServiceType.fields).every(value=>typeof value==='string'))))
+    return validRetained&&integerMap(row.streamBytes)&&
       (row.streamDurationTicks===undefined||integerMap(row.streamDurationTicks))&&
       (row.incompleteStreamIndexes===undefined||Array.isArray(row.incompleteStreamIndexes)&&
         row.incompleteStreamIndexes.every(i=>Number.isSafeInteger(i)&&i>=0))&&

@@ -2298,6 +2298,31 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     const authoritativeSourceKey = sourceKey
     const packetAccounting=usesOrdinaryPacketAccounting({sourceIdentity,capture,session,reviewDirectory,
       experimentalMeasurement,qualification,calibrationPath,anchoredSelection,knownRetainedRates,options:modules.options})
+    // A final qualification needs exact ordered retained packet identity.
+    // Existing discovery byte-only receipts keep their original scope. Read
+    // the stronger source receipt once (or scan once on its exact cache miss),
+    // then reuse it for duration and payload checks.
+    const completeSourcePacketMetrics=async requestSignal=>{
+      if(sourcePacketMetrics&&(!retainedPlan.timed.length||sourcePacketMetrics.orderedRetainedPacketIdentities))
+        return sourcePacketMetrics
+      const packetOptions={signal:requestSignal,inputArgs:localInput,
+        ...(retainedPlan.timed.length?{orderedRetainedStreamIndexes:retainedPlan.timed}:{})}
+      const bound=await modules.packetScanner.bindSourcePacketMetricsScan(modules.ffprobe,sourceKey,packetOptions)
+      let metrics=await modules.observationStore?.readSourcePacketMetrics(bound.key)
+      if(metrics===undefined){
+        metrics=await modules.packetScanner.scanFFprobePacketMetrics(bound.executable,sourcePath,packetOptions)
+        await bound.verifyTool()
+        if(!await sourceUnchanged())throw new Error('Source changed during retained packet accounting')
+        await modules.observationStore?.recordSourcePacketMetrics(bound.key,metrics)
+      }
+      if(!await sourceUnchanged())throw new Error('Source changed during retained packet accounting')
+      sourcePacketMetrics=metrics
+      return metrics
+    }
+    const completedOutputPacketMetrics=(file,metadata,requestSignal)=>modules.packetScanner.scanFFprobePacketMetrics(
+      modules.ffprobe,file,{signal:requestSignal,inputArgs:localInput,
+        ...(retainedPlan.timed.length?{orderedRetainedStreamIndexes:metadata.streams
+          .filter(stream=>['audio','subtitle'].includes(stream.codec_type)).map(stream=>stream.index)}:{})})
     if(packetAccounting || comparisonMux || contextPacketAccounting){
       // A streaming packet scan is not a ten-second metadata probe. Use
       // the caller's operational budget/cancellation rather than a stale
@@ -2313,11 +2338,20 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
           await modules.observationStore.readSourcePacketMetrics(key)
         const reused=sourcePacketMetrics!==undefined
         if(!reused){
-          sourcePacketMetrics=await modules.packetScanner.scanFFprobePacketMetrics(packetScan.executable,sourcePath,packetOptions)
+          // When an actual execution lacks its ordinary byte receipt, its
+          // stronger final-verification scan supplies the same byte view.
+          // The original key and matched-comparison scopes remain unchanged.
+          if((selection||output||modules.options.fullFileReferenceCapture)&&retainedPlan.timed.length&&
+              !comparisonMux&&!contextPacketAccounting)
+            sourcePacketMetrics=await completeSourcePacketMetrics(signal)
+          else sourcePacketMetrics=await modules.packetScanner.scanFFprobePacketMetrics(packetScan.executable,sourcePath,packetOptions)
           await packetScan.verifyTool()
         }
         if(!await sourceUnchanged())throw new Error('Source changed during packet accounting')
-        if(!reused) await modules.observationStore.recordSourcePacketMetrics(key,sourcePacketMetrics)
+        if(!reused){
+          const {orderedRetainedPacketIdentities:unused,...byteMetrics}=sourcePacketMetrics
+          await modules.observationStore.recordSourcePacketMetrics(key,byteMetrics)
+        }
         if(comparisonMux) session.packet ??= freezeComparisonEvidence(comparisonKey, sourcePacketMetrics)
         if(contextPacketAccounting)contextPacketReceipt={key,fingerprint:freezeComparisonEvidence(key,sourcePacketMetrics).digest,reused}
         sourceSizeProjection=projectRetainedPacketBudget({sourceBytes:Number(input.size),durationMs:analysis.durationMs,
@@ -3221,11 +3255,8 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       const referenceSignal=pilotSignal?(parentSignal?AbortSignal.any([parentSignal,pilotSignal]):pilotSignal):parentSignal
       const countFrames=file=>countCalibrationVideoFrames(measurement,modules.ffprobe,file,localInput,referenceSignal)
       const sourceFrames=await countFrames(sourcePath)
-      const completeAnalysis=async(file,metadataAnalysis)=>modules.packetScanner.applyPacketMetricsToAnalysis(metadataAnalysis,
-        await modules.packetScanner.scanFFprobePacketMetrics(modules.ffprobe,file,{signal:referenceSignal,inputArgs:localInput}))
-      const timingAnalysis=sourcePacketMetrics?modules.packetScanner.applyPacketMetricsToAnalysis(analysis,sourcePacketMetrics):await completeAnalysis(sourcePath,analysis)
-      const copyHash=file=>runner.run(modules.ffmpeg,['-v','error','-i',file,'-map','0:a?','-map','0:s?','-c','copy','-f','streamhash','-hash','sha256','-'],referenceSignal)
-      const sourceCopyHash=timedStreams.length?(await copyHash(sourcePath)).trim():undefined
+      const sourceMetrics=await completeSourcePacketMetrics(referenceSignal)
+      const timingAnalysis=modules.packetScanner.applyPacketMetricsToAnalysis(analysis,sourceMetrics)
       const dispositionSignature=streams=>streams.filter(stream=>['audio','subtitle'].includes(stream.codec_type))
         .map(stream=>[stream.codec_type,Object.keys(stream.disposition??{}).filter(flag=>stream.disposition[flag]===1).sort()])
       // One private full encode at a time. Do not prune oversized reference
@@ -3261,15 +3292,20 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
               throw new Error('Full-file reference metric contract changed')
             const stagedMetadata=await readProbeMetadata(measurement,modules.ffprobe,
               ['-v','error',...localInput,'-show_format','-show_streams','-show_data_hash','sha256','-of','json',staged],referenceSignal)
-            const outputAnalysis=await completeAnalysis(staged,modules.parser.parseFFprobeOutput(staged,stagedMetadata))
-            await modules.verify.verifyCompletedOutputStreams({sourceAnalysis:analysis,timingAnalysis,outputAnalysis,options,
+            const outputMetrics=await completedOutputPacketMetrics(staged,stagedMetadata,referenceSignal)
+            const outputAnalysis=modules.packetScanner.applyPacketMetricsToAnalysis(modules.parser.parseFFprobeOutput(staged,stagedMetadata),outputMetrics)
+            const {streamPlan}=await modules.verify.verifyCompletedOutputStreams({sourceAnalysis:analysis,timingAnalysis,outputAnalysis,options,
               params:{encoder:point.encoder,expectedAudioCount:analysis.audioTracks.length,
                 expectedSubtitleCount:analysis.subtitleTracks.length,sourceHdrFormat:analysis.video?.hdrFormat},
               runner,binary:modules.ffmpeg,outputPath:staged,signal:referenceSignal})
             if(JSON.stringify(retainedAttachmentSignature(metadata.streams))!==JSON.stringify(retainedAttachmentSignature(stagedMetadata.streams)))
               throw new Error('Retained attachment evidence differs in full-file reference')
-            if(timedStreams.length&&(JSON.stringify(dispositionSignature(metadata.streams))!==JSON.stringify(dispositionSignature(stagedMetadata.streams))||
-              sourceCopyHash!==(await copyHash(staged)).trim()))throw new Error('Retained stream evidence differs in full-file reference')
+            if(timedStreams.length){
+              if(JSON.stringify(dispositionSignature(metadata.streams))!==JSON.stringify(dispositionSignature(stagedMetadata.streams)))
+                throw new Error('Retained stream dispositions differ in full-file reference')
+              modules.verify.verifyRetainedPacketPayloads(streamPlan,{metadata,metrics:sourceMetrics},
+                {metadata:stagedMetadata,metrics:outputMetrics})
+            }
             if(!await sourceUnchanged())throw new Error('Source changed during full-file reference')
             const row={...point,metricBasis:quality.metricBasis,actualOutputBytes,actualEncodeWallMs,
               frameCount:quality.frameCount,outputFrameCount,vmafMean:quality.vmafMean,vmafP5:quality.vmafP5,
@@ -5289,7 +5325,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         const verificationTimeoutMs = (modules.options.verificationTimeoutSeconds ?? 600) * 1000
         const remaining = { encoding: encodeTimeoutMs, verification: verificationTimeoutMs }
         let activeBudget
-        let timingAnalysis, sourceCopyHash
+        let timingAnalysis, sourceRetainedMetrics
         let currentValidation = validation
         const auditedRejections = new Set()
         // These are job allowances, not fresh timers per candidate. Selection,
@@ -5423,17 +5459,15 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
                 {heldOut:true,windows:heldOutWindows}}
               const stagedMetadata = await exportStage('output-metadata', () => probe(staged))
               const outputAnalysis = modules.parser.parseFFprobeOutput(staged, stagedMetadata)
-              const completeAnalysis = async (file, metadataAnalysis) => modules.packetScanner.applyPacketMetricsToAnalysis(metadataAnalysis,
-                await modules.packetScanner.scanFFprobePacketMetrics(modules.ffprobe, file, { signal, inputArgs: localInput }))
               if (!await sourceUnchanged()) throw new Error('The input changed before packet verification')
               if (!timingAnalysis) {
-                const completed = await exportStage('source-packet-timing', () => sourcePacketMetrics?
-                  modules.packetScanner.applyPacketMetricsToAnalysis(analysis,sourcePacketMetrics):completeAnalysis(sourcePath, analysis))
+                sourceRetainedMetrics=await exportStage('source-packet-timing',()=>completeSourcePacketMetrics(signal))
                 if (!await sourceUnchanged()) throw new Error('The input changed during source packet verification')
-                timingAnalysis = completed
+                timingAnalysis=modules.packetScanner.applyPacketMetricsToAnalysis(analysis,sourceRetainedMetrics)
               } else trace?.('export-source-packet-evidence-reused', {})
-              const completeOutputAnalysis = await exportStage('output-packet-timing', () => completeAnalysis(staged, outputAnalysis))
-              await exportStage('stream-and-decode-verification', () => modules.verify.verifyCompletedOutputStreams({
+              const outputMetrics=await exportStage('output-packet-timing',()=>completedOutputPacketMetrics(staged,stagedMetadata,signal))
+              const completeOutputAnalysis=modules.packetScanner.applyPacketMetricsToAnalysis(outputAnalysis,outputMetrics)
+              const {streamPlan}=await exportStage('stream-and-decode-verification', () => modules.verify.verifyCompletedOutputStreams({
                 sourceAnalysis: analysis, timingAnalysis, outputAnalysis: completeOutputAnalysis, options,
                 params: { encoder: selected.encoder, expectedAudioCount: analysis.audioTracks.length,
                   expectedSubtitleCount: analysis.subtitleTracks.length, sourceHdrFormat: analysis.video?.hdrFormat },
@@ -5449,15 +5483,10 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
                 if (JSON.stringify(dispositionSignature(metadata.streams)) !== JSON.stringify(dispositionSignature(stagedMetadata.streams))) {
                   throw new modules.verify.RetainedStreamVerificationError('Retained audio or subtitle dispositions changed')
                 }
-                const copyHash = file => runner.run(modules.ffmpeg, ['-v', 'error', '-i', file, '-map', '0:a?', '-map', '0:s?',
-                  '-c', 'copy', '-f', 'streamhash', '-hash', 'sha256', '-'])
                 await exportStage('retained-packet-verification', async () => {
-                  if (sourceCopyHash === undefined) {
-                    const hash = (await copyHash(sourcePath)).trim()
-                    if (!await sourceUnchanged()) throw new Error('The input changed during source packet hashing')
-                    sourceCopyHash = hash
-                  }
-                  if (sourceCopyHash !== (await copyHash(staged)).trim()) throw new modules.verify.RetainedStreamVerificationError('Retained audio or subtitle packet payloads changed')
+                  if(!await sourceUnchanged())throw new Error('Source changed before retained packet verification')
+                  modules.verify.verifyRetainedPacketPayloads(streamPlan,{metadata,metrics:sourceRetainedMetrics},
+                    {metadata:stagedMetadata,metrics:outputMetrics})
                 })
               }
               const finalSource = await lstat(sourcePath, { bigint: true })

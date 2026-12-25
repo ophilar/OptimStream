@@ -7,6 +7,8 @@ import { normalizeVideoCodec } from '../MediaNormalizer'
 import { allowsMeasuredVideoConversion, isSameVideoCodec } from './OptimizationCodecPolicy'
 import { buildStreamSelectionPlan, type StreamSelectionPlan } from './StreamSelectionPlan'
 import { validateTargetTranscodeBitrate } from './TargetTranscodePlan'
+import type { OrderedRetainedPacketIdentity } from './StreamByteAccounting'
+import type { FFprobeOutput } from '../utils/ffprobeParser'
 
 // Containers may omit an explicitly undetermined language tag. Preserve
 // language identity, not the container-specific spelling of "untagged".
@@ -86,6 +88,63 @@ export function verifyPlannedStreams(sourceAnalysis: FileAnalysisResult, outputA
     return streamPlan
   }
 
+type RetainedPacketMetrics = {
+  streamBytes: Record<number,number>
+  orderedRetainedPacketIdentities?: Record<number,OrderedRetainedPacketIdentity>
+}
+type RetainedStream = FFprobeOutput['streams'][number]
+const canonicalSideData = (stream:RetainedStream) => (stream.side_data_list??[])
+  .map(row=>JSON.stringify(Object.fromEntries(Object.entries(row).sort(([a],[b])=>a.localeCompare(b))))).sort()
+
+/** Verify mapped retained packet contents, not FFmpeg's container-dependent
+ * streamhash textual headers. Metadata, timing and decode remain independent
+ * gates. Unknown packet side data is not silently treated as equivalent. */
+export function verifyRetainedPacketPayloads(plan: StreamSelectionPlan,
+  source: {metadata:FFprobeOutput;metrics:RetainedPacketMetrics},
+  output: {metadata:FFprobeOutput;metrics:RetainedPacketMetrics}): void {
+  const pairs = (['audio','subtitle'] as const).flatMap(type=>{
+    const indexes=type==='audio'?plan.audioStreamIndexes:plan.subtitleStreamIndexes
+    const targets=output.metadata.streams.filter(stream=>stream.codec_type===type)
+    if(indexes.length!==targets.length)throw new RetainedStreamVerificationError('Retained packet stream count changed')
+    return indexes.map((index,position)=>({input:source.metadata.streams.find(stream=>stream.index===index&&stream.codec_type===type),target:targets[position],type}))
+  })
+  for(const {input,target,type} of pairs){
+    if(!input)throw new Error('Retained packet verification lacks mapped source stream')
+    const a=source.metrics.orderedRetainedPacketIdentities?.[input.index], b=output.metrics.orderedRetainedPacketIdentities?.[target.index]
+    const valid=(identity:OrderedRetainedPacketIdentity|undefined,bytes:number|undefined)=>identity?.version===1&&
+      Number.isSafeInteger(identity.packetCount)&&identity.packetCount>=0&&Number.isSafeInteger(identity.bytes)&&identity.bytes>=0&&
+      identity.bytes===(bytes??0)&&/^[a-f0-9]{64}$/.test(identity.contentSha256)&&/^[a-f0-9]{64}$/.test(identity.sideDataSha256)&&
+      (type!=='audio'||identity.packetCount>0&&identity.bytes>0)
+    if(!a||!b||!valid(a,source.metrics.streamBytes[input.index])||!valid(b,output.metrics.streamBytes[target.index]))
+      throw new Error(`Retained stream ${input.index} lacks complete ordered packet identity`)
+    if(a.unsupportedSideData.length||b.unsupportedSideData.length)
+      throw new Error(`Retained stream ${input.index} has unsupported packet side data: ${[...new Set([...a.unsupportedSideData,...b.unsupportedSideData])].join(', ')}`)
+    if(a.packetCount!==b.packetCount||a.bytes!==b.bytes||a.contentSha256!==b.contentSha256)
+      throw new RetainedStreamVerificationError(`Retained ${type} stream ${input.index} ordered packet payload changed`)
+    const sideA=canonicalSideData(input),sideB=canonicalSideData(target)
+    if(input.codec_name!==target.codec_name||input.sample_rate!==target.sample_rate||
+      input.channel_layout!==target.channel_layout||input.extradata_hash!==target.extradata_hash||
+      JSON.stringify(sideA)!==JSON.stringify(sideB)||a.sideDataSha256!==b.sideDataSha256)
+      throw new RetainedStreamVerificationError(`Retained ${type} stream ${input.index} codec or side-data semantics changed`)
+    if(a.audioServiceType||b.audioServiceType){
+      // AC3's audio service type is encoded in the identical packet payload.
+      // An initial packet's redundant side data can move into the verified
+      // stream metadata, but neither unknown codecs nor absent stream-level
+      // service type evidence support that exception.
+      const service=input.side_data_list?.filter(row=>row.side_data_type==='Audio Service Type')
+      const targetService=target.side_data_list?.filter(row=>row.side_data_type==='Audio Service Type')
+      const serviceValue=service?.[0]?.service_type
+      const compatiblePacketService=(entry:OrderedRetainedPacketIdentity['audioServiceType'])=>
+        !entry||(entry.fields.service_type===undefined||entry.fields.service_type===String(serviceValue))
+      const ac3Service=type==='audio'&&input.codec_name==='ac3'&&service?.length===1&&targetService?.length===1&&
+        Number.isSafeInteger(serviceValue)&&serviceValue===targetService[0].service_type&&
+        compatiblePacketService(a.audioServiceType)&&compatiblePacketService(b.audioServiceType)
+      if(!ac3Service||a.audioServiceType&&b.audioServiceType&&JSON.stringify(a.audioServiceType)!==JSON.stringify(b.audioServiceType))
+        throw new Error(`Retained stream ${input.index} lacks matching audio service type evidence`)
+    }
+  }
+}
+
 function hasCompleteStreamTiming<T extends { durationMs?: number; timestampPrecisionMs?: number }>(
   stream: T | undefined,
 ): stream is T & { durationMs: number; timestampPrecisionMs: number } {
@@ -107,7 +166,7 @@ export async function verifyCompletedOutputStreams(request: {
   binary: string
   outputPath: string
   signal?: AbortSignal
-}): Promise<{ sourceVideoDurationMs: number }> {
+}): Promise<{ sourceVideoDurationMs: number; streamPlan: StreamSelectionPlan }> {
   const { sourceAnalysis, timingAnalysis, outputAnalysis, options, params } = request
   const streamPlan = verifyPlannedStreams(sourceAnalysis, outputAnalysis, options, params)
   if (!options.targetConversion && (params.sourceHdrFormat ?? sourceAnalysis.video?.hdrFormat)?.toLowerCase() === 'hdr10' &&
@@ -128,5 +187,5 @@ export async function verifyCompletedOutputStreams(request: {
   }
   await request.runner.run(request.binary, ['-v', 'error', '-xerror', '-err_detect', 'explode', '-i', request.outputPath,
     '-map', '0:v:0', '-map', '0:a?', '-f', 'null', '-'], request.signal)
-  return { sourceVideoDurationMs: sourceVideo.durationMs }
+  return { sourceVideoDurationMs: sourceVideo.durationMs, streamPlan }
 }

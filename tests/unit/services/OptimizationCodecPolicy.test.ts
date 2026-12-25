@@ -230,7 +230,7 @@ it('rejects invalid duration evidence before invoking the full-file decode bound
   expect(decodeRuns).toBe(0)
   await expect(verifyCompletedOutputStreams({...request,outputAnalysis:{...output,video:{...output.video,durationMs:NaN}}})).rejects.toThrow(/timestamp/)
   expect(decodeRuns).toBe(0)
-  await expect(verifyCompletedOutputStreams({...request,outputAnalysis:source})).resolves.toEqual({sourceVideoDurationMs:100_000})
+  await expect(verifyCompletedOutputStreams({...request,outputAnalysis:source})).resolves.toEqual({sourceVideoDurationMs:100_000,streamPlan:{audioStreamIndexes:[],subtitleStreamIndexes:[],defaultSubtitle:'preserve'}})
   expect(decodeRuns).toBe(1)
   const audio={index:1,codec:'aac',channels:2,language:'eng',isDefault:true,hasObjectAudio:false,durationMs:100_000,timestampPrecisionMs:1}
   const withAudio={...source,audioTracks:[audio]}

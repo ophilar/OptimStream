@@ -7,6 +7,7 @@ interface FFprobeStream extends FFprobeMetadata {
   index: number
   codec_name?: string
   codec_long_name?: string
+  extradata_hash?: string
   codec_type: 'video' | 'audio' | 'subtitle' | 'data'
   profile?: string
   level?: number
