@@ -1,4 +1,4 @@
-import { measuredRecommendationSet, isFeasibleAnchoredRecommendation, recommendationQuality, matchedRecommendationPanelEvidence, nominateAuditReplacementPool, estimateConcurrentBatchCost } from './OptimStreamRecommendationSet.mjs'
+import { measuredRecommendationSet, isFeasibleAnchoredRecommendation, recommendationQuality, recommendationEncodeEffort, matchedRecommendationPanelEvidence, nominateAuditReplacementPool, estimateConcurrentBatchCost } from './OptimStreamRecommendationSet.mjs'
 import { candidateEncodingKey, optimStreamMeasurementKey } from './transcoding/OptimStreamSourceIdentity.mjs'
 import { sameOptimizationMetricContract } from './OptimizationMetricContract.mjs'
 
@@ -722,9 +722,17 @@ export function hasSealedFinalistPanel(state) {
 export function selectSealedFinalistUnion(previous,next,options) {
   if(!hasSealedFinalistPanel(previous)||!hasSealedFinalistPanel(next))return undefined
   const old=previous.panel?.set, replacement=next.panel?.set
-  if(!old||!replacement||!Array.isArray(old.axes)||!Array.isArray(replacement.axes)||JSON.stringify(old.axes)!==JSON.stringify(replacement.axes)||
-      old.effortReference!==replacement.effortReference||
+  if(!old||!replacement||!Array.isArray(old.axes)||!Array.isArray(replacement.axes)||
       previous.stagingApproval.scope!==next.stagingApproval.scope)return undefined
+  const sameProjection=JSON.stringify(old.axes)===JSON.stringify(replacement.axes)&&old.effortReference===replacement.effortReference
+  // A first panel can lack an observed effort projection. A fully qualified
+  // successor may add that axis only while retaining every prior coordinate.
+  // This is not a comparison of the old and new hypervolume magnitudes.
+  const effortMatured=JSON.stringify(old.axes)===JSON.stringify(['mean','p5','savings'])&&old.effortReference===undefined&&
+    JSON.stringify(replacement.axes)===JSON.stringify([...old.axes,'encode-effort'])&&
+    Number.isFinite(replacement.effortReference)&&replacement.effortReference>0&&
+    replacement.keys.length>old.keys.length&&old.keys.every(key=>replacement.keys.includes(key))
+  if(!sameProjection&&!effortMatured)return undefined
   // Audit scope itself is a per-coordinate observation pin. The other
   // producer fields below define the shared comparison contract.
   const common=['sourceKey','measurementScope','measurementVersion','searchVersion','capabilityFingerprint',
@@ -743,12 +751,32 @@ export function selectSealedFinalistUnion(previous,next,options) {
           row.sampleResponseFingerprint!==receipt.auditResponseFingerprint)return undefined
       const existing=receipts.get(key)
       if(existing&&JSON.stringify(existing)!==JSON.stringify(receipt))return undefined
+      if(existing&&effortMatured&&
+          JSON.stringify(qualifiedObservationBinding(rows.get(key)))!==JSON.stringify(qualifiedObservationBinding(row)))return undefined
       if(rowKeys.has(key))return undefined
       rowKeys.add(key)
       rows.set(key,row)
-      receipts.set(key,receipt)
+      receipts.set(key,effortMatured&&existing?existing:receipt)
     }
     if(state.sealedReceipts.some(receipt=>!rowKeys.has(receipt.candidateKey)))return undefined
+  }
+  if(effortMatured){
+    const basis=previous.panel.recommendations[0]?.metricBasis
+    // The successor is already selected by the canonical measured selector.
+    // Require its materiality/role contract and real comparable effort, not a
+    // second selector or threshold over small timing differences.
+    if(replacement.evidence!=='measured-domain-only'||replacement.optimalityCertified!==false||
+        !replacement.qualityAnchorKeys?.includes(replacement.keys[0])||
+        replacement.fastestEvidence!=='comparable-measured-sample-effort'||
+        !replacement.keys.includes(replacement.fastestObservedSampleKey)||
+        replacement.keys.some(key=>{
+          const row=rows.get(key)
+          if(!row||!receipts.has(key)||!sameOptimizationMetricContract(basis,row.metricBasis)||
+             !isFeasibleAnchoredRecommendation(row,options))return true
+          const effort=recommendationEncodeEffort(row)
+          return !Number.isFinite(effort)||effort<=0
+        }))return undefined
+    return {set:replacement,recommendations:replacement.keys.map(key=>rows.get(key)),sealedReceipts:replacement.keys.map(key=>receipts.get(key))}
   }
   const set=measuredRecommendationSet([...rows.values()],{...options,
     effortReference:old.effortReference,includeEffort:old.axes.includes('encode-effort'),

@@ -3111,8 +3111,8 @@ test('same-scope sealed panel union retains exact receipts while canonical selec
     outputBytes,sampledDurationSeconds:1,sampleResponseFingerprint:String(quality).padStart(64,'0')})
   const oldRow=row(30,94,90,200),newRow=row(20,99,98,800)
   const scope='same-audit'
-  function sealed(rows,sourceKey='same-source'){
-    const set=measuredRecommendationSet(rows,options)
+  function sealed(rows,sourceKey='same-source',selectionOptions=options){
+    const set=measuredRecommendationSet(rows,selectionOptions)
     const recommendations=set.keys.map(key=>rows.find(row=>candidateEncodingKey(row)===key))
     return {panel:{set,recommendations},stagingApproval:{status:'validated',scope,keys:set.keys},
       sealedReceipts:recommendations.map(row=>({candidateKey:candidateEncodingKey(row),auditResponseFingerprint:row.sampleResponseFingerprint,
@@ -3131,6 +3131,44 @@ test('same-scope sealed panel union retains exact receipts while canonical selec
   assert.deepEqual(retained.sealedReceipts,prior.sealedReceipts)
   assert.equal(selectSealedFinalistUnion(prior,sealed([newRow],'other-source'),options),undefined)
   assert.equal(selectSealedFinalistUnion(prior,sealed([{...oldRow,sampleResponseFingerprint:'different'}]),options),undefined)
+  // Real-shaped v94 audited outcomes: the initial CRF26 panel had no
+  // effort projection; subsequent independent evidence adds the 4th axis.
+  const metricBasis={model:'vmaf_v1.0.16_3d0h',domain:'sdr',vmafMaximum:100,qualityContract:'uncalibrated',
+    colorEvidence:'embedded',rangeEvidence:'embedded'}
+  const audit=(quality,mean,p5,bytes,effort,denoisedMean,denoisedP5)=>({...row(quality,mean,p5,bytes),
+    metricBasis,sampledDurationSeconds:3,encodingDurationMs:effort,pooledStructuralVmaf:{frames:12,vmafMean:denoisedMean,vmafP5:denoisedP5}})
+  const x26=audit(26,98.822877,95.974602,58418,293.4323,97.120569,94.243696)
+  const x18=audit(18,100,100,85072,293.6553,99.779108,99.061282)
+  const x24=audit(24,99.608883,98.590978,64178,297.4212,98.482604,96.573255)
+  const commonOptions={...options,sourceBytes:5742129,durationSeconds:180,retainedBytesPerSecond:0,
+    maximumVideoRate:5742129/180,qualityBasis:'symmetric-filtered'}
+  const initial=sealed([x26],'same-source',commonOptions)
+  const laterOptions={...commonOptions,includeEffort:true,effortReference:.10273897777777671}
+  const later=sealed([x18,x26,x24],'same-source',laterOptions)
+  assert.deepEqual(initial.panel.set.axes,['mean','p5','savings'])
+  assert.deepEqual(later.panel.set.axes,['mean','p5','savings','encode-effort'])
+  assert.deepEqual(later.panel.set.keys,[x18,x26,x24].map(candidateEncodingKey))
+  const matured=selectSealedFinalistUnion(initial,later,commonOptions)
+  assert.ok(matured)
+  assert.equal(matured.set,later.panel.set)
+  assert.deepEqual(matured.recommendations,later.panel.recommendations)
+  assert.deepEqual(matured.sealedReceipts,later.sealedReceipts)
+  assert.equal(matured.sealedReceipts[1],initial.sealedReceipts[0])
+  const clone=()=>structuredClone(later)
+  const conflict=clone();conflict.sealedReceipts[1].auditResponseFingerprint='changed'
+  const changedScope=clone();changedScope.stagingApproval.scope='other'
+  const changedTiming=clone();changedTiming.panel.recommendations[1].encodingDurationMs+=1
+  const missingTiming=clone();delete missingTiming.panel.recommendations[2].encodingDurationMs
+  const changedBasis=clone();changedBasis.panel.recommendations[2].metricBasis={...metricBasis,model:'vmaf_v0.6.1'}
+  const invalidReference=clone();invalidReference.panel.set.effortReference=0
+  const wrongAxes=clone();wrongAxes.panel.set.axes=['mean','p5','encode-effort']
+  const wrongRole=clone();wrongRole.panel.set.fastestObservedSampleKey='not-qualified'
+  const missingPrior=sealed([x18,x24],'same-source',laterOptions)
+  for(const invalid of [conflict,changedScope,changedTiming,missingTiming,changedBasis,invalidReference,wrongAxes,wrongRole,missingPrior])
+    assert.equal(selectSealedFinalistUnion(initial,invalid,commonOptions),undefined)
+  assert.equal(selectSealedFinalistUnion(later,initial,commonOptions),undefined)
+  const otherReference=sealed([x18,x26,x24],'same-source',{...laterOptions,effortReference:.12})
+  assert.equal(selectSealedFinalistUnion(later,otherReference,commonOptions),undefined)
 })
 test('audit reserve cycles reopen only after new settled evidence and keep the original deadline', async () => {
   const {recycleProgressiveAuditReserve}=await import('../src/main/services/OptimizationFinalistValidation.mjs')
