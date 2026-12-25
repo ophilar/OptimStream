@@ -964,9 +964,16 @@ export function createNestedFidelityProgression({candidateKey,baseWindows,baseSc
   }
   return {
     read,
-    project(rows){
-      if(!states.size)return rows
-      return rows.map(row=>states.get(candidateKey(row))?.row??row)
+    project(rows,{nominationEvidence=false}={}){
+      const coordinates=nominationEvidence?[]:undefined
+      const projected=states.size?rows.map(row=>{
+        const state=states.get(candidateKey(row))
+        if(coordinates&&state?.level>0)coordinates.push({key:candidateKey(state.row),scope:state.scope,level:state.level})
+        return state?.row??row
+      }):rows
+      return nominationEvidence?{rows:projected,
+        refinedNominationEvidence:coordinates.length?{basis:'paired-mixed-fidelity-nomination',
+          coordinates,statisticalCoverage:false}:undefined}:projected
     },
     eligible:available,
     status(state){return state.terminal?'unresolved':unavailable.has(parentKey(state))?'excluded':'pending'},

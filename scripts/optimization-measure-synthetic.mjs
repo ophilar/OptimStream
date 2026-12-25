@@ -4478,9 +4478,13 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     let initialPanelHandoff=false, retainedCompletedPanel=false
     let acquisitionWallMs = 0
     let completedProbeWallMs = 0
+    // Freeze the refinement coordinates with the actual projected rows.
+    // Array identity says nothing about whether a candidate was refined.
+    const projectFinalistPanel=()=>anchoredSolver?fidelityProgress.project(measured,{nominationEvidence:true}):
+      {rows:measured,refinedNominationEvidence:undefined}
     const reconcileFinalistReserve = async reason => {
       if (!evidenceDrivenReserve || searchBudgetMs === undefined || searchSignal.aborted) return
-      const rows = anchoredSolver ? fidelityProgress.project(measured) : measured
+      const {rows,refinedNominationEvidence}=projectFinalistPanel()
       const byKey = new Map(rows.map(row=>[policy.candidateEncodingKey(row),row]))
       let keys = []
       let replacementKeys = []
@@ -4558,7 +4562,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         return
       }
        if(stagingDiscovery&&tuningSet&&['eligible-finalists','no-eligible-finalist'].includes(plan.status)&&plan.reserveMs<=remainingMs&&roles.length)
-        committedAuditPanel={rows:[...rows],tuningRows:[...measured],tuningSet,roles,plan,reserveOptions}
+        committedAuditPanel={rows:[...rows],refinedNominationEvidence,tuningRows:[...measured],tuningSet,roles,plan,reserveOptions}
        else if(stagingDiscovery&&plan.status==='no-eligible-finalist'&&!roles.length)committedAuditPanel=undefined
       pendingAuditExpansion=undefined
       // If the only actionable finalist has no measured price, spend the
@@ -4944,12 +4948,10 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     // Paired higher-fidelity observations can nominate a finalist even
     // when the base panel projected oversize. Keep the original tuning
     // receipts for calibrated centers, matched residuals and execution.
-    const projectFinalistCandidates=()=>anchoredSolver&&measured.some(row=>fidelityProgress.read(row,
-      probeWallMsByCandidate.get(policy.candidateEncodingKey(row))).level>0)?fidelityProgress.project(measured):measured
     // If a speculative probe was censored before reconciliation, retain the
     // last committed panel rather than silently replace it at audit handoff.
     protectedAuditPanel??=pendingAuditExpansion
-    let nominationCandidates=protectedAuditPanel?.rows??projectFinalistCandidates()
+    let {rows:nominationCandidates,refinedNominationEvidence}=protectedAuditPanel??projectFinalistPanel()
     let tuningRecommendationSet = protectedAuditPanel?.tuningSet??buildTuningRecommendationSet(nominationCandidates)
     // Reuse run-local full block receipts; adaptive exposure is disclosed.
     const jointCataloguePanels = modules.options.jointPanelCapture
@@ -5093,15 +5095,15 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         reachedTuningDeadline=performance.now()>=budget.tuningDeadline
         let panel=state.panel
         if(cycle.newMeasurements||cycle.refinements||priorModelRefinements!==modelRefinementHistory.length){
-          const previous={panel:state.panel,nominationCandidates,tuningRecommendationSet}
+          const previous={panel:state.panel,nominationCandidates,refinedNominationEvidence,tuningRecommendationSet}
           // Reuse the same frozen nominations and raw tuning scope when a
           // speculative dispatch was interrupted before reserve reconciliation.
           protectedAuditPanel??=pendingAuditExpansion
-          nominationCandidates=protectedAuditPanel?.rows??projectFinalistCandidates()
+          ;({rows:nominationCandidates,refinedNominationEvidence}=protectedAuditPanel??projectFinalistPanel())
           tuningRecommendationSet=protectedAuditPanel?.tuningSet??buildTuningRecommendationSet(nominationCandidates)
-          const next={panel:await auditTuningPanel(),nominationCandidates,tuningRecommendationSet}
+          const next={panel:await auditTuningPanel(),nominationCandidates,refinedNominationEvidence,tuningRecommendationSet}
           const settled=retainCompletedFinalistPanel(previous,next,auditPlan.windows.length)
-          ;({panel,nominationCandidates,tuningRecommendationSet}=settled)
+          ;({panel,nominationCandidates,refinedNominationEvidence,tuningRecommendationSet}=settled)
           if(settled.retainedCompletedPanel){
             retainedCompletedPanel=true
             cycle.incompleteOptionalPanel=next.panel?.reason??next.panel?.status??'unavailable'
@@ -5725,9 +5727,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       diagnosticChoices,
       ...(qualityTopology ? { qualityTopology } : {}),
       ...(tuningRecommendationSet ? { experimentalRecommendationSet: tuningRecommendationSet,jointDecisionScope } : {}),
-      ...(nominationCandidates!==measured?{refinedNominationEvidence:{basis:'paired-mixed-fidelity-nomination',
-        coordinates:refinedStates.map(state=>({key:policy.candidateEncodingKey(state.row),scope:state.scope,level:state.level})),
-        statisticalCoverage:false}}:{}),
+      ...(refinedNominationEvidence?{refinedNominationEvidence}:{}),
       ...(jointInput?{jointCalibrationShadow:latestJointDecision??{status:'not-evaluated',shadowOnly:true},
         jointAdaptivePanelDecision:latestJointPanelDecision??{status:'not-evaluated',liveQualification:false}}:{}),
       ...(referenceRun?referenceTrainingContext:{}),

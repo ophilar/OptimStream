@@ -1532,6 +1532,31 @@ test('assemble independent reference titles and isolate research cache reads',()
  for(const key of ['jointPanelCapture','jointReference','jointCalibrationShadow'])assert.equal(usesIsolatedJointEvidence({[key]:true}),true)
 })
 
+test('frozen finalist report binds refinement evidence to the projected rows, not array identity',()=>{
+  const original={key:'candidate-a',sampledDurationSeconds:1}
+  const other={key:'candidate-b',sampledDurationSeconds:1}
+  const progress=createNestedFidelityProgression({candidateKey:row=>row.key,baseWindows:[{startSeconds:0,durationSeconds:1}],
+    baseScope:'base',planNext:()=>[]})
+  const copied=progress.project([original,other],{nominationEvidence:true})
+  assert.equal(copied.refinedNominationEvidence,undefined)
+  assert.deepEqual(copied.rows,[original,other])
+  const first=progress.read(original,100)
+  const extended={...original,sampledDurationSeconds:2}
+  progress.settle(first,{row:extended,plan:{scope:'refined-1',windows:[{startSeconds:0,durationSeconds:2}]},wallMs:200,paired:true})
+  const frozen=progress.project([original,other],{nominationEvidence:true})
+  assert.deepEqual(frozen.rows,[extended,other])
+  assert.deepEqual(frozen.refinedNominationEvidence,{basis:'paired-mixed-fidelity-nomination',
+    coordinates:[{key:'candidate-a',scope:'refined-1',level:1}],statisticalCoverage:false})
+  const second=progress.read(original,100),latest={...original,sampledDurationSeconds:3}
+  progress.settle(second,{row:latest,plan:{scope:'refined-2',windows:[{startSeconds:0,durationSeconds:3}]},wallMs:300,paired:true})
+  const fresh=progress.project([original,other],{nominationEvidence:true})
+  assert.deepEqual(fresh.rows,[latest,other])
+  assert.deepEqual(fresh.refinedNominationEvidence.coordinates,[{key:'candidate-a',scope:'refined-2',level:2}])
+  assert.deepEqual(frozen.rows,[extended,other])
+  assert.deepEqual(frozen.refinedNominationEvidence.coordinates,[{key:'candidate-a',scope:'refined-1',level:1}])
+  assert.deepEqual(progress.project([original,other]),fresh.rows)
+})
+
 test('fidelity projection updates decision evidence without replacing base receipts',async()=>{
  const base={key:'a',vmafMean:90,vmafP5:80,outputBytes:100,sampledDurationSeconds:1}
  const other={...base,key:'b',outputBytes:120}
