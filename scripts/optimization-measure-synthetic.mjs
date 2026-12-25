@@ -422,15 +422,17 @@ export async function compareOptimStreamReplay(policy, { catalogue, measurements
     qualityBasis:nativeObjective.qualityBasis,sourceBytes:nativeObjective.sourceRate*nativeObjective.sourceDurationSeconds,
     durationSeconds:nativeObjective.sourceDurationSeconds,retainedBytesPerSecond:nativeObjective.retainedRate,
     maximumVideoRate:maximumOutputBytesPerSecond,candidateKey:policy.candidateEncodingKey,comparable:policy.isComparableOptimStreamObservation}:undefined
+  const replayAdmission=policy.createOptimStreamRecommendationAdmission([],qualityProfile,maximumOutputBytesPerSecond)
   const nativeEvidence=(rows,oracle=false)=>{
     if(!native)return undefined
-    const points=measuredRecommendationPoints(rows,nativeProjection)
-    const discovery=prepareJointQualityDiscovery(points)
+    const qualityPoints=measuredRecommendationPoints(rows,nativeProjection)
+    const points=measuredRecommendationPoints(rows.filter(replayAdmission),nativeProjection)
+    const discovery=prepareJointQualityDiscovery(qualityPoints)
     const recommendationSet=selectAnchoredRecommendationSet(points)
     const commonEvaluation=qualificationScope?evaluateFrozenSet(points,oracle?
       selectAnchoredRecommendationSet(points,{effortReference:qualificationScope.effortReference}):recommendationSet,
       qualificationScope.effortReference):undefined
-    return {feasible:points.length,qualityFrontier:discovery.frontier,qualityHypervolume:discovery.baseline,
+    return {feasible:qualityPoints.length,admitted:points.length,qualityFrontier:discovery.frontier,qualityHypervolume:discovery.baseline,
       recommendationSet,...(commonEvaluation?{commonEvaluation}:{})}
   }
   const kinds = solverKinds ?? solverModule?.optimizationSolverKinds ?? []
@@ -456,9 +458,9 @@ export async function compareOptimStreamReplay(policy, { catalogue, measurements
   }
   const qualityAcceptanceEvaluated = measurements.length > 0 && !measurements.some(row => row.metricBasis?.qualityContract === 'uncalibrated')
   const qualified = rows => qualityAcceptanceEvaluated
-    ? select(rows.filter(row => policy.isEligibleOptimStreamRecommendation(row, qualityProfile, maximumOutputBytesPerSecond))) : undefined
+    ? select(rows.filter(replayAdmission)) : undefined
   const budgetStop = costBasis === 'probe-wall' ? 'recorded-probe-wall-budget' : 'recorded-encode-budget'
-  const best = rows => qualityAcceptanceEvaluated ? select(rows) : policy.bestInBudgetOptimStreamObservation(rows, maximumOutputBytesPerSecond)
+  const best = rows => qualityAcceptanceEvaluated ? qualified(rows) : policy.bestInBudgetOptimStreamObservation(rows, maximumOutputBytesPerSecond)
   const bestKnown = best(measurements)
   const bestKey = bestKnown && policy.candidateEncodingKey(bestKnown)
   const run = async propose => {
@@ -541,6 +543,7 @@ export async function compareOptimStreamReplay(policy, { catalogue, measurements
       catalogue, measurements: rows, attempted: seen, profile: qualityProfile, maximumOutputBytesPerSecond,
       probeOptions: { posteriorCache, probeWallMs, sizeLowerBounds: bounds, candidateKeys,onDecision,
         ...(native?{feasibilityPolicy:{history:qualificationScope?.history??[],activateStopping:false,metricModel:nativeObjective.metricModel,
+          recommendationAdmission:replayAdmission,
           recommendationQualityBasis:nativeObjective.qualityBasis,
           recommendationSource:{sourceRate:nativeObjective.sourceRate,retainedRate:nativeObjective.retainedRate},
           economics:policy.optimStreamEconomicSearch(nativeObjective.sourceDurationSeconds),
@@ -1916,9 +1919,13 @@ export function usesOrdinaryPacketAccounting({sourceIdentity,capture,session,rev
  * the configured tier gate for uncalibrated SDR evidence. */
 export function outputQualityPassesConfiguredGate(policy, selected, quality, qualityProfile) {
   const metricBasis = quality?.metricBasis ?? quality?.matchedAuditEvidence?.metricBasis ?? selected?.metricBasis
-  if (!quality || metricBasis?.qualityContract !== 'uncalibrated') return true
+  if (!quality) return false
+  if (metricBasis?.qualityContract !== 'uncalibrated') return true
+  // Output verification is a new measurement. Never reuse the selected
+  // sample panel's weighted quality in place of the actual output scores.
+  const {stratifiedPanelEvidence:unusedSamplePanel,...selectedWithoutPanel}=selected
   return policy.meetsConfiguredQualityGate({
-    ...selected,
+    ...selectedWithoutPanel,
     metricBasis,
     vmafMean: quality.vmafMean,
     vmafP5: quality.vmafP5,
@@ -1927,7 +1934,8 @@ export function outputQualityPassesConfiguredGate(policy, selected, quality, qua
     qualityRejectedReason: undefined,
     playbackBlockers: [],
     ...(quality.pooledStructuralVmaf ? { pooledStructuralVmaf: quality.pooledStructuralVmaf } : {}),
-  }, qualityProfile)
+    ...(quality.stratifiedPanelEvidence ? {stratifiedPanelEvidence:quality.stratifiedPanelEvidence}:{}),
+  }, policy.optimStreamRecommendationQualityProfile(qualityProfile))
 }
 
 /** Explicit grouped benchmark evidence only: one stable exact content read,
@@ -2992,7 +3000,8 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         optimStreamMeasurementKey(selectionApprovalBinding(selection))))
         throw new Error('Selected anchored configuration has no authoritative local staging or calibrated approval')
       if(anchoredSelection){
-        if(!isFeasibleAnchoredRecommendation(selectedAudit,{
+        if(!policy.createOptimStreamRecommendationAdmission([],qualityProfile,maximumOutputBytesPerSecond)(selectedAudit)||
+          !isFeasibleAnchoredRecommendation(selectedAudit,{
           sourceBytes:Number(input.size),durationSeconds:analysis.durationMs/1000,retainedBytesPerSecond,
           maximumVideoRate:maximumOutputBytesPerSecond,candidateKey:policy.candidateEncodingKey,
           comparable:policy.isComparableOptimStreamObservation,qualityBasis:grainPolicy==='remove'?'primary-reference':'symmetric-filtered'}))
@@ -3301,11 +3310,15 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
           panel?[{windows:panel,kind,scope:scopeForWindows(panel,'refinement')}]:[])
       }
     })
+    // Automatic staging has one high-tier gate. The selected receipt cannot
+    // authenticate the comparison required for a lower-tier exception.
+    const nominationAdmission = policy.createOptimStreamRecommendationAdmission(
+      [], qualityProfile, maximumOutputBytesPerSecond)
     const initialRecommendationOptions = { sourceBytes:Number(input.size),durationSeconds:analysis.durationMs/1000,
       retainedBytesPerSecond,maximumVideoRate:maximumOutputBytesPerSecond,
       candidateKey:policy.candidateEncodingKey,comparable:policy.isComparableOptimStreamObservation,
       qualityBasis:grainPolicy === 'remove' ? 'primary-reference' : 'symmetric-filtered' }
-    const initialRecommendationPoints = measuredRecommendationPoints(fidelityProgress.project(measured),initialRecommendationOptions)
+    const initialRecommendationPoints = measuredRecommendationPoints(fidelityProgress.project(measured).filter(nominationAdmission),initialRecommendationOptions)
     const frozenEffortReference = initialRecommendationPoints?.length
       ? selectAnchoredRecommendationSet(initialRecommendationPoints).effortReference : undefined
     // Historical four-axis sensitivity is explicit research, never a
@@ -3335,7 +3348,8 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         comparable: policy.isComparableOptimStreamObservation, qualityBasis,
         ...(outcomeResolution ? { outcomeResolution } : {}) }
       const modelStarted=performance.now()
-      const decisionRows=fidelityProgress.project(measured)
+      const qualityRows=fidelityProgress.project(measured)
+      const decisionRows=qualityRows.filter(nominationAdmission)
       const rawPoints=measuredRecommendationPoints(decisionRows,options)
       const initialSet=measuredRecommendationSet(decisionRows, options)
       if(!initialSet||!rawPoints||!measured.length)return contextGate('missing-comparable-measured-projection')
@@ -3375,7 +3389,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         })
         if(auditRows.length){
           referenceObserver?.observe({measured,forecasts:lastJointEpoch.forecasts,auditRows,effortReference:set.effortReference})
-          const auditSet=measuredRecommendationSet(auditRows,{...options,effortReference:set.effortReference,
+          const auditSet=measuredRecommendationSet(auditRows.filter(nominationAdmission),{...options,effortReference:set.effortReference,
             includeEffort:set.axes.includes('encode-effort')})
           if(jointEnvelope&&auditSet?.keys.length&&JSON.stringify(auditSet.axes)===JSON.stringify(set.axes))
             latestJointPanelDecision=evaluateLiveJointEpoch({envelope:jointEnvelope,excludedSources:jointExcludedSources,
@@ -3434,7 +3448,8 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       const utilityPhase=comparablePhase?'recommendation-search':phase==='quality-discovery'||coldQualityDiscovery?'quality-discovery':undefined
       const projection=prediction??(comparablePhase?{axes:set.axes,effortReference:set.effortReference}:undefined)
       const projectionMatches=projection&&JSON.stringify(projection.axes)===JSON.stringify(set.axes)&&projection.effortReference===set.effortReference
-      const qualityProbe=!coldQualityDiscovery?comparableQualityDiscoveryProbe(decision,points,qualityBasis):undefined
+      const qualityProbe=!coldQualityDiscovery&&phase==='quality-discovery'
+        ? comparableQualityDiscoveryProbe(decision,measuredRecommendationPoints(qualityRows,options),qualityBasis):undefined
       const probe=qualityProbe??(decision?.point?{kind:'probe',costSeconds:(decision.prediction?.probeWallMs??decision.expectedProbeMs)/1000,
         gainPerSecond:coldQualityDiscovery&&phase==='quality-discovery'&&decision.reason==='objective-improvement'?decision.priority:
           comparablePhase&&projectionMatches&&prediction?prediction.gainPerSecond:undefined}:undefined)
@@ -3532,7 +3547,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
           return []
         }
         const pairs=auditPairs(candidate)
-        const estimate=estimateFidelityAction(qualityProbe?decisionRows:qualificationModelRows,target,pairs,{...options,
+        const estimate=estimateFidelityAction(qualityProbe?qualityRows:qualificationModelRows,target,pairs,{...options,
           ...(qualityProbe?{qualityDiscoveryProjection:qualityProbe.qualityProjection,
             canContinue:()=>!searchSignal.aborted&&performance.now()<budget.tuningDeadline}:
             {effortReference:projection.effortReference,expectedAxes:projection.axes}),actionKind:'qualify',baselineWallMs,onUnpriced:recordUnpricedAudit})
@@ -3799,7 +3814,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       }
       const observeActionUtility=(beforeRows,afterRows,costSeconds)=>{
         if(!utilityPhase||utilityPhase==='recommendation-search'&&!projectionMatches)return
-        const before=measuredRecommendationPoints(beforeRows,options),after=measuredRecommendationPoints(afterRows,options)
+        const before=measuredRecommendationPoints(beforeRows.filter(nominationAdmission),options),after=measuredRecommendationPoints(afterRows.filter(nominationAdmission),options)
         if(!before||!after)return
         const utility=search.recordMeasuredMarginalUtility(before,after,{
           phase:utilityPhase,effortReference:utilityPhase==='recommendation-search'?projection.effortReference:undefined,
@@ -4347,8 +4362,6 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       await settleAuditReveal(capture,[receipt],capture?.joint?performance.now()-started:receipt.elapsedMs)
       return receipt
     }
-    const nominationAdmission = row => policy.createOptimStreamRecommendationAdmission(
-      measured, qualityProfile, maximumOutputBytesPerSecond, outcomeResolution)(row)
     const buildTuningRecommendationSet = rows => {
       const admittedRows = rows.filter(nominationAdmission)
       const initial = !capture && isNativeVmafModel(metricBasis?.model)
@@ -4643,8 +4656,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
           traceDispatchedForecasts: Boolean(trace),
           fidelityDiscrepancies,auditDiscrepancies,completedOutputDiscrepancies:outputFeedback,matchedOutputErrors,recommendationRefinement,
           recommendationEvidence:rows=>fidelityProgress.project(rows),
-          recommendationAdmission:row => policy.createOptimStreamRecommendationAdmission(
-            measured, qualityProfile, maximumOutputBytesPerSecond, outcomeResolution)(row),
+          recommendationAdmission:nominationAdmission,
           recommendationQualityBasis: grainPolicy === 'remove' ? 'primary-reference' : 'symmetric-filtered',
           recommendationSource: { sourceRate: Number(input.size) * 1000 / analysis.durationMs, retainedRate: retainedBytesPerSecond,
             effortReference: frozenEffortReference },
@@ -5030,7 +5042,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         auditComplete:freshCompleteAudit,
         outputPlanIndependent:qualifiedOutputPlan?.independent===true,
         eligible:Boolean(nativeMetric&&canBindQualifiedObservations&&modules.options.videoRateCeiling===undefined&&
-          recommendationPanel?.recommendations.every(row=>isFeasibleAnchoredRecommendation(row,recommendationOptions)))})
+          recommendationPanel?.recommendations.every(row=>nominationAdmission(row)&&isFeasibleAnchoredRecommendation(row,recommendationOptions)))})
       :undefined
     let executionApproval=anchoredApproval?.status==='validated'?anchoredApproval:stagingApproval
     if(recommendationPanel&&(qualificationHistory.length||cachedAuditExposure||reserveReentry?.newMeasurements||reserveReentry?.refinements)){
@@ -5435,7 +5447,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         const progress=qualificationReceipts.progress(candidate,progressiveBlocks.length,measurement.poolProgressiveAuditCandidate)
         if(!tuning?.sampleResponseFingerprint||!candidate.sampleResponseFingerprint||!progress.complete||
           progress.pooled?.sampleResponseFingerprint!==candidate.sampleResponseFingerprint||
-          !isFeasibleAnchoredRecommendation(candidate,recommendationOptions))continue
+          !nominationAdmission(candidate)||!isFeasibleAnchoredRecommendation(candidate,recommendationOptions))continue
         if(!await sourceUnchanged())throw new Error('Source changed before persisting qualified audit')
         const scope=approvedAuditScope(auditMeasurementScope,exactQualificationObservation(candidate,tuning),true)
         const saved=await modules.observationStore.upsertMeasured(scope,candidate,

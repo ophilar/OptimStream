@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { gaussianAxisIntegral } from '@fluxcommon/optimization'
 import * as recommendations from '@main/services/OptimStreamRecommendationSet.mjs'
-import { nextOptimStreamProbeAsync, candidateEncodingKey, countResolvedOptimizationCoordinates } from '@main/services/MeasuredOptimizationPolicy'
+import { nextOptimStreamProbeAsync, candidateEncodingKey, countResolvedOptimizationCoordinates, createOptimStreamRecommendationAdmission } from '@main/services/MeasuredOptimizationPolicy'
 import { optimStreamObjectiveSteps, solveOptimStreamProbe, boundedQualityImprovement, createOptimStreamPosteriorCache, softCompressionSlope, logBoundedQualityImprovement, logNormalCdf, lowerBoundGaussianUpdate, calibratedAdaptiveParetoGap, titleLaneQualityPrior } from '@main/services/OptimStreamObjective'
 import { createOptimizationSolver } from '@main/services/OptimizationSolver'
 import type { CandidateEncodingParameters, MeasuredCandidate } from '@main/services/MeasuredOptimizationPolicy'
@@ -1031,6 +1031,26 @@ it('uses the explicit joint-payoff acquisition mode without changing the default
   )).toThrow('Joint-payoff acquisition mode requires explicit Monte Carlo integration')
 })
 
+
+it('preserves the raw quality frontier when no measured observation is recommendation-admitted', () => {
+  const a=point('p5',20), b=point('p5',25), c=point('p5',35)
+  const rows=[
+    measured(a,{outputBytes:70,vmafMean:94,vmafP5:91}),
+    measured(b,{outputBytes:55,vmafMean:92,vmafP5:89}),
+  ]
+  const result=solveOptimStreamProbe([a,b,c],[c],rows,rows.map(point=>({point,probeMs:1000})),
+    100,undefined,false,createOptimStreamPosteriorCache(),[],{
+      history:[],metricModel:'vmaf_v1.0.16_3d0h',recommendationQualityBasis:'primary-reference',
+      recommendationAcquisition:true,recommendationSource:{sourceRate:100,retainedRate:0},
+      recommendationAdmission:createOptimStreamRecommendationAdmission(rows,'balanced',100),
+      economics:{sourceDurationSeconds:10},
+      jointPayoffIntegration:{method:'monte-carlo',mode:'acquisition',sampleCount:256},
+    })
+  const acquisition=result?.prediction?.qualityDiscoveryAcquisition
+  expect(acquisition?.jointPayoffShadow?.replayInputs?.baselinePoints.map(row=>row.key)).toEqual(rows.map(candidateEncodingKey))
+  expect(JSON.parse(acquisition!.frontierKey)).toEqual([{x:.94,y:.91}])
+  expect(result?.prediction?.recommendationAcquisition).toBeUndefined()
+})
 
 it('uses joint quality gain before finding any feasible incumbent when scored above-cap covariance exists', () => {
   const a=point('p5',20), b=point('p5',25), c=point('p5',35)

@@ -13,9 +13,6 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { withPolicy, replayOptimizationEvidence, replayOptimizationFixture, replayOptimStreamBenchmark, replayOptimStreamCapture, replaySingleFamilyBenchmark, replayOptimStreamStopping, replayOptimStreamSeed, compareOptimStreamSeedPolicies, boundedConsumerQualityChoices, optimizationResultExitCode } from './optimization-replay.mjs'
 
-const isEligibleOptimStreamRecommendation = (row, profile, cap) =>
-  profile === 'balanced' && row.vmafMean >= 95 && row.vmafP5 >= 90 && row.cambiMean <= 0.3 &&
-  row.outputBytes > 0 && row.sampledDurationSeconds > 0 && row.outputBytes / row.sampledDurationSeconds < cap
 test('built-in CUDA scorer preserves ordinary packet accounting and observation scope, explicit sampling experiments do not', async () => {
   const previous = process.env.OPTIMSTREAM_VMAFX_BACKEND
   process.env.OPTIMSTREAM_VMAFX_BACKEND = 'cuda'
@@ -151,6 +148,9 @@ test('independent output quality uses the configured tier gate after finalist re
     const bad = { ...good, vmafP5: 80 }
     assert.equal(outputQualityPassesConfiguredGate(policy, selected, good, 'maximum_savings'), true)
     assert.equal(outputQualityPassesConfiguredGate(policy, selected, bad, 'maximum_savings'), false)
+    const stale={...selected,stratifiedPanelEvidence:{target:'declared-finite-panel',statisticalCoverage:false,estimatedPopulationSeconds:10,videoBytesPerSecond:10,encodeSecondsPerSampleSecond:.2,vmafMean:99,vmafP5:99}}
+    assert.equal(outputQualityPassesConfiguredGate(policy,stale,{...good,vmafMean:94,vmafP5:91},'maximum_savings'),false)
+    assert.equal(outputQualityPassesConfiguredGate(policy,stale,undefined,'balanced'),false)
     const receiptShape = { ...bad, metricBasis: undefined, matchedAuditEvidence: { metricBasis: basis } }
     assert.equal(outputQualityPassesConfiguredGate(policy, selected, receiptShape, 'maximum_savings'), false)
   }, true, { software: true })
@@ -463,6 +463,9 @@ test('OptimStream replay separates missing observations from quality failures un
   assert.equal(complete.bestKnown.quality, 20)
   assert.ok(complete.optimStream.firstBestProbe > 0)
   assert.equal(complete.optimStream.best.quality, 20)
+  const conditional=await replayOptimStreamBenchmark({...base,qualityProfile:'maximum_savings',measurements:[measured(18),measured(19),{...measured(20),vmafMean:93,vmafP5:88}]})
+  assert.ok([18,19].includes(conditional.optimStream.best?.quality))
+  assert.ok(conditional.optimStream.trace.every(row=>row.feasible!==candidateEncodingKey(p(20))))
 })
 
 test('replay selects registered solvers and records complete coordinates and separate proposal time', async () => {
@@ -1619,7 +1622,7 @@ test('sample projection prefix proof matches the inclusive source-size ceiling, 
   }
 })
 
-test('shared finalist budget reserves time and classifies only comparable evidence', () => {
+test('shared finalist budget reserves time and classifies only comparable evidence', async () => {
   assert.deepEqual([0, 29999, 30000, 300000, 480000, 540000, 600000].map(finalistValidationReserveMs), [0, 0, 6000, 60000, 96000, 108000, 120000])
   const parent = new AbortController()
   const shared = createOptimizationTimeBudget(180_000, { parentSignal: parent.signal })
@@ -1638,10 +1641,11 @@ test('shared finalist budget reserves time and classifies only comparable eviden
   const capture = createOptimizationTimeBudget(180_000, { reserveFinalist: false })
   assert.equal(capture.tuningDeadline, capture.totalDeadline)
   assert.equal(capture.searchSignal, capture.validationSignal)
+  await withPolicy(actualPolicy => {
   class MeasuredQualityError extends Error { decisionStatus = 'no_positive_savings' }
-  const policy = { MeasuredQualityError, isEligibleOptimStreamRecommendation,
+  const policy = { ...actualPolicy, MeasuredQualityError,
     selectMeasuredCandidate: () => { throw new MeasuredQualityError() } }
-  const eligible = { outputBytes: 1, sampledDurationSeconds: 1, vmafMean: 96, vmafP5: 95, cambiMean: 0 }
+  const eligible = {encoder:'x265',preset:'medium',quality:20,outputBytes:1,sampledDurationSeconds:1,vmafMean:96,vmafP5:95,cambiMean:0}
   assert.equal(evaluateFinalistMeasurement(policy, 'balanced', 100, undefined).status, 'insufficient')
   assert.equal(evaluateFinalistMeasurement(policy, 'balanced', 100, { candidates: [{ incompleteMeasurement: true }] }).status, 'insufficient')
   assert.equal(evaluateFinalistMeasurement(policy, 'balanced', 100, { candidates: [eligible] }).reason, 'no_positive_savings')
@@ -1649,6 +1653,8 @@ test('shared finalist budget reserves time and classifies only comparable eviden
     { candidates: [{ ...eligible, vmafMean: 1, vmafP5: 1 }] }).reason,
     'quality_threshold_unmet')
   assert.equal(evaluateFinalistMeasurement(policy, 'balanced', 100, { candidates: [], sampledSavingsRejections: [{}] }).reason, 'sampled-projection-proven-no-savings')
+  assert.equal(evaluateFinalistMeasurement(policy, 'maximum_savings', 100, {candidates:[{...eligible,vmafMean:93,vmafP5:88}]}).status,'rejected')
+  })
 })
 
 test('observed complete probe costs expand the finalist reserve without moving the total deadline', () => {
@@ -2214,11 +2220,7 @@ test('independent panel re-ranks finalists and never promotes a winner from an i
   const b = { ...a, quality: 24 }
   const choices = [{ candidate: a, objectives: ['highest-quality'], qualification: 'diagnostic-only' },
     { candidate: b, objectives: ['balanced', 'smallest-file'], qualification: 'diagnostic-only' }]
-  class MeasuredQualityError extends Error {}
-  const policy = { MeasuredQualityError, isEligibleOptimStreamRecommendation: row =>
-    row.vmafMean >= 90 && row.vmafP5 >= 90 && row.outputBytes > 0 && row.sampledDurationSeconds > 0 && row.outputBytes / row.sampledDurationSeconds < 100,
-    selectMeasuredCandidate: (_profile, rows) =>
-    [...rows].sort((a,b)=>b.vmafP5-a.vmafP5)[0] }
+  await withPolicy(async policy => {
   const panel = createIndependentFinalistPanel(new AbortController().signal, async point => ({
     candidates: [{ ...point, outputBytes: 50, sampledDurationSeconds: 1, vmafMean: point === a ? 90 : 97,
       vmafP5: point === a ? 85 : 97, cambiMean: point === a ? 1 : 0.5, incompleteMeasurement: false }]
@@ -2230,6 +2232,7 @@ test('independent panel re-ranks finalists and never promotes a winner from an i
   const partial = selectIndependentPanelFinalist(policy,'transparent',100,undefined,{...measured,status:'panel-incomplete'})
   assert.equal(partial.status,'insufficient-validation')
   assert.equal(partial.winner,undefined)
+  })
 })
 
 test('finalist panel rejects identical but missing metric contracts', async () => {
@@ -2244,16 +2247,7 @@ test('shared finalist qualification preserves incomplete panels and reuses previ
   const metricBasis = { model: 'vmaf_v1.0.16_3d0h', domain: 'sdr', vmafMaximum: 100, qualityContract: 'uncalibrated', colorEvidence: 'embedded', rangeEvidence: 'embedded' }
   const a = { encoder: 'x265', preset: 'medium', quality: 18, metricBasis }
   const b = { ...a, quality: 24 }
-  class MeasuredQualityError extends Error {
-    decisionStatus = 'no_positive_savings'
-  }
-  const policy = { MeasuredQualityError, isEligibleOptimStreamRecommendation: row =>
-    row.vmafMean >= 90 && row.vmafP5 >= 90 && row.outputBytes > 0 && row.sampledDurationSeconds > 0 && row.outputBytes / row.sampledDurationSeconds < 100,
-    selectMeasuredCandidate: (_profile, rows) => {
-    const row = rows.find(point => point.outputBytes < 100)
-    if (!row) throw new MeasuredQualityError()
-    return row
-  } }
+  await withPolicy(async policy => {
   const calls = []
   const panel = createIndependentFinalistPanel(new AbortController().signal, async point => {
     calls.push(point.quality)
@@ -2270,6 +2264,7 @@ test('shared finalist qualification preserves incomplete panels and reuses previ
   assert.deepEqual(calls, [18,24])
   assert.equal(await panel.qualify(policy, 'balanced', 100, undefined, diagnostics, () => undefined), undefined)
   assert.equal((await panel.qualify(policy, 'balanced', 100, undefined, diagnostics, () => [])).status, 'no-audited-qualifier')
+  })
 })
 
 test('export stage reports completion and rejects a result produced after cancellation', async () => {
@@ -2954,10 +2949,14 @@ test('native-anchored replay requires explicit matching context and preserves we
   assert.equal(result.objectiveMode,'native-anchored')
   assert.equal(result.productionEngineReproduced,false)
   assert.equal(result.nativeOracle.feasible,3)
+  assert.equal(result.nativeOracle.admitted,0)
+  assert.deepEqual(result.nativeOracle.recommendationSet.keys,[])
   assert.ok(Math.abs(result.nativeOracle.qualityHypervolume-.99*.98)<1e-12)
   for(const run of Object.values(result.strategies)){
     assert.ok(run.trace.length)
     assert.equal(run.nativeEvidence.feasible,run.trace.length)
+    assert.equal(run.nativeEvidence.admitted,0)
+    assert.deepEqual(run.nativeEvidence.recommendationSet.keys,[])
     assert.ok(run.nativeEvidence.qualityHypervolume>0)
     assert.ok(run.lastDecision.reason)
   }

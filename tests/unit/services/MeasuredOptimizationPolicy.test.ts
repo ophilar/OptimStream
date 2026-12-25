@@ -4,7 +4,7 @@ import { applyMeasuredEncoderControl } from '@main/services/transcoding/Optimiza
 import { optimStreamGrainRankingBasis, rankAlternativeMeasuredFinalists, summarizeMeasuredOptimizationQualityChoices, matchesCurrentMeasurementCacheScope, MEASUREMENT_VERSION, OPTIMIZATION_SEARCH_VERSION } from '@main/services/MeasuredOptimizationPolicy'
 import { createOptimizationEngine } from '@main/services/OptimizationEngine'
 import { createOptimizationSolver, optimizationSolverKinds, LexicographicOptimizationSolver, CurrentAdaptiveOptimizationSolver, ConstrainedParetoOptimizationSolver, HierarchicalFamilyOptimizationSolver } from '@main/services/OptimizationSolver'
-import { activeOptimStreamSearchCatalogue, buildOptimStreamControlCatalogue, createOptimStreamControlVerification, bestInBudgetOptimStreamObservation, inBudgetOptimStreamTradeoffs, inBudgetOptimStreamChoices, buildMeasuredSearchCatalogue, nextOptimStreamProbeAsync, buildJointComparisonLadder, eligibleCalibrationSeeds, buildAvailableCandidateLadder, buildCandidateLadder, isCompleteCalibrationObservation, calibrationInventoryKey, candidateDeviceKey, candidateFamilyKey, candidateEncodingKey, buildValidatedCalibrationEntries, summarizeCalibrationCoverage, findLongestContinuousLowVmafRun, getImpossibleQualityReason, getNonDominatedMeasuredCandidates, isMeasuredCandidateValidForCalibration, meetsConfiguredQualityGate, isEligibleOptimStreamRecommendation, isValidOptimizationCalibrationEntry, nextCandidateSearch, scopedCalibrationEntries, selectCalibrationRepresentatives, selectMeasuredCandidate, type CalibrationCandidateEvidence, type CandidateEncodingParameters, type MeasuredCandidate, type OptimizationCalibrationEntry } from '@main/services/MeasuredOptimizationPolicy'
+import { activeOptimStreamSearchCatalogue, buildOptimStreamControlCatalogue, createOptimStreamControlVerification, bestInBudgetOptimStreamObservation, inBudgetOptimStreamTradeoffs, inBudgetOptimStreamChoices, buildMeasuredSearchCatalogue, nextOptimStreamProbeAsync, buildJointComparisonLadder, eligibleCalibrationSeeds, buildAvailableCandidateLadder, buildCandidateLadder, isCompleteCalibrationObservation, calibrationInventoryKey, candidateDeviceKey, candidateFamilyKey, candidateEncodingKey, buildValidatedCalibrationEntries, summarizeCalibrationCoverage, findLongestContinuousLowVmafRun, getImpossibleQualityReason, getNonDominatedMeasuredCandidates, isMeasuredCandidateValidForCalibration, meetsConfiguredQualityGate, isEligibleOptimStreamRecommendation, createOptimStreamRecommendationAdmission, isValidOptimizationCalibrationEntry, nextCandidateSearch, scopedCalibrationEntries, selectCalibrationRepresentatives, selectMeasuredCandidate, type CalibrationCandidateEvidence, type CandidateEncodingParameters, type MeasuredCandidate, type OptimizationCalibrationEntry } from '@main/services/MeasuredOptimizationPolicy'
 
 describe('measurement cache scope', () => {
   const cacheKey = 'a'.repeat(64), sourceSha256 = 'b'.repeat(64)
@@ -511,6 +511,32 @@ describe('selectMeasuredCandidate', () => {
         vmafMean: 98, vmafP5: 97, structural: { vmafMean: 98, vmafP5: 97 } } as never })
     expect(isEligibleOptimStreamRecommendation(weighted, 'maximum_savings', 4)).toBe(false)
     expect(isEligibleOptimStreamRecommendation(raw, 'maximum_savings', 4)).toBe(true)
+  })
+
+  it('preserves every high-tier row and makes lower-tier savings conditional on a directed weighted comparison', () => {
+    const basis = { model: 'vmaf_v1.0.16_3d0h', domain: 'sdr', vmafMaximum: 100,
+      qualityContract: 'uncalibrated', colorEvidence: 'embedded', rangeEvidence: 'embedded' } as const
+    const row = (quality: number, mean: number, p5: number, rate: number, raw: number) => candidate({
+      quality, metricBasis:basis, vmafMean:mean,vmafP5:p5,outputBytes:raw,sampledDurationSeconds:1,
+      stratifiedPanelEvidence: {target:'declared-finite-panel',statisticalCoverage:false,estimatedPopulationSeconds:10,
+        vmafMean:mean,vmafP5:p5,videoBytesPerSecond:rate,encodeSecondsPerSampleSecond:.2,
+        structural:{vmafMean:mean,vmafP5:p5}} as never})
+    const high = row(18,98,96,80,10), smallHigh = row(20,95,92,60,100)
+    const lower = row(32,93,88,40,500), larger = row(33,94,91,90,1), negligible = row(34,94,91,59,1)
+    const belowMean = row(35,92,92,10,1), belowP5 = row(36,95,87,10,1)
+    const sameKeyWorse = row(20,93,88,60,1)
+    const resolution = {version:1,policyId:'explicit-test-policy',qualityMean:.1,qualityP5:.1,
+      sourceBytes:1000,sourceDurationSeconds:10,savingsAbsoluteBytes:100,savingsRelative:.1} as const
+    const automatic = createOptimStreamRecommendationAdmission([high,smallHigh], 'balanced', 100)
+    const conditional = createOptimStreamRecommendationAdmission([high,smallHigh], 'balanced', 100, resolution)
+    expect([high,smallHigh,lower,larger,negligible,belowMean,belowP5,sameKeyWorse].map(automatic))
+      .toEqual([true,true,false,false,false,false,false,false])
+    expect([high,smallHigh,lower,larger,negligible,belowMean,belowP5,sameKeyWorse].map(conditional))
+      .toEqual([true,true,true,false,false,false,false,false])
+    expect(createOptimStreamRecommendationAdmission([high], 'maximum_savings', 100)(lower)).toBe(false)
+    expect(createOptimStreamRecommendationAdmission([], 'balanced', 100, resolution)(lower)).toBe(false)
+    expect(createOptimStreamRecommendationAdmission([high], 'balanced', 100, {...resolution,savingsRelative:undefined})(lower)).toBe(false)
+    expect(createOptimStreamRecommendationAdmission([high], 'transparent', 100, resolution)(smallHigh)).toBe(false)
   })
 
   it('builds candidates only for the explicitly selected encoder policy', () => {

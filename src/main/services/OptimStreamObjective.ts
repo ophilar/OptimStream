@@ -772,16 +772,20 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
   const baseRecommendationRows = measured.map(row=>row.point)
   const recommendationEvidence = anchoredDomain && policy.recommendationEvidence
     ? policy.recommendationEvidence(baseRecommendationRows) : baseRecommendationRows
-  const recommendationRows = policy.recommendationAdmission
-    ? recommendationEvidence.filter(policy.recommendationAdmission) : recommendationEvidence
   const resolution = policy.outcomeResolution
-  const recommendationPoints = anchoredDomain
-    ? recommendationRows.flatMap(point => {
+  // Quality discovery describes the comparable measured frontier, not the
+  // subset of points currently eligible for a replacement recommendation.
+  const projectedEvidence = anchoredDomain
+    ? recommendationEvidence.flatMap(point => {
       const rate = recommendationVideoRate(point)
       const quality = recommendationQuality(point, recommendationBasis)
       return rate > 0 && rate < cap && quality
-        ? [{ key: candidateEncodingKey(point), mean: quality.mean / 100, p5: quality.p5 / 100, savings: 1 - rate / cap, effort: measuredEncodeEffort(point) }] : []
+        ? [{ row: point, projection: { key: candidateEncodingKey(point), mean: quality.mean / 100, p5: quality.p5 / 100, savings: 1 - rate / cap, effort: measuredEncodeEffort(point) } }] : []
       }) : []
+  const qualityDiscoveryPoints = projectedEvidence.map(entry => entry.projection)
+  const recommendationPoints = policy.recommendationAdmission
+    ? projectedEvidence.filter(entry => policy.recommendationAdmission!(entry.row)).map(entry => entry.projection)
+    : qualityDiscoveryPoints
   // The Gaussian rate model is relative to the cap, but physical materiality
   // and the coordinator's recommendation points are relative to the source.
   const savingsScale=scope&&fullCeiling?cap/scope.sourceRate:undefined
@@ -845,7 +849,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
   const jointOutcomeCorrelation = jointOutcomeCovariance
     ? covarianceToCorrelation(jointOutcomeCovariance.covariance.slice(0, 3).map(row => row.slice(0, 3)))
     : undefined
-  const jointQuality = anchoredDomain ? prepareJointQualityDiscovery(resolvedRecommendationPoints, {
+  const jointQuality = anchoredDomain ? prepareJointQualityDiscovery(qualityDiscoveryPoints, {
     correlation: jointOutcomeCorrelation,
   }) : undefined
   const qualityFrontierKey = jointQuality ? JSON.stringify(jointQuality.frontier) : undefined
@@ -860,7 +864,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
     const covariance = jointOutcomeCovariance.covariance.slice(0, channels.length)
       .map(row => row.slice(0, channels.length))
     const replayInputs = {
-      baselinePoints: resolvedRecommendationPoints.map(point => ({
+      baselinePoints: (objective === 'quality-discovery' ? qualityDiscoveryPoints : resolvedRecommendationPoints).map(point => ({
         ...point, savings: point.savings * (cap / scope.sourceRate),
       })),
       candidateKey,
@@ -1337,7 +1341,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
         const jointGain = jointPayoffShadow
           // No feasible incumbent means first-discovery payoff, not a
           // comparison against an invented materiality reference.
-          ? (resolution && resolvedRecommendationPoints.length ? jointPayoffShadow.expectedMeaningfulGain : jointPayoffShadow.expectedRawGain)
+          ? (resolution && qualityDiscoveryPoints.length ? jointPayoffShadow.expectedMeaningfulGain : jointPayoffShadow.expectedRawGain)
           : undefined
         const gain = jointGain ?? expectedGainWithMatchedOutputErrors(matchedOutputError,
           discoveryChannels,
@@ -1749,7 +1753,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
     // not an independently calibrated or economic convergence certificate.
     // Recompute on every decision: a new frontier or widened miss can reopen
     // quality discovery. Restricted seeding never establishes global coverage.
-    const missingMeasuredQuality = recommendationRows.filter(point =>
+    const missingMeasuredQuality = recommendationEvidence.filter(point =>
       (point.stratifiedPanelEvidence!==undefined || recommendationVideoRate(point) < cap) && !recommendationQuality(point, recommendationBasis)).length
     const full = resolvedTrajectory && !policy.coverageOnly && missingMeasuredQuality === 0 && qualityForecasts === forecastPoints.length
     const covered = Boolean(jointQuality && recommendationPoints.length && full && qualityBlockers === 0)

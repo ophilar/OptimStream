@@ -202,7 +202,7 @@ export function evaluateFinalistMeasurement(policy, profile, maximumOutputBytesP
   // not become its own quality reference merely because no better row is in
   // the panel. Use the same authoritative measured recommendation policy as
   // discovery, replay, and engine nomination.
-  if (!policy.isEligibleOptimStreamRecommendation(row, profile, maximumOutputBytesPerSecond)) {
+  if (!policy.createOptimStreamRecommendationAdmission([], profile, maximumOutputBytesPerSecond)(row)) {
     return { status: 'rejected', reason: 'quality_threshold_unmet', measurement: row }
   }
   try {

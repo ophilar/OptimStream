@@ -4,7 +4,7 @@ import type { OptimizationStoppingDecision } from './OptimizationStoppingDecisio
 import { setImmediate } from 'node:timers/promises'
 import { availableOptimStreamProbeMs, hasOptimStreamObjective, optimStreamObjectiveSteps, type OptimStreamTimeBudget, type OptimStreamProbePrediction, type OptimStreamPosteriorCache, type OptimStreamSizeLowerBound, type OptimStreamFeasibilityPolicy, type OptimStreamEconomicStop, type OptimStreamEconomicAssessment, type OptimStreamRecommendationPhase } from './OptimStreamObjective'
 import { vmafIncludesCambi } from './OptimizationMetricContract.mjs'
-import { isComparableOptimStreamObservation, isOptimizationMetricBasis, LEGACY_VMAF_MODEL, type OptimizationMetricBasis } from './OptimizationMetricBasis'
+import { isComparableOptimStreamObservation, isOptimizationMetricBasis, sameOptimizationMetricContract, LEGACY_VMAF_MODEL, type OptimizationMetricBasis } from './OptimizationMetricBasis'
 import { isSdrVmafV1Model, type CambiEncoding } from './OptimizationMetricContract.mjs'
 import type { OptimizationEncoderPolicy } from '../../shared/optimizationEncoderPolicies'
 import { isNativeGrainControl, isMeasuredSoftwareEncoder, candidateControlApplies, parseMeasuredEncoderControl, enumerateMeasuredEncoderControlCombinations, measuredEncoderControlNeedsProbe, optimStreamQualityStep, optimStreamUsesNvenc, measuredOptimizationEncoderSpec, validMeasuredRateControl, NVENC_HEVC_CONSTQP, type MeasuredRateControlMode, type MeasuredEncoderControl } from './transcoding/OptimizationEncoderPolicy'
@@ -18,7 +18,7 @@ import type { MediaItem } from '@main/types/database'
 import { normalizeVideoCodec } from './MediaNormalizer'
 import { OPTIMIZATION_QUALITY_PROFILES, OPTIMIZATION_QUALITY_PROFILE_LABELS, type OptimizationQualityProfile } from '../../shared/optimizationQualityProfiles'
 import { projectMeasuredOutputBytes, projectMeasuredSavingsBytes } from './OptimizationSavingsService'
-import { meaningfulSavingsDifference, type OptimizationOutcomeResolution } from './OptimizationOutcomeResolution.mjs'
+import { minimumMeaningfulSavingsBytes, type OptimizationOutcomeResolution } from './OptimizationOutcomeResolution.mjs'
 import { candidateDeviceKey, candidateFamilyKey, candidateEncodingKey } from './transcoding/OptimStreamSourceIdentity.mjs'
 import { recommendationQuality, recommendationVideoRate } from './OptimStreamRecommendationSet.mjs'
 export { candidateDeviceKey, candidateFamilyKey, candidateEncodingKey } from './transcoding/OptimStreamSourceIdentity.mjs'
@@ -33,7 +33,7 @@ export { OPTIMIZATION_QUALITY_PROFILES, type OptimizationQualityProfile } from '
 // Version 35 adds explicitly identified constrained-rate measurements and source-normalized covariance.
 // Version 36 binds model-aware active-picture geometry; version 37 binds encoded-side integrated CAMBI.
 export const MEASUREMENT_VERSION = 37
-export const OPTIMIZATION_SEARCH_VERSION = 82
+export const OPTIMIZATION_SEARCH_VERSION = 83
 export const OPTIMSTREAM_DEFAULT_SEARCH_BUDGET_MS = 5 * 60 * 1000
 /** Hard bound on expensive full-sample evaluations in each encoder/preset domain. */
 export const MAX_MEASURED_CANDIDATES_PER_PRESET = 5
@@ -1805,25 +1805,43 @@ export function isEligibleOptimStreamRecommendation(
   return Number.isFinite(rate) && rate > 0 && rate < maximumOutputBytesPerSecond
 }
 
-/** Build the one admission policy used by discovery and finalist validation.
- * Maximum-savings rows below the balanced gate remain conditional until the
- * existing outcome-resolution policy proves their extra byte reduction is
- * meaningful against the best balanced row. */
+/** Automatic execution always protects the ordinary high-quality tier.
+ * The explicit transparent request remains stricter. */
+export function optimStreamRecommendationQualityProfile(profile: OptimizationQualityProfile): OptimizationQualityProfile {
+  return profile === 'transparent' ? profile : 'balanced'
+}
+
+/** The shared measured admission policy. All high-tier rows pass independently;
+ * a lower-tier row is only a conditional measured option when a caller supplies
+ * a genuine materiality policy and the same comparable frozen evidence panel.
+ * Ordinary execution callers omit that policy: a receipt does not currently
+ * bind a lower-tier balanced reference or the extra-savings margin. */
 export function createOptimStreamRecommendationAdmission(
   candidates: readonly MeasuredCandidate[], profile: OptimizationQualityProfile,
   maximumOutputBytesPerSecond: number, outcomeResolution?: OptimizationOutcomeResolution,
 ): (candidate: MeasuredCandidate) => boolean {
-  const balanced = candidates.filter(row => isEligibleOptimStreamRecommendation(row, 'balanced', maximumOutputBytesPerSecond))
-  const balancedLeader = [...balanced].sort((a, b) => recommendationVideoRate(a) - recommendationVideoRate(b))[0]
+  const highProfile = optimStreamRecommendationQualityProfile(profile)
+  const high = (row: MeasuredCandidate) => isEligibleOptimStreamRecommendation(row, highProfile, maximumOutputBytesPerSecond)
+  const minimum = outcomeResolution && minimumMeaningfulSavingsBytes(outcomeResolution.sourceBytes, outcomeResolution)
+  if (profile === 'transparent' || minimum === undefined || !outcomeResolution ||
+      !(Number.isFinite(outcomeResolution.sourceDurationSeconds) && outcomeResolution.sourceDurationSeconds > 0)) return high
+  // The panel is already source/window-bound by its caller. Refuse to mix
+  // incompatible score contracts; retain the smallest eligible high-quality
+  // rate as the conservative comparison. Do not rank or sort per candidate.
+  const references: { basis: MeasuredCandidate['metricBasis'], rate: number }[] = []
+  for (const row of candidates) {
+    if (!high(row) || !isOptimizationMetricBasis(row.metricBasis)) continue
+    const rate = recommendationVideoRate(row)
+    const reference = references.find(item => sameOptimizationMetricContract(item.basis, row.metricBasis))
+    if (reference) reference.rate = Math.min(reference.rate, rate)
+    else references.push({basis: row.metricBasis, rate})
+  }
   return candidate => {
-    if (isEligibleOptimStreamRecommendation(candidate, profile, maximumOutputBytesPerSecond)) return true
-    if (profile !== 'maximum_savings' || !balancedLeader || !outcomeResolution) return false
+    if (high(candidate)) return true
     if (!isEligibleOptimStreamRecommendation(candidate, 'maximum_savings', maximumOutputBytesPerSecond)) return false
-    const sourceBytes = outcomeResolution.sourceBytes
-    const meaningful = meaningfulSavingsDifference({
-      beforeBytes: balancedLeader.outputBytes, afterBytes: candidate.outputBytes,
-      sourceBytes, resolution: outcomeResolution,
-    })
-    return meaningful === true
+    const reference = references.find(item => sameOptimizationMetricContract(item.basis, candidate.metricBasis))
+    if (!reference) return false
+    const extraSavingsBytes = (reference.rate - recommendationVideoRate(candidate)) * outcomeResolution.sourceDurationSeconds
+    return Number.isFinite(extraSavingsBytes) && extraSavingsBytes > 0 && extraSavingsBytes >= minimum
   }
 }
