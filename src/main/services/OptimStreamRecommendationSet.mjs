@@ -2698,8 +2698,8 @@ export function selectRecommendationAction({probe, refinements=[], qualification
     // Explicit conservative exploration cost rule, not a comparison of
     // unknown expected value with positive EI. Finish existing pair support
     // before opening another bracket; never displace a priced refinement.
-    const learn=allowColdLearning&&best.kind==='probe'&&bootstrap.filter(action=>fits(action)&&action.costSeconds<=best.costSeconds)
-      .sort((a,b)=>b.pairSupport-a.pairSupport||a.costSeconds-b.costSeconds)[0]
+    const learn=allowColdLearning&&best.kind==='probe'&&bootstrap.filter(action=>action.kind!=='frozen-slot-pair'&&fits(action)&&action.costSeconds<=best.costSeconds)
+      .sort((a,b)=>(b.pairSupport??0)-(a.pairSupport??0)||a.costSeconds-b.costSeconds)[0]
     return learn||best
   }
   if(!allowColdLearning)return undefined

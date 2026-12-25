@@ -1974,6 +1974,7 @@ export function searchDecisionProgress(decision, { catalogue, attempted, measure
   return { reason: decision?.reason ?? null, phase: phase?.phase ?? null, coverage: phase?.coverage ?? null,
     catalogue, attempted, measured, unresolvedAttempted: decision?.resolution?.unresolvedAttempted.length ?? null,
     acquisitionScope: scope?.stage ?? null, eligibleCoordinates: scope?.eligible ?? null, pendingCoordinates: scope?.pending ?? null,
+    ...(scope?.observationalCoverage ? {observationalCoverage:scope.observationalCoverage} : {}),
     proposalCostSeconds: finiteProgressValue((decision?.prediction?.probeWallMs ?? decision?.expectedProbeMs) / 1000),
     preparationMs: finiteProgressValue(timing?.preparationMs), objectiveMs: finiteProgressValue(timing?.objectiveMs),
     selectorMs: finiteProgressValue(decision?.optimizerWallMs ?? timing?.totalMs),
@@ -3693,6 +3694,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       latestJointEconomics=undefined
       latestJointPanelDecision=undefined
       if (decision?.reason === 'objective-no-time-fit') return contextGate('new-coordinate-time-boundary')
+      if (decision?.acquisitionScope?.observationalCoverage?.selectedPending) return contextGate('unpriced-observational-coverage')
       const stage = decision?.acquisitionScope?.stage
       const controlContrast = stage === 'control-contrast'
       if (stage && stage !== 'unrestricted' && !controlContrast) return contextGate('restricted-'+stage)

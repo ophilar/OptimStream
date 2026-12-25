@@ -1306,6 +1306,21 @@ test('compares priced probe and refinement actions without imputed cold gain',()
  assert.equal(choose({probe:{kind:'probe'},refinements:[]}).kind,'probe')
 })
 
+test('Freedom frozen-slot learning does not repeatedly displace positive priced search',()=>{
+ const probe={kind:'probe',costSeconds:15.405997074811882,gainPerSecond:.013363066710538612}
+ const frozen={kind:'frozen-slot-pair',costSeconds:10.62773582175646,pairSupport:0,evidence:'bounded-boundary-pair-bootstrap'}
+ assert.equal(selectRecommendationAction({probe,cold:[frozen],bootstrap:[frozen],remainingSeconds:316.6,opportunityRate:0}),probe)
+ assert.equal(selectRecommendationAction({probe,cold:[frozen],bootstrap:[frozen],remainingSeconds:316.6,opportunityRate:.014}),frozen)
+ assert.equal(selectRecommendationAction({cold:[frozen],remainingSeconds:10}),undefined)
+ assert.equal(selectRecommendationAction({cold:[frozen],remainingSeconds:11}),frozen)
+ // A first comparable observation of a genuinely uncovered lane is a
+ // distinct, bounded coverage action, not another already-matched pair.
+ const coverage={kind:'coverage-probe',costSeconds:2*4.361856}
+ assert.equal(selectRecommendationAction({probe,cold:[coverage],bootstrap:[coverage]}),coverage)
+ const expensive={kind:'coverage-probe',costSeconds:2*57.976}
+ assert.equal(selectRecommendationAction({probe,cold:[expensive],bootstrap:[expensive],remainingSeconds:316.6}),probe)
+})
+
 test('audit feedback replaces rejected finalists using equal-prefix measurements',async()=>{
  const metricBasis={model:'vmaf_v1.0.16_3d0h',domain:'sdr',vmafMaximum:100,qualityContract:'uncalibrated',colorEvidence:'embedded',rangeEvidence:'embedded'}
  const rows=[20,30,40].map((quality,i)=>({encoder:'x265',preset:'medium',quality,metricBasis,

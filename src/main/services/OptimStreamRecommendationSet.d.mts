@@ -221,6 +221,10 @@ export function evaluateJointActionEconomics(options: {
     priced?: number; minimumCostSeconds?: number }[]
 }): { complete: boolean; adequate: boolean; reason: string; unresolved?: string[]; estimatedOnly?: boolean;
   remainingUtility?: number; minimumCost?: number }
+export function selectRecommendationAction<T extends {kind:string;costSeconds?:number;gainPerSecond?:number;pairSupport?:number}>(options: {
+  probe?: T; refinements?: readonly T[]; qualification?: readonly T[]; modelRefinement?: readonly T[];
+  cold?: readonly T[]; bootstrap?: readonly T[]; remainingSeconds?:number; opportunityRate?:number; allowColdLearning?:boolean
+}): T | undefined
 export function preferredProbeAcquisition<T extends { costSeconds?: number; gainPerSecond?: number }>(
   single: T | undefined, pair: { costSeconds: number; gainPerSecond: number } | undefined): T | (T & {concurrent: true}) | undefined
 export function jointSearchCompletion(options: {

@@ -34,7 +34,7 @@ export { OPTIMIZATION_QUALITY_PROFILES, type OptimizationQualityProfile } from '
 // Version 36 binds model-aware active-picture geometry; version 37 binds encoded-side integrated CAMBI.
 // Version 38 binds stock seekable local decoding and mandatory verified native scoring references.
 export const MEASUREMENT_VERSION = 38
-export const OPTIMIZATION_SEARCH_VERSION = 97
+export const OPTIMIZATION_SEARCH_VERSION = 98
 export const OPTIMSTREAM_DEFAULT_SEARCH_BUDGET_MS = 5 * 60 * 1000
 /** Hard bound on expensive full-sample evaluations in each encoder/preset domain. */
 export const MAX_MEASURED_CANDIDATES_PER_PRESET = 5
@@ -937,6 +937,7 @@ type OptimStreamProbeDecision = {
     reason?: OptimStreamProbeDecision['reason']; allocation?: OptimStreamProbeDecision['lexicographicAllocation'] }>
   monotonicity?: ReturnType<typeof import('./OptimizationSolver').summarizeLocalMonotonicity>
   acquisitionScope?: { stage: 'hardware-seed' | 'hardware-preset' | 'control-contrast' | 'software-reserve' | 'unrestricted'; eligible: number; pending: number; retriedUnrestricted: boolean; retriedSeedDomain?: boolean; hardwarePresets?: { total: number; attempted: number; pendingUnattempted: number };
+    observationalCoverage?: { admittedHardwareLanes: number; observedHardwareLanes: number; pendingUnobservedLanes: number; selectedPending?: true };
     controlContrast?: { stage: 'awaiting-coverage' | 'evaluated'; ready: number; deferred: number } }
 }
 
@@ -980,6 +981,7 @@ export async function nextOptimStreamProbeAsync(
   }
   const explored: CandidateEncodingParameters[] = []
   const pending: CandidateEncodingParameters[] = []
+  const pendingAdmitted: CandidateEncodingParameters[] = []
   const observations: MeasuredCandidate[] = []
   const activeKeys = new Set<string>()
   const hardwareDeviceKeys = new Set<string>()
@@ -1024,7 +1026,10 @@ export async function nextOptimStreamProbeAsync(
     if (options.unsupportedKeys?.has(key)) continue
     if (hybrid && baselineHardware(point)) hardwareFamilies.add(candidateFamilyKey(point))
     if (!attempted.has(key) || options.feasibilityPolicy?.tuningWindowCosts?.isPending(key)) {
-      if (!options.candidateKeys || options.candidateKeys.has(key)) pending.push(point)
+      if (!options.candidateKeys || options.candidateKeys.has(key)) {
+        pending.push(point)
+        if (attempted.has(key)) pendingAdmitted.push(point)
+      }
       if (!attempted.has(key)) continue
     }
     // A partial coordinate has already established its admitted lane/family;
@@ -1064,6 +1069,13 @@ export async function nextOptimStreamProbeAsync(
     const key = candidateDepthLaneKey(point)
     attemptsByDevice.set(key, (attemptsByDevice.get(key) ?? 0) + 1)
   }
+  // Admission is not observed coverage. A pending coordinate can finish the
+  // first comparable hardware depth-lane observation without a new seed.
+  const observedHardwareLanes = new Set(comparable.filter(point=>point.gpuId!==undefined).map(candidateDepthLaneKey))
+  const pendingCoverage = pendingAdmitted.filter(point=>point.gpuId!==undefined && !observedHardwareLanes.has(candidateDepthLaneKey(point)))
+  const pendingLaneCoverage = new Set(pendingCoverage.map(candidateEncodingKey))
+  const observationalCoverage = {admittedHardwareLanes:attemptsByDevice.size,observedHardwareLanes:observedHardwareLanes.size,
+    pendingUnobservedLanes:new Set(pendingCoverage.map(candidateDepthLaneKey)).size}
   // Reserve the final bounded measurement slot for an unobserved verified software
   // candidate, after hardware has actually been measured. A time-infeasible
   // software candidate must not prevent an otherwise feasible hardware probe.
@@ -1153,6 +1165,7 @@ export async function nextOptimStreamProbeAsync(
   let restricted = choices.length !== pending.length
   acquisitionScope = { stage: reservedSoftware.length ? 'software-reserve' : seedChoices.length ? seedStage :
     restricted ? 'control-contrast' : 'unrestricted', eligible: choices.length, pending: pending.length, retriedUnrestricted: false,
+    ...(options.feasibilityPolicy?.tuningWindowCosts ? {observationalCoverage} : {}),
     ...(hybrid ? { hardwarePresets, controlContrast: {
       stage: seedChoices.length || reservedSoftware.length ? 'awaiting-coverage' : 'evaluated',
       ready: seedChoices.length || reservedSoftware.length ? 0 : staged.filter(point => point.measuredEncoderControl).length,
@@ -1187,6 +1200,7 @@ export async function nextOptimStreamProbeAsync(
       budget && { ...budget, remainingMs: Math.max(0, deadline - performance.now()),
         onPredictedNoFit: () => { predictedNoFit++; budget.onPredictedNoFit?.() } },
       firstProbe, options.posteriorCache, sizeLowerBounds, feasibilityPolicy && { ...feasibilityPolicy, coverageOnly,
+        ...(coverageOnly || reservedSoftware.length ? {} : {pendingLaneCoverage}),
         deferRestrictedForecasts: !coverageOnly && acquisitionScope?.stage === 'control-contrast' })
   }
   objectiveStartedAt = performance.now()
@@ -1227,6 +1241,8 @@ export async function nextOptimStreamProbeAsync(
       if (!model && !pending.length) return choose('no-eligible-coordinate')
       if (!model && options.feasibilityPolicy && (!budget || pending.some(timeAllowed))) return choose('objective-no-safe-coordinate')
       if (!model && budget) return choose('objective-no-time-fit')
+      if(model?.coverageBootstrap&&acquisitionScope?.observationalCoverage)
+        acquisitionScope={...acquisitionScope,observationalCoverage:{...observationalCoverage,selectedPending:true}}
       return choose(model?.gainPerSecond === undefined ? 'objective-coverage' : 'objective-improvement', model?.point, model)
     }
     if (now < yieldAt) continue

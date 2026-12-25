@@ -247,6 +247,56 @@ describe('OptimStream search catalogue', () => {
       expect(pending.size).toBe(0)
     }
   })
+  it('distinguishes BSG pending HEVC lane coverage from completed observations and respects remaining cost', async () => {
+    // The BSG v97 first completed AV1 seed and pending HEVC10 slot were
+    // actual observations; only full AV1 scores enter the comparable panel.
+    const av1:CandidateEncodingParameters={encoder:'nvenc_av1',gpuId:'win-d3d11-10de-2c05',preset:'p1',quality:31.5,measuredBitDepth:8}
+    const next={...av1,quality:23.5}
+    const hevc:CandidateEncodingParameters={encoder:'nvenc_h265',gpuId:av1.gpuId,preset:'p1',quality:25.5,measuredBitDepth:10}
+    const row:MeasuredCandidate={...av1,outputBytes:215534,sampledDurationSeconds:3.0000009,encodingDurationMs:1575.5455,
+      vmafMean:85.71332972222223,vmafP5:78.60798,cambiMean:7.344271811111116,incompleteMeasurement:false,
+      pooledStructuralVmaf:{frames:90,vmafMean:88.10883220000004,vmafP5:82.296863}}
+    // Exact first three BSG AV1 observations bracket the video byte cap.
+    const seeds:MeasuredCandidate[]=[
+      {...row,quality:63,outputBytes:26555,encodingDurationMs:1677.1572,vmafMean:29.26560993333332,vmafP5:12.874167,cambiMean:6.0758871,
+        pooledStructuralVmaf:{frames:90,vmafMean:34.409145566666666,vmafP5:16.590143}},
+      {...row,quality:.5,outputBytes:2781952,encodingDurationMs:1452.3915,vmafMean:95.2327195222222,vmafP5:88.256512,cambiMean:6.413525155555556,
+        pooledStructuralVmaf:{frames:90,vmafMean:94.65311659999999,vmafP5:87.786258}},
+      row]
+    const catalogue=[...seeds,next,hevc],attempted=new Set([...seeds,hevc].map(candidateEncodingKey))
+    const cap=157966.16231647634
+    const run=async (partialElapsedMs:number,complete=false)=>{
+      let decision:Parameters<NonNullable<Parameters<typeof nextOptimStreamProbeAsync>[4]['onDecision']>>[0]|undefined
+      // Reuse the actual completed AV1 lane to show another partial
+      // coordinate in an observed lane receives no coverage preference.
+      const partial=complete?next:hevc
+      const point=await nextOptimStreamProbeAsync(undefined,complete?[...seeds,next]:catalogue,seeds,
+        complete?new Set([...seeds,next].map(candidateEncodingKey)):attempted,{
+        maximumOutputBytesPerSecond:cap,timeBudget:{remainingMs:300000,enforceDispatchFit:true},
+        onDecision:value=>{decision=value},
+        feasibilityPolicy:{history:[],metricModel:'vmaf_v1.0.16_3d0h',recommendationQualityBasis:'symmetric-filtered',
+          primaryQualityGate:{vmafMean:93,vmafP5:88},recommendationAcquisition:true,
+          recommendationSource:{sourceRate:cap,retainedRate:0},economics:{sourceDurationSeconds:180},
+          // Counterfactual cost controls use Freedom's real priced probe (15.406s)
+          // and first-slot duration (57.976s), not claimed BSG elapsed timings.
+          tuningWindowCosts:{observations:()=>[...seeds.map(point=>({point,elapsedMs:15406,durationSeconds:3})),
+            {point:partial,elapsedMs:partialElapsedMs,durationSeconds:1}],
+            remainingSeconds:key=>key===candidateEncodingKey(partial)?2:3,
+            isPending:key=>key===candidateEncodingKey(partial)}}})
+      return {point,decision}
+    }
+    const cheap=await run(4361.856)
+    expect(cheap.point).toEqual(hevc)
+    expect(cheap.decision?.acquisitionScope?.observationalCoverage).toMatchObject({admittedHardwareLanes:2,observedHardwareLanes:1,pendingUnobservedLanes:1,selectedPending:true})
+    expect(cheap.decision?.priority).toBeUndefined()
+    const expensive=await run(57976)
+    expect(expensive.point).toEqual(next)
+    expect(expensive.decision?.acquisitionScope?.observationalCoverage?.selectedPending).toBeUndefined()
+    const complete=await run(4361.856,true)
+    expect(complete.point).toEqual(next)
+    expect(complete.decision?.acquisitionScope?.observationalCoverage).toMatchObject({admittedHardwareLanes:1,observedHardwareLanes:1,pendingUnobservedLanes:0})
+  })
+
   it('runs the same ordered and adaptive dispatch lifecycle through the production engine', async () => {
     const first: CandidateEncodingParameters = { encoder: 'nvenc_h265', gpuId: 'gpu', preset: 'p7', quality: 20, measuredBitDepth: 8 }
     const second = { ...first, quality: 24 }

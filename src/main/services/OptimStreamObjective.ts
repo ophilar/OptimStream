@@ -1,6 +1,6 @@
 import { dispatchBudgetBlock as optimStreamDispatchBudgetBlock, paretoEnvelope as sharedParetoEnvelope, paretoCoverGap, normalizedParetoGap, normalCdf, logNormalCdf, conditionalGaussian, boundedExpectedImprovement, logBoundedExpectedImprovement, softWithinGroupSlope, createCovarianceFactor, fitCensoredGaussianSteps, logCostAwareImprovement, prefersAcquisition, type CovarianceFactor, uncoveredParetoBoxes, prepareParetoGain, bayesianProbeValue, twoStepNetUpperBound, positiveGainUpperBound, preparePositiveParetoPayoffBound, twoStepParetoValuesSteps, twoStepParetoRefinementSteps, type ParetoRefinementOptions, type ParetoRefinementResult, type GaussianUtilityAxis, covarianceToCorrelation, estimateConditionalJointOutcomeCovariance, type ConditionalJointOutcomeCovariance } from '@fluxcommon/optimization'
 export { logNormalCdf, lowerBoundGaussianUpdate } from '@fluxcommon/optimization'
-import { prepareAnchoredReplacementGain, selectAnchoredRecommendationSet, prepareJointQualityDiscovery, evaluateJointPosteriorHypervolumePayoff, estimateTitleMarginalUtilityRate, estimatedEconomicBound, widenWithPairedDiscrepancy, expectedGainWithMatchedOutputErrors, type MatchedOutputErrorModel, meetsPrimaryQualityGate, recommendationQuality, recommendationVideoRate, recommendationEncodeEffort, collapseEquivalentRecommendationPoints, type PairedDiscrepancy, type RecommendationRefinementReceipt, type RecommendationQualityBasis, type PrimaryQualityGate, type MarginalUtilityReceipt, type MarginalUtilityTrajectory } from './OptimStreamRecommendationSet.mjs'
+import { selectRecommendationAction, prepareAnchoredReplacementGain, selectAnchoredRecommendationSet, prepareJointQualityDiscovery, evaluateJointPosteriorHypervolumePayoff, estimateTitleMarginalUtilityRate, estimatedEconomicBound, widenWithPairedDiscrepancy, expectedGainWithMatchedOutputErrors, type MatchedOutputErrorModel, meetsPrimaryQualityGate, recommendationQuality, recommendationVideoRate, recommendationEncodeEffort, collapseEquivalentRecommendationPoints, type PairedDiscrepancy, type RecommendationRefinementReceipt, type RecommendationQualityBasis, type PrimaryQualityGate, type MarginalUtilityReceipt, type MarginalUtilityTrajectory } from './OptimStreamRecommendationSet.mjs'
 import { vmafIncludesCambi, isComparableOptimStreamObservation } from './OptimizationMetricContract.mjs'
 import { minimumMeaningfulSavingsBytes, minimumMeaningfulEncodeSeconds, type OptimizationOutcomeResolution } from './OptimizationOutcomeResolution.mjs'
 import { isSourceContentDescriptor, type SourceContentDescriptor } from './transcoding/MeasuredSamplePlan.ts'
@@ -198,6 +198,8 @@ export type OptimStreamFeasibilityPolicy = {
     remainingSeconds(key: string): number | undefined
     isPending(key: string): boolean
   }
+  /** Exact admitted pending coordinates whose hardware depth lane has no comparable complete observation. */
+  pendingLaneCoverage?: ReadonlySet<string>
   unsupportedKeys?: ReadonlySet<string>
   /** Initial hardware coverage: rank the restricted seed domain, never stop globally. */
   coverageOnly?: boolean
@@ -672,6 +674,7 @@ function* learnedHierarchicalChannel(rows: HierarchicalRow[], channel: 'rate' | 
 
 type HierarchicalPrediction = { point: CandidateEncodingParameters; gainPerSecond?: number;
   completionProbability?: number; expectedProbeMs?: number; prediction?: OptimStreamProbePrediction;
+  coverageBootstrap?: true;
   exploration?: { candidatesEvaluated: number; positiveGainFraction: number; largestExpectedGainPerSecond: number | null } }
 
 function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParameters[],
@@ -938,6 +941,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
     return payoff ? { ...payoff, replayInputs } : undefined
   }
   let bestQuality: HierarchicalPrediction | undefined, bestQualityRate = -Infinity
+  let pendingCoverage: HierarchicalPrediction | undefined
   let qualityForecasts = 0, qualityBlockers = 0, pricedRecommendationForecasts = 0
   let minimumRecommendationProbeSeconds = Infinity
   const concurrentDevicePrices = new Map<string | null, { gpuId: string | null; pending: number; priced: number; minimumCostSeconds?: number }>()
@@ -1352,6 +1356,15 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
       ? Number(cost.mean + Math.log(sampleSeconds) <= Math.log(available / 1000)) ? 0 : -Infinity
       : logNormalCdf((Math.log(available / 1000 / sampleSeconds) - cost.mean) / cost.sd) : 0
     if (logFinish === -Infinity) continue
+    // Price only a genuinely unfinished, admitted coverage coordinate using
+    // the same remaining-window timing model and dispatch budget as all probes.
+    // Its first comparable observation is missing: no quality payoff is claimed.
+    if (policy.recommendationAcquisition && policy.pendingLaneCoverage?.has(encodingKey) &&
+        Number.isFinite(seconds) && seconds > 0 && seconds * 1000 <= available &&
+        (!pendingCoverage || seconds * 1000 < pendingCoverage.expectedProbeMs!)) {
+      pendingCoverage = { point: candidate, expectedProbeMs: seconds * 1000,
+        completionProbability: Math.exp(logFinish), coverageBootstrap: true }
+    }
     const tier = upperLogRate <= 0 ? 1 : 0
     const estimatedRate = Math.exp(rate.mean)
     const proposal = (): HierarchicalPrediction => {
@@ -1818,11 +1831,20 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
     const qualityCompletion = covered ? 'supported' as const : 'incomplete' as const
     const recommendationChoice = covered ? bestReplacement : undefined
     const qualityChoice = !covered && !recommendationChoice && bestQualityRate > 0 ? bestQuality : undefined
-    const chosen = recommendationChoice ?? qualityChoice ?? bestQuality ?? best ?? fallback
+    let chosen = recommendationChoice ?? qualityChoice ?? bestQuality ?? best ?? fallback
     const recommendationPhaseActive = Boolean(covered && replacement)
     const valuationPhase = recommendationPhaseActive ? 'recommendation-search' : 'quality-discovery'
     const valuationReference = recommendationPhaseActive ? replacement?.effortReference : undefined
     const valuation = estimateTitleMarginalUtilityRate(policy.marginalUtilityReceipts ?? [], policy.marginalUtilityHistory ?? [], valuationPhase, valuationReference)
+    if (pendingCoverage && (!chosen || candidateEncodingKey(chosen.point) !== candidateEncodingKey(pendingCoverage.point))) {
+      const coverage = {kind:'coverage-probe',costSeconds:pendingCoverage.expectedProbeMs! / 1000}
+      const priced = chosen && Number.isFinite(chosen.gainPerSecond) && chosen.gainPerSecond! > 0 &&
+        Number.isFinite(chosen.expectedProbeMs) && chosen.expectedProbeMs! > 0
+        ? {kind:'probe',costSeconds:chosen.expectedProbeMs! / 1000,gainPerSecond:chosen.gainPerSecond} : undefined
+      if (selectRecommendationAction({probe:priced,cold:[coverage],bootstrap:[coverage],
+        remainingSeconds:Math.max(0,(decisionDeadline-performance.now())/1000),opportunityRate:valuation?.rate}) === coverage)
+        chosen = pendingCoverage
+    }
     // Upper bound the utility of ANY future set within this frozen reference.
     // The first probe alone must cost more than the entire remaining volume.
     // A lower acquisition gain cannot support economic stopping. Require
@@ -2032,7 +2054,7 @@ export function* optimStreamObjectiveSteps(
   posteriorCache = createOptimStreamPosteriorCache(),
   sizeLowerBounds: readonly OptimStreamSizeLowerBound[] = [],
   feasibilityPolicy?: OptimStreamFeasibilityPolicy,
-): Generator<void, { point: CandidateEncodingParameters; gainPerSecond?: number; completionProbability?: number; expectedProbeMs?: number; prediction?: OptimStreamProbePrediction; exploration?: { candidatesEvaluated: number; positiveGainFraction: number; largestExpectedGainPerSecond: number | null } } | undefined> {
+): Generator<void, { point: CandidateEncodingParameters; gainPerSecond?: number; completionProbability?: number; expectedProbeMs?: number; prediction?: OptimStreamProbePrediction; coverageBootstrap?: true; exploration?: { candidatesEvaluated: number; positiveGainFraction: number; largestExpectedGainPerSecond: number | null } } | undefined> {
   // Exhausting new coordinates does not exhaust the joint action domain.
   // The coordinator still needs the frozen measured utility and coverage.
   if ((!pending.length && !feasibilityPolicy?.jointActionAcquisition) || budget && !(budget.remainingMs > 0)) return undefined
