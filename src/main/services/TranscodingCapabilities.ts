@@ -8,6 +8,8 @@ export interface TranscodingAvailability {
 
 /** Binary-declared syntax only; device and source-specific encode proof remains separate. */
 export type DeclaredPresetDomains = Record<string, readonly string[]>
+/** Positive, explicit VBR CQ syntax bounds on the OptimStream lattice; null means inspected but unavailable. */
+export type DeclaredCqDomains = Record<string, readonly [number, number] | null>
 
 export interface TranscodingCapabilities extends TranscodingAvailability {
   detectedAt: string
@@ -16,6 +18,7 @@ export interface TranscodingCapabilities extends TranscodingAvailability {
   selectedGpuId: string | null
   deviceEncoders: Record<string, string[]>
   declaredPresetDomains?: DeclaredPresetDomains
+  declaredCqDomains?: DeclaredCqDomains
   encodingMatrix: EncodingMatrix
   engines: Array<'ffmpeg'>
 }
@@ -104,6 +107,7 @@ export function buildTranscodingCapabilities(
   selectedGpuId: string | null = null,
   deviceEncoders: Record<string, string[]>,
   declaredPresetDomains?: DeclaredPresetDomains,
+  declaredCqDomains?: DeclaredCqDomains,
 ): TranscodingCapabilities {
   const devices = [
     { id: 'software', name: 'Software', kind: 'software' as const },
@@ -129,6 +133,7 @@ export function buildTranscodingCapabilities(
     selectedGpuId,
     deviceEncoders,
     ...(declaredPresetDomains === undefined ? {} : { declaredPresetDomains }),
+    ...(declaredCqDomains === undefined ? {} : { declaredCqDomains }),
     encodingMatrix,
     engines: availability.ffmpeg ? ['ffmpeg'] : []
   }

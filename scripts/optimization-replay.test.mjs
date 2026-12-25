@@ -648,19 +648,19 @@ test('OS benchmark replays the production first probe and keeps current-model re
 
 const { policy } = fixtureResult
 
-test('quality-first replay reports a better candidate at the same capped probe count', () => {
+test('quality-first replay preserves half-step probes and does not assume a prior improves the result', () => {
   const result = fixtureResult
   assert.equal(result.evidenceKind, 'synthetic-fixture')
   assert.equal(result.runtimeMeasured, false)
   assert.equal(result.calibrationPriors, 1)
   assert.equal(result.baseline.decision, 'qualified-in-replay')
   assert.equal(result.calibrated.decision, 'qualified-in-replay')
-  assert.deepEqual(result.baseline.sequence.map(point => point.quality), [18, 30, 24, 27, 25])
-  assert.deepEqual(result.calibrated.sequence.map(point => point.quality), [24, 30, 27, 25, 1])
+  assert.deepEqual(result.baseline.sequence.map(point => point.quality), [18, 30, 24, 27, 25.5])
+  assert.deepEqual(result.calibrated.sequence.map(point => point.quality), [24, 30, 27, 25.5, 24.5])
   assert.deepEqual(result.comparison, { candidateCountChange: 0, sameSelectedCandidate: false })
   assert.equal(result.baseline.selected.quality, 18)
-  assert.equal(result.calibrated.selected.quality, 1)
-  assert.ok(result.calibrated.selected.vmafP5 > result.baseline.selected.vmafP5)
+  assert.equal(result.calibrated.selected.quality, 24)
+  assert.ok(result.baseline.selected.vmafP5 > result.calibrated.selected.vmafP5)
 })
 
 const hardware = { encoder: 'nvenc_h265', gpuId: 'fixture-hardware' }
@@ -683,7 +683,7 @@ test('a missing requested observation stops the arm instead of implicitly droppi
 })
 
 test('canonical playback and positive savings gates still reject nonqualifying outputs', async () => {
-  const values = Array.from({ length: 30 }, (_, index) => index + 1)
+  const values = Array.from({ length: 59 }, (_, index) => 1 + index / 2)
   const blocked = await replayOptimizationEvidence(input(values.map(quality =>
     measurement(quality, { playbackBlockers: ['fixture: incompatible playback'] }))))
   assert.equal(blocked.baseline.decision, 'incompatible')
@@ -696,9 +696,25 @@ test('old or duplicate evidence is rejected rather than silently reused', async 
   await assert.rejects(() => replayOptimizationEvidence(input([measurement(18), measurement(18)])), /Duplicate measurement candidate identity/)
 })
 
+test('recorded replay preserves declared positive fractional CQ and rejects invalid lattice/domain evidence', async () => {
+  const { hardwareDevices, ...evidence } = input([measurement(18, {vmafMean:92, vmafP5:89}), measurement(0.5)])
+  const snapshot = { gpus: [{id:hardware.gpuId, vendor:'NVIDIA'}], deviceEncoders:{[hardware.gpuId]:[hardware.encoder]},
+    declaredPresetDomains:{[hardware.encoder]:['p6']}, declaredCqDomains:{[hardware.encoder]:[0.5,51]} }
+  const result = await replayOptimizationEvidence({...evidence, capabilitySnapshot:snapshot})
+  assert.deepEqual(result.baseline.sequence.map(point => point.quality), [18,0.5])
+  assert.equal(result.baseline.decision, 'missing-replay-evidence')
+  assert.equal(result.baseline.missing.quality, 9)
+  for (const quality of [0,0.25,52]) await assert.rejects(() => replayOptimizationEvidence({...evidence, capabilitySnapshot:snapshot,
+    measurements:[measurement(quality)]}), /lattice|declared VBR CQ domain/)
+  for (const bounds of [[51,0.5],[0.5,51.25],[0,51]]) await assert.rejects(() => replayOptimizationEvidence({...evidence,
+    capabilitySnapshot:{...snapshot, declaredCqDomains:{[hardware.encoder]:bounds}}}), /declared VBR CQ domain|declaredCqDomains/)
+  await assert.rejects(() => replayOptimizationEvidence({...evidence, hardwareDevices:[{encoder:'qsv_h265',gpuId:'intel'}],
+    measurements:[measurement(18.5,{encoder:'qsv_h265',gpuId:'intel',preset:'slow'})]}), /lattice/)
+})
+
 const allEncoderDevices = [
-  { encoder: 'x265', preset: 'slow', seed: 22, low: 18, high: 26 },
-  { encoder: 'nvenc_h265', gpuId: 'nvidia', preset: 'p6', seed: 18, low: 1, high: 30 },
+  { encoder: 'x265', preset: 'slow', seed: 22, low: 18, high: 26, step: 0.5 },
+  { encoder: 'nvenc_h265', gpuId: 'nvidia', preset: 'p6', seed: 18, low: 1, high: 30, step: 0.5 },
   { encoder: 'qsv_h265', gpuId: 'intel', preset: 'slow', seed: 14, low: 6, high: 26 },
   { encoder: 'hevc_amf', gpuId: 'amd', preset: 'balanced', seed: 24, low: 18, high: 30 },
 ]
@@ -716,9 +732,9 @@ const snapshotInput = () => {
         untested: ['nvenc_av1'],
       },
     },
-    measurements: allEncoderDevices.flatMap(({ seed, low, high, ...device }, index) =>
-      Array.from({ length: high - low + 1 }, (_, offset) => {
-        const quality = low + offset
+    measurements: allEncoderDevices.flatMap(({ seed, low, high, step = 1, ...device }, index) =>
+      Array.from({ length: (high - low) / step + 1 }, (_, offset) => {
+        const quality = low + offset * step
         const extra = quality === seed ? 0 : 1000
         return measurement(quality, { gpuId: undefined, ...device,
           outputBytes: 23000 - index * 1500 + extra, encodingDurationMs: 500 + index * 800 + extra })

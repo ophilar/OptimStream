@@ -69,9 +69,10 @@ const capabilitySnapshot = z.strictObject({
   gpus: z.array(z.strictObject({ id: z.string().min(1), vendor: z.enum(['NVIDIA', 'Intel', 'AMD', 'Apple', 'Unknown']) })).max(8),
   deviceEncoders: z.record(z.string(), z.array(z.string().min(1)).max(16)),
   declaredPresetDomains: z.record(z.string(), z.array(z.string().min(1))).optional(),
+  declaredCqDomains: z.record(z.string(), z.tuple([z.number().positive(), z.number().positive()]).nullable()).optional(),
 })
 const candidate = z.strictObject({
-  encoder: z.string().min(1), gpuId: z.string().min(1).optional(), preset: z.string().min(1), quality: z.number().int(),
+  encoder: z.string().min(1), gpuId: z.string().min(1).optional(), preset: z.string().min(1), quality: z.number(),
   outputBytes: z.number().int().positive(), sampledDurationSeconds: z.number().positive(),
   encodingDurationMs: z.number().nonnegative().optional(),
   vmafMean: z.number().min(0).max(100), vmafP5: z.number().min(0).max(100), cambiMean: z.number().nonnegative(),
@@ -101,8 +102,8 @@ const inputSchema = z.strictObject({
  * not replace shared capability evidence with a snapshot they cannot admit. */
 export async function persistMatchingCapabilitySnapshot(snapshots, value, expectedFingerprint, fingerprintSnapshot) {
   if (expectedFingerprint) {
-    const { fingerprint, deviceEncoders, declaredPresetDomains } = JSON.parse(value)
-    const observed = fingerprintSnapshot({ snapshotFingerprint: fingerprint, deviceEncoders, declaredPresetDomains })
+    const { fingerprint, deviceEncoders, declaredPresetDomains, declaredCqDomains } = JSON.parse(value)
+    const observed = fingerprintSnapshot({ snapshotFingerprint: fingerprint, deviceEncoders, declaredPresetDomains, declaredCqDomains })
     if (observed !== expectedFingerprint) return false
   }
   await snapshots.write(value)
@@ -231,7 +232,7 @@ function hardwareFixture(policy) {
     outputBytes: 30000 - quality * 450, sampledDurationSeconds: 30,
     encodingDurationMs: 2500 - quality * 10, incompleteMeasurement: false, playbackBlockers: [],
   })
-  const measurements = [point(1, 99, 98), point(18, 98, 97), point(24, 96, 94), point(25, 94, 91), point(27, 92, 89), point(30, 90, 87)]
+  const measurements = [point(1, 99, 98), point(18, 98, 97), point(24, 96, 94), point(24.5, 95, 92.5), point(25, 94, 91), point(25.5, 93.5, 90.5), point(27, 92, 89), point(30, 90, 87)]
   return {
     evidenceKind: 'synthetic-fixture', measurementVersion: policy.MEASUREMENT_VERSION, searchVersion: policy.OPTIMIZATION_SEARCH_VERSION,
     scopeKey, measuredAt: '2026-12-03T00:00:00Z', targetCodec: 'hevc', qualityProfile: 'transparent',
@@ -253,6 +254,18 @@ function replayWithPolicy(policy, encoderPolicy, raw) {
   if (Boolean(snapshot) === Boolean(hardwareDevices)) throw new Error('Supply exactly one capability snapshot or legacy hardware device list')
   if (snapshot && new Set(snapshot.gpus.map(gpu => gpu.id)).size !== snapshot.gpus.length) throw new Error('Duplicate capability GPU identity')
   if (snapshot?.gpus.some(gpu => gpu.id === 'software')) throw new Error('Reserved capability GPU identity')
+  if (snapshot?.declaredCqDomains !== undefined && !encoderPolicy.hasDeclaredCqDomains(snapshot.deviceEncoders, snapshot.declaredCqDomains))
+    throw new Error('Invalid declared VBR CQ domain in replay snapshot')
+  for (const row of [...input.measurements, ...input.calibrationEvidence.map(entry => entry.measuredCandidate)]) {
+    const step = encoderPolicy.optimStreamQualityStep(row.encoder)
+    if (!Number.isSafeInteger(row.quality / step) || row.quality < 0 || encoderPolicy.optimStreamUsesNvenc(row.encoder) && row.quality === 0)
+      throw new Error('Replay quality is outside the explicit encoder lattice')
+  }
+  if (snapshot?.declaredCqDomains !== undefined) for (const row of input.measurements) {
+    if (!encoderPolicy.optimStreamUsesNvenc(row.encoder)) continue
+    const bounds = snapshot.declaredCqDomains[row.encoder]
+    if (!bounds || row.quality < bounds[0] || row.quality > bounds[1]) throw new Error('Replay observation is outside the declared VBR CQ domain')
+  }
   const devices = snapshot ? encoderPolicy.verifiedOptimizationDevices(targetCodec, snapshot) : hardwareDevices
   if (!devices.length) throw new Error('No registered, verified encoders for the target codec')
   const measurements = new Map(input.measurements.map(row => [policy.candidateEncodingKey(row), row]))

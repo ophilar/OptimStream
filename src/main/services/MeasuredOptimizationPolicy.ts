@@ -34,7 +34,7 @@ export { OPTIMIZATION_QUALITY_PROFILES, type OptimizationQualityProfile } from '
 // Version 36 binds model-aware active-picture geometry; version 37 binds encoded-side integrated CAMBI.
 // Version 38 binds stock seekable local decoding and mandatory verified native scoring references.
 export const MEASUREMENT_VERSION = 38
-export const OPTIMIZATION_SEARCH_VERSION = 91
+export const OPTIMIZATION_SEARCH_VERSION = 92
 export const OPTIMSTREAM_DEFAULT_SEARCH_BUDGET_MS = 5 * 60 * 1000
 /** Hard bound on expensive full-sample evaluations in each encoder/preset domain. */
 export const MAX_MEASURED_CANDIDATES_PER_PRESET = 5
@@ -712,18 +712,21 @@ export function nextCandidateSearch(
   return []
 }
 
-export function buildCandidateLadder(targetCodec: OptimizationVideoCodec, encoderPolicy: OptimizationEncoderPolicy, hardwareEncoder?: string, hardwareCandidates?: Array<OptimizationDevice & { gpuId: string }>, automaticPrior?: { entries: readonly OptimizationCalibrationEntry[]; profile: OptimizationQualityProfile; maximumOutputBytesPerSecond: number }, declaredPresets?: readonly string[]): CandidateEncodingParameters[] {
+export function buildCandidateLadder(targetCodec: OptimizationVideoCodec, encoderPolicy: OptimizationEncoderPolicy, hardwareEncoder?: string, hardwareCandidates?: Array<OptimizationDevice & { gpuId: string }>, automaticPrior?: { entries: readonly OptimizationCalibrationEntry[]; profile: OptimizationQualityProfile; maximumOutputBytesPerSecond: number }, declaredPresets?: readonly string[], declaredCq?: readonly [number, number]): CandidateEncodingParameters[] {
   const softwareEncoder = getOptimizationVideoCodec(targetCodec).softwareEncoder
   const hardware = hardwareEncoder ?? ''
-  const encoders: OptimizationDevice[] = encoderPolicy === 'hardware' ? [{ encoder: hardware, declaredPresets }]
-    : encoderPolicy === 'software' ? [{ encoder: hardwareEncoder && isMeasuredSoftwareEncoder(hardwareEncoder) ? hardwareEncoder : softwareEncoder, declaredPresets }]
-      : hardwareCandidates?.length ? hardwareCandidates : [{ encoder: hardware || softwareEncoder, declaredPresets }]
+  const encoders: OptimizationDevice[] = encoderPolicy === 'hardware' ? [{ encoder: hardware, declaredPresets, declaredCq }]
+    : encoderPolicy === 'software' ? [{ encoder: hardwareEncoder && isMeasuredSoftwareEncoder(hardwareEncoder) ? hardwareEncoder : softwareEncoder, declaredPresets, declaredCq }]
+      : hardwareCandidates?.length ? hardwareCandidates : [{ encoder: hardware || softwareEncoder, declaredPresets, declaredCq }]
   if (encoders.some(candidate => !candidate.encoder)) throw new Error('A verified hardware encoder is required for hardware candidate measurement')
-  return encoders.flatMap(({ encoder, gpuId, declaredPresets }) => {
+  return encoders.flatMap(({ encoder, gpuId, declaredPresets, declaredCq }) => {
     const policy = measuredOptimizationEncoderSpec(encoder, targetCodec)
     const presets = declaredPresets ?? policy.presets
     if (!presets.length) return []
-    const qualities = APP_CONFIG.transcoding.sampleQualityDomains[policy.qualityDomain]
+    const anchors = APP_CONFIG.transcoding.sampleQualityDomains[policy.qualityDomain]
+    const qualities = declaredCq === undefined ? anchors : [...new Set([
+      declaredCq[0], ...anchors.filter(quality => quality >= declaredCq[0] && quality <= declaredCq[1]), declaredCq[1],
+    ])]
     // Retain the one-preset-per-device automatic budget. A scoped, validated
     // prior can choose that preset, but never authorize the current encode.
     const prior = encoderPolicy === 'automatic' && automaticPrior
@@ -1228,13 +1231,13 @@ export function buildAvailableCandidateLadder(
   if (encoderPolicy === 'automatic') {
     return [
       ...(hardware.length ? buildCandidateLadder(targetCodec, 'automatic', undefined, hardware, prior) : []),
-      ...software.flatMap(device => buildCandidateLadder(targetCodec, 'automatic', device.encoder, undefined, prior, device.declaredPresets)),
+      ...software.flatMap(device => buildCandidateLadder(targetCodec, 'automatic', device.encoder, undefined, prior, device.declaredPresets, device.declaredCq)),
     ]
   }
-  if (encoderPolicy === 'software') return software.flatMap(device => buildCandidateLadder(targetCodec, 'software', device.encoder, undefined, undefined, device.declaredPresets))
+  if (encoderPolicy === 'software') return software.flatMap(device => buildCandidateLadder(targetCodec, 'software', device.encoder, undefined, undefined, device.declaredPresets, device.declaredCq))
   const selectedHardware = hardware.find(device => device.gpuId === selectedGpuId)
   if (!selectedHardware) return []
-  return buildCandidateLadder(targetCodec, 'hardware', selectedHardware.encoder, undefined, undefined, selectedHardware.declaredPresets)
+  return buildCandidateLadder(targetCodec, 'hardware', selectedHardware.encoder, undefined, undefined, selectedHardware.declaredPresets, selectedHardware.declaredCq)
     .map(candidate => ({ ...candidate, gpuId: selectedHardware.gpuId }))
 }
 interface QualityGates {

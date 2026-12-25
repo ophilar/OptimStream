@@ -1,7 +1,7 @@
 import type { OptimizationEncoderPolicy } from '../../../shared/optimizationEncoderPolicies'
 import type { APP_CONFIG } from '@main/config'
 import type { GpuInfo } from '../utils/GpuDetector'
-import { ENCODER_PROBES, getHardwareEncoder, type DeclaredPresetDomains } from '../TranscodingCapabilities'
+import { ENCODER_PROBES, getHardwareEncoder, type DeclaredPresetDomains, type DeclaredCqDomains } from '../TranscodingCapabilities'
 import { OPTIMIZATION_VIDEO_CODECS, getOptimizationVideoCodec, playbackProfileSupportsOptimizationCodec, type OptimizationVideoCodec } from './OptimizationCodecPolicy'
 
 export const OPTIMSTREAM_ENCODER_CONTROLS = {
@@ -281,6 +281,34 @@ export function hasDeclaredPresetDomains(
     })
 }
 
+/** Inspect only the explicit NVENC VBR CQ option. Zero means automatic, not a measured quality. */
+export function declaredCqDomain(encoder: string, help: string): readonly [number, number] | null {
+  if (!optimStreamUsesNvenc(encoder)) return null
+  const option = help.split(/\r?\n/).find(line => /^\s*-cq\s+<float>\s/.test(line))
+  if (!option || !/constant quality mode in VBR rate control/i.test(option) || !/0 means automatic/i.test(option)) return null
+  const range = /\(from (\d+(?:\.\d+)?) to (\d+(?:\.\d+)?)\)/.exec(option)
+  if (!range) return null
+  const step = optimStreamQualityStep(encoder)
+  const min = Math.max(step, Math.ceil(Number(range[1]) / step) * step)
+  const max = Math.floor(Number(range[2]) / step) * step
+  return validCqDomain(encoder, [min, max]) ? [min, max] : null
+}
+
+function validCqDomain(encoder: string, bounds: unknown): bounds is readonly [number, number] {
+  if (!Array.isArray(bounds) || bounds.length !== 2) return false
+  const [min, max] = bounds, step = optimStreamQualityStep(encoder)
+  return typeof min === 'number' && typeof max === 'number' &&
+    Number.isSafeInteger(min / step) && Number.isSafeInteger(max / step) && min > 0 && max >= min
+}
+
+export function hasDeclaredCqDomains(deviceEncoders: Readonly<Record<string, readonly string[]>>, domains: unknown): domains is DeclaredCqDomains {
+  if (!domains || typeof domains !== 'object' || Array.isArray(domains)) return false
+  const entries = domains as Record<string, unknown>
+  const expected = new Set(Object.values(deviceEncoders).flat().filter(optimStreamUsesNvenc))
+  return Object.keys(entries).every(encoder => expected.has(encoder)) &&
+    [...expected].every(encoder => entries[encoder] === null || validCqDomain(encoder, entries[encoder]))
+}
+
 /** Retain the existing explored-domain coverage seeds, not a requirement
  * to exhaust every newly declared preset before objective acquisition. */
 export function isPresetCoverageSeed(encoder: string, preset: string): boolean {
@@ -291,12 +319,13 @@ export function isPresetCoverageSeed(encoder: string, preset: string): boolean {
     (optimStreamUsesNvenc(encoder) && preset === 'p4')
 }
 
-export type OptimizationDevice = { encoder: string; gpuId?: string; declaredPresets?: readonly string[] }
+export type OptimizationDevice = { encoder: string; gpuId?: string; declaredPresets?: readonly string[]; declaredCq?: readonly [number, number] }
 
 export interface OptimizationEncoderAvailability {
   gpus: readonly Pick<GpuInfo, 'id' | 'vendor'>[]
   deviceEncoders: Readonly<Record<string, readonly string[]>>
   declaredPresetDomains?: DeclaredPresetDomains
+  declaredCqDomains?: DeclaredCqDomains
   selectedGpuId?: string | null
   encoderPolicy?: OptimizationEncoderPolicy | ''
   playbackCodecs?: readonly string[]
@@ -313,8 +342,12 @@ export function verifiedOptimizationDevices(codec: OptimizationVideoCodec, input
     const declaration = usesDeclaredPresetDomain(encoder) && input.declaredPresetDomains !== undefined
       ? input.declaredPresetDomains[encoder] ?? [] : undefined
     if (declaration?.length === 0) return
+    const cq = optimStreamUsesNvenc(encoder) && input.declaredCqDomains !== undefined
+      ? input.declaredCqDomains[encoder] ?? null : undefined
+    if (cq === null || cq !== undefined && !validCqDomain(encoder, cq)) return
     devices.push({ encoder, ...(gpuId === undefined ? {} : { gpuId }),
-      ...(declaration === undefined ? {} : { declaredPresets: declaration }) })
+      ...(declaration === undefined ? {} : { declaredPresets: declaration }),
+      ...(cq === undefined ? {} : { declaredCq: cq }) })
   }
   for (const encoder of input.deviceEncoders.software ?? []) {
     if (isMeasuredSoftwareEncoder(encoder) && ENCODER_PROBES[encoder].codec === codec) add(encoder)

@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest'
+import { EncoderCapabilityService } from '@main/services/transcoding/EncoderCapabilityService'
+import { buildTranscodingCapabilities } from '@main/services/TranscodingCapabilities'
 import { CandidateMeasurementError } from '@main/services/transcoding/CandidateMeasurementError'
-import { applyMeasuredEncoderControl, isPresetCoverageSeed, verifiedOptimizationDevices } from '@main/services/transcoding/OptimizationEncoderPolicy'
+import { applyMeasuredEncoderControl, isPresetCoverageSeed, verifiedOptimizationDevices, declaredCqDomain, hasDeclaredCqDomains } from '@main/services/transcoding/OptimizationEncoderPolicy'
 import { optimStreamGrainRankingBasis, rankAlternativeMeasuredFinalists, summarizeMeasuredOptimizationQualityChoices, matchesCurrentMeasurementCacheScope, MEASUREMENT_VERSION, OPTIMIZATION_SEARCH_VERSION } from '@main/services/MeasuredOptimizationPolicy'
 import { createOptimizationEngine } from '@main/services/OptimizationEngine'
 import { createOptimizationSolver, optimizationSolverKinds, LexicographicOptimizationSolver, CurrentAdaptiveOptimizationSolver, ConstrainedParetoOptimizationSolver, HierarchicalFamilyOptimizationSolver } from '@main/services/OptimizationSolver'
@@ -1349,4 +1351,36 @@ it('uses declared presets in the joint catalogue without widening quality bounds
   // absent from the declaration.
   expect(new Set(buildJointComparisonLadder('hevc', [{ ...device, declaredPresets: ['p1','p2'] }], true).map(point => point.preset)))
     .toEqual(new Set(['p1','p2']))
+})
+
+
+it('uses only explicit positive NVENC VBR CQ declarations in the ordinary joint catalogue', () => {
+  const help = (max: number) => `-cq <float> E..V....... Set target quality level (0 to ${max}, 0 means automatic) for constant quality mode in VBR rate control (from 0 to ${max}) (default 0)`
+  const hevc = declaredCqDomain('nvenc_h265', help(51)), av1 = declaredCqDomain('nvenc_av1', help(63))
+  expect(hevc).toEqual([0.5, 51]); expect(av1).toEqual([0.5, 63])
+  expect(declaredCqDomain('qsv_h265', help(51))).toBeNull()
+  expect(declaredCqDomain('nvenc_h265', help(51).replace('<float>', '<int>'))).toBeNull()
+  expect(declaredCqDomain('nvenc_h265', help(51).replace('VBR rate control', 'CQP rate control'))).toBeNull()
+  expect(declaredCqDomain('nvenc_h265', help(51).replace('0 means automatic', '0 means lossless'))).toBeNull()
+  const snapshot = { gpus: [{ id: 'gpu', vendor: 'NVIDIA' as const }], deviceEncoders: { gpu: ['nvenc_h265', 'nvenc_av1'] },
+    declaredPresetDomains: { nvenc_h265: ['p1', 'p6'], nvenc_av1: ['p1', 'p6'] }, declaredCqDomains: { nvenc_h265: hevc, nvenc_av1: av1 } }
+  expect(hasDeclaredCqDomains(snapshot.deviceEncoders, snapshot.declaredCqDomains)).toBe(true)
+  expect(hasDeclaredCqDomains(snapshot.deviceEncoders, { nvenc_h265: [0,51], nvenc_av1: av1 })).toBe(false)
+  expect(hasDeclaredCqDomains(snapshot.deviceEncoders, { nvenc_h265: ['0.5',51], nvenc_av1: av1 })).toBe(false)
+  expect(hasDeclaredCqDomains(snapshot.deviceEncoders, { nvenc_h265: hevc })).toBe(false)
+  expect(verifiedOptimizationDevices('hevc', { ...snapshot, declaredCqDomains: { ...snapshot.declaredCqDomains, nvenc_h265: null } })).toEqual([])
+  expect(verifiedOptimizationDevices('hevc', { ...snapshot, declaredCqDomains: { nvenc_av1: av1 } })).toEqual([])
+  for (const [codec, n] of [['hevc',102], ['av1',126]] as const) {
+    const devices = verifiedOptimizationDevices(codec, snapshot)
+    const full = buildMeasuredSearchCatalogue(buildJointComparisonLadder(codec, devices, true))
+    const ordinary = full.filter(point => !point.measuredRateControlMode)
+    expect(ordinary.length).toBe(2*n)
+    expect(ordinary.filter(point => point.preset === 'p6').map(point => point.quality)).toEqual(Array.from({length:n}, (_, i) => (i + 1)/2))
+    expect(new Set(ordinary.map(candidateEncodingKey)).size).toBe(ordinary.length)
+    expect(full.filter(point => point.measuredRateControlMode).map(point => point.quality)).toEqual(codec==='hevc' ? [14,18,20,22] : [])
+  }
+  const base = { ...buildTranscodingCapabilities({ffmpeg:true}, [], null, snapshot.deviceEncoders, snapshot.declaredPresetDomains, snapshot.declaredCqDomains), snapshotFingerprint:'actual-binary' }
+  const fingerprint = (value: typeof base) => EncoderCapabilityService.prototype.getCapabilitySnapshotFingerprint(value)
+  expect(fingerprint(base)).not.toBe(fingerprint({...base, declaredCqDomains:{...snapshot.declaredCqDomains, nvenc_h265:[0.5,50]}}))
+  expect(fingerprint(base)).not.toBe(fingerprint({...base, declaredCqDomains:undefined}))
 })

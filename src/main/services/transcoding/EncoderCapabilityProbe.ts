@@ -9,8 +9,8 @@ import { APP_CONFIG } from '@main/config'
 import { PathUtils } from '../utils/PathUtils'
 import { GpuDetector, type GpuInfo } from '../utils/GpuDetector'
 import { getErrorMessage } from '../utils/errorUtils'
-import { ENCODER_PROBES, isOptimizationTargetEncoder, encoderDeviceInitializationArgs, type EncoderProbeDefinition, type DeclaredPresetDomains } from '../TranscodingCapabilities'
-import { declaredPresetDomain, usesDeclaredPresetDomain } from './OptimizationEncoderPolicy'
+import { ENCODER_PROBES, isOptimizationTargetEncoder, encoderDeviceInitializationArgs, type EncoderProbeDefinition, type DeclaredPresetDomains, type DeclaredCqDomains } from '../TranscodingCapabilities'
+import { declaredPresetDomain, usesDeclaredPresetDomain, declaredCqDomain, optimStreamUsesNvenc } from './OptimizationEncoderPolicy'
 import type { EncoderCapabilityEnvironment } from './EncoderCapabilityService'
 
 /** The same platform hardware-probe boundary reads live scoring headroom.
@@ -62,6 +62,7 @@ export interface EncoderProbeOptions {
 export interface EncoderProbeResult {
   deviceEncoders: Record<string, string[]>
   declaredPresetDomains?: DeclaredPresetDomains
+  declaredCqDomains?: DeclaredCqDomains
   failures: string[]
   hardwareTimedOut: boolean
 }
@@ -72,7 +73,7 @@ export interface EncoderCapabilityProbe {
   discover(options: EncoderProbeOptions, cacheFresh: boolean): Promise<GpuInfo[]>
   fingerprint(ffmpegAvailable: boolean, gpus: GpuInfo[]): Promise<string>
   probe(gpus: GpuInfo[]): Promise<EncoderProbeResult>
-  declarePresets?(deviceEncoders: Record<string, string[]>): Promise<{ declaredPresetDomains: DeclaredPresetDomains; failures: string[] }>
+  declareEncoderDomains?(deviceEncoders: Record<string, string[]>): Promise<{ declaredPresetDomains: DeclaredPresetDomains; declaredCqDomains: DeclaredCqDomains; failures: string[] }>
 }
 
 /** One synthetic one-frame capability command; real-input admission uses the measured sample encoder. */
@@ -290,24 +291,30 @@ export class FfmpegEncoderCapabilityProbe implements EncoderCapabilityProbe {
     }
     deviceEncoders.software = softwareEncoders
 
-    const declarations = await this.declarePresets(deviceEncoders)
-    return { deviceEncoders, declaredPresetDomains: declarations.declaredPresetDomains,
+    const declarations = await this.declareEncoderDomains(deviceEncoders)
+    return { deviceEncoders, declaredPresetDomains: declarations.declaredPresetDomains, declaredCqDomains: declarations.declaredCqDomains,
       failures: [...failures, ...declarations.failures], hardwareTimedOut }
   }
 
   /** One syntax inspection per proven encoder/binary, not one encode per preset or adapter. */
-  async declarePresets(deviceEncoders: Record<string, string[]>) {
+  async declareEncoderDomains(deviceEncoders: Record<string, string[]>) {
     const ffmpegPath = this.environment.getFFmpegPath()
-    if (!ffmpegPath) throw new Error('FFmpeg path is unavailable for preset declaration')
+    if (!ffmpegPath) throw new Error('FFmpeg path is unavailable for encoder domain declaration')
     const declaredPresetDomains: DeclaredPresetDomains = {}
+    const declaredCqDomains: DeclaredCqDomains = {}
     const failures: string[] = []
     for (const encoder of new Set(Object.values(deviceEncoders).flat().filter(usesDeclaredPresetDomain))) {
       const declaration = await this.runCapabilityProcess(ffmpegPath, ['-hide_banner', '-h', `encoder=${ENCODER_PROBES[encoder].ffmpegName}`])
       const presets = declaration.code === 0 ? declaredPresetDomain(encoder, declaration.output) : []
       declaredPresetDomains[encoder] = presets
       if (!presets.length) failures.push(`No explicit declared preset domain for ${encoder}; not admitting guessed presets`)
+      if (optimStreamUsesNvenc(encoder)) {
+        const cq = declaration.code === 0 ? declaredCqDomain(encoder, declaration.output) : null
+        declaredCqDomains[encoder] = cq
+        if (!cq) failures.push(`No explicit declared VBR CQ domain for ${encoder}; not admitting guessed quality bounds`)
+      }
     }
-    return { declaredPresetDomains, failures }
+    return { declaredPresetDomains, declaredCqDomains, failures }
   }
 
   private getEncoderDeviceInitializationArgs(gpu: GpuInfo): string[] | undefined {
