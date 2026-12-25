@@ -2217,10 +2217,11 @@ test('real PNG attached picture survives canonical MP4 full encode and retained 
   const temp=mkdtempSync(path.join(os.tmpdir(),'optimstream-png-artwork-'))
   const source=path.join(temp,'source.mp4'),base=path.join(temp,'base.mp4'),cover=path.join(temp,'cover.png'),target=path.join(temp,'encoded.mp4')
   const run=(binary,args)=>{const result=spawnSync(binary,args,{encoding:'utf8',timeout:10000});assert.equal(result.status,0,result.stderr||result.error?.message);return result.stdout}
-  const previous=process.env.OPTIMSTREAM_DATA_DIR
+  const previous=process.env.OPTIMSTREAM_DATA_DIR,previousTotality=process.env.TOTALITY_OPTIMSTREAM_DATA_DIR
   try{
     mkdirSync(path.join(temp,'scratch'))
     process.env.OPTIMSTREAM_DATA_DIR=temp
+    delete process.env.TOTALITY_OPTIMSTREAM_DATA_DIR
     run('ffmpeg',['-v','error','-f','lavfi','-i','color=orange:size=32x32','-frames:v','1','-threads','1',cover])
     run('ffmpeg',['-v','error','-f','lavfi','-i','testsrc2=size=160x120:rate=4','-t','2','-c:v','libx264','-threads','1',base])
     run('ffmpeg',['-v','error','-i',base,'-i',cover,'-map','0:V:0','-map','1:v:0','-c','copy','-disposition:v:1','attached_pic',source])
@@ -2252,6 +2253,7 @@ test('real PNG attached picture survives canonical MP4 full encode and retained 
     },true,{software:true})
   }finally{
     if(previous===undefined)delete process.env.OPTIMSTREAM_DATA_DIR;else process.env.OPTIMSTREAM_DATA_DIR=previous
+    if(previousTotality===undefined)delete process.env.TOTALITY_OPTIMSTREAM_DATA_DIR;else process.env.TOTALITY_OPTIMSTREAM_DATA_DIR=previousTotality
     rmSync(temp,{recursive:true,force:true})
   }
 })
