@@ -13,6 +13,8 @@ import { assertVideoCodecConversion, type OptimizationVideoCodec } from './Optim
 import { ENCODER_PROBES } from '../TranscodingCapabilities'
 import { applyMeasuredEncoderControl, measuredOptimizationEncoderSpec, validMeasuredRateControl } from './OptimizationEncoderPolicy'
 import { applyGrainPolicy } from './GrainPolicy'
+import { appendRetainedArtworkMapping, assertRetainedArtworkTarget } from './StreamSelectionPlan'
+export { assertRetainedArtworkTarget } from './StreamSelectionPlan'
 
 export class TranscodeCommandFactory {
   private static readonly GPU_BUILDERS: Record<string, () => ITranscodeCommandBuilder> = {
@@ -64,7 +66,11 @@ export class TranscodeCommandFactory {
     if (!probe || probe.codec !== target || !args?.length) throw new Error('Reviewed command has no matching video encoder')
     const videoFlags = args.flatMap((arg, index) =>
       /^-(?:c|codec)(?::.*)?$|^-vcodec$/.test(arg) && !/^-(?:c|codec):[as](?::\d+)?$/.test(arg) ? [index] : [])
-    if (videoFlags.length !== 1 || args[videoFlags[0]] !== '-c:v' || args[videoFlags[0] + 1] !== probe.ffmpegName) throw new Error('Reviewed command does not match its approved video encoder')
+    const copies=videoFlags.slice(1)
+    const artworkMaps=args.filter((arg,index)=>arg==='-map'&&args[index+1]==='0:disp:attached_pic')
+    if (!videoFlags.length || args[videoFlags[0]] !== '-c:v' || args[videoFlags[0] + 1] !== probe.ffmpegName ||
+        artworkMaps.length!==(copies.length?1:0)||copies.some((index,i)=>args[index]!==`-c:v:${i+1}`||args[index+1]!=='copy'||
+          args[args.indexOf(`-disposition:v:${i+1}`)+1]!=='+attached_pic')) throw new Error('Reviewed command does not match its approved video encoder')
   }
 
   /** Build a measured command from the resolved coordinate's canonical encoder. */
@@ -78,7 +84,7 @@ export class TranscodeCommandFactory {
 
   /** Admission exercises the same measured encoder on video only. */
   static buildMeasuredAdmissionTemplate(options: TranscodeOptions, analysis: FileAnalysisResult): string[] {
-    return this.buildMeasuredCandidateTemplate(options, { ...analysis, audioTracks: [], subtitleTracks: [] }, '.mkv')
+    return this.buildMeasuredCandidateTemplate(options, { ...analysis, audioTracks: [], subtitleTracks: [], embeddedArtwork: undefined }, '.mkv')
   }
 
   /** Build the exact reviewed command using the actual container extension. */
@@ -95,7 +101,9 @@ export class TranscodeCommandFactory {
     }
     if (!remux) assertVideoCodecConversion(analysis.video?.codec, options.targetCodec)
     const output = `<output>${outputExtension}`
-    const args = this.getBuilder(vendor, options).buildFFmpegArgs('<input>', output, options, analysis)
+    const artwork=assertRetainedArtworkTarget(analysis,outputExtension)
+    const args = this.getBuilder(vendor, options).buildFFmpegArgs('<input>', output, options,
+      artwork.length?{...analysis,embeddedArtwork:undefined}:analysis)
     if (args[args.length - 1] !== output) throw new Error('Transcode command did not identify its output')
     applyMeasuredEncoderControl(args, options.encoder, options.measuredEncoderControl)
     applyGrainPolicy(args, options, analysis.video)
@@ -124,6 +132,7 @@ export class TranscodeCommandFactory {
       }
       args.splice(args.length - 1, 0, ...cleaned)
     }
+    appendRetainedArtworkMapping(args,artwork)
     return args
   }
 

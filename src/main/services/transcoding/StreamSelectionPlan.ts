@@ -148,6 +148,51 @@ export function buildStreamSelectionPlan(analysis: FileAnalysisResult, options: 
   }
 }
 
+/** The stock mux witness preserves one PNG attached picture natively in MP4;
+ * Matroska remux instead creates a second playable video. Never drop the
+ * artwork or claim an unverified conversion. */
+export function assertRetainedArtworkTarget(analysis: FileAnalysisResult, outputExtension: string) {
+  const artwork=analysis.embeddedArtwork??[]
+  if(artwork.length&&(artwork.length!==1||outputExtension!=='.mp4'||artwork.some(row=>row.mimeType!=='image/png'||
+      !Number.isSafeInteger(row.streamIndex)||row.streamIndex<0||row.streamIndex===analysis.video?.index)))
+    throw new Error('Attached artwork retention is not yet qualified for the target container; refusing to drop it')
+  return artwork
+}
+
+const attachedArtworkMap='0:disp:attached_pic'
+const primaryVideoOptions=new Set(['-fps_mode','-pix_fmt','-color_range','-color_primaries','-color_trc','-colorspace',
+  '-tag:v','-b:v','-threads:v','-profile:v','-level:v','-maxrate','-bufsize'])
+
+/** Full command remains the authority; artwork is copied, never filtered or encoded. */
+export function appendRetainedArtworkMapping(args: string[], artwork: NonNullable<FileAnalysisResult['embeddedArtwork']>) {
+  if(!artwork.length)return
+  for(let i=0;i<args.length;i++){
+    if(args[i]==='-vf')args[i]='-filter:v:0'
+    else if(primaryVideoOptions.has(args[i]))args[i]+=args[i].endsWith(':v')?':0':':v:0'
+  }
+  const retained=['-map',attachedArtworkMap]
+  for(let i=1;i<=artwork.length;i++)retained.push(`-c:v:${i}`,'copy',`-disposition:v:${i}`,'+attached_pic')
+  args.splice(args.length-1,0,...retained)
+}
+
+/** Remove only the canonical static artwork map from the measured sample
+ * artifact; the complete command still identifies the final retention plan. */
+export function removeRetainedArtworkMapping(args: string[]) {
+  const mapIndex=args.findIndex((arg,index)=>arg==='-map'&&args[index+1]===attachedArtworkMap)
+  if(mapIndex<0)return
+  args.splice(mapIndex,2)
+  let retained=0
+  for(let i=args.length-2;i>=0;i--){
+    if(/^\-c:v:[1-9]\d*$/.test(args[i])&&args[i+1]==='copy'){
+      const disposition=args.indexOf(args[i].replace('-c:','-disposition:'))
+      if(disposition<0||args[disposition+1]!=='+attached_pic')throw new Error('Incomplete retained artwork mapping')
+      args.splice(disposition,2)
+      args.splice(i,2)
+      retained++
+    }
+  }
+  if(!retained)throw new Error('Incomplete retained artwork mapping')
+}
 export function appendStreamMappingArgs(args: string[], analysis: FileAnalysisResult, options: TranscodeOptions): StreamSelectionPlan {
   if (!analysis.video) throw new Error('Transcoding requires an analyzed video stream')
   if (analysis.embeddedArtwork?.length) throw new Error('Attached artwork retention is not yet qualified for the target container; refusing to drop it')

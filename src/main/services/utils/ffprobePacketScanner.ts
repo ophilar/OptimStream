@@ -20,7 +20,7 @@ const packetArgs = (options: PacketScanOptions) => {
   }
   const hashes=options.orderedVideoStreamIndex!==undefined||Boolean(options.orderedRetainedStreamIndexes?.length)
   return ['-v', 'error', ...options.inputArgs ?? [],
-    ...(options.videoStreamIndex === 'first' ? ['-select_streams', 'v:0'] : []),
+    ...(options.videoStreamIndex === 'first' ? ['-select_streams', 'V:0'] : []),
     ...(hashes ? ['-show_data_hash','sha256'] : []),
     '-show_entries', 'packet=stream_index,size,pts,duration,duration_time'+
       (hashes ? ',dts,data_hash' : '')+

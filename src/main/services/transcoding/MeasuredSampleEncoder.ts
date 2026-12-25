@@ -4,6 +4,7 @@ import { PathUtils } from '../utils/PathUtils'
 import { getErrorMessage } from '../utils/errorUtils'
 import { MediaProcessExitError, hasMediaInfrastructureFailure } from './OptimStreamMediaProcess'
 import { CandidateMeasurementError, UnsupportedEncoderControlError } from './CandidateMeasurementError'
+import { removeRetainedArtworkMapping } from './StreamSelectionPlan'
 
 export interface SampleEncoderRequest {
   readonly binary: string
@@ -25,13 +26,14 @@ export interface MeasuredSampleEncoder {
 
 export function buildMeasuredCandidateArgs(template: string[], inputPath: string, outputPath: string, window: SampleWindow): string[] {
   const args = template.map(arg => arg === '<input>' ? PathUtils.sanitizeAbsolutePath(inputPath) : arg === '<output>' ? outputPath : arg)
+  removeRetainedArtworkMapping(args)
   for (let index = args.length - 1; index > 0; index--) {
     if (args[index] === '0:t?' && args[index - 1] === '-map') args.splice(index - 1, 2)
   }
   const inputIndex = args.indexOf('-i')
   args.splice(inputIndex, 0, '-ss', String(window.startSeconds))
   const trim = `trim=duration=${window.durationSeconds},setpts=PTS-STARTPTS`
-  const filterIndex = args.indexOf('-vf')
+  const filterIndex = args.findIndex(arg=>arg==='-vf'||arg==='-filter:v:0')
   if (filterIndex >= 0) args[filterIndex + 1] = `${trim},${args[filterIndex + 1]}`
   else args.splice(args.length - 1, 0, '-vf', trim)
   args.splice(args.length - 1, 0, '-an', '-sn', '-dn', '-enc_time_base:v:0', 'demux')

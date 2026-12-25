@@ -109,11 +109,16 @@ export async function verifyRetainedPacketPayloads(plan: StreamSelectionPlan,
   source: {metadata:FFprobeOutput;metrics:RetainedPacketMetrics},
   output: {metadata:FFprobeOutput;metrics:RetainedPacketMetrics},
   readAc3Proof?: (index:number,identity:OrderedRetainedPacketIdentity)=>Promise<OrderedRetainedPacketIdentity|undefined>): Promise<void> {
-  const pairs = (['audio','subtitle'] as const).flatMap(type=>{
-    const indexes=type==='audio'?plan.audioStreamIndexes:plan.subtitleStreamIndexes
-    const targets=output.metadata.streams.filter(stream=>stream.codec_type===type)
+  const attached=(stream:RetainedStream)=>stream.codec_type==='video'&&stream.disposition?.attached_pic===1
+  if(output.metadata.streams.filter(stream=>stream.codec_type==='video'&&!attached(stream)).length!==1)
+    throw new RetainedStreamVerificationError('Output playable video stream count changed')
+  const pairs = (['audio','subtitle','artwork'] as const).flatMap(type=>{
+    const matches=(stream:RetainedStream)=>type==='artwork'?attached(stream):stream.codec_type===type
+    const indexes=type==='audio'?plan.audioStreamIndexes:type==='subtitle'?plan.subtitleStreamIndexes:
+      source.metadata.streams.filter(matches).map(stream=>stream.index)
+    const targets=output.metadata.streams.filter(matches)
     if(indexes.length!==targets.length)throw new RetainedStreamVerificationError('Retained packet stream count changed')
-    return indexes.map((index,position)=>({input:source.metadata.streams.find(stream=>stream.index===index&&stream.codec_type===type),target:targets[position],type}))
+    return indexes.map((index,position)=>({input:source.metadata.streams.find(stream=>stream.index===index&&matches(stream)),target:targets[position],type}))
   })
   for(const {input,target,type} of pairs){
     if(!input)throw new Error('Retained packet verification lacks mapped source stream')
@@ -121,7 +126,7 @@ export async function verifyRetainedPacketPayloads(plan: StreamSelectionPlan,
     const valid=(identity:OrderedRetainedPacketIdentity|undefined,bytes:number|undefined)=>identity?.version===1&&
       Number.isSafeInteger(identity.packetCount)&&identity.packetCount>=0&&Number.isSafeInteger(identity.bytes)&&identity.bytes>=0&&
       identity.bytes===(bytes??0)&&/^[a-f0-9]{64}$/.test(identity.contentSha256)&&/^[a-f0-9]{64}$/.test(identity.sideDataSha256)&&
-      (type!=='audio'||identity.packetCount>0&&identity.bytes>0)
+      (type==='subtitle'||identity.packetCount>0&&identity.bytes>0)
     if(!a||!b||!valid(a,source.metrics.streamBytes[input.index])||!valid(b,output.metrics.streamBytes[target.index]))
       throw new Error(`Retained stream ${input.index} lacks complete ordered packet identity`)
     if(a.unsupportedSideData.length||b.unsupportedSideData.length)
@@ -139,6 +144,14 @@ export async function verifyRetainedPacketPayloads(plan: StreamSelectionPlan,
     for(const field of ['codec_name','sample_rate','channel_layout','extradata_hash'] as const)
       compare(field,input[field],target[field])
     compare('packetSideDataSha256',a.sideDataSha256,b.sideDataSha256)
+    if(type==='artwork'){
+      compare('width',input.width,target.width)
+      compare('height',input.height,target.height)
+      const canonical=(value:object|undefined)=>JSON.stringify(Object.entries(value??{}).sort(([a],[b])=>a.localeCompare(b)))
+      compare('artworkTags',canonical(input.tags),canonical(target.tags))
+      const disposition=(stream:RetainedStream)=>JSON.stringify(Object.entries(stream.disposition??{}).filter(([,value])=>value===1).map(([key])=>key).sort())
+      compare('artworkDisposition',disposition(input),disposition(target))
+    }
     const ac3=type==='audio'&&input.codec_name==='ac3'&&target.codec_name==='ac3'
     const safeSide=(stream:RetainedStream,omit=false)=>{
       const rows=canonicalSideData(stream,omit)

@@ -185,7 +185,9 @@ test('actual input metadata determines primary video and exact target container 
   assert.equal(selectStandalonePrimaryVideo([audio,video]),video)
   assert.throws(()=>selectStandalonePrimaryVideo([audio]),/one playable video/)
   assert.throws(()=>selectStandalonePrimaryVideo([video,{...video,index:3}]),/one playable video/)
-  assert.throws(()=>selectStandalonePrimaryVideo([video,{...video,index:3,disposition:{attached_pic:1}}]),/cannot preserve attached artwork/)
+  const artwork={...video,index:3,codec_name:'png',disposition:{attached_pic:1}}
+  assert.equal(selectStandalonePrimaryVideo([artwork,video]),video)
+  assert.deepEqual(retainedStreamAccounting([artwork,video],'.mp4'),{timed:[],fixedBytes:0,artwork:[3]})
   assert.equal(sourceContainerMatchesTarget('avi','.mkv'),false)
   assert.equal(sourceContainerMatchesTarget('matroska,webm','.mkv'),false)
   assert.equal(sourceContainerMatchesTarget('mov,mp4,m4a,3gp,3g2,mj2','.mp4'),false)
@@ -2193,6 +2195,51 @@ test('retained stream policy accounts for fixed bytes once and refuses unsupport
   assert.throws(() => retainedAttachmentSignature(streams), /payload hash is unavailable/)
 })
 
+test('real PNG attached picture survives canonical MP4 full encode and retained packet verification', {
+  skip: process.env.TOTALITY_FFMPEG_SMOKE !== '1' && 'set TOTALITY_FFMPEG_SMOKE=1 for the real FFmpeg smoke',
+}, async()=>{
+  const temp=mkdtempSync(path.join(os.tmpdir(),'optimstream-png-artwork-'))
+  const source=path.join(temp,'source.mp4'),base=path.join(temp,'base.mp4'),cover=path.join(temp,'cover.png'),target=path.join(temp,'encoded.mp4')
+  const run=(binary,args)=>{const result=spawnSync(binary,args,{encoding:'utf8',timeout:10000});assert.equal(result.status,0,result.stderr||result.error?.message);return result.stdout}
+  const previous=process.env.OPTIMSTREAM_DATA_DIR
+  try{
+    mkdirSync(path.join(temp,'scratch'))
+    process.env.OPTIMSTREAM_DATA_DIR=temp
+    run('ffmpeg',['-v','error','-f','lavfi','-i','color=orange:size=32x32','-frames:v','1','-threads','1',cover])
+    run('ffmpeg',['-v','error','-f','lavfi','-i','testsrc2=size=160x120:rate=4','-t','2','-c:v','libx264','-threads','1',base])
+    run('ffmpeg',['-v','error','-i',base,'-i',cover,'-map','0:V:0','-map','1:v:0','-c','copy','-disposition:v:1','attached_pic',source])
+    const original=readFileSync(source)
+    await withPolicy(async(_policy,measurement,_eligibility,modules)=>{
+      const runner=new measurement.ChildProcessMeasurementRunner(true),inputArgs=['-protocol_whitelist','fd']
+      const probe=async file=>{const result=await measurement.runOptimStreamMediaProcess(modules.ffprobe,['-v','error',...inputArgs,'-show_format','-show_streams','-show_data_hash','sha256','-of','json',file]);assert.equal(result.stderr.trim(),'');return JSON.parse(result.stdout)}
+      const scan=async(file,metadata)=>modules.packetScanner.scanFFprobePacketMetrics(modules.ffprobe,file,{inputArgs,
+        orderedRetainedStreamIndexes:metadata.streams.filter(row=>row.disposition?.attached_pic===1).map(row=>row.index)})
+      const metadata=await probe(source),analysis=modules.parser.parseFFprobeOutput(source,metadata)
+      const options={encoder:'x265',targetCodec:'hevc',preset:'medium',crf:28,measuredBitDepth:8,optimizationMode:'transcode'}
+      const template=modules.command.TranscodeCommandFactory.buildMeasuredCandidateTemplate(options,analysis,'.mp4')
+      assert.equal(await modules.fullFileEncoder.encode({binary:modules.ffmpeg,inputPath:source,outputPath:target,template,outputMode:'new',inputArgs,durationMs:analysis.durationMs}),true)
+      const staged=await probe(target),sourceMetrics=await scan(source,metadata),outputMetrics=await scan(target,staged)
+      const artworkIndex=analysis.embeddedArtwork[0].streamIndex
+      const identity=sourceMetrics.orderedRetainedPacketIdentities[artworkIndex]
+      assert.equal(identity.packetCount,1);assert.ok(identity.bytes>0)
+      const retained=retainedStreamAccounting(metadata.streams,'.mp4')
+      const budget=projectRetainedPacketBudget({...sourceMetrics,sourceBytes:original.length,durationMs:analysis.durationMs,
+        videoIndex:analysis.video.index,retainedIndexes:[...retained.timed,...retained.artwork],sameContainer:false})
+      assert.equal(budget.retainedPayloadBytes,identity.bytes)
+      const timingAnalysis=modules.packetScanner.applyPacketMetricsToAnalysis(analysis,sourceMetrics)
+      const outputAnalysis=modules.packetScanner.applyPacketMetricsToAnalysis(modules.parser.parseFFprobeOutput(target,staged),outputMetrics)
+      const {streamPlan}=await modules.verify.verifyCompletedOutputStreams({sourceAnalysis:analysis,timingAnalysis,outputAnalysis,
+        options,params:{encoder:'x265'},runner,binary:modules.ffmpeg,outputPath:target})
+      await modules.verify.verifyRetainedPacketPayloads(streamPlan,{metadata,metrics:sourceMetrics},{metadata:staged,metrics:outputMetrics})
+      assert.equal(outputAnalysis.embeddedArtwork.length,1)
+      assert.deepEqual(readFileSync(source),original)
+    },true,{software:true})
+  }finally{
+    if(previous===undefined)delete process.env.OPTIMSTREAM_DATA_DIR;else process.env.OPTIMSTREAM_DATA_DIR=previous
+    rmSync(temp,{recursive:true,force:true})
+  }
+})
+
 test('real Matroska attachment survives the canonical full-file encoder mapping', {
   skip: process.env.TOTALITY_FFMPEG_SMOKE !== '1' && 'set TOTALITY_FFMPEG_SMOKE=1 for the real FFmpeg smoke',
 }, async () => {
@@ -2710,6 +2757,16 @@ test('matched target mux overhead charges only the additional packet-container r
   const videoOnly=clip(110,packets),withRetained=clip(145,packets,{audio:20})
   const pair={durationSeconds:1,inclusionProbability:1,plannedTimedStreams,videoOnly,withRetained}
   assert.equal(estimateIncrementalMuxOverhead([pair],10).additionalMuxAllowanceBytes,150)
+  // Static artwork packet payload is charged once for the source, not multiplied by sample rate.
+  const art={index:2,codecType:'artwork',codecName:'png',packetCount:1,bytes:122,contentSha256:'7d7710898e4ea89842a32988c8fc22c43df57b22b4d9327009b5342e4b253e7f'}
+  const artPair={...pair,plannedArtworkStreams:[art],withRetained:{...withRetained,bytes:267,streamBytes:{...withRetained.streamBytes,2:122},artworkStreams:[art]}}
+  const artProjection=estimateIncrementalMuxOverhead([artPair],10,undefined,plannedTimedStreams,[art])
+  assert.equal(artProjection.additionalMuxAllowanceBytes,150)
+  const fixedSource=projectRetainedPacketBudget({sourceBytes:1000,durationMs:10000,videoIndex:0,retainedIndexes:[1,2],streamBytes:{0:700,1:100,2:122},sameContainer:false})
+  assert.equal(fixedSource.retainedPayloadBytes,222)
+  assert.equal(resolveTargetMuxPacketBudget(fixedSource,artProjection,10000).effectiveRetainedBytesPerSecond,37.2)
+  assert.equal(estimateIncrementalMuxOverhead([{...artPair,withRetained:{...artPair.withRetained,artworkStreams:[{...art,contentSha256:'a'.repeat(64)}]}}],10,undefined,plannedTimedStreams,[art]),undefined)
+
   const second={...pair,inclusionProbability:.5,withRetained:{...withRetained,bytes:130}}
   assert.equal(estimateIncrementalMuxOverhead([pair,second],10).additionalMuxAllowanceBytes,50)
   const extended=packets.map(p=>({...p,pts:p.pts*5,dts:p.dts*5,duration:p.duration*5}))

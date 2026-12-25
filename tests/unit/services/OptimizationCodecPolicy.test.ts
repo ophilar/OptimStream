@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { FileAnalysisResult } from '@main/services/MediaFileAnalyzer'
 import { parseFFprobeOutput, type FFprobeOutput } from '@main/services/utils/ffprobeParser'
+import { buildMeasuredCandidateArgs } from '@main/services/transcoding/MeasuredSampleEncoder'
 import { assertVideoCodecConversion, measuredOptimizationTargetCodecs } from '@main/services/transcoding/OptimizationCodecPolicy'
 import { TranscodeCommandFactory } from '@main/services/transcoding/TranscodeCommandFactory'
 import { describeRetainedStreamRejection, RetainedStreamVerificationError, verifyCompletedOutputStreams, verifyPlannedStreams } from '@main/services/transcoding/VerifyPlannedStreams'
@@ -35,6 +36,21 @@ it('keeps every attached picture distinct from playable video and rejects unqual
   const options = TranscodeCommandFactory.resolveMeasuredCandidateOptions({ encoder: 'x265', preset: 'medium', quality: 24, measuredBitDepth: 8 }, [], { optimizationMode: 'transcode', targetCodec: 'hevc' })
   expect(() => TranscodeCommandFactory.buildMeasuredCandidateTemplate(options, actual, '.mp4')).toThrow(/artwork retention is not yet qualified/)
   expect(() => TranscodeCommandFactory.buildMeasuredCandidateTemplate(options, actual, '.mkv')).toThrow(/artwork retention is not yet qualified/)
+  const png = parseFFprobeOutput('artwork.mp4', { ...probe, streams: probe.streams.slice(0,2) })
+  const retained = TranscodeCommandFactory.buildMeasuredCandidateTemplate(options, png, '.mp4')
+  expect(retained).toContain('0:disp:attached_pic')
+  expect(retained[retained.indexOf('-c:v:1')+1]).toBe('copy')
+  expect(retained[retained.indexOf('-disposition:v:1')+1]).toBe('+attached_pic')
+  expect(retained[retained.indexOf('-pix_fmt:v:0')+1]).toBe('yuv420p')
+  expect(retained[retained.indexOf('-map')+1]).toBe('0:1')
+  const sample=buildMeasuredCandidateArgs(retained,'C:/fixture.mp4','sample.mp4',{startSeconds:0,durationSeconds:1})
+  expect(sample).not.toContain('0:disp:attached_pic')
+  expect(sample).not.toContain('-c:v:1')
+  expect(sample).not.toContain('-disposition:v:1')
+  expect(sample[sample.indexOf('-map')+1]).toBe('0:1')
+  expect(()=>TranscodeCommandFactory.buildMeasuredCandidateTemplate(options,png,'.mkv')).toThrow(/artwork retention is not yet qualified/)
+  expect(()=>TranscodeCommandFactory.buildMeasuredCandidateTemplate(options,{...png,embeddedArtwork:[...png.embeddedArtwork!,{streamIndex:2,mimeType:'image/png'}]},'.mp4')).toThrow(/artwork retention is not yet qualified/)
+
   const withoutArtwork = parseFFprobeOutput('plain.mp4', { ...probe, streams: [probe.streams[1]] })
   const args = TranscodeCommandFactory.buildMeasuredCandidateTemplate(options, withoutArtwork, '.mp4')
   expect(args[args.indexOf('-map') + 1]).toBe('0:1')
@@ -136,7 +152,7 @@ describe('measured same-codec recompression route', () => {
   it('prevents legacy source-capped measurement reuse under the pure-quality scope', () => {
     const scope = { sourceSha256: 'a'.repeat(64), capabilityFingerprint: 'b'.repeat(64), measurementFingerprint: 'c'.repeat(64),
       metricBasis: { model: 'vmaf_v1.0.16_3d0h' }, windows: [{ startSeconds: 0, durationSeconds: 1 }], outputExtension: '.mkv', grainPolicy: 'preserve' }
-    expect(MEASUREMENT_VERSION).toBe(37)
+    expect(MEASUREMENT_VERSION).toBe(38)
     expect(optimStreamMeasurementScope({ ...scope, measurementVersion: MEASUREMENT_VERSION })).not.toBe(
       optimStreamMeasurementScope({ ...scope, measurementVersion: 33 }))
   })

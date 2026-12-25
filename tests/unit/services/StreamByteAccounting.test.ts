@@ -53,7 +53,7 @@ it('compares ordered retained AC3 payload independently of container timebase an
     packet(1,7546368,1536,last)]
   const outputRows=[packet(4,0,32,first),packet(4,157216,32,last)]
   const meta=(index:number,time_base:string,service:number|false=0):FFprobeOutput=>({format:{filename:'fixture',nb_streams:1,nb_programs:0,format_name:'fixture'},
-    streams:[{index,codec_type:'audio',codec_name:'ac3',sample_rate:'48000',channels:2,channel_layout:'stereo',time_base,
+    streams:[{index:0,codec_type:'video',codec_name:'h264'},{index,codec_type:'audio',codec_name:'ac3',sample_rate:'48000',channels:2,channel_layout:'stereo',time_base,
       ...(service!==false?{side_data_list:[{side_data_type:'Audio Service Type',service_type:service}]}:{})}]})
   const plan={audioStreamIndexes:[1],subtitleStreamIndexes:[],defaultSubtitle:'preserve' as const}
   const source={metadata:meta(1,'1/48000'),metrics:read(1,sourceRows)}
@@ -95,4 +95,18 @@ it('compares ordered retained AC3 payload independently of container timebase an
   await expect(verifyRetainedPacketPayloads({...plan,audioStreamIndexes:[2]},source,output)).rejects.toThrow(/lacks mapped source stream/)
   const skip='|side_data|side_data_type=Skip Samples|skip_samples=32|discard_padding=0|skip_reason=0|discard_reason=0'
   await expect(verifyRetainedPacketPayloads(plan,source,{...output,metrics:read(4,[packet(4,0,32,first,skip),outputRows[1]])})).rejects.toThrow(/side-data semantics changed/)
+})
+
+// Actual single PNG packet from the native MP4 artwork witness.
+it('checks static PNG artwork packet bytes and disposition separately from playable video',async()=>{
+  const hash='7d7710898e4ea89842a32988c8fc22c43df57b22b4d9327009b5342e4b253e7f'
+  const read=(index:number,digest=hash)=>{const acc=new StreamByteAccumulator(undefined,undefined,[index]);
+    acc.write(`packet|stream_index=${index}|pts=N/A|dts=N/A|duration=N/A|duration_time=N/A|size=122|data_hash=SHA256:${digest}`);return acc.finishWithBitrate()}
+  const meta=(index:number,attached=1)=>({format:{filename:'fixture',nb_streams:2,nb_programs:0,format_name:'mp4'},streams:[
+    {index:0,codec_type:'video',codec_name:'h264'},{index,codec_type:'video',codec_name:'png',width:32,height:32,disposition:{attached_pic:attached}}]}) as FFprobeOutput
+  const plan={audioStreamIndexes:[],subtitleStreamIndexes:[],defaultSubtitle:'preserve' as const}
+  const source={metadata:meta(1),metrics:read(1)}, output={metadata:meta(3),metrics:read(3)}
+  await expect(verifyRetainedPacketPayloads(plan,source,output)).resolves.toBeUndefined()
+  await expect(verifyRetainedPacketPayloads(plan,source,{...output,metrics:read(3,'a'.repeat(64))})).rejects.toThrow(/ordered packet payload changed/)
+  await expect(verifyRetainedPacketPayloads(plan,source,{...output,metadata:meta(3,0)})).rejects.toThrow(/playable video stream count changed/)
 })
