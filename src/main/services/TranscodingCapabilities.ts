@@ -77,16 +77,16 @@ export function requireHardwareEncoderName(vendor: GpuInfo['vendor'], codec: Enc
  * its existing DirectX route until that path is qualified on hardware. */
 export function encoderDeviceInitializationArgs(
   vendor: GpuInfo['vendor'], selector: GpuInfo['encoderDeviceSelector'],
-  platform: NodeJS.Platform = process.platform, qsvD3d11Upload = false,
+  platform: NodeJS.Platform = process.platform,
 ): string[] | undefined {
   if (platform === 'linux' && vendor === 'NVIDIA' && selector?.kind === 'nvenc') return []
   if (platform === 'win32' && selector?.kind === 'directx') {
     const stableDeviceSelector = `selected,vendor_id=0x${selector.vendorId.replace(/^0x/, '')},device_id=0x${selector.deviceId.replace(/^0x/, '')}`
-    if (vendor === 'Intel' && !qsvD3d11Upload) {
+    if (vendor === 'Intel') {
       const intelDeviceSelector = `intel,vendor_id=0x${selector.vendorId.replace(/^0x/, '')},device_id=0x${selector.deviceId.replace(/^0x/, '')}`
       return ['-init_hw_device', `d3d11va=${intelDeviceSelector}`, '-init_hw_device', 'qsv=selected@intel', '-filter_hw_device', 'selected']
     }
-    if (vendor === 'NVIDIA' || vendor === 'AMD' || vendor === 'Intel') {
+    if (vendor === 'NVIDIA' || vendor === 'AMD') {
       return ['-init_hw_device', `d3d11va=${stableDeviceSelector}`, '-filter_hw_device', 'selected']
     }
   }

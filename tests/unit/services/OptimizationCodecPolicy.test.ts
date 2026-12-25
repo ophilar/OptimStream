@@ -72,6 +72,49 @@ describe('measured same-codec recompression route', () => {
     expect(() => encoderDeviceInitializationArgs('NVIDIA', { kind: 'directx', index: 0 } as never, 'win32'))
       .toThrow()
   })
+  it.runIf(process.platform === 'win32')('uses the verified adapter-pinned QSV upload for ordinary 8-bit AVI and 10-bit input', () => {
+    // The 8-bit geometry/codec and requested adapter/preset match the retained
+    // BSG failed admission; this checks the actual command path, not hardware.
+    const source = { ...analysis('mpeg4'), filePath: 'fixture.avi', durationMs: 245200,
+      video: { ...analysis('mpeg4').video!, width: 704, height: 396, bitDepth: 8, pixelFormat: 'yuv420p' } }
+    const options = { optimizationMode: 'transcode' as const, targetCodec: 'hevc' as const,
+      useGpu: true, gpuId: 'win-d3d11-8086-4680', encoder: 'qsv_h265',
+      gpuDeviceSelector: { kind: 'directx' as const, index: 0, vendorId: '8086', deviceId: '4680' },
+      preset: 'veryfast', crf: 16, measuredBitDepth: 8 as const, grainPolicy: 'preserve' as const }
+    const get = (args: string[], flag: string) => args[args.indexOf(flag) + 1]
+    const ordinary = TranscodeCommandFactory.buildMeasuredCandidateTemplate(options, source, '.mkv')
+    const admission = TranscodeCommandFactory.buildMeasuredAdmissionTemplate(options, source)
+    expect(admission).toEqual(ordinary)
+    expect(ordinary.slice(1,7)).toEqual(encoderDeviceInitializationArgs('Intel', options.gpuDeviceSelector, 'win32'))
+    expect(ordinary).not.toContain('-hwaccel')
+    expect(get(ordinary,'-vf')).toBe('format=nv12,hwupload')
+    expect(get(ordinary,'-c:v')).toBe('hevc_qsv')
+    expect(get(ordinary,'-global_quality')).toBe('16')
+    const sample = buildMeasuredCandidateArgs(admission,'C:/fixture.avi','-',{startSeconds:1,durationSeconds:1})
+    expect(get(sample,'-vf')).toBe('trim=duration=1,setpts=PTS-STARTPTS,format=nv12,hwupload')
+    expect(sample.join(' ')).not.toContain('hwmap=')
+    const ten = TranscodeCommandFactory.buildMeasuredCandidateTemplate({...options,measuredBitDepth:10},analysis('hevc'),'.mkv')
+    expect(get(ten,'-vf')).toBe('format=p010le,hwupload')
+    expect(get(ten,'-c:v')).toBe('hevc_qsv')
+    expect(optimStreamCommandFingerprint(ten)).not.toBe(optimStreamCommandFingerprint(ordinary))
+    // The explicit, isolated diagnostic still compares different decode
+    // routes; it never chooses another route after a production failure.
+    const softwareDiagnostic = TranscodeCommandFactory.buildMeasuredCandidateTemplate({...options,qsvDiagnosticSoftwareDecode:true},source,'.mkv')
+    const hardwareDiagnostic = TranscodeCommandFactory.buildMeasuredCandidateTemplate({...options,qsvDiagnosticSoftwareDecode:false},source,'.mkv')
+    expect(softwareDiagnostic).toEqual(ordinary)
+    expect(get(hardwareDiagnostic,'-hwaccel')).toBe('qsv')
+    expect(get(hardwareDiagnostic,'-hwaccel_device')).toBe('selected')
+    expect(get(hardwareDiagnostic,'-vf')).toBe('vpp_qsv=format=nv12')
+    expect(optimStreamCommandFingerprint(hardwareDiagnostic)).not.toBe(optimStreamCommandFingerprint(ordinary))
+    const nvidia = TranscodeCommandFactory.buildMeasuredCandidateTemplate({...options,encoder:'nvenc_h265',preset:'p1',
+      gpuId:'win-d3d11-10de-2c05',gpuDeviceSelector:{kind:'directx',index:1,vendorId:'10de',deviceId:'2c05'}},source,'.mkv')
+    expect(get(nvidia,'-init_hw_device')).toBe('d3d11va=selected,vendor_id=0x10de,device_id=0x2c05')
+    expect(get(nvidia,'-vf')).toBe('format=nv12,hwupload')
+    expect(get(nvidia,'-c:v')).toBe('hevc_nvenc')
+    expect(encoderDeviceInitializationArgs('Intel',{kind:'drm',path:'/dev/dri/renderD128'},'linux')).toEqual([
+      '-init_hw_device','qsv=selected:hw,child_device=/dev/dri/renderD128','-filter_hw_device','selected',
+    ])
+  })
   it('offers both registered target codecs, including same-codec HEVC and AV1, preserving explicit targets', () => {
     for (const source of ['H.265', 'hevc', 'HEVC', 'AV1', 'av1', 'av01']) {
       expect(measuredOptimizationTargetCodecs(source)).toEqual(['hevc', 'av1'])

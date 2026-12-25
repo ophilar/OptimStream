@@ -20,25 +20,20 @@ export class IntelCommandBuilder implements ITranscodeCommandBuilder {
     const quality = (options.crf ?? APP_CONFIG.transcoding.defaultIntelQuality).toString()
     const surfaceFormat = bitDepth === 10 ? 'p010le' : 'nv12'
     const windows = process.platform === 'win32'
-    const softwareUpload = grainPolicy(options) === 'remove' || options.qsvDiagnosticSoftwareDecode === true
-    // Restore the previously working Windows D3D11VA frame path, but bind
-    // decoding and QSV derivation to the same explicitly selected adapter.
-    // Native-depth frames need no VPP conversion. A changed depth still
-    // requires a hardware surface conversion after mapping.
-    const d3d11Map = 'hwmap=derive_device=qsv,format=qsv'
+    // Windows uses the same adapter-pinned QSV upload as capability admission.
+    // Stock decoding accepts the source without assuming a D3D11 decode surface.
+    // The explicit diagnostic alone can request direct QSV hardware decoding.
+    const softwareUpload = grainPolicy(options) === 'remove' ||
+      (windows ? options.qsvDiagnosticSoftwareDecode !== false : options.qsvDiagnosticSoftwareDecode === true)
     const softwareUploadFilter = windows
-      ? `format=${surfaceFormat},hwupload,${d3d11Map}`
+      ? `format=${surfaceFormat},hwupload`
       : `format=${surfaceFormat},hwupload=extra_hw_frames=64,format=qsv`
-    const hardwareFilter = windows
-      ? d3d11Map + (analysis.video?.bitDepth === bitDepth ? '' : `,vpp_qsv=format=${surfaceFormat}`)
-      : `vpp_qsv=format=${surfaceFormat}`
+    const hardwareFilter = `vpp_qsv=format=${surfaceFormat}`
 
     const args: string[] = [
       '-y',
-      ...encoderDeviceInitializationArgs('Intel', options.gpuDeviceSelector, process.platform, windows)!,
-      ...(softwareUpload ? [] : windows
-        ? ['-hwaccel', 'd3d11va', '-hwaccel_output_format', 'd3d11', '-hwaccel_device', 'selected']
-        : ['-hwaccel', 'qsv', '-hwaccel_output_format', 'qsv', '-hwaccel_device', 'selected']),
+      ...encoderDeviceInitializationArgs('Intel', options.gpuDeviceSelector)!,
+      ...(softwareUpload ? [] : ['-hwaccel', 'qsv', '-hwaccel_output_format', 'qsv', '-hwaccel_device', 'selected']),
       '-i', input,
       '-fps_mode', 'passthrough',
       '-vf', softwareUpload ? softwareUploadFilter : hardwareFilter,

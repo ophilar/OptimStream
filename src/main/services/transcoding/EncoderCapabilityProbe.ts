@@ -150,12 +150,9 @@ export class FfmpegEncoderCapabilityProbe implements EncoderCapabilityProbe {
       gpus: [...gpus].sort((a, b) => a.id.localeCompare(b.id)).map(gpu => {
         const { id, name, vendor, driverVersion, encoderDeviceSelector, renderDevicePath } = gpu
         return { id, name, vendor, driverVersion, encoderDeviceSelector, renderDevicePath,
-          initializationArgs: this.getEncoderDeviceInitializationArgs(gpu),
-          // Windows Intel real-input encoding now derives QSV from pinned
-          // D3D11VA frames; invalidate old device/measurement receipts.
-          ...(vendor === 'Intel' && process.platform === 'win32' ? {
-            nativeInputInitializationArgs: encoderDeviceInitializationArgs(vendor, encoderDeviceSelector, process.platform, true),
-          } : {}), }
+          // Capability and ordinary encoding now share this device identity.
+          // The exact candidate command binds the per-source frame route.
+          initializationArgs: this.getEncoderDeviceInitializationArgs(gpu), }
       }),
     })
     return createHash('sha256').update(environment).digest('hex')
