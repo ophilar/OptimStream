@@ -49,6 +49,11 @@ export const ENCODER_PROBES: Readonly<Record<string, EncoderProbeDefinition>> = 
   libaom_av1: { ffmpegName: 'libaom-av1', codec: 'av1', arguments: ['-cpu-used', '8', '-crf', '32', '-b:v', '0'] },
 }
 
+/** Registry-defined target encoder; H.264 and unknown encoders do not qualify. */
+export function isOptimizationTargetEncoder(encoder: string): boolean {
+  return OPTIMIZATION_VIDEO_CODECS.some(codec => codec.value === ENCODER_PROBES[encoder]?.codec)
+}
+
 export function getHardwareEncoder(vendor: GpuInfo['vendor'], codec: EncodingCodec): string | undefined {
   return Object.entries(ENCODER_PROBES).find(([, probe]) => probe.vendor === vendor && probe.codec === codec)?.[0]
 }

@@ -2906,6 +2906,32 @@ test('rejected frozen capability preflight cannot replace shared capability snap
   }
 })
 
+test('capability durability requires actual registered targets on verified devices', async () => {
+  const {createServer}=await import('vite')
+  const {buildAliases}=await import('../buildAliases.mts')
+  const root=path.resolve(import.meta.dirname,'..')
+  const vite=await createServer({root,configFile:false,resolve:{alias:buildAliases},
+    optimizeDeps:{noDiscovery:true,include:[]},server:{middlewareMode:true,hmr:false,ws:false,watch:null}})
+  try {
+    const {hasDurableEncoderEvidence}=await vite.ssrLoadModule('/src/main/services/transcoding/EncoderCapabilityService.ts')
+    // The no-device empty matrix is the observed scoring-only capability
+    // snapshot shape. H.264-only, unknown or hardware-in-software entries
+    // likewise cannot establish a usable HEVC/AV1 optimization target.
+    for(const software of [[],['libx264'],['wrapped_avframe'],['nvenc_h265']])
+      assert.equal(hasDurableEncoderEvidence([],{software}),false)
+    assert.equal(hasDurableEncoderEvidence([],{}),false)
+    for(const software of [['x265'],['libaom_av1'],['svt_av1']])
+      assert.equal(hasDurableEncoderEvidence([],{software}),true)
+    const gpu={id:'gpu',name:'NVIDIA',vendor:'NVIDIA',encoderDeviceSelector:{kind:'nvenc',index:0}}
+    const {encoderDeviceSelector,...unmapped}=gpu
+    assert.equal(hasDurableEncoderEvidence([gpu],{software:['x265'],gpu:[]}),false)
+    assert.equal(hasDurableEncoderEvidence([gpu],{gpu:['nvenc_h264']}),false)
+    assert.equal(hasDurableEncoderEvidence([unmapped],{gpu:['nvenc_h265']}),false)
+    assert.equal(hasDurableEncoderEvidence([gpu],{gpu:['nvenc_h265']}),true)
+    assert.equal(hasDurableEncoderEvidence([gpu],{gpu:['nvenc_av1']}),true)
+  }finally{await vite.close()}
+})
+
 test('catalogue family coverage reuses exact grouping instead of rescanning coordinates', () => {
   const families = [
     {encoder:'x265',preset:'medium'},

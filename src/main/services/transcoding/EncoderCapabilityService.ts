@@ -1,9 +1,9 @@
 import { SETTING_KEYS } from '@shared/settingKeys'
 import { createHash } from 'node:crypto'
-import { OPTIMIZATION_VIDEO_CODECS } from './OptimizationCodecPolicy'
 import { ENCODER_CAPABILITY_SNAPSHOT_KEY } from './EncoderCapabilitySnapshotStore'
 import { FfmpegEncoderCapabilityProbe, type EncoderCapabilityProbe } from './EncoderCapabilityProbe'
-import { buildTranscodingCapabilities, ENCODER_PROBES, resolveSelectedGpuId, type TranscodingCapabilities } from '../TranscodingCapabilities'
+import type { GpuInfo } from '../utils/GpuDetector'
+import { buildTranscodingCapabilities, ENCODER_PROBES, isOptimizationTargetEncoder, resolveSelectedGpuId, type TranscodingCapabilities } from '../TranscodingCapabilities'
 
 interface TranscodingCapabilitiesCacheRecord {
   fingerprint: string
@@ -21,6 +21,14 @@ export interface EncoderCapabilityEnvironment {
   log?: (level: 'info' | 'debug' | 'warn', category: string, message: string) => void
   softwareOnly?: boolean
 }
+/** A cached capability matrix is conclusive only for verified target encoders.
+ * A no-device inventory needs usable software evidence, not an empty matrix. */
+export function hasDurableEncoderEvidence(gpus: readonly GpuInfo[], encoders: Record<string, string[]>): boolean {
+  return !gpus.length
+    ? Boolean(encoders.software?.some(encoder => !ENCODER_PROBES[encoder]?.vendor && isOptimizationTargetEncoder(encoder)))
+    : gpus.some(gpu => gpu.encoderDeviceSelector !== undefined && encoders[gpu.id]?.some(isOptimizationTargetEncoder))
+}
+
 export class EncoderCapabilityService {
   private capabilitiesPromise: Promise<TranscodingCapabilities> | null = null
   private capabilitiesCachedAt = 0
@@ -54,11 +62,6 @@ export class EncoderCapabilityService {
       this.environment.log?.('debug', '[TranscodingService]', 'Device discovery timing: ' + JSON.stringify({
         wallMs: Math.round(performance.now() - discoveryStartedAt), devices: gpus.length,
       }))
-      const mappedGpus = gpus.filter(gpu => gpu.encoderDeviceSelector !== undefined)
-      // H.264 alone does not give OptimStream a verified target encoder.
-      const hasDurableEncoderEvidence = (encoders: Record<string, string[]>) =>
-        !gpus.length || mappedGpus.some(gpu => encoders[gpu.id]?.some(encoder =>
-          OPTIMIZATION_VIDEO_CODECS.some(codec => codec.value === ENCODER_PROBES[encoder]?.codec)))
       const persistedSelection = await this.environment.storage?.get(SETTING_KEYS.selected_transcoding_gpu_id)
       const selectedGpuId = resolveSelectedGpuId(gpus, persistedSelection)
       const fingerprintStartedAt = performance.now()
@@ -76,7 +79,7 @@ export class EncoderCapabilityService {
         const cachedSnapshot = await this.environment.storage?.get(ENCODER_CAPABILITY_SNAPSHOT_KEY)
         if (cachedSnapshot) {
           const cached = JSON.parse(cachedSnapshot) as TranscodingCapabilitiesCacheRecord
-          if (cached.fingerprint === fingerprint && hasDurableEncoderEvidence(cached.deviceEncoders)) {
+          if (cached.fingerprint === fingerprint && hasDurableEncoderEvidence(gpus, cached.deviceEncoders)) {
             this.environment.log?.('info', '[TranscodingService]', `Reusing verified encoder capabilities captured at ${cached.detectedAt}`)
             reusable = true
             const capabilities = buildTranscodingCapabilities(availability, gpus, selectedGpuId, cached.deviceEncoders)
@@ -96,7 +99,7 @@ export class EncoderCapabilityService {
         this.environment.log?.('warn', '[TranscodingService]', `FFmpeg capability detection: ${encoderProbe.failures.join('; ')}`)
       }
       const capabilities = buildTranscodingCapabilities(availability, gpus, selectedGpuId, encoderProbe.deviceEncoders)
-      const durable = !encoderProbe.hardwareTimedOut && hasDurableEncoderEvidence(capabilities.deviceEncoders)
+      const durable = !encoderProbe.hardwareTimedOut && hasDurableEncoderEvidence(gpus, capabilities.deviceEncoders)
       if (durable && !this.experimentalProbe) {
         await this.environment.storage?.set(ENCODER_CAPABILITY_SNAPSHOT_KEY, JSON.stringify({ fingerprint, detectedAt: capabilities.detectedAt, deviceEncoders: capabilities.deviceEncoders } satisfies TranscodingCapabilitiesCacheRecord))
       }

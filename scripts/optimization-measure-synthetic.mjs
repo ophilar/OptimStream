@@ -1692,7 +1692,10 @@ export function buildLocalSearchCatalogue(policy, modules, { targetCodecs, snaps
     const eligible = policy.buildJointComparisonLadder(codec, devices, true)
     return policy.buildMeasuredSearchCatalogue(eligible.map(point => ({ ...point, measuredBitDepth: nativeBitDepth })))
   })
-  if (!catalogue.length) throw new Error('No verified encoder supports a legal target codec for this source')
+  if (!catalogue.length) {
+    const diagnostics=modules.capabilityDiagnostics?.map(row=>row.message).filter(Boolean)??[]
+    throw new Error(['No verified encoder supports a legal target codec for this source',...diagnostics].join(': '))
+  }
   if (!legacyCapture && capturePoints) {
     const native = new Set(catalogue.map(policy.candidateEncodingKey))
     for (const point of capturePoints.filter(p => p.measuredRateControlMode === 'libaom-constrained-quality')) {

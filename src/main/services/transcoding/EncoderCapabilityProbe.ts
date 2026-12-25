@@ -9,7 +9,7 @@ import { APP_CONFIG } from '@main/config'
 import { PathUtils } from '../utils/PathUtils'
 import { GpuDetector, type GpuInfo } from '../utils/GpuDetector'
 import { getErrorMessage } from '../utils/errorUtils'
-import { ENCODER_PROBES, encoderDeviceInitializationArgs, type EncoderProbeDefinition } from '../TranscodingCapabilities'
+import { ENCODER_PROBES, isOptimizationTargetEncoder, encoderDeviceInitializationArgs, type EncoderProbeDefinition } from '../TranscodingCapabilities'
 import type { EncoderCapabilityEnvironment } from './EncoderCapabilityService'
 
 /** The same platform hardware-probe boundary reads live scoring headroom.
@@ -239,6 +239,8 @@ export class FfmpegEncoderCapabilityProbe implements EncoderCapabilityProbe {
     this.environment.log?.('debug', '[TranscodingService]', `FFmpeg encoder verification completed: ${ffmpegNames.length} encoders found`)
     const deviceEncoders: Record<string, string[]> = {}
     const failures: string[] = []
+    if (!encoderNames.some(isOptimizationTargetEncoder))
+      failures.push('Selected encoding FFmpeg lists no supported HEVC or AV1 encoders; ffmpegPath must select an encoder-capable FFmpeg, not a scoring-only VMAFx executable.')
     let hardwareTimedOut = false
 
     for (const gpu of gpus) {
