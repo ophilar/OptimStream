@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { FileAnalysisResult } from '@main/services/MediaFileAnalyzer'
 import { assertVideoCodecConversion, measuredOptimizationTargetCodecs } from '@main/services/transcoding/OptimizationCodecPolicy'
 import { TranscodeCommandFactory } from '@main/services/transcoding/TranscodeCommandFactory'
-import { verifyCompletedOutputStreams, verifyPlannedStreams } from '@main/services/transcoding/VerifyPlannedStreams'
+import { describeRetainedStreamRejection, RetainedStreamVerificationError, verifyCompletedOutputStreams, verifyPlannedStreams } from '@main/services/transcoding/VerifyPlannedStreams'
 import { encoderDeviceInitializationArgs } from '@main/services/TranscodingCapabilities'
 import { optimStreamCommandFingerprint, optimStreamMeasurementScope } from '@main/services/transcoding/OptimStreamSourceIdentity.mjs'
 import { MEASUREMENT_VERSION } from '@main/services/MeasuredOptimizationPolicy'
@@ -191,6 +191,31 @@ it('preserves unspecified retained audio and subtitle language across containers
   }
   const changedTitle={...encoded(),audioTracks:[{...audio,title:'Different title'}]}
   expect(()=>verifyPlannedStreams(tagged('und','und'),changedTitle,options,params)).toThrow(/Retained audio/)
+})
+
+it('retains completed quality and size evidence only for demonstrated retained-stream rejection',()=>{
+  const audio={index:1,codec:'ac3',channels:2,language:'eng',isDefault:true,hasObjectAudio:false}
+  const source={...analysis('H.264'),audioTracks:[audio]},output={...analysis('AV1'),audioTracks:[{...audio,language:'heb'}]}
+  let failure:unknown
+  try {
+    verifyPlannedStreams(source,output,{optimizationMode:'transcode',targetCodec:'av1'},{encoder:'svt_av1'})
+  } catch (error) { failure=error }
+  expect(failure).toBeInstanceOf(RetainedStreamVerificationError)
+  const completedQuality={outputQuality:{vmafModel:'vmaf_v1.0.16_3d0h' as const,vmafMaximum:100 as const,
+    vmafMean:97.3,vmafP5:96.5,cambiMean:0.2,sampleCount:3,frameCount:90},
+    outputQualityPlan:{heldOut:true as const,windows:[{startSeconds:10,durationSeconds:1}]}}
+  const stageTimesMs={encoding:14650,'quality-verification':104359,'stream-and-decode-verification':3}
+  const signal=new AbortController()
+  const evidence={stagedBytes:25117219,completedQuality,stage:'stream-and-decode-verification',stageTimesMs,signal:signal.signal}
+  expect(describeRetainedStreamRejection(failure,evidence)).toEqual({
+    status:'no-verified-output',reason:(failure as Error).message,rejectedStage:evidence.stage,
+    stagedBytes:evidence.stagedBytes,...completedQuality,stageTimesMs})
+  // Unknown process/IO errors, missing completed measurements and cancellation
+  // must not be reclassified as a measured retained-stream rejection.
+  expect(describeRetainedStreamRejection(new Error((failure as Error).message),evidence)).toBeUndefined()
+  expect(describeRetainedStreamRejection(failure,{...evidence,completedQuality:undefined})).toBeUndefined()
+  signal.abort()
+  expect(describeRetainedStreamRejection(failure,evidence)).toBeUndefined()
 })
 
 it('rejects invalid duration evidence before invoking the full-file decode boundary',async()=>{

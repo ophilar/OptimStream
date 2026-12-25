@@ -1,6 +1,6 @@
 import type { FileAnalysisResult } from '../MediaFileAnalyzer'
 import type { TranscodingParams } from '../TranscodingService'
-import type { MeasurementProcessRunner } from '../MeasuredOptimizationService'
+import type { MeasurementProcessRunner, OutputQualityVerificationResult } from '../MeasuredOptimizationService'
 import type { TranscodeOptions } from './types'
 import { normalizeLanguage } from '../../constants/languages'
 import { normalizeVideoCodec } from '../MediaNormalizer'
@@ -11,6 +11,27 @@ import { validateTargetTranscodeBitrate } from './TargetTranscodePlan'
 // Containers may omit an explicitly undetermined language tag. Preserve
 // language identity, not the container-specific spelling of "untagged".
 const retainedLanguageIdentity = (language?: string | null): string => normalizeLanguage(language) ?? 'und'
+
+/** A demonstrated retained-stream mismatch is a rejected output, not a
+ * quality/size training outcome or an unexpected process failure. */
+export class RetainedStreamVerificationError extends Error {}
+
+type CompletedOutputQualityPlan =
+  | { heldOut: true; windows: readonly { startSeconds: number; durationSeconds: number }[] }
+  | { heldOut: false; coverage: 'all-aligned-frames'; frames: number }
+
+export function describeRetainedStreamRejection(error: unknown, evidence: {
+  stagedBytes?: number
+  completedQuality?: { outputQuality: OutputQualityVerificationResult; outputQualityPlan: CompletedOutputQualityPlan }
+  stage: string
+  stageTimesMs: Record<string, number>
+  signal: AbortSignal
+}) {
+  if (!(error instanceof RetainedStreamVerificationError) || evidence.signal.aborted ||
+      !Number.isSafeInteger(evidence.stagedBytes) || evidence.stagedBytes! <= 0 || !evidence.completedQuality) return undefined
+  return { status: 'no-verified-output' as const, reason: error.message, rejectedStage: evidence.stage,
+    stagedBytes: evidence.stagedBytes!, ...evidence.completedQuality, stageTimesMs: { ...evidence.stageTimesMs } }
+}
 
 export function verifyPlannedVideo(outputAnalysis: FileAnalysisResult, options: TranscodeOptions): void {
     if (!outputAnalysis.success || !outputAnalysis.video) throw new Error(outputAnalysis.error || 'Verified output has no video stream')
@@ -34,10 +55,10 @@ export function verifyPlannedStreams(sourceAnalysis: FileAnalysisResult, outputA
       throw new Error(`Transcoded output verification failed: caller expected ${declaredSubtitleCount} subtitle streams, approved plan requires ${expectedSubtitleCount}`)
     }
     if (outputAnalysis.audioTracks.length !== expectedAudioCount) {
-      throw new Error(`Transcoded output verification failed: expected ${expectedAudioCount} audio streams, found ${outputAnalysis.audioTracks.length}`)
+      throw new RetainedStreamVerificationError(`Transcoded output verification failed: expected ${expectedAudioCount} audio streams, found ${outputAnalysis.audioTracks.length}`)
     }
     if (outputAnalysis.subtitleTracks.length !== expectedSubtitleCount) {
-      throw new Error(`Transcoded output verification failed: expected ${expectedSubtitleCount} subtitle streams, found ${outputAnalysis.subtitleTracks.length}`)
+      throw new RetainedStreamVerificationError(`Transcoded output verification failed: expected ${expectedSubtitleCount} subtitle streams, found ${outputAnalysis.subtitleTracks.length}`)
     }
     verifyPlannedVideo(outputAnalysis, options)
     if (params.encoder === 'copy' && !isSameVideoCodec(sourceAnalysis.video?.codec, outputAnalysis.video.codec)) throw new Error('Stream-copy output changed the video codec')
@@ -51,15 +72,15 @@ export function verifyPlannedStreams(sourceAnalysis: FileAnalysisResult, outputA
       const output = outputAnalysis.audioTracks[index]
       const conversion = options.targetConversion?.audio.find(track => track.sourceIndex === sourceIndex) ?? options.audioConversions?.find(track => track.sourceIndex === sourceIndex)
       if (output.codec !== (conversion?.codec ?? source.codec) || output.channels !== source.channels || retainedLanguageIdentity(output.language) !== retainedLanguageIdentity(source.language) || output.title !== source.title || output.hasObjectAudio !== source.hasObjectAudio) {
-        throw new Error(`Retained audio stream ${sourceIndex} changed unexpectedly: ${JSON.stringify({ expected: { ...source, codec: conversion?.codec ?? source.codec }, actual: output })}`)
+        throw new RetainedStreamVerificationError(`Retained audio stream ${sourceIndex} changed unexpectedly: ${JSON.stringify({ expected: { ...source, codec: conversion?.codec ?? source.codec }, actual: output })}`)
       }
     }
     for (const [index, sourceIndex] of streamPlan.subtitleStreamIndexes.entries()) {
       const source = sourceAnalysis.subtitleTracks.find(track => track.index === sourceIndex)!, output = outputAnalysis.subtitleTracks[index]
       const expectedDefault = streamPlan.defaultSubtitle === 'preserve' ? source.isDefault : sourceIndex === streamPlan.defaultSubtitle
-      if (output.isDefault !== expectedDefault) throw new Error(`Retained subtitle stream ${sourceIndex} default disposition does not match the approved plan`)
+      if (output.isDefault !== expectedDefault) throw new RetainedStreamVerificationError(`Retained subtitle stream ${sourceIndex} default disposition does not match the approved plan`)
       if (output.codec !== source.codec || retainedLanguageIdentity(output.language) !== retainedLanguageIdentity(source.language) || output.title !== source.title || output.isForced !== source.isForced) {
-        throw new Error(`Retained subtitle stream ${sourceIndex} changed unexpectedly: ${JSON.stringify({ expected: source, actual: output })}`)
+        throw new RetainedStreamVerificationError(`Retained subtitle stream ${sourceIndex} changed unexpectedly: ${JSON.stringify({ expected: source, actual: output })}`)
       }
     }
     return streamPlan
@@ -103,7 +124,7 @@ export async function verifyCompletedOutputStreams(request: {
     const converted = (options.targetConversion?.audio.find(track => track.sourceIndex === sourceIndex)?.bitrateKbps ?? options.audioConversions?.find(track => track.sourceIndex === sourceIndex)?.bitrateKbps) !== undefined
     if (converted && (!Number.isFinite(output.sampleRate) || output.sampleRate! <= 0)) throw new Error(`Converted audio stream ${sourceIndex} has no sample-rate evidence`)
     const toleranceMs = converted ? 2 * (output.codec === 'aac' ? 1024 : 1536) * 1000 / output.sampleRate! : Math.max(source.timestampPrecisionMs, output.timestampPrecisionMs)
-    if (Math.abs(source.durationMs - output.durationMs) > toleranceMs) throw new Error(`Audio stream ${sourceIndex} duration changed beyond its timestamp or coded sample precision`)
+    if (Math.abs(source.durationMs - output.durationMs) > toleranceMs) throw new RetainedStreamVerificationError(`Audio stream ${sourceIndex} duration changed beyond its timestamp or coded sample precision`)
   }
   await request.runner.run(request.binary, ['-v', 'error', '-xerror', '-err_detect', 'explode', '-i', request.outputPath,
     '-map', '0:v:0', '-map', '0:a?', '-f', 'null', '-'], request.signal)

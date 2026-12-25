@@ -5418,7 +5418,9 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
                   'primary', quality.matchedAuditEvidence,
                 )
               }
-              completedQuality=quality.matchedAuditEvidence
+              completedQuality={outputQuality:quality,outputQualityPlan:calibratedOutput?
+                {heldOut:false,coverage:'all-aligned-frames',frames:calibratedOutput.sourceFrames}:
+                {heldOut:true,windows:heldOutWindows}}
               const stagedMetadata = await exportStage('output-metadata', () => probe(staged))
               const outputAnalysis = modules.parser.parseFFprobeOutput(staged, stagedMetadata)
               const completeAnalysis = async (file, metadataAnalysis) => modules.packetScanner.applyPacketMetricsToAnalysis(metadataAnalysis,
@@ -5438,14 +5440,14 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
                 runner, binary: modules.ffmpeg, outputPath: staged, signal,
               }))
               if (JSON.stringify(retainedAttachmentSignature(metadata.streams)) !== JSON.stringify(retainedAttachmentSignature(stagedMetadata.streams))) {
-                throw new Error('Retained attachment payload or metadata changed')
+                throw new modules.verify.RetainedStreamVerificationError('Retained attachment payload or metadata changed')
               }
               if (timedStreams.length) {
                 const dispositionSignature = streams => streams
                   .filter(stream => stream.codec_type === 'audio' || stream.codec_type === 'subtitle')
                   .map(stream => [stream.codec_type, Object.keys(stream.disposition ?? {}).filter(flag => stream.disposition[flag] === 1).sort()])
                 if (JSON.stringify(dispositionSignature(metadata.streams)) !== JSON.stringify(dispositionSignature(stagedMetadata.streams))) {
-                  throw new Error('Retained audio or subtitle dispositions changed')
+                  throw new modules.verify.RetainedStreamVerificationError('Retained audio or subtitle dispositions changed')
                 }
                 const copyHash = file => runner.run(modules.ffmpeg, ['-v', 'error', '-i', file, '-map', '0:a?', '-map', '0:s?',
                   '-c', 'copy', '-f', 'streamhash', '-hash', 'sha256', '-'])
@@ -5455,7 +5457,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
                     if (!await sourceUnchanged()) throw new Error('The input changed during source packet hashing')
                     sourceCopyHash = hash
                   }
-                  if (sourceCopyHash !== (await copyHash(staged)).trim()) throw new Error('Retained audio or subtitle packet payloads changed')
+                  if (sourceCopyHash !== (await copyHash(staged)).trim()) throw new modules.verify.RetainedStreamVerificationError('Retained audio or subtitle packet payloads changed')
                 })
               }
               const finalSource = await lstat(sourcePath, { bigint: true })
@@ -5491,9 +5493,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
               signal.throwIfAborted()
               await link(staged, output)
               encoding = { status: 'verified-output', encodeTimeoutMs, verificationTimeoutMs, stageTimesMs: stageTimes, output, outputBytes: Number(stagedStat.size), bytesSaved: Number(input.size - stagedStat.size),
-                outputQuality: quality, outputQualityPlan: calibratedOutput?
-                  {heldOut:false,coverage:'all-aligned-frames',frames:calibratedOutput.sourceFrames}:
-                  { heldOut: true, windows: heldOutWindows }, retainedAudio: analysis.audioTracks.length, retainedSubtitles: analysis.subtitleTracks.length }
+                ...completedQuality, retainedAudio: analysis.audioTracks.length, retainedSubtitles: analysis.subtitleTracks.length }
             })
             break
           } catch (error) {
@@ -5504,10 +5504,11 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
               encoding = { status: activeBudget === 'encoding' ? 'encoding-incomplete' : 'verification-incomplete',
                 reason: error.message, incompleteStage:activeStage, encodeTimeoutMs, verificationTimeoutMs, stageTimesMs: stageTimes,
                 ...(completedBytes!==undefined?{stagedBytes:completedBytes}:{}),
-                ...(completedQuality?{matchedAuditEvidence:completedQuality}:{}) }
+                ...(completedQuality?.outputQuality.matchedAuditEvidence?{matchedAuditEvidence:completedQuality.outputQuality.matchedAuditEvidence}:{}) }
               break
             }
-            if (!terminationUnconfirmed && sizeLimitBytes !== undefined && !signal.aborted)
+            if (!terminationUnconfirmed && !(error instanceof modules.verify.RetainedStreamVerificationError) &&
+                sizeLimitBytes !== undefined && !signal.aborted)
               await recordSizeRejection(sizeLimitBytes, error.message, true)
             const rejectedSize = anchoredSelection && selectedOutputSizeRejection(error, selectedSizeEvidence, stageTimes, signal)
             if (rejectedSize) {
@@ -5516,6 +5517,16 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
                   ? { actualOutputBytes: rejectedSize.actualOutputBytes } : { lowerBoundBytes: rejectedSize.lowerBoundBytes }) })
               trace?.('export-candidate-rejected', outputRejections.at(-1))
               encoding = rejectedSize
+              break
+            }
+            const rejectedStreams=selection&&modules.verify.describeRetainedStreamRejection(error,{
+              stagedBytes:completedBytes,completedQuality,stage:activeStage,stageTimesMs:stageTimes,signal})
+            if(rejectedStreams){
+              if(!await sourceUnchanged())throw new Error('Source changed during rejected output verification')
+              signal.throwIfAborted()
+              outputRejections.push({coordinate,reason:rejectedStreams.reason,rejectedStage:rejectedStreams.rejectedStage})
+              trace?.('export-candidate-rejected',outputRejections.at(-1))
+              encoding=rejectedStreams
               break
             }
             if (!(error instanceof measurement.FullOutputQualityRegressionError)) throw error
