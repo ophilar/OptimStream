@@ -6,7 +6,7 @@ import { type OptimizationMetricBasis } from '../OptimizationMetricBasis'
 import { isHdrVmafV1Model, isNativeVmafModel, isCambiEncoding, integratedCambiReceiptKey, type CambiEncoding } from '../OptimizationMetricContract.mjs'
 import { PathUtils } from '../utils/PathUtils'
 import { getErrorMessage } from '../utils/errorUtils'
-import { OptimStreamTerminationError } from './OptimStreamMediaProcess'
+import { FFMPEG_PROGRESS_ARGS, OptimStreamTerminationError } from './OptimStreamMediaProcess'
 import { requireFfmpegVideoDecoders } from './FfmpegFilterCapabilities'
 
 export interface VmafScoringOptions {
@@ -153,13 +153,13 @@ export class FfmpegFrameMetricScorer implements FrameMetricScorer {
     try {
       if (process.platform === 'win32' && metricLogPaths.some(file => file.length >= 260)) throw new Error('FFmpeg metric log requires a shorter Windows temporary directory')
       await this.runner.run(this.scorerBinary ?? binary, [
-        '-v', 'error', ...distortedInputArgs,
+        ...FFMPEG_PROGRESS_ARGS, '-v', 'error', ...distortedInputArgs,
         ...(distortedStartSeconds === undefined ? [] : ['-ss', String(distortedStartSeconds)]),
         '-i', PathUtils.sanitizeAbsolutePath(distortedPath),
         ...referenceInputArgs,
         '-ss', String(window.startSeconds), '-i', PathUtils.sanitizeAbsolutePath(referencePath),
         '-filter_complex', graph, ...maps, '-fps_mode', 'passthrough', '-an', '-sn', '-f', 'null', '-',
-      ], signal, path.dirname(metricLogPaths[0]))
+      ], signal, path.dirname(metricLogPaths[0]), undefined, 'ffmpeg')
       if (metricDirectory) for (const [i, file] of metricLogPaths.entries()) await fs.copyFile(file, absoluteLogPaths[i])
     } catch (error) {
       terminationUnconfirmed = error instanceof OptimStreamTerminationError

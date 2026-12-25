@@ -1557,6 +1557,31 @@ it('accepts advancing FFmpeg progress across chunks, not repeated status', async
     undefined, undefined, { inactivityTimeoutMs: 500, onStdout: createFfmpegProgressReader() })).resolves.toBeDefined()
 })
 
+it('monitors scoring and strict decode through the existing runner without changing evidence channels', async () => {
+  const failure = new Error('process boundary reached; no media started')
+  const calls: { args:string[]; progress?:'ffmpeg'; hasDiagnostics:boolean }[] = []
+  const runner = { run: async (_binary:string,args:string[],_signal?:AbortSignal,_cwd?:string,
+    diagnostics?: (chunk:Buffer)=>void,progress?:'ffmpeg'):Promise<string> => {
+      calls.push({ args, progress, hasDiagnostics:diagnostics !== undefined })
+      throw failure
+    } }
+  const service = new MeasuredOptimizationService({ getFFmpegPath: () => 'ffmpeg' }, runner)
+  const window = { startSeconds:0,durationSeconds:1 }
+  await expect(service['inspectWindow']('ffmpeg','source.mkv',window,undefined,undefined,[],false,true)).rejects.toBe(failure)
+  await expect(service['inspectWindow']('ffmpeg','source.mkv',window)).rejects.toBe(failure)
+  for (const scorer of [new FfmpegFrameMetricScorer(runner),new VmafxFrameMetricScorer(runner,'cuda','configured-scorer')]) {
+    await expect(scorer.score({ binary:'ffmpeg',distortedPath:'encoded.mkv',referencePath:'reference.mkv',
+      logPath:'metric.json',expectedFrames:2,window,referenceInputArgs:[],distortedInputArgs:[],
+      metric:{model:SDR_VMAF_V1_MODEL,cambiEncoding:{width:1920,height:1080,bitDepth:8}} })).rejects.toBe(failure)
+  }
+  expect(calls.map(({args,progress,hasDiagnostics})=>({ flags:args.slice(0,4),progress,hasDiagnostics }))).toEqual([
+    {flags:['-nostdin','-nostats','-progress','pipe:1'],progress:'ffmpeg',hasDiagnostics:true},
+    {flags:['-hide_banner','-nostats','-v','info'],progress:undefined,hasDiagnostics:true},
+    {flags:['-nostdin','-nostats','-progress','pipe:1'],progress:'ffmpeg',hasDiagnostics:false},
+    {flags:['-nostdin','-nostats','-progress','pipe:1'],progress:'ffmpeg',hasDiagnostics:false},
+  ])
+})
+
 it('preserves the ordinary media cap and error tail when native diagnostics stream', async () => {
   const child = ['-e', "process.stderr.write('z'.repeat(5 * 1024 * 1024) + ' final diagnostic', () => { process.exitCode = 23 })"]
   await expect(runOptimStreamMediaProcess(process.execPath,child)).rejects.toThrow(/exceeded 4 MiB/)

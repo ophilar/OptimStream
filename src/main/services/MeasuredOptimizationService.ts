@@ -7,7 +7,7 @@ import { candidateEncodingKey, findLongestContinuousLowVmafRun, getImpossibleQua
 import { getErrorMessage } from './utils/errorUtils'
 import { requireFfmpegFilters, parseFfmpegFilterNames, ffmpegVersionEvidence } from './transcoding/FfmpegFilterCapabilities'
 import { ensureOptimStreamWindowsAffinity, withOptimStreamCpuBudget, withSingleThreadX265Pool } from './transcoding/FfmpegCpuBudget'
-import { createFfmpegProgressReader, isMediaDecodeFailure, MediaProcessExitError, OptimStreamTerminationError, runOptimStreamMediaProcess, scopeLocalMediaInputs } from './transcoding/OptimStreamMediaProcess'
+import { FFMPEG_PROGRESS_ARGS, createFfmpegProgressReader, isMediaDecodeFailure, MediaProcessExitError, OptimStreamTerminationError, runOptimStreamMediaProcess, scopeLocalMediaInputs } from './transcoding/OptimStreamMediaProcess'
 export { runOptimStreamMediaProcess, scopeLocalMediaInputs, withSingleThreadX265Pool }
 export { createMediaProcessDeadlineSignal } from './transcoding/OptimStreamMediaProcess'
 export { isMediaDecodeFailure } from './transcoding/OptimStreamMediaProcess'
@@ -947,7 +947,7 @@ export class MeasuredOptimizationService {
     const assessment = createShowinfoInspection(filePath, grainDiagnostic)
     let streamed = false
     const output = await this.processRunner.run(binary, strictFullDecode ? [
-      '-hide_banner', '-nostats', '-v', 'info', '-xerror', '-threads', '1', '-i', PathUtils.sanitizeAbsolutePath(filePath),
+      ...FFMPEG_PROGRESS_ARGS, '-hide_banner', '-v', 'info', '-xerror', '-threads', '1', '-i', PathUtils.sanitizeAbsolutePath(filePath),
       '-filter_complex', `[0:V:0]split=2[full][window];[window]${filter}[inspect]`,
       '-map', '[inspect]', '-fps_mode', 'passthrough', '-an', '-sn', '-dn', '-f', 'null', '-',
       '-map', '[full]', '-fps_mode', 'passthrough', '-an', '-sn', '-dn', '-f', 'null', '-',
@@ -956,7 +956,7 @@ export class MeasuredOptimizationService {
       '-ss', String(window.startSeconds), '-i', PathUtils.sanitizeAbsolutePath(filePath),
       '-map', '0:V:0', '-vf', filter, '-fps_mode', 'passthrough',
       '-t', String(window.durationSeconds), '-an', '-sn', '-dn', '-f', 'null', '-',
-    ], signal, undefined, chunk => { streamed = true; assessment.consume(chunk) })
+    ], signal, undefined, chunk => { streamed = true; assessment.consume(chunk) }, strictFullDecode ? 'ffmpeg' : undefined)
     if (!streamed) assessment.consume(output)
     return assessment.finish()
   }
