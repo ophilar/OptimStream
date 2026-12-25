@@ -1,6 +1,6 @@
 import { dispatchBudgetBlock as optimStreamDispatchBudgetBlock, paretoEnvelope as sharedParetoEnvelope, paretoCoverGap, normalizedParetoGap, normalCdf, logNormalCdf, conditionalGaussian, boundedExpectedImprovement, logBoundedExpectedImprovement, softWithinGroupSlope, createCovarianceFactor, fitCensoredGaussianSteps, logCostAwareImprovement, prefersAcquisition, type CovarianceFactor, uncoveredParetoBoxes, prepareParetoGain, bayesianProbeValue, twoStepNetUpperBound, positiveGainUpperBound, preparePositiveParetoPayoffBound, twoStepParetoValuesSteps, twoStepParetoRefinementSteps, type ParetoRefinementOptions, type ParetoRefinementResult, type GaussianUtilityAxis, covarianceToCorrelation, estimateConditionalJointOutcomeCovariance, type ConditionalJointOutcomeCovariance } from '@fluxcommon/optimization'
 export { logNormalCdf, lowerBoundGaussianUpdate } from '@fluxcommon/optimization'
-import { prepareAnchoredReplacementGain, selectAnchoredRecommendationSet, prepareJointQualityDiscovery, evaluateJointPosteriorHypervolumePayoff, estimateTitleMarginalUtilityRate, estimatedEconomicBound, widenWithPairedDiscrepancy, expectedGainWithMatchedOutputErrors, type MatchedOutputErrorModel, recommendationQuality, recommendationVideoRate, recommendationEncodeEffort, collapseEquivalentRecommendationPoints, type PairedDiscrepancy, type RecommendationRefinementReceipt, type RecommendationQualityBasis, type MarginalUtilityReceipt, type MarginalUtilityTrajectory } from './OptimStreamRecommendationSet.mjs'
+import { prepareAnchoredReplacementGain, selectAnchoredRecommendationSet, prepareJointQualityDiscovery, evaluateJointPosteriorHypervolumePayoff, estimateTitleMarginalUtilityRate, estimatedEconomicBound, widenWithPairedDiscrepancy, expectedGainWithMatchedOutputErrors, type MatchedOutputErrorModel, meetsPrimaryQualityGate, recommendationQuality, recommendationVideoRate, recommendationEncodeEffort, collapseEquivalentRecommendationPoints, type PairedDiscrepancy, type RecommendationRefinementReceipt, type RecommendationQualityBasis, type PrimaryQualityGate, type MarginalUtilityReceipt, type MarginalUtilityTrajectory } from './OptimStreamRecommendationSet.mjs'
 import { vmafIncludesCambi, isComparableOptimStreamObservation } from './OptimizationMetricContract.mjs'
 import { minimumMeaningfulSavingsBytes, minimumMeaningfulEncodeSeconds, type OptimizationOutcomeResolution } from './OptimizationOutcomeResolution.mjs'
 import { isSourceContentDescriptor, type SourceContentDescriptor } from './transcoding/MeasuredSamplePlan.ts'
@@ -146,7 +146,7 @@ export type OptimStreamRecommendationPhase = {
     qualityBlockers: number
     fullDomain: boolean
     jointOutcomeModel?: {
-      axes: readonly ('mean' | 'p5' | 'log-rate' | 'log-encode-effort')[]
+      axes: readonly ('mean' | 'p5' | 'log-rate' | 'primary-mean' | 'primary-p5' | 'log-encode-effort')[]
       covarianceAxes: readonly string[]
       observations: number
       pairedEffortObservations: number
@@ -178,6 +178,8 @@ export type OptimStreamFeasibilityPolicy = {
   recommendationEvidence?: (rows: readonly MeasuredCandidate[]) => readonly MeasuredCandidate[]
   /** Single authoritative recommendation admission predicate. */
   recommendationAdmission?: (row: MeasuredCandidate) => boolean
+  /** Configured primary quality gate for the integrated-CAMBI joint posterior. */
+  primaryQualityGate?: PrimaryQualityGate
   fidelityDiscrepancies?: ReadonlyMap<string, PairedDiscrepancy>
   auditDiscrepancies?: ReadonlyMap<string, PairedDiscrepancy>
   completedOutputDiscrepancies?: ReadonlyMap<string, PairedDiscrepancy>
@@ -265,6 +267,8 @@ export type OptimStreamProbePrediction = {
       baselinePoints: readonly { key: string; mean: number; p5: number; savings: number; effort?: number }[]
       candidateKey: string
       channels: readonly { mean: number; sd: number }[]
+      axes?: readonly string[]
+      primaryQualityGate?: PrimaryQualityGate
       covariance?: readonly (readonly number[])[]
       effortReference?: number
       rateScale: number
@@ -404,7 +408,7 @@ type HierarchicalRow = SourceCoordinate & { value: number; censored?: true; reve
 type Gaussian = { mean: number; sd: number }
 // The existing cold log-rate prior: unit scale in natural-log rate/cap.
 const weakLogRatePrior: Gaussian = { mean: 0, sd: 1 }
-type HierarchicalChannels = { rate: Gaussian; q?: Gaussian; cost?: Gaussian; mean?: Gaussian; banding?: Gaussian; encode?: Gaussian }
+type HierarchicalChannels = { rate: Gaussian; q?: Gaussian; cost?: Gaussian; mean?: Gaussian; banding?: Gaussian; encode?: Gaussian; primaryMean?: Gaussian; primaryP5?: Gaussian }
 type RawHierarchicalFit = ReturnType<typeof fitHierarchicalChannel> extends Generator<void, infer T> ? T : never
 type HierarchicalFit = Pick<RawHierarchicalFit, 'predict' | 'posteriorCovariance'> & {
   transferGuard?: { weight: number; scored: number }
@@ -455,12 +459,12 @@ function hierarchicalCovariance(a: SourceCoordinate, b: SourceCoordinate, p: Tra
 /** Shared title GP plus independent title residual. Exact and censored sites
  * use one conditional factor; censoring uses sequential assumed-density
  * filtering (Gaussian moment projection), not fabricated measurements. */
-function* fitHierarchicalChannel(rows: HierarchicalRow[], channel: 'rate' | 'quality' | 'mean' | 'banding' | 'time' | 'encode',
+function* fitHierarchicalChannel(rows: HierarchicalRow[], channel: 'rate' | 'quality' | 'mean' | 'banding' | 'time' | 'encode' | 'primaryMean' | 'primaryP5',
   parameters: TransferKernel, prior?: Gaussian) {
   const exact = rows.filter(row => !row.censored)
   const center = exact.length ? exact.reduce((sum, row) => sum + row.coordinate.numeric, 0) / exact.length : 0.5
   const intercept = exact.length ? exact.reduce((sum, row) => sum + row.value, 0) / exact.length :
-    prior?.mean ?? (channel === 'quality' || channel === 'mean' ? 0.5 : 0)
+    prior?.mean ?? (channel === 'quality' || channel === 'mean' || channel === 'primaryMean' || channel === 'primaryP5' ? 0.5 : 0)
   const slopeRows = exact.map(row => ({ family: JSON.stringify([row.source, ...row.coordinate.categorical, row.coordinate.logTargetRate,
     [...row.coordinate.controls].sort()]), compression: row.coordinate.numeric, value: row.value }))
   const fitted = channel === 'time' || channel === 'banding' || channel === 'encode' ? 0 : softCompressionSlope(slopeRows, -1)
@@ -480,7 +484,7 @@ function* fitHierarchicalChannel(rows: HierarchicalRow[], channel: 'rate' | 'qua
   const regularizedVariance = prior
     ? (residualSum + prior.sd ** 2) / (residualDf + 1) : variance
   const scale = regularizedVariance > Number.EPSILON ? Math.sqrt(regularizedVariance) :
-    channel === 'quality' || channel === 'mean' ? 1 / Math.sqrt(12) : channel === 'rate' ? weakLogRatePrior.sd : 1
+    channel === 'quality' || channel === 'mean' || channel === 'primaryMean' || channel === 'primaryP5' ? 1 / Math.sqrt(12) : channel === 'rate' ? weakLogRatePrior.sd : 1
   const covariance = (a: SourceCoordinate, b: SourceCoordinate) => scale ** 2 * hierarchicalCovariance(a, b, parameters)
   const noiseVariance = scale ** 2 * 1e-6
   const fit = yield* fitCensoredGaussianSteps<SourceCoordinate>(rows, meanAt, covariance, noiseVariance)
@@ -554,7 +558,7 @@ function* guardedHierarchicalChannel(rows: HierarchicalRow[], channel: Parameter
   // Fixed weak priors use the existing cold channel scales. Do not use a
   // prior derived from later target rows or other lanes to score old prefixes.
   const prior = channel==='rate' ? weakLogRatePrior :
-    channel==='quality'||channel==='mean' ? {mean:.5,sd:1/Math.sqrt(12)} : {mean:0,sd:1}
+    channel==='quality'||channel==='mean'||channel==='primaryMean'||channel==='primaryP5' ? {mean:.5,sd:1/Math.sqrt(12)} : {mean:0,sd:1}
   const independent = {shared:0,bandwidth:1}
   const key=JSON.stringify([channel,parameters,historical.map(transferRowSignature),baseline.map(transferRowSignature)])
   const signature=live.map(transferRowSignature)
@@ -623,7 +627,7 @@ function* guardedHierarchicalChannel(rows: HierarchicalRow[], channel: Parameter
   }
 }
 
-function* learnedHierarchicalChannel(rows: HierarchicalRow[], channel: 'rate' | 'quality' | 'mean' | 'banding' | 'time' | 'encode',
+function* learnedHierarchicalChannel(rows: HierarchicalRow[], channel: 'rate' | 'quality' | 'mean' | 'banding' | 'time' | 'encode' | 'primaryMean' | 'primaryP5',
   cache: OptimStreamPosteriorCache, prior?: Gaussian, targetContent?: SourceContentDescriptor, guarded = false): Generator<void, HierarchicalFit> {
   const history = rows.filter(row => row.source !== '' && !row.censored)
   // Fit a content kernel only within one versioned descriptor contract.
@@ -685,11 +689,11 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
   const objectives: OptimStreamTerminalObjectives = includeBanding
     ? encodingEffort ? ['savings', 'p5', 'mean', 'banding', 'encode-effort'] : ['savings', 'p5', 'mean', 'banding']
     : encodingEffort ? ['savings', 'p5', 'mean', 'encode-effort'] : ['savings', 'p5', 'mean']
-  const groups = new Map<string, { rate: HierarchicalRow[]; quality: HierarchicalRow[]; mean: HierarchicalRow[]; banding: HierarchicalRow[]; time: HierarchicalRow[]; encode: HierarchicalRow[] }>()
+  const groups = new Map<string, { rate: HierarchicalRow[]; quality: HierarchicalRow[]; mean: HierarchicalRow[]; banding: HierarchicalRow[]; time: HierarchicalRow[]; encode: HierarchicalRow[]; primaryMean: HierarchicalRow[]; primaryP5: HierarchicalRow[] }>()
   const group = (key: string) => {
     let result = groups.get(key)
     if (!result) {
-      result = { rate: [], quality: [], mean: [], banding: [], time: [], encode: [] }
+      result = { rate: [], quality: [], mean: [], banding: [], time: [], encode: [], primaryMean: [], primaryP5: [] }
       groups.set(key, result)
     }
     return result
@@ -700,6 +704,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
   const current = (point: CandidateEncodingParameters): SourceCoordinate =>
     ({ coordinate: coordinate(point), source: '', logCapRatio: 0, sourceContent: useContentHistory ? targetContent : undefined })
   const recommendationBasis = policy.recommendationAcquisition ? policy.recommendationQualityBasis ?? 'symmetric-filtered' : undefined
+  const separatePrimary = recommendationBasis === 'symmetric-filtered' && !!policy.primaryQualityGate
   const filtered = recommendationBasis !== undefined ? recommendationBasis === 'symmetric-filtered' : measured.some(row => row.rankingP5 !== undefined)
   const sampleSeconds = measured.length ? measured.reduce((sum, row) => sum + row.point.sampledDurationSeconds, 0) / measured.length : undefined
   // Historical rows are never current-file observations or incumbents.
@@ -709,6 +714,10 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
       sourceContent: useContentHistory ? row.sourceContent : undefined }
     g.rate.push({ ...x, value: Math.log(row.rateRatio), censored: row.censored })
     if (row.censored) continue
+    if (separatePrimary) {
+      if (Number.isFinite(row.mean)) g.primaryMean.push({...x,value:row.mean!/100})
+      if (Number.isFinite(row.p5)) g.primaryP5.push({...x,value:row.p5!/100})
+    }
     const p5 = recommendationBasis === 'symmetric-filtered' ? row.structuralP5 : filtered ? undefined : row.p5
     const mean = recommendationBasis === 'symmetric-filtered' ? row.structuralMean : filtered ? undefined : row.mean
     if (Number.isFinite(p5)) g.quality.push({ ...x, value: p5! / 100 })
@@ -732,6 +741,10 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
       g.quality.push({ ...x, value: q / 100 })
       if (ratio < 1 && q >= 0 && q <= 100) frontier.push({ x: q / 100, y: 1 - ratio })
     }
+    if (separatePrimary) {
+      const primary=recommendationQuality(point,'primary-reference')
+      if(primary){g.primaryMean.push({...x,value:primary.mean/100});g.primaryP5.push({...x,value:primary.p5/100})}
+    }
     const meanScore = recommendationBasis ? quality?.mean : filtered ? undefined : point.vmafMean
     if (policy.economics && meanScore !== undefined && Number.isFinite(meanScore)) g.mean.push({ ...x, value: meanScore / 100 })
     if (includeBanding && policy.economics && Number.isFinite(point.cambiMean) && point.cambiMean >= 0) g.banding.push({ ...x, value: Math.log1p(point.cambiMean) })
@@ -747,12 +760,13 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
     if (Number.isFinite(ratio) && ratio > 1) group(conditionalModelLaneKey(row)).rate.push({ ...current(row), revealedAt: policy.liveObservationOrder?.get(candidateEncodingKey(row)), value: Math.log(ratio), censored: true })
   }
   type Fit = { rate: HierarchicalFit; quality?: HierarchicalFit; mean?: HierarchicalFit;
-    banding?: HierarchicalFit; time?: HierarchicalFit; encode?: HierarchicalFit }
+    banding?: HierarchicalFit; time?: HierarchicalFit; encode?: HierarchicalFit; primaryMean?: HierarchicalFit; primaryP5?: HierarchicalFit }
   const fits = new Map<string, Fit>()
   const laneCache = new Map<string, HierarchicalLaneCache>()
   const channelNames: (keyof HierarchicalChannels)[] = ['rate', 'q', 'cost', 'mean']
   if (includeBanding) channelNames.push('banding')
   if (encodingEffort) channelNames.push('encode')
+  if (separatePrimary) channelNames.push('primaryMean','primaryP5')
   const candidateKeys = new Set<string>()
   for (const candidate of candidates) candidateKeys.add(candidateEncodingKey(candidate))
   const measuredCoordinates = measured.map(row => coordinate(row.point))
@@ -786,19 +800,30 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
         ? [{ row: point, projection: { key: candidateEncodingKey(point), mean: quality.mean / 100, p5: quality.p5 / 100, savings: 1 - rate / cap, effort: measuredEncodeEffort(point) } }] : []
       }) : []
   const qualityDiscoveryPoints = projectedEvidence.map(entry => entry.projection)
-  const recommendationPoints = policy.recommendationAdmission
-    ? projectedEvidence.filter(entry => policy.recommendationAdmission!(entry.row)).map(entry => entry.projection)
-    : qualityDiscoveryPoints
+  const admittedEvidence=policy.recommendationAdmission?projectedEvidence.filter(entry=>policy.recommendationAdmission!(entry.row)):projectedEvidence
+  const recommendationPoints=admittedEvidence.map(entry=>entry.projection)
+  // A gated posterior baseline must satisfy the same numeric admission even
+  // when a research caller omitted the measured-candidate predicate. Filter
+  // before equivalence collapse so an ineligible point cannot suppress an eligible one.
+  const jointAdmittedPoints=policy.primaryQualityGate?admittedEvidence.filter(entry=>
+    (policy.recommendationAdmission||isComparableOptimStreamObservation(entry.row))&&
+    meetsPrimaryQualityGate(recommendationQuality(entry.row,'primary-reference'),policy.primaryQualityGate!)).map(entry=>entry.projection):recommendationPoints
   // The Gaussian rate model is relative to the cap, but physical materiality
   // and the coordinator's recommendation points are relative to the source.
   const savingsScale=scope&&fullCeiling?cap/scope.sourceRate:undefined
-  const resolvedRecommendationPoints = resolution && savingsScale!==undefined&&recommendationPoints.length
-    ? (() => {
-      const byKey=new Map(recommendationPoints.map(point=>[point.key,point]))
-      return collapseEquivalentRecommendationPoints(recommendationPoints.map(point=>({...point,savings:point.savings*savingsScale})),{
-        sourceBytes:resolution.sourceBytes,durationSeconds:resolution.sourceDurationSeconds,outcomeResolution:resolution,
-      }).map(point=>byKey.get(point.key)!)
-    })() : recommendationPoints
+  const resolveEquivalentPoints=(points:typeof recommendationPoints)=>{
+    if(!resolution||savingsScale===undefined||!points.length)return points
+    const byKey=new Map(points.map(point=>[point.key,point]))
+    return collapseEquivalentRecommendationPoints(points.map(point=>({...point,savings:point.savings*savingsScale})),{
+      sourceBytes:resolution.sourceBytes,durationSeconds:resolution.sourceDurationSeconds,outcomeResolution:resolution,
+    }).map(point=>byKey.get(point.key)!)
+  }
+  const resolvedRecommendationPoints=resolveEquivalentPoints(recommendationPoints)
+  const jointReplacementPoints=jointAdmittedPoints.length===recommendationPoints.length?resolvedRecommendationPoints:resolveEquivalentPoints(jointAdmittedPoints)
+  const jointPayoffAcquisition=policy.jointPayoffIntegration?.mode==='acquisition'
+  const gatedAcquisition=jointPayoffAcquisition&&!!policy.primaryQualityGate
+  const decisionRecommendationPoints=gatedAcquisition?jointAdmittedPoints:recommendationPoints
+  const decisionResolvedPoints=gatedAcquisition?jointReplacementPoints:resolvedRecommendationPoints
   const measuredFeasible = measured.filter(row => {
     const rate = recommendationVideoRate(row.point)
     return Number.isFinite(rate) && rate > 0 && rate < cap
@@ -816,9 +841,9 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
   }))
   const minimumMeaningfulEffort=resolution&&Number.isFinite(incumbentEffort)
     ?minimumMeaningfulEncodeSeconds(incumbentEffort*resolution.sourceDurationSeconds,resolution):undefined
-  const rawReference=scope?.effortReference ?? (resolution&&resolvedRecommendationPoints.length!==recommendationPoints.length
-    ?selectAnchoredRecommendationSet(recommendationPoints).effortReference:undefined)
-  const replacement = prepareAnchoredReplacementGain(resolvedRecommendationPoints,{
+  const rawReference=scope?.effortReference ?? (resolution&&decisionResolvedPoints.length!==decisionRecommendationPoints.length
+    ?selectAnchoredRecommendationSet(decisionRecommendationPoints).effortReference:undefined)
+  const replacement = prepareAnchoredReplacementGain(decisionResolvedPoints,{
     refinement:policy.recommendationRefinement?.current,effortReference:rawReference})
   // The posterior models the full same-scope tuning outcome distribution.
   // Do not estimate unconditional dependence after selecting by rate < cap,
@@ -827,23 +852,26 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
     if (!isComparableOptimStreamObservation(point)) return []
     const quality = recommendationQuality(point, recommendationBasis)
     const logRate = Math.log(recommendationVideoRate(point) / cap)
-    return quality && Number.isFinite(logRate)
-      ? [{mean:quality.mean/100,p5:quality.p5/100,logRate,effort:measuredEncodeEffort(point)}] : []
+    const primary=separatePrimary?recommendationQuality(point,'primary-reference'):undefined
+    return quality && Number.isFinite(logRate) && (!separatePrimary||primary)
+      ? [{mean:quality.mean/100,p5:quality.p5/100,logRate,primary,effort:measuredEncodeEffort(point)}] : []
   }) : []
   const pairedEffortObservations = jointOutcomeRows.filter(point => Number.isFinite(point.effort)).length
   const missingEffortObservations = jointOutcomeRows.length - pairedEffortObservations
+  const jointMarginalAxes = ['mean','p5','log-rate',...(separatePrimary?['primary-mean','primary-p5'] as const:[])] as const
   const jointOutcomeFit = anchoredDomain ? estimateConditionalJointOutcomeCovariance(
     jointOutcomeRows.map(point => [point.mean, point.p5, point.logRate,
+      ...(separatePrimary?[point.primary!.mean/100,point.primary!.p5/100]:[]),
       point.effort === undefined ? undefined : Math.log1p(point.effort)]),
-    ['mean', 'p5', 'log-rate', 'log-encode-effort']) : undefined
+    [...jointMarginalAxes,'log-encode-effort']) : undefined
   // The qualified effort measurements identify the conditional relationship;
   // the measured quality/rate marginal preserves all scored target outcomes.
   // Conditional transport across timing availability is an explicit model
   // assumption, not measured timing, statistical coverage or calibration.
   const jointOutcomeCovariance = jointOutcomeFit?.status === 'available' ? jointOutcomeFit.joint : jointOutcomeFit?.marginal
   const jointOutcomeAxes = jointOutcomeFit?.status === 'available' || (jointOutcomeRows.length && missingEffortObservations === 0)
-    ? ['mean', 'p5', 'log-rate', 'log-encode-effort'] as const
-    : ['mean', 'p5', 'log-rate'] as const
+    ? [...jointMarginalAxes,'log-encode-effort' as const]
+    : jointMarginalAxes
   const fourAxisUnavailableReason = !jointOutcomeRows.length ? 'no-scored-outcomes' as const :
     jointOutcomeFit?.status === 'available' ? undefined :
     missingEffortObservations > 0 ? 'missing-or-unqualified-encode-effort' as const : 'joint-covariance-unavailable' as const
@@ -852,26 +880,29 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
   const jointOutcomeCorrelation = jointOutcomeCovariance
     ? covarianceToCorrelation(jointOutcomeCovariance.covariance.slice(0, 3).map(row => row.slice(0, 3)))
     : undefined
-  const jointQuality = anchoredDomain ? prepareJointQualityDiscovery(qualityDiscoveryPoints, {
+  const jointQuality = anchoredDomain ? prepareJointQualityDiscovery(gatedAcquisition?jointAdmittedPoints:qualityDiscoveryPoints, {
     correlation: jointOutcomeCorrelation,
   }) : undefined
   const qualityFrontierKey = jointQuality ? JSON.stringify(jointQuality.frontier) : undefined
-  const jointPayoffAcquisition = policy.jointPayoffIntegration?.mode === 'acquisition'
   // Shared payoff construction for quality discovery and replacement. It is
   // shadow-only unless the caller explicitly selects acquisition mode.
   const buildJointPayoffShadow = (candidateKey: string, channels: readonly GaussianUtilityAxis[],
-    probeSeconds: number, objective: 'quality-discovery' | 'anchored-replacement', effortReference?: number) => {
-    if (!scope || !(scope.sourceRate > 0) || (objective === 'anchored-replacement' && !resolvedRecommendationPoints.length) ||
+    probeSeconds: number, objective: 'quality-discovery' | 'anchored-replacement', effortReference?: number, primary?: readonly Gaussian[]) => {
+    if (!scope || !(scope.sourceRate > 0) || (objective === 'anchored-replacement' && !jointReplacementPoints.length) ||
         !jointOutcomeCovariance || channels.length < 3 || channels.length > 4 ||
-        jointOutcomeCovariance.axes.length < channels.length) return undefined
-    const covariance = jointOutcomeCovariance.covariance.slice(0, channels.length)
-      .map(row => row.slice(0, channels.length))
+        separatePrimary&&(!primary||primary.length!==2)) return undefined
+    const predictiveChannels=[...channels.slice(0,3),...(separatePrimary?primary!:[]),...channels.slice(3)]
+    const axes=[...jointMarginalAxes,...(channels.length===4?['log1p-effort']:[])]
+    if(jointOutcomeCovariance.axes.length<predictiveChannels.length)return undefined
+    const covariance = jointOutcomeCovariance.covariance.slice(0, predictiveChannels.length)
+      .map(row => row.slice(0, predictiveChannels.length))
     const replayInputs = {
-      baselinePoints: (objective === 'quality-discovery' ? qualityDiscoveryPoints : resolvedRecommendationPoints).map(point => ({
+      baselinePoints: (objective === 'quality-discovery' ? (policy.primaryQualityGate?jointAdmittedPoints:qualityDiscoveryPoints) : jointReplacementPoints).map(point => ({
         ...point, savings: point.savings * (cap / scope.sourceRate),
       })),
       candidateKey,
-      channels: channels.map(channel => ({ mean: channel.mean, sd: channel.sd })),
+      channels: predictiveChannels.map(channel => ({ mean: channel.mean, sd: channel.sd })),
+      ...(policy.primaryQualityGate?{axes,primaryQualityGate:policy.primaryQualityGate}:{}),
       covariance,
       effortReference,
       rateScale: cap / scope.sourceRate,
@@ -918,14 +949,15 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
   // Compute once per lane and channel. Transfer priors are derived from
   // current-title evidence only; unrelated titles still enter the GP's
   // existing scoped transfer model. Calibration keeps its frozen contract.
-  const channelPriors = new Map<string, { rate?: Gaussian; quality?: Gaussian; mean?: Gaussian }>()
+  const channelPriors = new Map<string, { rate?: Gaussian; quality?: Gaussian; mean?: Gaussian; primaryMean?: Gaussian; primaryP5?: Gaussian }>()
   const priorsFor = (key: string) => {
     let priors = channelPriors.get(key)
     if (!priors) {
       const other = [...groups].filter(([lane]) => lane !== key).map(([, group]) => group)
-      const values = (channel: 'quality' | 'mean') => other.map(group => group[channel]
+      const values = (channel: 'quality' | 'mean' | 'primaryMean' | 'primaryP5') => other.map(group => group[channel]
         .filter(row => row.source === '' && !row.censored && row.value >= 0 && row.value <= 1).map(row => row.value))
-      priors = modelEconomics ? { rate: weakLogRatePrior, quality: titleLaneQualityPrior(values('quality')), mean: titleLaneQualityPrior(values('mean')) } : {}
+      priors = modelEconomics ? { rate: weakLogRatePrior, quality: titleLaneQualityPrior(values('quality')), mean: titleLaneQualityPrior(values('mean')),
+        ...(separatePrimary?{primaryMean:titleLaneQualityPrior(values('primaryMean')),primaryP5:titleLaneQualityPrior(values('primaryP5'))}:{}) } : {}
       channelPriors.set(key, priors)
     }
     return priors
@@ -967,7 +999,9 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
         mean: yield* fitChannel('mean', g.mean, 'mean', Boolean(g.mean.length || priors.mean), priors.mean),
         banding: yield* fitChannel('banding', g.banding, 'banding', g.banding.length > 0),
         time: yield* fitChannel('cost', g.time, 'time', g.time.length > 0),
-        encode: yield* fitChannel('encode', g.encode, 'encode', Boolean(effortPrior), effortPrior) }
+        encode: yield* fitChannel('encode', g.encode, 'encode', Boolean(effortPrior), effortPrior),
+        primaryMean: yield* fitChannel('primaryMean',g.primaryMean,'primaryMean',separatePrimary&&Boolean(g.primaryMean.length||priors.primaryMean),priors.primaryMean),
+        primaryP5: yield* fitChannel('primaryP5',g.primaryP5,'primaryP5',separatePrimary&&Boolean(g.primaryP5.length||priors.primaryP5),priors.primaryP5) }
       fits.set(key, fit)
       fittingMs += performance.now() - fitStart
     }
@@ -1056,7 +1090,8 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
           row.coordinate.categorical, [...row.coordinate.controls].sort(), row.value, Boolean(row.censored), row.revealedAt]), prior, useContentHistory ? targetContent : undefined, Boolean(policy.recommendationAcquisition),
       ])
       const signatures = { rate: signature(g.rate, priors.rate), q: signature(g.quality, priors.quality),
-        cost: signature(g.time), mean: signature(g.mean, priors.mean), banding: signature(g.banding), encode: signature(g.encode, effortPrior) }
+        cost: signature(g.time), mean: signature(g.mean, priors.mean), banding: signature(g.banding), encode: signature(g.encode, effortPrior),
+        primaryMean:signature(g.primaryMean,priors.primaryMean),primaryP5:signature(g.primaryP5,priors.primaryP5) }
       const previous = cache.hierarchical.get(key)
       if (previous) {
         const changed = channelNames.filter(channel => previous.signatures[channel] !== signatures[channel])
@@ -1088,13 +1123,15 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
       const fit = yield* fitFor(key)
       const predictStart = performance.now()
       // Undefined is itself a cached prediction for unavailable channels.
-      const models = { rate: fit.rate, q: fit.quality, cost: fit.time, mean: fit.mean, banding: fit.banding, encode: fit.encode }
+      const models = { rate: fit.rate, q: fit.quality, cost: fit.time, mean: fit.mean, banding: fit.banding, encode: fit.encode, primaryMean:fit.primaryMean,primaryP5:fit.primaryP5 }
       const x = current(candidate)
       for (const channel of missing) channels[channel] = models[channel]?.predict(x)
       cached.predictions.set(predictionKey, channels)
       predictionMs += performance.now() - predictStart
     } else cachedPredictions++
-    const { rate, q, cost, mean, banding, encode } = channels as HierarchicalChannels
+    const { rate, q, cost, mean, banding, encode, primaryMean, primaryP5 } = channels as HierarchicalChannels
+    // No unmeasured fidelity-error inflation is assigned to the additional admission axes.
+    const primaryChannels=primaryMean&&primaryP5?[primaryMean,primaryP5]:undefined
     const z = 1.6448536269514722
     const jointCenter = policy.recommendationAcquisition && (policy.onForecast || policy.traceDispatchedForecasts)
       ? { logRate: rate.mean, mean: mean?.mean, p5: q?.mean, logEncodeEffort: encode?.mean } : undefined
@@ -1340,15 +1377,15 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
         ]
         const discoveryStartedAt = performance.now()
         const jointPayoffShadow = jointPayoffAcquisition
-          ? buildJointPayoffShadow(encodingKey, discoveryChannels, probeSeconds, 'quality-discovery') : undefined
+          ? buildJointPayoffShadow(encodingKey, discoveryChannels, probeSeconds, 'quality-discovery',undefined,primaryChannels) : undefined
         const jointGain = jointPayoffShadow
           // No feasible incumbent means first-discovery payoff, not a
           // comparison against an invented materiality reference.
-          ? (resolution && qualityDiscoveryPoints.length ? jointPayoffShadow.expectedMeaningfulGain : jointPayoffShadow.expectedRawGain)
+          ? (resolution && jointPayoffShadow.replayInputs.baselinePoints.length ? jointPayoffShadow.expectedMeaningfulGain : jointPayoffShadow.expectedRawGain)
           : undefined
-        const gain = jointGain ?? expectedGainWithMatchedOutputErrors(matchedOutputError,
+        const gain = jointGain ?? (jointPayoffAcquisition&&policy.primaryQualityGate?undefined:expectedGainWithMatchedOutputErrors(matchedOutputError,
           discoveryChannels,
-          axes => jointQuality.expectedGain(axes[0], axes[1], axes[2]))
+          axes => jointQuality.expectedGain(axes[0], axes[1], axes[2])))
         discoveryUtilityMs += performance.now() - discoveryStartedAt
         if (gain !== undefined) {
           const perSecond = gain * (jointGain === undefined ? materialPayoffFactor : 1) * Math.exp(logFinish) / probeSeconds
@@ -1356,7 +1393,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
           if (perSecond > bestQualityRate) {
             bestQualityRate = perSecond
             const candidateProposal = proposal()
-            if (!jointPayoffAcquisition) qualityShadow = () => buildJointPayoffShadow(encodingKey, discoveryChannels, probeSeconds, 'quality-discovery')
+            if (!jointPayoffAcquisition) qualityShadow = () => buildJointPayoffShadow(encodingKey, discoveryChannels, probeSeconds, 'quality-discovery',undefined,primaryChannels)
             bestQuality = { ...candidateProposal, gainPerSecond: perSecond,
               ...(candidateProposal.prediction && qualityFrontierKey && recommendationBasis ? {
                 prediction: { ...candidateProposal.prediction, qualityDiscoveryAcquisition: {
@@ -1385,18 +1422,18 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
         // governed by the existing shadow-only stopping policy.
         const replacementStartedAt = performance.now()
         const jointPayoffShadow = jointPayoffAcquisition
-          ? buildJointPayoffShadow(encodingKey, acquisitionChannels, probeSeconds, 'anchored-replacement', replacement.effortReference) : undefined
+          ? buildJointPayoffShadow(encodingKey, acquisitionChannels, probeSeconds, 'anchored-replacement', replacement.effortReference,primaryChannels) : undefined
         const jointGain = jointPayoffShadow
           ? (resolution ? jointPayoffShadow.expectedMeaningfulGain : jointPayoffShadow.expectedRawGain)
           : undefined
-        const gain = jointGain ?? (expectedGainWithMatchedOutputErrors(matchedOutputError, acquisitionChannels,
-          axes => replacement.expectedGain(axes)) ?? replacement.expectedGain(acquisitionChannels)) * cap / scope.sourceRate
+        const gain = jointGain ?? (jointPayoffAcquisition&&policy.primaryQualityGate?undefined:(expectedGainWithMatchedOutputErrors(matchedOutputError, acquisitionChannels,
+          axes => replacement.expectedGain(axes)) ?? replacement.expectedGain(acquisitionChannels)) * cap / scope.sourceRate)
         replacementUtilityMs += performance.now() - replacementStartedAt
-        const perSecond = gain * (jointGain === undefined ? materialPayoffFactor : 1) * Math.exp(logFinish) / probeSeconds
-        if(materialImprovementProbability!==undefined)observeMaterialRate(replacementMaterialRates,perSecond)
-        if (perSecond > bestReplacementRate) {
+        const perSecond = gain===undefined?undefined:gain * (jointGain === undefined ? materialPayoffFactor : 1) * Math.exp(logFinish) / probeSeconds
+        if(materialImprovementProbability!==undefined&&perSecond!==undefined)observeMaterialRate(replacementMaterialRates,perSecond)
+        if (gain!==undefined&&perSecond!==undefined&&perSecond > bestReplacementRate) {
           const choice = proposal()
-          if (!jointPayoffAcquisition) replacementShadow = () => buildJointPayoffShadow(encodingKey, acquisitionChannels, probeSeconds, 'anchored-replacement', replacement.effortReference)
+          if (!jointPayoffAcquisition) replacementShadow = () => buildJointPayoffShadow(encodingKey, acquisitionChannels, probeSeconds, 'anchored-replacement', replacement.effortReference,primaryChannels)
           bestReplacementRate = perSecond
           bestReplacement = { ...choice, gainPerSecond: perSecond, prediction: choice.prediction && {
             ...choice.prediction, recommendationAcquisition: { axes: replacement.axes, effortReference: replacement.effortReference,
@@ -1759,7 +1796,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
     const missingMeasuredQuality = recommendationEvidence.filter(point =>
       (point.stratifiedPanelEvidence!==undefined || recommendationVideoRate(point) < cap) && !recommendationQuality(point, recommendationBasis)).length
     const full = resolvedTrajectory && !policy.coverageOnly && missingMeasuredQuality === 0 && qualityForecasts === forecastPoints.length
-    const covered = Boolean(jointQuality && recommendationPoints.length && full && qualityBlockers === 0)
+    const covered = Boolean(jointQuality && decisionRecommendationPoints.length && full && qualityBlockers === 0)
     // Coverage is a statement about unresolved quality space, not an action
     // admission gate. Only supported full-domain coverage may activate the
     // anchored four-axis replacement geometry above. Until then, keep quality

@@ -93,11 +93,15 @@ export function measureBatchMarginalUtility(before: readonly RecommendationPoint
 export function estimateMarginalUtilityRate(receipts: readonly MarginalUtilityReceipt[], phase: MarginalUtilityPhase,
   effortReference?: number): { samples: number; rate: number } | undefined
 export { estimateJointOutcomeCovariance } from '@fluxcommon/optimization'
+export type PrimaryQualityGate = { vmafMean: number; vmafP5: number }
+export function meetsPrimaryQualityGate(quality: {mean:number;p5:number}|undefined, gate: PrimaryQualityGate): boolean
 export function evaluateJointPosteriorHypervolumePayoff(options: {
   objective?: 'quality-discovery' | 'anchored-replacement'
   baselinePoints: readonly RecommendationPoint[]
   candidateKey: string
   channels: readonly { mean: number; sd: number }[]
+  axes?: readonly string[]
+  primaryQualityGate?: PrimaryQualityGate
   correlation?: readonly (readonly number[])[]
   covariance?: readonly (readonly number[])[]
   effortReference?: number
@@ -139,6 +143,8 @@ export function compareJointPosteriorPayoffReplay(checkpoints: readonly {
   baselinePoints: readonly RecommendationPoint[]
   candidateKey: string
   channels: readonly { mean: number; sd: number }[]
+  axes?: readonly string[]
+  primaryQualityGate?: PrimaryQualityGate
   correlation?: readonly (readonly number[])[]
   covariance?: readonly (readonly number[])[]
   effortReference?: number

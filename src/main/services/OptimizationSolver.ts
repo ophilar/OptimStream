@@ -4,6 +4,7 @@ import {
   nextCandidateSearch,
   indexCandidateSearch,
   nextOptimStreamProbeAsync,
+  optimStreamRecommendationPrimaryGate,
   candidateEncodingKey,
   candidateFamilyKey,
   selectMeasuredCandidate,
@@ -278,7 +279,8 @@ export class AnchoredReplacementOptimizationSolver extends MeasuredOptimizationS
     if (policy?.calibration) throw new Error('Legacy calibration does not qualify anchored replacement acquisition')
     return proposeAdaptiveCoordinate(signal, context, {
       ...options, maximumOutputBytesPerSecond: context.maximumOutputBytesPerSecond,
-      feasibilityPolicy: { ...policy, history: policy?.history ?? [], recommendationAcquisition: true },
+      feasibilityPolicy: { ...policy, history: policy?.history ?? [], recommendationAcquisition: true,
+        primaryQualityGate: optimStreamRecommendationPrimaryGate(context.profile) },
     })
   }
 }

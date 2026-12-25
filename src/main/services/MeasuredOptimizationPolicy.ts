@@ -20,7 +20,7 @@ import { OPTIMIZATION_QUALITY_PROFILES, OPTIMIZATION_QUALITY_PROFILE_LABELS, typ
 import { projectMeasuredOutputBytes, projectMeasuredSavingsBytes } from './OptimizationSavingsService'
 import { minimumMeaningfulSavingsBytes, type OptimizationOutcomeResolution } from './OptimizationOutcomeResolution.mjs'
 import { candidateDeviceKey, candidateFamilyKey, candidateEncodingKey } from './transcoding/OptimStreamSourceIdentity.mjs'
-import { recommendationQuality, recommendationVideoRate } from './OptimStreamRecommendationSet.mjs'
+import { meetsPrimaryQualityGate, recommendationQuality, recommendationVideoRate } from './OptimStreamRecommendationSet.mjs'
 export { candidateDeviceKey, candidateFamilyKey, candidateEncodingKey } from './transcoding/OptimStreamSourceIdentity.mjs'
 
 export { isOptimizationMetricBasis, sameOptimizationMetricContract } from './OptimizationMetricBasis'
@@ -1834,7 +1834,7 @@ export function meetsConfiguredQualityGate(
   if (!isComparableOptimStreamObservation(candidate)) return false
   const gates = QUALITY_GATES[profile]
   const quality = recommendationQuality(candidate, 'primary-reference')
-  return quality !== undefined && quality.mean >= gates.vmafMean && quality.p5 >= gates.vmafP5 &&
+  return meetsPrimaryQualityGate(quality, gates) &&
     (vmafIncludesCambi(candidate.metricBasis?.model) || candidate.cambiMean <= gates.cambiMean)
 }
 
@@ -1853,6 +1853,12 @@ export function isEligibleOptimStreamRecommendation(
  * The explicit transparent request remains stricter. */
 export function optimStreamRecommendationQualityProfile(profile: OptimizationQualityProfile): OptimizationQualityProfile {
   return profile === 'transparent' ? profile : 'balanced'
+}
+
+/** The current high-tier numerical primary gate, serialized with posterior evidence. */
+export function optimStreamRecommendationPrimaryGate(profile: OptimizationQualityProfile) {
+  const {vmafMean,vmafP5}=QUALITY_GATES[optimStreamRecommendationQualityProfile(profile)]
+  return {vmafMean,vmafP5}
 }
 
 /** The shared measured admission policy. All high-tier rows pass independently;

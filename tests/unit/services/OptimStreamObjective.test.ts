@@ -1032,6 +1032,72 @@ it('uses the explicit joint-payoff acquisition mode without changing the default
 })
 
 
+it('retains separate primary admission channels and compatible prior evidence in the existing joint solver', async () => {
+  const { createOptimizationSolver } = await import('@main/services/OptimizationSolver')
+  const a=point('p5',20), b=point('p5',25), c=point('p5',30), d=point('p5',35)
+  const rows=[
+    measured(a,{outputBytes:80,vmafMean:96,vmafP5:93,pooledStructuralVmaf:{frames:24,vmafMean:99,vmafP5:97}}),
+    measured(b,{outputBytes:60,vmafMean:94,vmafP5:91,pooledStructuralVmaf:{frames:24,vmafMean:98,vmafP5:96}}),
+    measured(c,{outputBytes:45,vmafMean:93,vmafP5:89,pooledStructuralVmaf:{frames:24,vmafMean:97,vmafP5:95}}),
+  ]
+  const solver=createOptimizationSolver('anchored-replacement-experimental')
+  const onDecision=vi.fn()
+  const history=[{point:a,sourceSha256:'prior-title',rateRatio:.8,sourceRateRatio:1,mean:95,p5:92,structuralMean:99,structuralP5:97}]
+  await solver.nextProbe(undefined,{catalogue:[a,b,c,d],measurements:rows,attempted:new Set(rows.map(candidateEncodingKey)),
+    profile:'balanced',maximumOutputBytesPerSecond:100,probeOptions:{onDecision,posteriorCache:createOptimStreamPosteriorCache(),
+      probeWallMs:new Map(rows.map(row=>[candidateEncodingKey(row),1000])),feasibilityPolicy:{history,
+        metricModel:'vmaf_v1.0.16_3d0h',recommendationQualityBasis:'symmetric-filtered',
+        recommendationSource:{sourceRate:100,retainedRate:0},recommendationAdmission:createOptimStreamRecommendationAdmission(rows,'balanced',100),
+        economics:{sourceDurationSeconds:10},liveObservationOrder:new Map(rows.map((r,i)=>[candidateEncodingKey(r),i])),
+        jointPayoffIntegration:{mode:'shadow',method:'monte-carlo',sampleCount:64}}}})
+  const decision=onDecision.mock.lastCall![0]
+  const model=decision.recommendationPhase.recommendationStability.jointOutcomeModel
+  expect(model.covarianceAxes).toContain('primary-mean')
+  expect(model.covarianceAxes).toContain('primary-p5')
+  expect(model.observations).toBe(3) // historical evidence is not a target observation
+  const prediction=decision.prediction
+  const receipt=prediction?.qualityDiscoveryAcquisition?.jointPayoffShadow??prediction?.recommendationAcquisition?.jointPayoffShadow
+  expect(receipt?.replayInputs.primaryQualityGate).toEqual({vmafMean:95,vmafP5:92})
+  expect(receipt?.replayInputs.baselinePoints.map((row:{key:string})=>row.key)).toEqual([candidateEncodingKey(a)])
+  expect(prediction?.transferGuard?.primaryMean?.scored).toBe(3)
+  expect(prediction?.transferGuard?.primaryP5?.scored).toBe(3)
+})
+
+it('filters the primary gate before equivalence collapse and starts with no unqualified incumbent', async () => {
+  const { optimStreamRecommendationPrimaryGate }=await import('@main/services/MeasuredOptimizationPolicy')
+  const { createOptimizationOutcomeResolution }=await import('@main/services/OptimizationOutcomeResolution.mjs')
+  const a=point('p5',20), b=point('p5',25), c=point('p5',30), d=point('p5',22)
+  const complete=[
+    measured(a,{outputBytes:50,vmafMean:97,vmafP5:94,encodingDurationMs:3000,pooledStructuralVmaf:{frames:24,vmafMean:99.9,vmafP5:99.9}}),
+    measured(b,{outputBytes:50,vmafMean:94,vmafP5:91,encodingDurationMs:3000,pooledStructuralVmaf:{frames:24,vmafMean:100,vmafP5:100}}),
+    measured(c,{outputBytes:120,vmafMean:93,vmafP5:90,encodingDurationMs:2500,pooledStructuralVmaf:{frames:24,vmafMean:95,vmafP5:94}}),
+  ]
+  const resolution=createOptimizationOutcomeResolution({qualityMean:1,qualityP5:1,savingsAbsoluteBytes:10,savingsRelative:.01,
+    encodeTimeAbsoluteSeconds:1,encodeTimeRelative:.01,sourceBytes:1000,sourceDurationSeconds:10,policyId:'test'})
+  const run=async (rows:MeasuredCandidate[])=>{
+    const onDecision=vi.fn()
+    await nextOptimStreamProbeAsync(undefined,[a,b,c,d],rows,new Set(rows.map(candidateEncodingKey)),{
+      maximumOutputBytesPerSecond:100,onDecision,probeWallMs:new Map(rows.map(row=>[candidateEncodingKey(row),4000])),
+      feasibilityPolicy:{history:[],metricModel:'vmaf_v1.0.16_3d0h',recommendationQualityBasis:'symmetric-filtered',
+        recommendationAcquisition:true,jointActionAcquisition:true,recommendationAdmission:()=>true,
+        primaryQualityGate:optimStreamRecommendationPrimaryGate('balanced'),outcomeResolution:resolution,
+        recommendationSource:{sourceRate:100,retainedRate:0},economics:{sourceDurationSeconds:10},
+        jointPayoffIntegration:{method:'monte-carlo',mode:'acquisition',sampleCount:128}},
+    })
+    return onDecision.mock.lastCall![0]
+  }
+  const admitted=await run(complete)
+  // The current attained utility is from a, not the materially equivalent but primary-failed b.
+  const expected=recommendations.selectAnchoredRecommendationSet([{key:candidateEncodingKey(a),mean:.999,p5:.999,savings:.5,effort:3}])
+  expect(admitted.recommendationPhase.recommendationStability.measuredUtility).toBeCloseTo(expected.bounds.at(-1)!.lower,12)
+  const unadmitted=await run(complete.map(row=>({...row,vmafMean:94,vmafP5:91})))
+  expect(unadmitted.recommendationPhase.phase).toBe('quality-discovery')
+  expect(unadmitted.recommendationPhase.recommendationStability.measuredUtility).toBeUndefined()
+  const discovery=unadmitted.prediction?.qualityDiscoveryAcquisition?.jointPayoffShadow
+  expect(discovery?.replayInputs?.baselinePoints).toEqual([])
+  expect(discovery?.expectedMeaningfulGain).toBeUndefined()
+})
+
 it('preserves the raw quality frontier when no measured observation is recommendation-admitted', () => {
   const a=point('p5',20), b=point('p5',25), c=point('p5',35)
   const rows=[

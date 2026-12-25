@@ -234,6 +234,38 @@ test('joint posterior payoff applies materiality and hypervolume to the same dra
   assert.equal(result.expectedSignedRawGainUnavailableReason,'materiality-uses-second-joint-aggregate')
 })
 
+test('joint payoff gates actual primary evidence on the same structural, rate and effort draw', () => {
+  const gate={vmafMean:95,vmafP5:92}
+  const axes=['mean','p5','log-rate','primary-mean','primary-p5','log1p-effort']
+  const common={baselinePoints:[p('base',.95,.93,.20,.5)],candidateKey:'probe',effortReference:1,
+    axes,primaryQualityGate:gate,costSeconds:2,quadratureOrder:2}
+  const proposal=primaryP5=>({...common,channels:[.99,.98,Math.log(.5),.97,primaryP5,Math.log1p(.4)].map(mean=>({mean,sd:0}))})
+  const reject=evaluateJointPosteriorHypervolumePayoff(proposal(.91))
+  const accept=evaluateJointPosteriorHypervolumePayoff(proposal(.92))
+  assert.equal(reject.feasibleProbability,0)
+  assert.equal(reject.expectedRawGain,0)
+  assert.ok(accept.feasibleProbability>.999999999)
+  assert.ok(accept.expectedRawGain>0)
+  assert.equal(accept.expectedRawGainPerSecond,accept.expectedRawGain/2)
+  assert.deepEqual(accept.axes,axes)
+  const replay=compareJointPosteriorPayoffReplay([{...proposal(.92),approximationExpectedGain:.01,
+    observedOutcome:{mean:.99,p5:.98,savings:.5,effort:.4,primaryMean:.97,primaryP5:.91}}])
+  assert.equal(replay.checkpoints[0].realizedRawGain,0)
+  // The primary-reference ranking pair is also the gate: no redundant dimensions.
+  const direct=evaluateJointPosteriorHypervolumePayoff({baselinePoints:[],candidateKey:'probe',objective:'quality-discovery',
+    axes:['mean','p5','log-rate'],primaryQualityGate:gate,channels:[.96,.91,Math.log(.5)].map(mean=>({mean,sd:0}))})
+  assert.equal(direct.feasibleProbability,0)
+  assert.equal(evaluateJointPosteriorHypervolumePayoff({...proposal(.92),axes:axes.slice(0,-1)}),undefined)
+  // Identical marginals and admission probability, different dependent gains.
+  const dependent=sign=>evaluateJointPosteriorHypervolumePayoff({...common,
+    channels:[{mean:.96,sd:.01},{mean:.96,sd:0},{mean:Math.log(.5),sd:0},
+      {mean:.97,sd:0},{mean:.92,sd:.01},{mean:Math.log1p(.4),sd:0}],
+    correlation:axes.map((_,i)=>axes.map((_,j)=>i===j?1:((i===0&&j===4)||(i===4&&j===0))?sign*.9:0))})
+  const positive=dependent(1), negative=dependent(-1)
+  assert.equal(positive.feasibleProbability,negative.feasibleProbability)
+  assert.ok(positive.expectedRawGain>negative.expectedRawGain)
+})
+
 test('joint payoff supports five-point normal quadrature for boundary sensitivity replay', () => {
   const result=evaluateJointPosteriorHypervolumePayoff({
     baselinePoints:[p('base',.90,.88,.20)],candidateKey:'probe',

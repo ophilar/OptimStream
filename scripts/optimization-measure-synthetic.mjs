@@ -5050,8 +5050,11 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
           // reused sample, superseded nomination, or another title's result.
           if(jointDispatch&&forecastPair?.status==='matched-fresh-tuning'){
             const {mean,p5,logRate,logEncodeEffort}=forecastPair.observed
+            const axes=jointPayoff.replayInputs?.axes
+            const primary=axes?.includes('primary-mean')?recommendationQuality(result.candidates[0],'primary-reference'):undefined
             trace('joint-payoff-observed',{...jointDispatch,observedOutcome:{mean,p5,logRate,
-              ...(jointPayoff.replayInputs?.channels?.length===4?{log1pEffort:logEncodeEffort}:{})}})
+              ...(primary?{primaryMean:primary.mean/100,primaryP5:primary.p5/100}:{}),
+              ...((axes?axes.includes('log1p-effort'):jointPayoff.replayInputs?.channels?.length===4)?{log1pEffort:logEncodeEffort}:{})}})
           }
           forecastSettled = Boolean(forecastPair)
           if (checkForPersistence && !sourceMatches) {

@@ -249,6 +249,12 @@ export function recommendationQuality(row, basis = 'primary-reference') {
   return { mean: score.vmafMean, p5: score.vmafP5 }
 }
 
+/** The numeric primary quality portion of the configured measured gate. */
+export function meetsPrimaryQualityGate(quality, gate) {
+  return !!quality && [quality.mean,quality.p5,gate?.vmafMean,gate?.vmafP5].every(Number.isFinite) &&
+    quality.mean >= gate.vmafMean && quality.p5 >= gate.vmafP5
+}
+
 /** Adapt existing measured observations without changing approval or cache
  * ownership. Use source container bytes, retained rate and video-rate cap
  * separately; the cap itself is not the normalization denominator. */
@@ -545,7 +551,7 @@ function prepareMeasuredRecommendationUtility(points, baseline) {
   }
 }
 
-function prepareJointOutcomeScoring(baselinePoints, dimensions, { objective, effortReference, outcomeResolution, sourceBytes, sourceDurationSeconds }) {
+function prepareJointOutcomeScoring(baselinePoints, dimensions, { objective, effortReference, outcomeResolution, sourceBytes, sourceDurationSeconds, primaryQualityGate, separatePrimary }) {
   // The dimension is part of the acquisition geometry, not something to
   // infer again after adding a posterior draw without an effort coordinate.
   if (objective==='quality-discovery' && dimensions!==3) return undefined
@@ -575,7 +581,9 @@ function prepareJointOutcomeScoring(baselinePoints, dimensions, { objective, eff
       if (![mean,p5].every(value=>Number.isFinite(value)&&value>=0&&value<=1) ||
           !Number.isFinite(savings) || savings>1 ||
           dimensions===4&&!(Number.isFinite(effort)&&effort>0)) return undefined
-      if (savings<=0)
+      const primary=separatePrimary?{mean:point.primaryMean*100,p5:point.primaryP5*100}:{mean:mean*100,p5:p5*100}
+      if(primaryQualityGate&&(![primary.mean,primary.p5].every(value=>Number.isFinite(value)&&value>=0&&value<=100)))return undefined
+      if (savings<=0||primaryQualityGate&&!meetsPrimaryQualityGate(primary,primaryQualityGate))
         return {feasible:false,gain:0,signedGain:0,meaningful:outcomeResolution&&!selectedPhysical.length?undefined:false}
       // Quality discovery maximizes only the two quality coordinates. Size
       // is a strict feasibility constraint; it is not a quality reward.
@@ -622,8 +630,19 @@ function integrateJointRecommendationPayoff(integrate, replicateCount, sampleCou
  * dependence. `outcomeResolution` is caller-supplied; absent means raw payoff
  * only and no invented materiality policy.
  */
+function jointPayoffLayout(channels, axes, primaryQualityGate) {
+  if(primaryQualityGate&&(!axes||![primaryQualityGate.vmafMean,primaryQualityGate.vmafP5].every(value=>Number.isFinite(value)&&value>=0&&value<=100)))return undefined
+  const names=axes??(channels.length===4?['mean','p5','log-rate','log1p-effort']:['mean','p5','log-rate'])
+  if(!Array.isArray(names))return undefined
+  const separatePrimary=names.includes('primary-mean')
+  const effort=names.includes('log1p-effort')
+  const expected=['mean','p5','log-rate',...(separatePrimary?['primary-mean','primary-p5']:[]),...(effort?['log1p-effort']:[])]
+  if(names.length!==channels.length||expected.length!==names.length||expected.some((name,i)=>name!==names[i])||separatePrimary&&!primaryQualityGate)return undefined
+  return {names,dimensions:effort?4:3,separatePrimary}
+}
+
 export function evaluateJointPosteriorHypervolumePayoff({
-  baselinePoints, candidateKey, channels, correlation, covariance, effortReference, objective='anchored-replacement',
+  baselinePoints, candidateKey, channels, axes, primaryQualityGate, correlation, covariance, effortReference, objective='anchored-replacement',
   sourceBytes, sourceDurationSeconds, outcomeResolution, rateScale = 1, costSeconds, quadratureOrder = 3,
   integrationMethod = 'gauss-hermite', sampleCount, randomSeed, replicateCount,
 } = {}) {
@@ -631,10 +650,13 @@ export function evaluateJointPosteriorHypervolumePayoff({
   // requires an actual incumbent set.
   if(!Array.isArray(baselinePoints)||(!baselinePoints.length&&objective!=='quality-discovery')||
     typeof candidateKey!=='string'||!candidateKey||
-    !Array.isArray(channels)||![3,4].includes(channels.length)||
+    !Array.isArray(channels)||
     channels.some(channel=>!channel||![channel.mean,channel.sd].every(Number.isFinite)||channel.sd<0)) return undefined
   if(baselinePoints.some(point=>typeof point?.key!=='string'||point.key===candidateKey)) return undefined
-  const dimensions=channels.length
+  // Explicit axis order for gated current receipts; missing axes denotes the older ungated replay contract.
+  const layout=jointPayoffLayout(channels,axes,primaryQualityGate)
+  if(!layout)return undefined
+  const {dimensions,separatePrimary,names}=layout
   if(!['quality-discovery','anchored-replacement'].includes(objective))return undefined
   if(integrationMethod!=='gauss-hermite'&&integrationMethod!=='monte-carlo')return undefined
   if(integrationMethod==='gauss-hermite'&&![2,3,5].includes(quadratureOrder))return undefined
@@ -644,7 +666,7 @@ export function evaluateJointPosteriorHypervolumePayoff({
   // A pairwise resolution has no comparator before the first feasible point.
   const trackMeaningful=Boolean(outcomeResolution&&baselinePoints.length)
   const scorer=prepareJointOutcomeScoring(baselinePoints,dimensions,
-    {objective,effortReference,outcomeResolution,sourceBytes,sourceDurationSeconds})
+    {objective,effortReference,outcomeResolution,sourceBytes,sourceDurationSeconds,primaryQualityGate,separatePrimary})
   if (!scorer) return undefined
   const integrate=seed=>{
     // One shared integration. The existing generic integrator exposes a raw
@@ -655,10 +677,12 @@ export function evaluateJointPosteriorHypervolumePayoff({
     const value=evaluateJointGaussianPayoff({
       channels, correlation, covariance, quadratureOrder, integrationMethod, sampleCount,
       randomSeed:seed,trackMeaningful:true,
-      payoff:([mean,p5,logRate,log1pEffort])=>{
+      payoff:draw=>{
+        const [mean,p5,logRate]=draw
         const savings=rateScale * -Math.expm1(logRate)
         const candidate={key:candidateKey,mean,p5,savings,
-          ...(dimensions===4?{effort:Math.expm1(log1pEffort)}:{})}
+          ...(separatePrimary?{primaryMean:draw[3],primaryP5:draw[4]}:{}),
+          ...(dimensions===4?{effort:Math.expm1(draw.at(-1))}:{})}
         const result=scorer.score(candidate)
         if(!result?.feasible)return undefined
         return trackMeaningful?result:{gain:result.signedGain,meaningful:result.signedGain>0}
@@ -679,11 +703,11 @@ export function evaluateJointPosteriorHypervolumePayoff({
     {baselineAnchoredHypervolume:scorer.baselineUtility}),...scored,
     ...(priced?{expectedRawGainPerSecond:scored.expectedRawGain/costSeconds,...(trackMeaningful?{expectedMeaningfulGainPerSecond:scored.expectedMeaningfulGain/costSeconds}:{}),costSeconds}:{}),
     quadratureOrder,integrationMethod,...(integrationMethod==='monte-carlo'?{sampleCount}:{}),
-    axes:dimensions===4?['mean','p5','log-rate','log1p-effort']:['mean','p5','log-rate'],
+    axes:names,
     evidence:'joint-posterior-hypervolume-payoff-replay',statisticalCoverage:false,optimalityCertified:false}
 }
 
-function replayOutcomePoint(outcome, key, dimensions, rateScale) {
+function replayOutcomePoint(outcome, key, dimensions, rateScale, separatePrimary) {
   if (!outcome) return undefined
   const mean=outcome.mean, p5=outcome.p5
   const savings=Number.isFinite(outcome.savings) ? outcome.savings :
@@ -691,7 +715,7 @@ function replayOutcomePoint(outcome, key, dimensions, rateScale) {
   if (savings > rateScale) return undefined
   const effort=dimensions===4?(Number.isFinite(outcome.effort) ? outcome.effort :
     Number.isFinite(outcome.log1pEffort) ? Math.expm1(outcome.log1pEffort) : undefined):undefined
-  return { key, mean, p5, savings, ...(effort===undefined?{}:{effort}) }
+  return { key, mean, p5, savings, ...(separatePrimary?{primaryMean:outcome.primaryMean,primaryP5:outcome.primaryP5}:{}), ...(effort===undefined?{}:{effort}) }
 }
 
 /** Compare the mathematically joint payoff with the active approximation on
@@ -721,12 +745,13 @@ export function compareJointPosteriorPayoffReplay(checkpoints, {
       randomSeed: randomSeed ?? checkpoint.randomSeed,
       replicateCount: replicateCount ?? checkpoint.replicateCount })
     if (!joint) return undefined
-    const dimensions=checkpoint.channels.length
+    const {dimensions,separatePrimary}=jointPayoffLayout(checkpoint.channels,checkpoint.axes,checkpoint.primaryQualityGate)
     const scorer=prepareJointOutcomeScoring(checkpoint.baselinePoints,dimensions,{
       objective:joint.objective,effortReference:checkpoint.effortReference,outcomeResolution,sourceBytes,sourceDurationSeconds,
+      primaryQualityGate:checkpoint.primaryQualityGate,separatePrimary,
     })
     const realizedGain=outcome=>{
-      const point=replayOutcomePoint(outcome,checkpoint.candidateKey,dimensions,checkpointRateScale)
+      const point=replayOutcomePoint(outcome,checkpoint.candidateKey,dimensions,checkpointRateScale,separatePrimary)
       const result=point&&scorer.score(point)
       return result?{feasible:result.feasible,raw:result.gain,signedRaw:result.signedGain,meaningful:result.meaningful===undefined?undefined:result.meaningful?result.gain:0}:undefined
     }
