@@ -324,8 +324,31 @@ it('normalizes binary-declared explicit presets without claiming device admissio
   expect(declaredPresetDomain('qsv_h265', qsv)).toEqual(['veryfast','faster','fast','medium','slow','slower','veryslow'])
   expect(declaredPresetDomain('svt_av1', '-preset <int> E..V....... (from -2 to 13) (default -2)'))
     .toEqual(Array.from({ length: 15 }, (_, i) => String(i - 1)))
+  const aom = '-cpu-used <int> E..V.....T. Quality/Speed ratio modifier (from 0 to 8) (default 1)'
+  const amf = `-preset <int> E..V....... Set the encoding quality preset (from -1 to 15) (default -1)
+    quality 0 E..V.......
+    balanced 5 E..V.......
+    speed 10 E..V.......
+    high_quality 15 E..V.......`
+  const av1Amf = `-preset <int> E..V....... Set the encoding quality preset (from -1 to 100) (default -1)
+    high_quality 0 E..V.......
+    quality 30 E..V.......
+    balanced 70 E..V.......
+    speed 100 E..V.......`
+  expect(declaredPresetDomain('libaom_av1', aom)).toEqual(Array.from({length:9},(_,i)=>String(i)))
+  expect(declaredPresetDomain('libaom_av1', aom.replace('-cpu-used','-preset'))).toEqual([])
+  expect(declaredPresetDomain('hevc_amf', amf)).toEqual(['quality','balanced','speed','high_quality'])
+  expect(declaredPresetDomain('av1_amf', av1Amf)).toEqual(['high_quality','quality','balanced','speed'])
   expect(declaredPresetDomain('nvenc_av1', 'Encoder help unavailable')).toEqual([])
   const input = { gpus: [{ id: 'gpu', vendor: 'NVIDIA' as const }], deviceEncoders: { gpu: ['nvenc_h265'] } }
+  const current = { gpus:[],deviceEncoders:{software:['libaom_av1']},
+    declaredPresetDomains:{libaom_av1:declaredPresetDomain('libaom_av1',aom)} }
+  expect(hasDeclaredPresetDomains(current.deviceEncoders,{})).toBe(false)
+  expect(hasDeclaredPresetDomains(current.deviceEncoders,{libaom_av1:['-1']})).toBe(false)
+  expect(hasDeclaredPresetDomains(current.deviceEncoders,current.declaredPresetDomains)).toBe(true)
+  expect(verifiedOptimizationDevices('av1',current)).toEqual([{encoder:'libaom_av1',declaredPresets:current.declaredPresetDomains.libaom_av1}])
+  // Binary declaration alone never admits an AMD adapter absent from the verified device list.
+  expect(verifiedOptimizationDevices('hevc',{...current,declaredPresetDomains:{...current.declaredPresetDomains,hevc_amf:declaredPresetDomain('hevc_amf',amf)}})).toEqual([])
   expect(hasDeclaredPresetDomains(input.deviceEncoders, undefined)).toBe(false)
   expect(hasDeclaredPresetDomains(input.deviceEncoders, { nvenc_h265: [] })).toBe(true)
   expect(verifiedOptimizationDevices('hevc', { ...input, declaredPresetDomains: { nvenc_h265: [] } })).toEqual([])

@@ -1374,6 +1374,19 @@ it('uses declared presets in the joint catalogue without widening quality bounds
   expect(snapshot.declaredPresetDomains.nvenc_h265.filter(preset => isPresetCoverageSeed('nvenc_h265', preset))).toEqual(['p4','p5','p6','p7'])
   expect(isPresetCoverageSeed('qsv_h265', 'veryfast')).toBe(false)
   expect(isPresetCoverageSeed('qsv_h265', 'medium')).toBe(true)
+  const softwareSnapshot = { gpus:[],deviceEncoders:{software:['libaom_av1']},
+    declaredPresetDomains:{libaom_av1:Array.from({length:9},(_,i)=>String(i))} }
+  const aom = verifiedOptimizationDevices('av1',softwareSnapshot)[0]
+  const aomExpanded = buildMeasuredSearchCatalogue(buildJointComparisonLadder('av1',[aom],true))
+  const aomLegacy = buildMeasuredSearchCatalogue(buildJointComparisonLadder('av1',[{encoder:aom.encoder}],true))
+  expect(new Set(aomExpanded.map(point=>point.preset))).toEqual(new Set(softwareSnapshot.declaredPresetDomains.libaom_av1))
+  expect(bounds(aomExpanded)).toEqual(bounds(aomLegacy))
+  expect(softwareSnapshot.declaredPresetDomains.libaom_av1.filter(preset=>isPresetCoverageSeed('libaom_av1',preset))).toEqual(['4','6','8'])
+  const amfSnapshot = {gpus:[{id:'gpu',vendor:'AMD' as const}],deviceEncoders:{gpu:['hevc_amf']},
+    declaredPresetDomains:{hevc_amf:['quality','balanced','speed','high_quality']}}
+  expect(new Set(buildJointComparisonLadder('hevc',verifiedOptimizationDevices('hevc',amfSnapshot),true).map(point=>point.preset)))
+    .toEqual(new Set(amfSnapshot.declaredPresetDomains.hevc_amf))
+  expect(isPresetCoverageSeed('hevc_amf','high_quality')).toBe(false)
   // The actual declared subset owns the catalogue: don't inject a P4 lane
   // absent from the declaration.
   expect(new Set(buildJointComparisonLadder('hevc', [{ ...device, declaredPresets: ['p1','p2'] }], true).map(point => point.preset)))

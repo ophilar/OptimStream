@@ -7,7 +7,7 @@ import { vmafIncludesCambi } from './OptimizationMetricContract.mjs'
 import { isComparableOptimStreamObservation, isOptimizationMetricBasis, sameOptimizationMetricContract, LEGACY_VMAF_MODEL, type OptimizationMetricBasis } from './OptimizationMetricBasis'
 import { isSdrVmafV1Model, type CambiEncoding } from './OptimizationMetricContract.mjs'
 import type { OptimizationEncoderPolicy } from '../../shared/optimizationEncoderPolicies'
-import { isNativeGrainControl, isMeasuredSoftwareEncoder, candidateControlApplies, parseMeasuredEncoderControl, enumerateMeasuredEncoderControlCombinations, measuredEncoderControlNeedsProbe, optimStreamQualityStep, optimStreamUsesNvenc, isPresetCoverageSeed, measuredOptimizationEncoderSpec, validMeasuredRateControl, NVENC_HEVC_CONSTQP, type MeasuredRateControlMode, type MeasuredEncoderControl, type OptimizationDevice } from './transcoding/OptimizationEncoderPolicy'
+import { isNativeGrainControl, isMeasuredSoftwareEncoder, candidateControlApplies, parseMeasuredEncoderControl, enumerateMeasuredEncoderControlCombinations, measuredEncoderControlNeedsProbe, optimStreamQualityStep, optimStreamUsesNvenc, isPresetCoverageSeed, measuredOptimizationEncoderSpec, NVENC_HEVC_CONSTQP, type MeasuredRateControlMode, type MeasuredEncoderControl, type OptimizationDevice } from './transcoding/OptimizationEncoderPolicy'
 
 import { APP_CONFIG } from '@main/config'
 import type { GrainPolicy } from './transcoding/GrainPolicy'
@@ -34,7 +34,7 @@ export { OPTIMIZATION_QUALITY_PROFILES, type OptimizationQualityProfile } from '
 // Version 36 binds model-aware active-picture geometry; version 37 binds encoded-side integrated CAMBI.
 // Version 38 binds stock seekable local decoding and mandatory verified native scoring references.
 export const MEASUREMENT_VERSION = 38
-export const OPTIMIZATION_SEARCH_VERSION = 92
+export const OPTIMIZATION_SEARCH_VERSION = 93
 export const OPTIMSTREAM_DEFAULT_SEARCH_BUDGET_MS = 5 * 60 * 1000
 /** Hard bound on expensive full-sample evaluations in each encoder/preset domain. */
 export const MAX_MEASURED_CANDIDATES_PER_PRESET = 5
@@ -798,19 +798,6 @@ export function buildMeasuredSearchCatalogue(points: CandidateEncodingParameters
     const step = optimStreamQualityStep(family.encoder, family.measuredRateControlMode)
     return Array.from({ length: (max - min) / step + 1 }, (_, index) => ({ ...family, quality: min + index * step }))
   })
-}
-
-export function isOptimStreamCatalogueCoordinate(
-  targetCodec: OptimizationVideoCodec,
-  point: CandidateEncodingParameters,
-): boolean {
-  if (!validMeasuredRateControl(point)) return false
-  const constrained = point.measuredRateControlMode === 'libaom-constrained-quality'
-  const key = candidateEncodingKey({ ...point, measuredBitDepth: undefined, measuredEncoderControl: undefined,
-    ...(constrained ? { measuredRateControlMode: undefined, measuredTargetRateKbps: undefined } : {}) })
-  const base = buildMeasuredSearchCatalogue(buildJointComparisonLadder(targetCodec, [point], true))
-  if (!base.some(row => candidateEncodingKey(row) === key)) return false
-  return !point.measuredEncoderControl || candidateControlApplies(point.encoder, point.measuredEncoderControl)
 }
 
 /** Expand registry-defined axes for every preset. Only an attempted lane runs admission. */

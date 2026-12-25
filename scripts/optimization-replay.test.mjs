@@ -3520,11 +3520,17 @@ test('native constrained-rate capture and replay preserve active targets, legal 
   for(const point of [{...pure,measuredTargetRateKbps:1000},{...constrained,measuredTargetRateKbps:0},{...constrained,encoder:'x265'}, {...constrained,quality:1.5}])
     assert.throws(()=>candidateEncodingKey(point),/Invalid measured rate-control identity/)
   await withPolicy(async policy=>{
-    const modules={eligibility:{verifiedOptimizationDevices:()=>[{encoder:'libaom_av1'}]},grain:{supportsGrainPolicyEncoder:()=>true}}
+    const modules={eligibility:{verifiedOptimizationDevices:()=>[{encoder:'libaom_av1',declaredPresets:['0','1','2','3','4','5','6','7','8']}]},grain:{supportsGrainPolicyEncoder:()=>true}}
     const options={targetCodecs:['av1'],snapshot:{},fingerprint:'fixture',encoderPolicy:'software',nativeBitDepth:10,metricDomain:'sdr',grainPolicy:'preserve',legacyCapture:false,capturePoints:catalogue}
     const legal=buildLocalSearchCatalogue(policy,modules,options)
     assert.deepEqual(resolveBenchmarkCapturePoints(policy,legal,catalogue,10).map(candidateEncodingKey),catalogue.map(candidateEncodingKey))
-    assert.throws(()=>buildLocalSearchCatalogue(policy,modules,{...options,capturePoints:[{...constrained,measuredBitDepth:8}]}),/outside the verified native encoder catalogue/)
+    const newlyDeclared={...constrained,preset:'0'}
+    const declaredCatalogue=buildLocalSearchCatalogue(policy,modules,{...options,capturePoints:[newlyDeclared]})
+    assert.deepEqual(resolveBenchmarkCapturePoints(policy,declaredCatalogue,[newlyDeclared],10).map(candidateEncodingKey),[candidateEncodingKey(newlyDeclared)])
+    for(const point of [{...constrained,measuredBitDepth:8},{...constrained,preset:'9'},
+      {...constrained,quality:64},{...constrained,measuredTargetRateKbps:0},
+      {...constrained,measuredEncoderControl:'aom-grain-4'},{...constrained,gpuId:'gpu'}])
+      assert.throws(()=>buildLocalSearchCatalogue(policy,modules,{...options,capturePoints:[point]}),/outside the verified native encoder catalogue/)
     const ordinary=buildLocalSearchCatalogue(policy,modules,{...options,capturePoints:undefined})
     assert.ok(ordinary.length>0&&ordinary.every(p=>p.measuredTargetRateKbps===undefined))
   })

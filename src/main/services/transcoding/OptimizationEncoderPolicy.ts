@@ -227,20 +227,23 @@ export function supportsMeasuredOptimizationEncoder(encoder: string): boolean {
  * This is not a promise that a preset works for a particular adapter/input. */
 export function usesDeclaredPresetDomain(encoder: string): boolean {
   return optimStreamUsesNvenc(encoder) || encoder === 'qsv_h265' ||
-    encoder === 'qsv_av1' || encoder === 'svt_av1'
+    encoder === 'qsv_av1' || encoder === 'svt_av1' || encoder === 'libaom_av1' ||
+    encoder === getHardwareEncoder('AMD', 'hevc') || encoder === getHardwareEncoder('AMD', 'av1')
 }
 
 export function declaredPresetDomain(encoder: string, help: string): string[] {
   if (!usesDeclaredPresetDomain(encoder)) return []
   const lines = help.split(/\r?\n/)
-  const index = lines.findIndex(line => /^\s*-preset\s+<int>\s/.test(line))
+  const declaration = encoder === 'libaom_av1' ? /^\s*-cpu-used\s+<int>\s/ : /^\s*-preset\s+<int>\s/
+  const index = lines.findIndex(line => declaration.test(line))
   if (index < 0) return []
   const option = lines[index]
   const range = /\(from (-?\d+) to (-?\d+)\)/.exec(option)
   if (!range) return []
   const min = Number(range[1]), max = Number(range[2])
   if (!Number.isSafeInteger(min) || !Number.isSafeInteger(max) || max < min) return []
-  if (encoder === 'svt_av1') {
+  if (encoder === 'svt_av1' || encoder === 'libaom_av1') {
+    if (encoder === 'libaom_av1' && min < 0) return []
     // Exclude the declared negative default sentinel, not other explicit
     // integers in the binary's own range. Real-input admission still applies.
     const defaultValue = /\(default (-?\d+)\)/.exec(option)
@@ -277,6 +280,7 @@ export function hasDeclaredPresetDomains(
       // substitute guessed presets for that device in a real snapshot.
       return Array.isArray(values) && new Set(values).size === values.length && values.every(value =>
         typeof value === 'string' && (encoder === 'svt_av1' ? /^(0|-?[1-9]\d*)$/.test(value) :
+          encoder === 'libaom_av1' ? /^(0|[1-9]\d*)$/.test(value) && Number.isSafeInteger(Number(value)) :
           optimStreamUsesNvenc(encoder) ? /^p[1-9]\d*$/.test(value) : /^[a-z][a-z0-9_-]*$/.test(value)))
     })
 }

@@ -6,7 +6,7 @@ import { createOptimStreamScratch, createOptimStreamOutputStage, pruneOptimStrea
 import path from 'node:path'
 import { admitCompletedReviewCheckpoint } from './optimstream-review-resume.mjs'
 import { protocolVersion } from '../src/shared/optimstream-protocol.mjs'
-import { hashOptimStreamSourceIdentity, resolveOptimStreamSourceIdentity, optimStreamSourceKey, sameOptimStreamSourceStat, optimStreamMeasurementKey, optimStreamMeasurementScope, optimStreamCommandFingerprint, candidateEncodingKey } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
+import { hashOptimStreamSourceIdentity, resolveOptimStreamSourceIdentity, optimStreamSourceKey, sameOptimStreamSourceStat, optimStreamMeasurementKey, optimStreamMeasurementScope, optimStreamCommandFingerprint, candidateEncodingKey, validMeasuredRateControl } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
 import { createOptimizationOutcomeResolution, describeQualityOutcomeTopology } from '../src/main/services/OptimizationOutcomeResolution.mjs'
 import { optimizationQualityReviewPolicyFor } from '../src/main/config/OptimizationQualityReviewPolicy.mjs'
 import { sameOptimizationMetricContract, vmafIncludesCambi, isNativeVmafModel } from '../src/main/services/OptimizationMetricContract.mjs'
@@ -1830,7 +1830,7 @@ export function buildLocalSearchCatalogue(policy, modules, { targetCodecs, snaps
     for (const point of capturePoints.filter(p => p.measuredRateControlMode === 'libaom-constrained-quality')) {
       const base = { ...point, measuredBitDepth: nativeBitDepth, measuredRateControlMode: undefined, measuredTargetRateKbps: undefined }
       if (point.measuredBitDepth !== undefined && point.measuredBitDepth !== nativeBitDepth ||
-          !policy.isOptimStreamCatalogueCoordinate('av1', point) || !native.has(policy.candidateEncodingKey(base)))
+          !validMeasuredRateControl(point) || !native.has(policy.candidateEncodingKey(base)))
         throw new Error('Constrained capture coordinate is outside the verified native encoder catalogue')
       catalogue.push({ ...point, measuredBitDepth: nativeBitDepth })
     }
