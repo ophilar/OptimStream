@@ -279,15 +279,17 @@ it('rejects invalid duration evidence before invoking the full-file decode bound
   source.video={...source.video!,durationMs:100_000,timestampPrecisionMs:1}
   const output={...source,video:{...source.video,durationMs:90_000}}
   let decodeRuns=0
+  let invocation: { args: string[]; progress?: 'ffmpeg' } | undefined
   const request={sourceAnalysis:source,timingAnalysis:source,outputAnalysis:output,
     options:{optimizationMode:'remux_only' as const},params:{encoder:'copy'},binary:'ffmpeg',outputPath:'unused.mkv',
-    runner:{run:async()=>{decodeRuns++;return ''}}}
+    runner:{run:async(_binary:string,args:string[],_signal?:AbortSignal,_cwd?:string,_diag?:(chunk:Buffer)=>void,progress?:'ffmpeg')=>{decodeRuns++;invocation={args,progress};return ''}}}
   await expect(verifyCompletedOutputStreams(request)).rejects.toThrow(/duration/)
   expect(decodeRuns).toBe(0)
   await expect(verifyCompletedOutputStreams({...request,outputAnalysis:{...output,video:{...output.video,durationMs:NaN}}})).rejects.toThrow(/timestamp/)
   expect(decodeRuns).toBe(0)
   await expect(verifyCompletedOutputStreams({...request,outputAnalysis:source})).resolves.toEqual({sourceVideoDurationMs:100_000,streamPlan:{audioStreamIndexes:[],subtitleStreamIndexes:[],defaultSubtitle:'preserve'}})
   expect(decodeRuns).toBe(1)
+  expect(invocation).toEqual({ args: ['-nostdin','-nostats','-progress','pipe:1','-v','error','-xerror','-err_detect','explode','-i','unused.mkv','-map','0:V:0','-map','0:a?','-f','null','-'], progress:'ffmpeg' })
   const audio={index:1,codec:'aac',channels:2,language:'eng',isDefault:true,hasObjectAudio:false,durationMs:100_000,timestampPrecisionMs:1}
   const withAudio={...source,audioTracks:[audio]}
   await expect(verifyCompletedOutputStreams({...request,sourceAnalysis:withAudio,timingAnalysis:withAudio,

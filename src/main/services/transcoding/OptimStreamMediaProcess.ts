@@ -47,6 +47,39 @@ export function isMediaDecodeFailure(error: unknown): error is MediaProcessExitE
     /invalid data found|error while decoding|error submitting a packet|corrupt(?:ed)? (?:frame|packet)|invalid nal unit|invalid frame/i.test(error.stderr)
 }
 
+export const FFMPEG_PROGRESS_ARGS = ['-nostdin', '-nostats', '-progress', 'pipe:1'] as const
+
+/** Canonical FFmpeg stdout parser. Only increasing timeline/frame counters
+ * refresh process liveness; repeated status, diagnostics and partial rows do not. */
+export function createFfmpegProgressReader(onProgress?: (progress: {
+  outputTimeUs: number; fps?: number; speed?: string
+}) => void): (chunk: Buffer, heartbeat: () => void) => void {
+  let pending = ''
+  let outputTimeUs = -Infinity
+  let frame = -1
+  let fps: number | undefined
+  let speed: string | undefined
+  return (chunk, heartbeat) => {
+    const lines = (pending + chunk.toString()).split(/\r?\n/)
+    pending = lines.pop()!
+    if (pending.length > 8192) throw new Error('Malformed FFmpeg progress stream')
+    for (const line of lines) {
+      const [key, value] = line.split('=', 2)
+      if (key === 'out_time_us' && value?.trim() && Number.isFinite(Number(value)) && Number(value) > outputTimeUs) {
+        outputTimeUs = Number(value)
+        heartbeat()
+      }
+      if (key === 'frame' && value?.trim() && Number.isSafeInteger(Number(value)) && Number(value) > frame) {
+        frame = Number(value)
+        heartbeat()
+      }
+      if (key === 'fps' && Number.isFinite(Number(value))) fps = Number(value)
+      if (key === 'speed' && value?.endsWith('x')) speed = value.trim()
+      if (key === 'progress') onProgress?.({ outputTimeUs, fps, speed })
+    }
+  }
+}
+
 type MediaProcessMonitoring = {
   onStdout?: (chunk: Buffer, heartbeat: () => void) => void
   onStderr?: (chunk: Buffer) => void
@@ -112,7 +145,7 @@ export async function runOptimStreamMediaProcess(binary: string, args: readonly 
   const { inactivityTimeoutMs, onStdout, onStderr, stderrTailBytes, processGroup } = monitoring
   if (processGroup && process.platform === 'win32') throw new Error('External process-group supervision requires Unix; Windows Job Object qualification is pending')
   if (inactivityTimeoutMs !== undefined && (!onStdout || !Number.isSafeInteger(inactivityTimeoutMs) || inactivityTimeoutMs <= 0)) {
-    throw new Error('An FFmpeg progress watchdog requires a positive interval and a progress reader')
+    throw new Error('A media progress watchdog requires a positive interval and a progress reader')
   }
   if (onStderr && !(Number.isSafeInteger(stderrTailBytes) && stderrTailBytes! > 0 && stderrTailBytes! <= MAX_DIAGNOSTIC_BYTES)) {
     throw new Error('Streamed media diagnostics require a bounded error tail')
@@ -180,7 +213,7 @@ export async function runOptimStreamMediaProcess(binary: string, args: readonly 
     const heartbeat = () => {
       if (failure || inactivityTimeoutMs === undefined) return
       if (idleTimer) idleTimer.refresh()
-      else idleTimer = setTimeout(() => stop(new Error('FFmpeg stopped advancing its output timeline')), inactivityTimeoutMs)
+      else idleTimer = setTimeout(() => stop(new Error('Media process stopped advancing')), inactivityTimeoutMs)
     }
     heartbeat()
     const collect = (stream: Buffer[]) => (chunk: Buffer) => {

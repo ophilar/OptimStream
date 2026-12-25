@@ -12,6 +12,17 @@ function scan(rows: string[]) {
   return accumulator.finishWithBitrate()
 }
 
+it('reports progress only for complete accepted packet rows', () => {
+  const acc = new StreamByteAccumulator(0)
+  expect(acc.write(normal[0].slice(0, 19))).toBe(0)
+  expect(acc.write(normal[0].slice(19) + '\n\n')).toBe(1)
+  expect(acc.write(normal[1] + '\n' + normal[2] + '\n' + normal[3])).toBe(2)
+  expect(acc.write('')).toBe(0)
+  expect(acc.finishWithBitrate().streamBytes).toEqual({ 0: 4000 })
+  const malformed = new StreamByteAccumulator()
+  expect(() => malformed.write('packet|stream_index=x|size=1\n')).toThrow(/Invalid/)
+})
+
 it('preserves complete target bitrate and independent byte and timing evidence', () => {
   const complete = scan([...normal, 'packet|stream_index=1|pts=0|duration=1|duration_time=N/A|size=100'])
   expect(complete.streamBytes).toEqual({0:12000, 1:100})

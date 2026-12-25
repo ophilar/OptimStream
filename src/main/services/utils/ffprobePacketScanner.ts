@@ -1,4 +1,5 @@
 import { access, realpath, stat } from 'node:fs/promises'
+import { APP_CONFIG } from '@main/config'
 import { constants } from 'node:fs'
 import { PathUtils } from './PathUtils'
 import path from 'node:path'
@@ -76,7 +77,12 @@ export async function scanFFprobePacketMetrics(executable: string, filePath: str
   signal?.throwIfAborted()
   const args = [...packetArgs(options), filePath]
   const accumulator = new StreamByteAccumulator(videoStreamIndex, options.orderedVideoStreamIndex, options.orderedRetainedStreamIndexes,options.ac3HeaderStreamIndex)
-  const { stderr } = await runOptimStreamMediaProcess(executable, args, signal, undefined, { onStdout: chunk => accumulator.write(chunk.toString()) })
+  const { stderr } = await runOptimStreamMediaProcess(executable, args, signal, undefined, {
+    inactivityTimeoutMs: APP_CONFIG.transcoding.encodeProgressWatchdogMs,
+    onStdout(chunk, heartbeat) {
+      if (accumulator.write(chunk.toString()) > 0) heartbeat()
+    },
+  })
   if (stderr.trim()) throw new Error(stderr.trim())
   return accumulator.finishWithBitrate()
 }

@@ -3,7 +3,7 @@ import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { GRAIN_REMOVAL_FILTER } from '@main/services/transcoding/GrainPolicy'
 import { resolve } from 'node:path'
-import { MediaProcessExitError, OptimStreamTerminationError, createMediaProcessDeadlineSignal, runOptimStreamMediaProcess } from '@main/services/transcoding/OptimStreamMediaProcess'
+import { MediaProcessExitError, OptimStreamTerminationError, createMediaProcessDeadlineSignal, createFfmpegProgressReader, runOptimStreamMediaProcess } from '@main/services/transcoding/OptimStreamMediaProcess'
 import { createOptimizationDeviceScheduler, runOptimizationProbeBatch } from '@main/services/OptimizationEngine'
 import { FfmpegMeasuredSampleEncoder } from '@main/services/transcoding/MeasuredSampleEncoder'
 import { FfmpegFrameMetricScorer, VmafxFrameMetricScorer } from '@main/services/transcoding/FrameMetricScorer'
@@ -1529,16 +1529,34 @@ it('honors one explicitly budgeted media lifetime without a hidden per-child cap
 it('an explicit deadline still bounds real progressing and stalled child processes', async () => {
   const signal = createMediaProcessDeadlineSignal(1200)
   const pending = runOptimStreamMediaProcess(process.execPath,
-    ['-e', "let n=0;setInterval(()=>console.log(++n),40)"], signal, undefined,
-    { inactivityTimeoutMs: 1000, onStdout: (_chunk, heartbeat) => heartbeat() })
+    ['-e', "let n=0;setInterval(()=>console.log('frame='+ ++n),40)"], signal, undefined,
+    { inactivityTimeoutMs: 1000, onStdout: createFfmpegProgressReader() })
   await expect(pending).rejects.toBeInstanceOf(DOMException)
   expect(signal.aborted).toBe(true)
   const generous = createMediaProcessDeadlineSignal(4000)
   await expect(runOptimStreamMediaProcess(process.execPath,
-    ['-e', "setInterval(()=>console.log('unchanged'),40)"], generous, undefined,
-    { inactivityTimeoutMs: 500, onStdout: () => {} })).rejects.toThrow(/stopped advancing/)
+    ['-e', "setInterval(()=>console.log('frame=1\\nprogress=continue'),40)"], generous, undefined,
+    { inactivityTimeoutMs: 500, onStdout: createFfmpegProgressReader() })).rejects.toThrow(/stopped advancing/)
   expect(generous.aborted).toBe(false)
 })
+it('accepts advancing FFmpeg progress across chunks, not repeated status', async () => {
+  let progress = 0
+  const read = createFfmpegProgressReader(() => progress++)
+  let heartbeats = 0
+  const beat = () => heartbeats++
+  read(Buffer.from('fra'), beat)
+  expect(heartbeats).toBe(0)
+  read(Buffer.from('me=1\r\nframe=1\nout_time_us=40000\nprogress=continue\n'), beat)
+  expect(heartbeats).toBe(2)
+  expect(progress).toBe(1)
+  read(Buffer.from('frame=0\nout_time_us=40000\nframe=2.5\nprogress=continue\n'), beat)
+  expect(heartbeats).toBe(2)
+  expect(progress).toBe(2)
+  await expect(runOptimStreamMediaProcess(process.execPath,
+    ['-e', "let n=0;const t=setInterval(()=>{console.log('frame='+ ++n);if(n===15)clearInterval(t)},60)"],
+    undefined, undefined, { inactivityTimeoutMs: 500, onStdout: createFfmpegProgressReader() })).resolves.toBeDefined()
+})
+
 it('preserves the ordinary media cap and error tail when native diagnostics stream', async () => {
   const child = ['-e', "process.stderr.write('z'.repeat(5 * 1024 * 1024) + ' final diagnostic', () => { process.exitCode = 23 })"]
   await expect(runOptimStreamMediaProcess(process.execPath,child)).rejects.toThrow(/exceeded 4 MiB/)

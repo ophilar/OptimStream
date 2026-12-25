@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import { FFMPEG_PROGRESS_ARGS } from './OptimStreamMediaProcess'
 import type { FileAnalysisResult } from '../MediaFileAnalyzer'
 import type { TranscodingParams } from '../TranscodingService'
 import type { MeasurementProcessRunner, OutputQualityVerificationResult } from '../MeasuredOptimizationService'
@@ -238,7 +239,7 @@ export async function verifyCompletedOutputStreams(request: {
     const toleranceMs = converted ? 2 * (output.codec === 'aac' ? 1024 : 1536) * 1000 / output.sampleRate! : Math.max(source.timestampPrecisionMs, output.timestampPrecisionMs)
     if (Math.abs(source.durationMs - output.durationMs) > toleranceMs) throw new RetainedStreamVerificationError(`Audio stream ${sourceIndex} duration changed beyond its timestamp or coded sample precision`)
   }
-  await request.runner.run(request.binary, ['-v', 'error', '-xerror', '-err_detect', 'explode', '-i', request.outputPath,
-    '-map', '0:V:0', '-map', '0:a?', '-f', 'null', '-'], request.signal)
+  await request.runner.run(request.binary, [...FFMPEG_PROGRESS_ARGS, '-v', 'error', '-xerror', '-err_detect', 'explode', '-i', request.outputPath,
+    '-map', '0:V:0', '-map', '0:a?', '-f', 'null', '-'], request.signal, undefined, undefined, 'ffmpeg')
   return { sourceVideoDurationMs: sourceVideo.durationMs, streamPlan }
 }

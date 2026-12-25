@@ -360,10 +360,13 @@ export class StreamByteAccumulator {
     }
   }
 
-  write(chunk: string): void {
+  /** Progress is the number of complete parsed packet rows, not bytes received. */
+  write(chunk: string): number {
     const lines = (this.pendingLine + chunk).split(/\r?\n/)
     this.pendingLine = lines.pop() ?? ''
-    for (const line of lines) this.addLine(line)
+    let accepted = 0
+    for (const line of lines) if (this.addLine(line)) accepted++
+    return accepted
   }
 
   finish(): Record<number, number> {
@@ -387,7 +390,7 @@ export class StreamByteAccumulator {
       ...(this.orderedRetained.size?{orderedRetainedPacketIdentities}:{}) }
   }
 
-  private addLine(line: string): void {
+  private addLine(line: string): boolean {
     let ac3Header:string|undefined
     if(this.ac3HeaderStreamIndex!==undefined&&line.trim()){
       // The AC3-only FFprobe scope emits an escaped hexdump followed by its
@@ -400,7 +403,7 @@ export class StreamByteAccumulator {
       line=line.slice(0,start)+line.slice(end)
     }
     const record = parsePacketByteLine(line,this.orderedRetained.size>0)
-    if (!record) return
+    if (!record) return false
     addPacketByteRecord(this.totals, record)
     if (record.streamIndex === this.orderedVideoStreamIndex) this.orderedVideo?.add(record)
     if(this.ac3HeaderStreamIndex!==undefined&&record.streamIndex!==this.ac3HeaderStreamIndex)throw new Error('Unexpected stream in scoped AC3 proof')
@@ -431,5 +434,6 @@ export class StreamByteAccumulator {
       this.bitrate = new PacketBitrateAccumulator()
     }
     if (record.streamIndex === this.targetVideoStreamIndex) this.bitrate?.add(record)
+    return true
   }
 }

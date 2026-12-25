@@ -2,7 +2,7 @@ import * as fs from 'node:fs/promises'
 import { APP_CONFIG } from '@main/config'
 import { PathUtils } from '../utils/PathUtils'
 import { ensureOptimStreamWindowsAffinity, withOptimStreamCpuBudget } from './FfmpegCpuBudget'
-import { MediaProcessExitError, runOptimStreamMediaProcess } from './OptimStreamMediaProcess'
+import { createFfmpegProgressReader, FFMPEG_PROGRESS_ARGS, MediaProcessExitError, runOptimStreamMediaProcess } from './OptimStreamMediaProcess'
 
 export class TranscodeError extends Error {
   constructor(message: string, public readonly exitCode?: number, public readonly stderr?: string) {
@@ -77,44 +77,21 @@ export class FfmpegFullFileEncoder implements FullFileEncoder {
     }
     if (outputLimit !== undefined) poll = setTimeout(checkOutput, 1000)
 
-    let pending = ''
-    let outputTimeUs = -Infinity
-    let frame = -1
-    let fps: number | undefined
-    let speed: string | undefined
     try {
       await runOptimStreamMediaProcess(binary, withOptimStreamCpuBudget([
-        '-nostdin', '-nostats', '-progress', 'pipe:1', ...args,
+        ...FFMPEG_PROGRESS_ARGS, ...args,
       ]), lifetime, undefined, {
         inactivityTimeoutMs: APP_CONFIG.transcoding.encodeProgressWatchdogMs,
         stderrTailBytes: 256 * 1024,
-        onStdout(chunk, heartbeat) {
-          const lines = (pending + chunk.toString()).split(/\r?\n/)
-          pending = lines.pop()!
-          if (pending.length > 8192) throw new TranscodeError('Malformed FFmpeg progress stream')
-          for (const line of lines) {
-            const [key, value] = line.split('=', 2)
-            if (key === 'out_time_us' && value?.trim() && Number.isFinite(Number(value)) && Number(value) > outputTimeUs) {
-              outputTimeUs = Number(value)
-              heartbeat()
-            }
-            if (key === 'frame' && value?.trim() && Number.isFinite(Number(value)) && Number(value) > frame) {
-              frame = Number(value)
-              heartbeat()
-            }
-            if (key === 'fps' && Number.isFinite(Number(value))) fps = Number(value)
-            if (key === 'speed' && value?.endsWith('x')) speed = value.trim()
-            if (key === 'progress') {
-              const elapsedSeconds = Math.max(0, outputTimeUs / 1_000_000)
-              const durationSeconds = durationMs === undefined ? 0 : durationMs / 1000
-              const rate = Number.parseFloat(speed ?? '')
-              const secondsLeft = rate > 0 && durationSeconds > elapsedSeconds ? (durationSeconds - elapsedSeconds) / rate : undefined
-              const eta = secondsLeft === undefined ? undefined : `${Math.floor(secondsLeft / 60)}m ${Math.floor(secondsLeft % 60)}s`
-              onProgress?.({ percent: durationSeconds ? Math.min(99.9, elapsedSeconds * 100 / durationSeconds) : 0,
-                fps, speed, eta, status: 'encoding' })
-            }
-          }
-        },
+        onStdout: createFfmpegProgressReader(({ outputTimeUs, fps, speed }) => {
+          const elapsedSeconds = Math.max(0, outputTimeUs / 1_000_000)
+          const durationSeconds = durationMs === undefined ? 0 : durationMs / 1000
+          const rate = Number.parseFloat(speed ?? '')
+          const secondsLeft = rate > 0 && durationSeconds > elapsedSeconds ? (durationSeconds - elapsedSeconds) / rate : undefined
+          const eta = secondsLeft === undefined ? undefined : `${Math.floor(secondsLeft / 60)}m ${Math.floor(secondsLeft % 60)}s`
+          onProgress?.({ percent: durationSeconds ? Math.min(99.9, elapsedSeconds * 100 / durationSeconds) : 0,
+            fps, speed, eta, status: 'encoding' })
+        }),
       })
       return true
     } catch (error) {

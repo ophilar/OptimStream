@@ -7,7 +7,7 @@ import { candidateEncodingKey, findLongestContinuousLowVmafRun, getImpossibleQua
 import { getErrorMessage } from './utils/errorUtils'
 import { requireFfmpegFilters, parseFfmpegFilterNames, ffmpegVersionEvidence } from './transcoding/FfmpegFilterCapabilities'
 import { ensureOptimStreamWindowsAffinity, withOptimStreamCpuBudget, withSingleThreadX265Pool } from './transcoding/FfmpegCpuBudget'
-import { isMediaDecodeFailure, MediaProcessExitError, OptimStreamTerminationError, runOptimStreamMediaProcess, scopeLocalMediaInputs } from './transcoding/OptimStreamMediaProcess'
+import { createFfmpegProgressReader, isMediaDecodeFailure, MediaProcessExitError, OptimStreamTerminationError, runOptimStreamMediaProcess, scopeLocalMediaInputs } from './transcoding/OptimStreamMediaProcess'
 export { runOptimStreamMediaProcess, scopeLocalMediaInputs, withSingleThreadX265Pool }
 export { createMediaProcessDeadlineSignal } from './transcoding/OptimStreamMediaProcess'
 export { isMediaDecodeFailure } from './transcoding/OptimStreamMediaProcess'
@@ -46,19 +46,27 @@ export function isBuiltinVmafxFrameMetricScorer(scorer:unknown):boolean {
 }
 
 export interface MeasurementProcessRunner {
-  run(binary: string, args: string[], signal?: AbortSignal, cwd?: string, onDiagnosticChunk?: (chunk: Buffer) => void): Promise<string>
+  run(binary: string, args: string[], signal?: AbortSignal, cwd?: string, onDiagnosticChunk?: (chunk: Buffer) => void, progress?: 'ffmpeg'): Promise<string>
 }
 
 export class ChildProcessMeasurementRunner implements MeasurementProcessRunner {
   private readonly scopedStockInputs: boolean
   constructor(scopedStockInputs=false) { this.scopedStockInputs=scopedStockInputs }
-  async run(binary: string, args: string[], signal?: AbortSignal, cwd?: string, onDiagnosticChunk?: (chunk: Buffer) => void): Promise<string> {
+  async run(binary: string, args: string[], signal?: AbortSignal, cwd?: string, onDiagnosticChunk?: (chunk: Buffer) => void, progress?: 'ffmpeg'): Promise<string> {
     signal?.throwIfAborted()
     await ensureOptimStreamWindowsAffinity()
     signal?.throwIfAborted()
     const { stdout, stderr } = await runOptimStreamMediaProcess(
       PathUtils.resolveExecutablePath(binary), withOptimStreamCpuBudget(this.scopedStockInputs?scopeLocalMediaInputs(args):args), signal, cwd,
-      onDiagnosticChunk ? { onStderr: onDiagnosticChunk, stderrTailBytes: 64 * 1024 } : undefined,
+      {
+        ...(onDiagnosticChunk ? { onStderr: onDiagnosticChunk, stderrTailBytes: 64 * 1024 } : {}),
+        // This mode consumes FFmpeg's stdout progress protocol; no caller
+        // that parses ordinary stdout may opt into it.
+        ...(progress === 'ffmpeg' ? {
+          inactivityTimeoutMs: APP_CONFIG.transcoding.encodeProgressWatchdogMs,
+          onStdout: createFfmpegProgressReader(),
+        } : {}),
+      },
     )
     return stdout + stderr
   }
