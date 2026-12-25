@@ -1,6 +1,6 @@
 import { dispatchBudgetBlock as optimStreamDispatchBudgetBlock, paretoEnvelope as sharedParetoEnvelope, paretoCoverGap, normalizedParetoGap, normalCdf, logNormalCdf, conditionalGaussian, boundedExpectedImprovement, logBoundedExpectedImprovement, softWithinGroupSlope, createCovarianceFactor, fitCensoredGaussianSteps, logCostAwareImprovement, prefersAcquisition, type CovarianceFactor, uncoveredParetoBoxes, prepareParetoGain, bayesianProbeValue, twoStepNetUpperBound, positiveGainUpperBound, preparePositiveParetoPayoffBound, twoStepParetoValuesSteps, twoStepParetoRefinementSteps, type ParetoRefinementOptions, type ParetoRefinementResult, type GaussianUtilityAxis, covarianceToCorrelation, estimateConditionalJointOutcomeCovariance, type ConditionalJointOutcomeCovariance } from '@fluxcommon/optimization'
 export { logNormalCdf, lowerBoundGaussianUpdate } from '@fluxcommon/optimization'
-import { selectRecommendationAction, prepareAnchoredReplacementGain, selectAnchoredRecommendationSet, prepareJointQualityDiscovery, evaluateJointPosteriorHypervolumePayoff, estimateTitleMarginalUtilityRate, estimatedEconomicBound, widenWithPairedDiscrepancy, expectedGainWithMatchedOutputErrors, type MatchedOutputErrorModel, meetsPrimaryQualityGate, recommendationQuality, recommendationVideoRate, recommendationEncodeEffort, collapseEquivalentRecommendationPoints, type PairedDiscrepancy, type RecommendationRefinementReceipt, type RecommendationQualityBasis, type PrimaryQualityGate, type MarginalUtilityReceipt, type MarginalUtilityTrajectory } from './OptimStreamRecommendationSet.mjs'
+import { selectRecommendationAction, prepareAnchoredReplacementGain, selectAnchoredRecommendationSet, prepareJointQualityDiscovery, prepareJointPosteriorHypervolumePayoff, estimateTitleMarginalUtilityRate, estimatedEconomicBound, widenWithPairedDiscrepancy, expectedGainWithMatchedOutputErrors, type MatchedOutputErrorModel, meetsPrimaryQualityGate, recommendationQuality, recommendationVideoRate, recommendationEncodeEffort, collapseEquivalentRecommendationPoints, type PairedDiscrepancy, type RecommendationRefinementReceipt, type RecommendationQualityBasis, type PrimaryQualityGate, type MarginalUtilityReceipt, type MarginalUtilityTrajectory } from './OptimStreamRecommendationSet.mjs'
 import { vmafIncludesCambi, isComparableOptimStreamObservation } from './OptimizationMetricContract.mjs'
 import { minimumMeaningfulSavingsBytes, minimumMeaningfulEncodeSeconds, type OptimizationOutcomeResolution } from './OptimizationOutcomeResolution.mjs'
 import { isSourceContentDescriptor, type SourceContentDescriptor } from './transcoding/MeasuredSamplePlan.ts'
@@ -908,6 +908,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
   // Shared payoff construction for cold first admission, quality discovery
   // and replacement. Ordinary first admission uses the same deterministic
   // quadrature as its common marginal numerical upper bound.
+  const preparedPayoffs = new Map<string,ReturnType<typeof prepareJointPosteriorHypervolumePayoff>>()
   const buildJointPayoffShadow = (candidateKey: string, channels: readonly GaussianUtilityAxis[],
     probeSeconds: number, objective: 'quality-discovery' | 'anchored-replacement', effortReference?: number, primary?: readonly Gaussian[]) => {
     if (!scope || !(scope.sourceRate > 0) || (objective === 'anchored-replacement' && !jointReplacementPoints.length) ||
@@ -940,11 +941,17 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
         ...(policy.jointPayoffIntegration.seed === undefined ? {} : { randomSeed: policy.jointPayoffIntegration.seed }),
       } : {}),
     }
-    const payoff = evaluateJointPosteriorHypervolumePayoff({
-      ...replayInputs,
-      sourceBytes: resolution?.sourceBytes,
-      sourceDurationSeconds: resolution?.sourceDurationSeconds,
-      outcomeResolution: resolution,
+    const preparationKey=JSON.stringify([objective,predictiveChannels.length,effortReference])
+    if(!preparedPayoffs.has(preparationKey)){
+      preparedPayoffs.set(preparationKey,prepareJointPosteriorHypervolumePayoff({
+        ...replayInputs,channelCount:predictiveChannels.length,
+        sourceBytes: resolution?.sourceBytes,
+        sourceDurationSeconds: resolution?.sourceDurationSeconds,
+        outcomeResolution: resolution,
+      }))
+    }
+    const payoff = preparedPayoffs.get(preparationKey)?.({
+      candidateKey,channels:replayInputs.channels,costSeconds:probeSeconds,randomSeed:replayInputs.randomSeed,
     })
     return payoff ? { ...payoff, replayInputs } : undefined
   }

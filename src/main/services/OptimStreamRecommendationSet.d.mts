@@ -137,6 +137,12 @@ export function evaluateJointPosteriorHypervolumePayoff(options: {
   statisticalCoverage: false
   optimalityCertified: false
 } | undefined
+export function prepareJointPosteriorHypervolumePayoff(options:
+  Omit<Parameters<typeof evaluateJointPosteriorHypervolumePayoff>[0], 'candidateKey' | 'channels' | 'costSeconds' | 'randomSeed'> &
+  { channelCount: number }):
+  ((options: Pick<Parameters<typeof evaluateJointPosteriorHypervolumePayoff>[0], 'candidateKey' | 'channels' | 'costSeconds' | 'randomSeed'>) =>
+    ReturnType<typeof evaluateJointPosteriorHypervolumePayoff>) | undefined
+
 export function compareJointPosteriorPayoffReplay(checkpoints: readonly {
   objective?: 'quality-discovery' | 'anchored-replacement'
   checkpointId?: string | number

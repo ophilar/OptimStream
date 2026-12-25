@@ -1,5 +1,5 @@
 import { paretoEnvelope, uncoveredParetoBoxes, prepareParetoGain, normalCdf, estimateJointOutcomeCovariance,
-  covarianceToCorrelation, evaluateJointGaussianPayoff, paretoHypervolume, marginalHypervolume as marginal,
+  covarianceToCorrelation, prepareJointGaussianPayoff, paretoHypervolume, marginalHypervolume as marginal,
   prepareMarginalHypervolume } from '@fluxcommon/optimization'
 import { meaningfulSavingsDifference, meaningfulEncodeTimeDifference, meaningfulQualityDifference,
   minimumMeaningfulSavingsBytes, minimumMeaningfulEncodeSeconds, materiallyImprovesOutcome } from './OptimizationOutcomeResolution.mjs'
@@ -630,31 +630,34 @@ function integrateJointRecommendationPayoff(integrate, replicateCount, sampleCou
  * dependence. `outcomeResolution` is caller-supplied; absent means raw payoff
  * only and no invented materiality policy.
  */
-function jointPayoffLayout(channels, axes, primaryQualityGate) {
+function jointPayoffLayout(channelCount, axes, primaryQualityGate) {
   if(primaryQualityGate&&(!axes||![primaryQualityGate.vmafMean,primaryQualityGate.vmafP5].every(value=>Number.isFinite(value)&&value>=0&&value<=100)))return undefined
-  const names=axes??(channels.length===4?['mean','p5','log-rate','log1p-effort']:['mean','p5','log-rate'])
+  const names=axes??(channelCount===4?['mean','p5','log-rate','log1p-effort']:['mean','p5','log-rate'])
   if(!Array.isArray(names))return undefined
   const separatePrimary=names.includes('primary-mean')
   const effort=names.includes('log1p-effort')
   const expected=['mean','p5','log-rate',...(separatePrimary?['primary-mean','primary-p5']:[]),...(effort?['log1p-effort']:[])]
-  if(names.length!==channels.length||expected.length!==names.length||expected.some((name,i)=>name!==names[i])||separatePrimary&&!primaryQualityGate)return undefined
+  if(names.length!==channelCount||expected.length!==names.length||expected.some((name,i)=>name!==names[i])||separatePrimary&&!primaryQualityGate)return undefined
   return {names,dimensions:effort?4:3,separatePrimary}
 }
 
-export function evaluateJointPosteriorHypervolumePayoff({
-  baselinePoints, candidateKey, channels, axes, primaryQualityGate, correlation, covariance, effortReference, objective='anchored-replacement',
-  sourceBytes, sourceDurationSeconds, outcomeResolution, rateScale = 1, costSeconds, quadratureOrder = 3,
-  integrationMethod = 'gauss-hermite', sampleCount, randomSeed, replicateCount,
+export function evaluateJointPosteriorHypervolumePayoff({candidateKey,channels,costSeconds,randomSeed,...scope}={}) {
+  if(!Array.isArray(channels))return undefined
+  return prepareJointPosteriorHypervolumePayoff({...scope,channelCount:channels.length})?.({candidateKey,channels,costSeconds,randomSeed})
+}
+
+/** Prepare one comparable decision scope. The caller must not mutate baseline,
+ * covariance, axis layout, gate or resolution during this evaluator's lifetime. */
+export function prepareJointPosteriorHypervolumePayoff({
+  baselinePoints, channelCount, axes, primaryQualityGate, correlation, covariance, effortReference, objective='anchored-replacement',
+  sourceBytes, sourceDurationSeconds, outcomeResolution, rateScale = 1, quadratureOrder = 3,
+  integrationMethod = 'gauss-hermite', sampleCount, replicateCount,
 } = {}) {
-  // An empty quality frontier is valid, with zero utility. Replacement
-  // requires an actual incumbent set.
   if(!Array.isArray(baselinePoints)||(!baselinePoints.length&&objective!=='quality-discovery')||
-    typeof candidateKey!=='string'||!candidateKey||
-    !Array.isArray(channels)||
-    channels.some(channel=>!channel||![channel.mean,channel.sd].every(Number.isFinite)||channel.sd<0)) return undefined
-  if(baselinePoints.some(point=>typeof point?.key!=='string'||point.key===candidateKey)) return undefined
+    !Number.isInteger(channelCount)||channelCount<1||
+    baselinePoints.some(point=>typeof point?.key!=='string'))return undefined
   // Explicit axis order for gated current receipts; missing axes denotes the older ungated replay contract.
-  const layout=jointPayoffLayout(channels,axes,primaryQualityGate)
+  const layout=jointPayoffLayout(channelCount,axes,primaryQualityGate)
   if(!layout)return undefined
   const {dimensions,separatePrimary,names}=layout
   if(!['quality-discovery','anchored-replacement'].includes(objective))return undefined
@@ -668,43 +671,49 @@ export function evaluateJointPosteriorHypervolumePayoff({
   const scorer=prepareJointOutcomeScoring(baselinePoints,dimensions,
     {objective,effortReference,outcomeResolution,sourceBytes,sourceDurationSeconds,primaryQualityGate,separatePrimary})
   if (!scorer) return undefined
-  const integrate=seed=>{
-    // One shared integration. The existing generic integrator exposes a raw
-    // and a conditionally masked aggregate. With no active materiality policy,
-    // use the latter for EI, the former for signed displacement. With
-    // materiality both aggregates already have their explicit EI semantics;
-    // no third aggregate, duplicate integration or fabricated signed result.
-    const value=evaluateJointGaussianPayoff({
-      channels, correlation, covariance, quadratureOrder, integrationMethod, sampleCount,
-      randomSeed:seed,trackMeaningful:true,
-      payoff:draw=>{
-        const [mean,p5,logRate]=draw
-        const savings=rateScale * -Math.expm1(logRate)
-        const candidate={key:candidateKey,mean,p5,savings,
-          ...(separatePrimary?{primaryMean:draw[3],primaryP5:draw[4]}:{}),
-          ...(dimensions===4?{effort:Math.expm1(draw.at(-1))}:{})}
-        const result=scorer.score(candidate)
-        if(!result?.feasible)return undefined
-        return trackMeaningful?result:{gain:result.signedGain,meaningful:result.signedGain>0}
-      },
-    })
-    if(!value)return undefined
-    if(trackMeaningful)return {...value,expectedSignedRawGainUnavailableReason:'materiality-uses-second-joint-aggregate'}
-    return {expectedRawGain:value.expectedMeaningfulGain,expectedSignedRawGain:value.expectedRawGain,
-      feasibleProbability:value.feasibleProbability,scenarios:value.scenarios,
-      ...(value.monteCarloStandardError?{monteCarloStandardError:{
-        rawGain:value.monteCarloStandardError.meaningfulGain,signedRawGain:value.monteCarloStandardError.rawGain}}:{})}
+  const evaluate=prepareJointGaussianPayoff({dimensions:channelCount,correlation,covariance,
+    quadratureOrder,integrationMethod,sampleCount})
+  if(!evaluate)return undefined
+  const baselineKeys=new Set(baselinePoints.map(point=>point.key))
+  return ({candidateKey,channels,costSeconds,randomSeed}={})=>{
+    if(typeof candidateKey!=='string'||!candidateKey||baselineKeys.has(candidateKey))return undefined
+    const integrate=seed=>{
+      // One shared integration. The existing generic integrator exposes a raw
+      // and a conditionally masked aggregate. With no active materiality policy,
+      // use the latter for EI, the former for signed displacement. With
+      // materiality both aggregates already have their explicit EI semantics;
+      // no third aggregate, duplicate integration or fabricated signed result.
+      const value=evaluate({
+        channels, randomSeed:seed,trackMeaningful:true,
+        payoff:draw=>{
+          const [mean,p5,logRate]=draw
+          const savings=rateScale * -Math.expm1(logRate)
+          const candidate={key:candidateKey,mean,p5,savings,
+            ...(separatePrimary?{primaryMean:draw[3],primaryP5:draw[4]}:{}),
+            ...(dimensions===4?{effort:Math.expm1(draw.at(-1))}:{})}
+          const result=scorer.score(candidate)
+          if(!result?.feasible)return undefined
+          return trackMeaningful?result:{gain:result.signedGain,meaningful:result.signedGain>0}
+        },
+      })
+      if(!value)return undefined
+      if(trackMeaningful)return {...value,expectedSignedRawGainUnavailableReason:'materiality-uses-second-joint-aggregate'}
+      return {expectedRawGain:value.expectedMeaningfulGain,expectedSignedRawGain:value.expectedRawGain,
+        feasibleProbability:value.feasibleProbability,scenarios:value.scenarios,
+        ...(value.monteCarloStandardError?{monteCarloStandardError:{
+          rawGain:value.monteCarloStandardError.meaningfulGain,signedRawGain:value.monteCarloStandardError.rawGain}}:{})}
+    }
+    const scored=integrateJointRecommendationPayoff(integrate,
+      integrationMethod==='monte-carlo'?replicateCount:undefined,sampleCount,randomSeed??candidateKey,trackMeaningful)
+    if(!scored)return undefined
+    const priced=Number.isFinite(costSeconds)&&costSeconds>0
+    return {objective,payoffKind:'expected-positive-part-hypervolume-improvement',...(objective==='quality-discovery'?{baselineQualityHypervolume:scorer.baselineUtility}:
+      {baselineAnchoredHypervolume:scorer.baselineUtility}),...scored,
+      ...(priced?{expectedRawGainPerSecond:scored.expectedRawGain/costSeconds,...(trackMeaningful?{expectedMeaningfulGainPerSecond:scored.expectedMeaningfulGain/costSeconds}:{}),costSeconds}:{}),
+      quadratureOrder,integrationMethod,...(integrationMethod==='monte-carlo'?{sampleCount}:{}),
+      axes:names,
+      evidence:'joint-posterior-hypervolume-payoff-replay',statisticalCoverage:false,optimalityCertified:false}
   }
-  const scored=integrateJointRecommendationPayoff(integrate,
-    integrationMethod==='monte-carlo'?replicateCount:undefined,sampleCount,randomSeed??candidateKey,trackMeaningful)
-  if(!scored)return undefined
-  const priced=Number.isFinite(costSeconds)&&costSeconds>0
-  return {objective,payoffKind:'expected-positive-part-hypervolume-improvement',...(objective==='quality-discovery'?{baselineQualityHypervolume:scorer.baselineUtility}:
-    {baselineAnchoredHypervolume:scorer.baselineUtility}),...scored,
-    ...(priced?{expectedRawGainPerSecond:scored.expectedRawGain/costSeconds,...(trackMeaningful?{expectedMeaningfulGainPerSecond:scored.expectedMeaningfulGain/costSeconds}:{}),costSeconds}:{}),
-    quadratureOrder,integrationMethod,...(integrationMethod==='monte-carlo'?{sampleCount}:{}),
-    axes:names,
-    evidence:'joint-posterior-hypervolume-payoff-replay',statisticalCoverage:false,optimalityCertified:false}
 }
 
 function replayOutcomePoint(outcome, key, dimensions, rateScale, separatePrimary) {
@@ -745,7 +754,7 @@ export function compareJointPosteriorPayoffReplay(checkpoints, {
       randomSeed: randomSeed ?? checkpoint.randomSeed,
       replicateCount: replicateCount ?? checkpoint.replicateCount })
     if (!joint) return undefined
-    const {dimensions,separatePrimary}=jointPayoffLayout(checkpoint.channels,checkpoint.axes,checkpoint.primaryQualityGate)
+    const {dimensions,separatePrimary}=jointPayoffLayout(checkpoint.channels.length,checkpoint.axes,checkpoint.primaryQualityGate)
     const scorer=prepareJointOutcomeScoring(checkpoint.baselinePoints,dimensions,{
       objective:joint.objective,effortReference:checkpoint.effortReference,outcomeResolution,sourceBytes,sourceDurationSeconds,
       primaryQualityGate:checkpoint.primaryQualityGate,separatePrimary,
@@ -802,8 +811,8 @@ export function compareJointPosteriorPayoffReplay(checkpoints, {
     evidence:'matched-joint-payoff-replay',statisticalCoverage:false,optimalityCertified:false}
 }
 
-function correlatedQualityGain(gain, mean, p5, logRate, correlation) {
-  return evaluateJointGaussianPayoff({channels:[mean,p5,logRate],correlation,payoff:([q1,q2,rate])=>{
+function correlatedQualityGain(gain, mean, p5, logRate, evaluate) {
+  return evaluate?.({channels:[mean,p5,logRate],payoff:([q1,q2,rate])=>{
     if(q1<0 || q2<0 || rate>=0)return undefined
     return {gain:gain([
       {mean:q1,sd:0,transform:'identity'},
@@ -822,6 +831,7 @@ export function prepareJointQualityDiscovery(points, { correlation } = {}) {
   }))
   const boxes = uncoveredParetoBoxes(frontier.map(row => [row.x, row.y]), 2)
   const gain = prepareParetoGain(boxes, 2)
+  const evaluate=correlation===undefined?undefined:prepareJointGaussianPayoff({dimensions:3,correlation})
   return {
     frontier,
     baseline: paretoHypervolume(frontier),
@@ -839,7 +849,7 @@ export function prepareJointQualityDiscovery(points, { correlation } = {}) {
     expectedGain(mean, p5, logRate) {
       if (![mean,p5,logRate].every(g => Number.isFinite(g.mean) && Number.isFinite(g.sd) && g.sd >= 0))
         return undefined
-      if(correlation!==undefined)return correlatedQualityGain(gain,mean,p5,logRate,correlation)
+      if(correlation!==undefined)return correlatedQualityGain(gain,mean,p5,logRate,evaluate)
       const feasible = logRate.sd === 0 ? Number(logRate.mean < 0) : normalCdf(-logRate.mean / logRate.sd)
       return feasible * gain([{ ...mean, transform: 'identity' }, { ...p5, transform: 'identity' }])
     },

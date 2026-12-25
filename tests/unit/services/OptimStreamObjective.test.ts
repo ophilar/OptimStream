@@ -1012,11 +1012,11 @@ it('uses the explicit joint-payoff acquisition mode without changing the default
     recommendationSource: { sourceRate: 100, retainedRate: 0 },
     economics: { sourceDurationSeconds: 10 },
   }
-  const run = (mode?: 'shadow' | 'acquisition') => solveOptimStreamProbe(
+  const run = (mode?: 'shadow' | 'acquisition', seed?: string) => solveOptimStreamProbe(
     [a, b, c], [c], rows,
     rows.map(point => ({ point, probeMs: 1000 })), 100, undefined, false,
     createOptimStreamPosteriorCache(), [],
-    { ...base, ...(mode ? { jointPayoffIntegration: { method: 'monte-carlo' as const, mode, sampleCount: 64 } } : {}) })
+    { ...base, ...(mode ? { jointPayoffIntegration: { method: 'monte-carlo' as const, mode, sampleCount: 64, ...(seed===undefined?{}:{seed}) } } : {}) })
   const shadow = run('shadow')
   const active = run('acquisition')
   expect(shadow?.prediction?.qualityDiscoveryAcquisition?.jointPayoffShadow?.replayInputs?.mode).toBe('shadow')
@@ -1029,6 +1029,16 @@ it('uses the explicit joint-payoff acquisition mode without changing the default
     createOptimStreamPosteriorCache(), [],
     { ...base, jointPayoffIntegration: { method: 'gauss-hermite', mode: 'acquisition' as const } },
   )).toThrow('Joint-payoff acquisition mode requires explicit Monte Carlo integration')
+  const seeded=run('acquisition','explicit-prepared-replay-seed')?.prediction?.qualityDiscoveryAcquisition?.jointPayoffShadow
+  expect(seeded?.replayInputs?.randomSeed).toBe('explicit-prepared-replay-seed')
+  const replay=seeded?.replayInputs&&recommendations.evaluateJointPosteriorHypervolumePayoff(seeded.replayInputs)
+  expect(replay).toBeDefined()
+  expect(seeded?.expectedRawGain).toBe(replay?.expectedRawGain)
+  expect(seeded?.feasibleProbability).toBe(replay?.feasibleProbability)
+  expect(seeded?.monteCarloStandardError).toEqual(replay?.monteCarloStandardError)
+  expect(seeded?.scenarios).toBe(replay?.scenarios)
+  const unseededReplay=seeded?.replayInputs&&recommendations.evaluateJointPosteriorHypervolumePayoff({...seeded.replayInputs,randomSeed:undefined})
+  expect(unseededReplay?.expectedRawGain).not.toBe(replay?.expectedRawGain)
 })
 
 
