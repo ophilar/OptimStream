@@ -251,8 +251,11 @@ export function recommendationQuality(row, basis = 'primary-reference') {
 
 /** The numeric primary quality portion of the configured measured gate. */
 export function meetsPrimaryQualityGate(quality, gate) {
-  return !!quality && [quality.mean,quality.p5,gate?.vmafMean,gate?.vmafP5].every(Number.isFinite) &&
-    quality.mean >= gate.vmafMean && quality.p5 >= gate.vmafP5
+  return !!quality && meetsPrimaryQualityValues(quality.mean,quality.p5,gate)
+}
+function meetsPrimaryQualityValues(mean,p5,gate) {
+  return Number.isFinite(mean)&&Number.isFinite(p5)&&Number.isFinite(gate?.vmafMean)&&Number.isFinite(gate?.vmafP5)&&
+    mean>=gate.vmafMean&&p5>=gate.vmafP5
 }
 
 /** Adapt existing measured observations without changing approval or cache
@@ -571,24 +574,28 @@ function prepareJointOutcomeScoring(baselinePoints, dimensions, { objective, eff
     effortSeconds:point.effort===undefined?undefined:point.effort*sourceDurationSeconds})
   const selectedPhysical=outcomeResolution?(discovery?discovery.frontier.map(row=>({mean:row.x*100,p5:row.y*100})):
     baseline.keys.map(key=>physical(points.find(point=>point.key===key)))):[]
+  const infeasible={feasible:false,gain:0,signedGain:0,meaningful:outcomeResolution&&!selectedPhysical.length?undefined:false}
   return {
     baselineUtility,
-    score(point) {
-      const {mean,p5,savings,effort}=point
+    score(key,mean,p5,savings,effort,primaryMean,primaryP5) {
       // An invalid measurement is not evidence of zero utility. Valid but
       // non-saving measurements are infeasible. The effort reference only
       // normalizes the fourth axis, and is not a physical time deadline.
-      if (![mean,p5].every(value=>Number.isFinite(value)&&value>=0&&value<=1) ||
+      if (!Number.isFinite(mean)||mean<0||mean>1||!Number.isFinite(p5)||p5<0||p5>1||
           !Number.isFinite(savings) || savings>1 ||
           dimensions===4&&!(Number.isFinite(effort)&&effort>0)) return undefined
-      const primary=separatePrimary?{mean:point.primaryMean*100,p5:point.primaryP5*100}:{mean:mean*100,p5:p5*100}
-      if(primaryQualityGate&&(![primary.mean,primary.p5].every(value=>Number.isFinite(value)&&value>=0&&value<=100)))return undefined
-      if (savings<=0||primaryQualityGate&&!meetsPrimaryQualityGate(primary,primaryQualityGate))
-        return {feasible:false,gain:0,signedGain:0,meaningful:outcomeResolution&&!selectedPhysical.length?undefined:false}
+      if(primaryQualityGate){
+        const rawMean=(separatePrimary?primaryMean:mean)*100,rawP5=(separatePrimary?primaryP5:p5)*100
+        if(!Number.isFinite(rawMean)||rawMean<0||rawMean>100||!Number.isFinite(rawP5)||rawP5<0||rawP5>100)return undefined
+        if(!meetsPrimaryQualityValues(rawMean,rawP5,primaryQualityGate))return infeasible
+      }
+      if(savings<=0)return infeasible
       // Quality discovery maximizes only the two quality coordinates. Size
       // is a strict feasibility constraint; it is not a quality reward.
       // A mandatory new speed/quality anchor can reduce the constrained HV.
       // Preserve that signed displacement; EI prices only its positive part.
+      const point=discovery?undefined:{key,mean,p5,savings,
+        ...(separatePrimary?{primaryMean,primaryP5}:{}),...(effort===undefined?{}:{effort})}
       const signedGain=discovery?discovery.expectedGain({mean,sd:0},{mean:p5,sd:0},{mean:-1,sd:0}):
         replacementUtility(point)-baselineUtility
       const gain=Math.max(0,signedGain)
@@ -685,13 +692,12 @@ export function prepareJointPosteriorHypervolumePayoff({
       // no third aggregate, duplicate integration or fabricated signed result.
       const value=evaluate({
         channels, randomSeed:seed,trackMeaningful:true,
-        payoff:draw=>{
-          const [mean,p5,logRate]=draw
+        payoffPacked:(draws,offset)=>{
+          const mean=draws[offset],p5=draws[offset+1],logRate=draws[offset+2]
           const savings=rateScale * -Math.expm1(logRate)
-          const candidate={key:candidateKey,mean,p5,savings,
-            ...(separatePrimary?{primaryMean:draw[3],primaryP5:draw[4]}:{}),
-            ...(dimensions===4?{effort:Math.expm1(draw.at(-1))}:{})}
-          const result=scorer.score(candidate)
+          const result=scorer.score(candidateKey,mean,p5,savings,
+            dimensions===4?Math.expm1(draws[offset+channelCount-1]):undefined,
+            separatePrimary?draws[offset+3]:undefined,separatePrimary?draws[offset+4]:undefined)
           if(!result?.feasible)return undefined
           return trackMeaningful?result:{gain:result.signedGain,meaningful:result.signedGain>0}
         },
@@ -761,7 +767,7 @@ export function compareJointPosteriorPayoffReplay(checkpoints, {
     })
     const realizedGain=outcome=>{
       const point=replayOutcomePoint(outcome,checkpoint.candidateKey,dimensions,checkpointRateScale,separatePrimary)
-      const result=point&&scorer.score(point)
+      const result=point&&scorer.score(point.key,point.mean,point.p5,point.savings,point.effort,point.primaryMean,point.primaryP5)
       return result?{feasible:result.feasible,raw:result.gain,signedRaw:result.signedGain,meaningful:result.meaningful===undefined?undefined:result.meaningful?result.gain:0}:undefined
     }
     const chosen=checkpoint.observedOutcome===undefined?undefined:realizedGain(checkpoint.observedOutcome)
@@ -812,7 +818,8 @@ export function compareJointPosteriorPayoffReplay(checkpoints, {
 }
 
 function correlatedQualityGain(gain, mean, p5, logRate, evaluate) {
-  return evaluate?.({channels:[mean,p5,logRate],payoff:([q1,q2,rate])=>{
+  return evaluate?.({channels:[mean,p5,logRate],payoffPacked:(draws,offset)=>{
+    const q1=draws[offset],q2=draws[offset+1],rate=draws[offset+2]
     if(q1<0 || q2<0 || rate>=0)return undefined
     return {gain:gain([
       {mean:q1,sd:0,transform:'identity'},
