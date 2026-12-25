@@ -2005,6 +2005,16 @@ export function outputQualityPassesConfiguredGate(policy, selected, quality, qua
   }, policy.optimStreamRecommendationQualityProfile(qualityProfile))
 }
 
+/** The configured gate is shared by selected execution and protocol verification;
+ * score inspection and calibrated whole-file verification remain distinct. */
+export function requireConfiguredOutputQuality(policy, measurement, selected, quality, qualityProfile) {
+  if (!outputQualityPassesConfiguredGate(policy, selected, quality, qualityProfile))
+    throw new measurement.FullOutputQualityRegressionError(
+      `Completed output failed the configured ${qualityProfile} quality gate`,
+      'primary', quality?.matchedAuditEvidence,
+    )
+}
+
 /** Explicit grouped benchmark evidence only: one stable exact content read,
  * separate from the usual filesystem identity and reusable in report and trace. */
 export async function groupedCaptureContentSha256(capture, sourcePath, sourceIdentity, input, expectedSourceKey, signal) {
@@ -5489,12 +5499,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
               // diagnostics. Reuse the configured tier gate so a finalist
               // that passes the short audit cannot activate after its held-out
               // output evidence falls below the same policy.
-              if (!calibratedOutput && !outputQualityPassesConfiguredGate(policy, selected, quality, qualityProfile)) {
-                throw new measurement.FullOutputQualityRegressionError(
-                  `Completed output failed the configured ${qualityProfile} quality gate`,
-                  'primary', quality.matchedAuditEvidence,
-                )
-              }
+              if (!calibratedOutput) requireConfiguredOutputQuality(policy, measurement, selected, quality, qualityProfile)
               completedQuality={outputQuality:quality,outputQualityPlan:calibratedOutput?
                 {heldOut:false,coverage:'all-aligned-frames',frames:calibratedOutput.sourceFrames}:
                 {heldOut:true,windows:heldOutWindows}}

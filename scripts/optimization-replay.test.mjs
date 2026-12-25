@@ -1,4 +1,4 @@
-import { jointAuditContinuationScope, sampleProjectionCutoff, buildLocalSearchCatalogue, resolveBenchmarkCapturePoints, packReplayCatalogue, unpackReplayCatalogue, summarizeSolverDomains, summarizeCatalogueFamilies, withComparisonCheckpoint, compactComparisonReport, matchedMuxArms, canPersistComparisonTuning, usesMeasurementObservationScope, assertLocalMeasurementMode, readFrozenComparisonEvidence, freezeComparisonEvidence, outputQualityPassesConfiguredGate } from './optimization-measure-synthetic.mjs'
+import { jointAuditContinuationScope, sampleProjectionCutoff, buildLocalSearchCatalogue, resolveBenchmarkCapturePoints, packReplayCatalogue, unpackReplayCatalogue, summarizeSolverDomains, summarizeCatalogueFamilies, withComparisonCheckpoint, compactComparisonReport, matchedMuxArms, canPersistComparisonTuning, usesMeasurementObservationScope, assertLocalMeasurementMode, readFrozenComparisonEvidence, freezeComparisonEvidence, outputQualityPassesConfiguredGate, requireConfiguredOutputQuality } from './optimization-measure-synthetic.mjs'
 import { candidateDeviceKey, candidateFamilyKey, candidateEncodingKey, optimStreamMeasurementKey, optimStreamMeasurementScope, optimStreamCommandFingerprint, optimStreamObservationMatches, hashOptimStreamSourceIdentity, resolveOptimStreamSourceIdentity, optimStreamSourceKey, sameOptimStreamSourceStat } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
 import { summarizeSoftwareDecodeChecks, auditAcquisitionProgress, controlContrastAuditProgress, comparableQualityDiscoveryProbe, hasPositiveCompletedSavings, acquisitionCoordinateToken, searchDecisionProgress, continuationEconomicsProgress, preflightOptimStreamOutputDelivery, traceDispatchedTuningForecast, settleDispatchedTuningForecast } from './optimization-measure-synthetic.mjs'
 import { auditRankedFinalists, independentComparisonPlan, independentValidationPlan, finalistValidationReserveMs, finalistPanelMayStart, createOptimizationTimeBudget, estimateFinalistPanelMs, planActionableFinalistReserve, evaluateFinalistMeasurement, validateSelectionBindings, createIndependentFinalistPanel, selectIndependentPanelFinalist } from '../src/main/services/OptimizationFinalistValidation.mjs'
@@ -6,14 +6,14 @@ import { usesOrdinaryPacketAccounting, optimStreamReportBinding, isTemporalConte
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { StreamByteAccumulator } from '../src/main/services/transcoding/StreamByteAccounting.ts'
-import { requestErrorEnvelope } from '../src/shared/optimstream-protocol.mjs'
+import { requestErrorEnvelope, productionRequest } from '../src/shared/optimstream-protocol.mjs'
 import { nativeOptimStreamCacheDirectory, resolveOptimStreamStorage } from '../src/main/services/transcoding/OptimStreamDataDirectory.mjs'
 import { closeSync, openSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, rmdirSync, writeFileSync, statSync, symlinkSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { withPolicy, replayOptimizationEvidence, replayOptimizationFixture, replayOptimStreamBenchmark, replayOptimStreamCapture, replaySingleFamilyBenchmark, replayOptimStreamStopping, replayOptimStreamSeed, compareOptimStreamSeedPolicies, boundedConsumerQualityChoices, optimizationResultExitCode } from './optimization-replay.mjs'
+import { withPolicy, replayOptimizationEvidence, replayOptimizationFixture, replayOptimStreamBenchmark, replayOptimStreamCapture, replaySingleFamilyBenchmark, replayOptimStreamStopping, replayOptimStreamSeed, compareOptimStreamSeedPolicies, boundedConsumerQualityChoices, optimizationResultExitCode, verifyOutputTerminal, encodingCapabilityScope } from './optimization-replay.mjs'
 
 test('built-in CUDA scorer preserves ordinary packet accounting and observation scope, explicit sampling experiments do not', async () => {
   const previous = process.env.OPTIMSTREAM_VMAFX_BACKEND
@@ -140,7 +140,7 @@ test('bounded captures admit exactly requested legal variants without full contr
 })
 
 test('independent output quality uses the configured tier gate after finalist review', async () => {
-  await withPolicy(policy => {
+  await withPolicy((policy,measurement) => {
     const basis = { model: 'vmaf_v1.0.16_3d0h', domain: 'sdr', vmafMaximum: 100,
       qualityContract: 'uncalibrated', colorEvidence: 'embedded', rangeEvidence: 'embedded' }
     const selected = { encoder: 'x265', preset: 'medium', quality: 22, outputBytes: 100,
@@ -155,7 +155,28 @@ test('independent output quality uses the configured tier gate after finalist re
     assert.equal(outputQualityPassesConfiguredGate(policy,stale,undefined,'balanced'),false)
     const receiptShape = { ...bad, metricBasis: undefined, matchedAuditEvidence: { metricBasis: basis } }
     assert.equal(outputQualityPassesConfiguredGate(policy, selected, receiptShape, 'maximum_savings'), false)
-  }, true, { software: true })
+    assert.doesNotThrow(()=>requireConfiguredOutputQuality(policy,measurement,selected,good,'balanced'))
+    assert.throws(()=>requireConfiguredOutputQuality(policy,measurement,selected,receiptShape,'maximum_savings'),measurement.FullOutputQualityRegressionError)
+    assert.throws(()=>requireConfiguredOutputQuality(policy,measurement,stale,{...good,vmafMean:45,vmafP5:20},'balanced'),measurement.FullOutputQualityRegressionError)
+    const request={qualityProfile:'balanced',approvedFinalist:{measurement:selected}}
+    const terminal=quality=>verifyOutputTerminal({policy,measurement,request,quality,scoringBackend:'cuda'})
+    const accepted=terminal(good)
+    assert.equal(accepted.exitCode,0)
+    assert.equal(accepted.receipt.report.scoringBackend,'cuda')
+    const rejected=terminal({...good,vmafMean:45,vmafP5:20})
+    assert.equal(rejected.exitCode,1)
+    assert.equal(requestErrorEnvelope.parse(rejected.receipt).error.kind,'quality-regression')
+    assert.equal(rejected.receipt.report,undefined)
+    assert.equal(requestErrorEnvelope.parse(terminal(receiptShape).receipt).operation,'verify-output')
+  }, true)
+})
+
+test('explicit protocol software encoding skips hardware discovery and shared snapshot scope',()=>{
+  const request=encoderPolicy=>productionRequest.parse({protocolVersion:2,sourcePath:path.resolve('source.mkv'),encoderPolicy})
+  assert.deepEqual(encodingCapabilityScope(request('software')),{softwareOnly:true,persistHardwareSnapshot:false})
+  for(const mode of ['automatic','hardware'])assert.deepEqual(encodingCapabilityScope(request(mode)),{softwareOnly:false,persistHardwareSnapshot:true})
+  assert.deepEqual(encodingCapabilityScope({software:true}),{softwareOnly:true,persistHardwareSnapshot:false})
+  assert.deepEqual(encodingCapabilityScope({...request('automatic'),experiment:{}}),{softwareOnly:false,persistHardwareSnapshot:false})
 })
 
 test('external benchmark checks its manifest and refuses unauthenticated local artifacts', async () => {

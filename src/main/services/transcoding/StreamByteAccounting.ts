@@ -253,7 +253,8 @@ class OrderedRetainedPacketAccumulator {
   private count = 0
   private intrinsic: number | undefined
   private intrinsicComplete = true
-  constructor(private readonly ac3Headers = false) {}
+  private readonly ac3Headers: boolean
+  constructor(ac3Headers = false) { this.ac3Headers = ac3Headers }
 
   add(record: PacketByteRecord, header?: string): void {
     this.payload.add(record)
@@ -340,7 +341,9 @@ export class StreamByteAccumulator {
   private readonly orderedVideoStreamIndex: number | undefined
   private readonly orderedRetained = new Map<number,OrderedRetainedPacketAccumulator>()
 
-  constructor(videoStreamIndex?: number | 'first', orderedVideoStreamIndex?: number, orderedRetainedStreamIndexes?: readonly number[], private readonly ac3HeaderStreamIndex?:number) {
+  private readonly ac3HeaderStreamIndex?: number
+  constructor(videoStreamIndex?: number | 'first', orderedVideoStreamIndex?: number, orderedRetainedStreamIndexes?: readonly number[], ac3HeaderStreamIndex?:number) {
+    this.ac3HeaderStreamIndex = ac3HeaderStreamIndex
     for(const index of orderedRetainedStreamIndexes??[]){
       if(!Number.isSafeInteger(index)||index<0||this.orderedRetained.has(index))throw new Error('Invalid ordered retained stream index')
       this.orderedRetained.set(index,new OrderedRetainedPacketAccumulator(index===ac3HeaderStreamIndex))

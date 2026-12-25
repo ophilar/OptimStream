@@ -8,7 +8,7 @@ import { z } from 'zod'
 import { isDeepStrictEqual } from 'node:util'
 import { createInterface } from 'node:readline'
 import { candidateEncodingKey, sameOptimStreamSourceStat, resolveOptimStreamSourceIdentity } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
-import { optimStreamReportBinding, calibrateLocalVmaf, compareOptimStreamReplay, replayEconomicStopping, replaySeededSearch, compareSeededSearchPolicies, compareSameFamilyCatalogue, measureLocalFolder, measureLocalVideo, compareLocalSolvers, measureSyntheticCatalogue } from './optimization-measure-synthetic.mjs'
+import { optimStreamReportBinding, requireConfiguredOutputQuality, calibrateLocalVmaf, compareOptimStreamReplay, replayEconomicStopping, replaySeededSearch, compareSeededSearchPolicies, compareSameFamilyCatalogue, measureLocalFolder, measureLocalVideo, compareLocalSolvers, measureSyntheticCatalogue } from './optimization-measure-synthetic.mjs'
 import { replayJointDecision, replayJointCatalogueTrajectory, assembleJointReferenceCalibration, assembleFullFileCalibration, installFullFileCalibration, registerFullFileCalibrationPlan } from './optimstream-adaptive-calibration.mjs'
 import { benchmarkPrefixScoring } from './optimization-screening-benchmark.mjs'
 import { compareExternalOutputs } from './optimstream-external-comparison.mjs'
@@ -18,12 +18,33 @@ import { resolveOptimStreamStorage } from '../src/main/services/transcoding/Opti
 import { compareJointPosteriorPayoffReplay } from '../src/main/services/OptimStreamRecommendationSet.mjs'
 
 const root = path.resolve(import.meta.dirname, '..')
-async function verifyRequestedOutput(policy, measurement, modules, request, signal, onProgress) {
+/** Finalize independently measured output evidence at the protocol boundary.
+ * Selected execution and standalone verification share the configured gate. */
+export function verifyOutputTerminal({policy, measurement, request, quality, scoringBackend, signal, error}) {
   const receipt = { protocolVersion, operation: 'verify-output' }
+  try {
+    if(error!==undefined)throw error
+    signal?.throwIfAborted()
+    requireConfiguredOutputQuality(policy,measurement,request.approvedFinalist.measurement,quality,request.qualityProfile)
+    return { receipt: { ...receipt, report: scoringBackend ? { ...quality, scoringBackend } : quality }, exitCode: 0 }
+  } catch (error) {
+    const kind = error instanceof measurement.OptimStreamTerminationError ? 'termination-unconfirmed'
+      : signal?.aborted ? 'cancelled'
+      : error instanceof measurement.FullOutputQualityRegressionError ? 'quality-regression'
+      : 'verification-failed'
+    return { receipt: { ...receipt, error: { kind, message: error instanceof Error ? error.message : String(error) } }, exitCode: 1 }
+  }
+}
+
+async function verifyRequestedOutput(policy, measurement, modules, request, signal, onProgress) {
   try {
     signal?.throwIfAborted()
     if (request.measurementVersion !== policy.MEASUREMENT_VERSION)
       throw new Error('Approved finalist measurement version differs from installed OptimStream')
+    const approvedMeasurement=request.approvedFinalist.measurement
+    if(!policy.isOptimizationMetricBasis(approvedMeasurement.metricBasis)||approvedMeasurement.metricBasis.qualityContract!=='uncalibrated'||
+      !policy.isComparableOptimStreamObservation(approvedMeasurement))
+      throw new Error('Verification requires complete comparable native quality evidence from the approved finalist')
     const paths = [request.sourcePath, request.outputPath]
     const before = await Promise.all(paths.map(file => stat(file, { bigint: true })))
     if (before.some(file => !file.isFile()) || before[0].dev === before[1].dev && before[0].ino === before[1].ino)
@@ -38,13 +59,9 @@ async function verifyRequestedOutput(policy, measurement, modules, request, sign
     const after = await Promise.all(paths.map(file => stat(file, { bigint: true })))
     if (before.some((file, index) => !sameOptimStreamSourceStat(file, after[index])))
       throw new Error('Source or staged output changed during quality verification')
-    return { ...receipt, report: modules.scoringBackend ? { ...result, scoringBackend: modules.scoringBackend } : result }
+    return verifyOutputTerminal({policy,measurement,request,quality:result,scoringBackend:modules.scoringBackend,signal})
   } catch (error) {
-    const kind = error instanceof measurement.OptimStreamTerminationError ? 'termination-unconfirmed'
-      : signal?.aborted ? 'cancelled'
-      : error instanceof measurement.FullOutputQualityRegressionError ? 'quality-regression'
-      : 'verification-failed'
-    return { ...receipt, error: { kind, message: error instanceof Error ? error.message : String(error) } }
+    return verifyOutputTerminal({policy,measurement,request,signal,error})
   }
 }
 
@@ -91,6 +108,13 @@ export async function persistMatchingCapabilitySnapshot(snapshots, value, expect
   return true
 }
 
+/** One encoding-capability scope; explicit software requests neither discover
+ * GPUs nor persist a software-only matrix as the shared hardware snapshot. */
+export function encodingCapabilityScope(localFile) {
+  const softwareOnly = localFile?.software === true || localFile?.encoderPolicy === 'software'
+  return { softwareOnly, persistHardwareSnapshot: Boolean(localFile && !softwareOnly && !localFile.experiment) }
+}
+
 export async function withPolicy(run, measure = false, localFile = null, replayEngine = false, storageOnly = false) {
   if ((measure || localFile) && process.platform === 'win32') {
     const { ensureOptimStreamWindowsAffinity } = await import('../src/main/services/transcoding/FfmpegCpuBudget.ts')
@@ -110,12 +134,13 @@ export async function withPolicy(run, measure = false, localFile = null, replayE
     if (storage?.ownership === 'legacy')
       process.stderr.write('OptimStream: retaining existing legacy observation store until coordinated cache migration.\n')
     if(storageOnly)return await run(evidence.createCanonicalOptimStreamObservationStore(storage))
-    const snapshots = store && !localFile.software && !localFile.experiment ? store.createEncoderCapabilitySnapshotStore(storage.directory) : null
+    const {softwareOnly,persistHardwareSnapshot}=encodingCapabilityScope(localFile)
+    const snapshots = store && persistHardwareSnapshot ? store.createEncoderCapabilitySnapshotStore(storage.directory) : null
     const capabilityDiagnostics = []
     const ffmpeg = localFile?.ffmpegPath ?? 'ffmpeg'
     const ffprobe = localFile?.ffprobePath ?? 'ffprobe'
     const probe = capability ? new capability.EncoderCapabilityService({
-      getFFmpegPath: () => ffmpeg, isFFmpegAvailable: async () => true, softwareOnly: localFile.software,
+      getFFmpegPath: () => ffmpeg, isFFmpegAvailable: async () => true, softwareOnly,
       log: (level, category, message) => {
         if (level !== 'warn' && level !== 'error') {
           localFile.trace?.({ event: 'capability-progress', level, category, message })
@@ -588,9 +613,9 @@ async function main() {
             verifyRequestedOutput(policy, measurement, modules, request, supervisor?.signal,
               phase => progress(phase, undefined, 'verification-progress')),
             true, { ffmpegPath: request.ffmpegPath, ffprobePath: request.ffprobePath })
-          console.log(JSON.stringify(result))
-          process.exitCode = result.error ? 1 : 0
-          errorKind = result.error?.kind
+          console.log(JSON.stringify(result.receipt))
+          process.exitCode = result.exitCode
+          errorKind = result.receipt.error?.kind
           return
         }
         const { sourcePath, outputPath, protocolVersion: version, ...requestOptions } = request
