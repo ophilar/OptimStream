@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
-import { VMAF_LOW_PERCENTILE, type MeasuredCandidateSample } from '../MeasuredOptimizationPolicy'
+import { VMAF_LOW_PERCENTILE, type MeasuredCandidate, type MeasuredCandidateSample } from '../MeasuredOptimizationPolicy'
 import { VMAF_SCORE_MAXIMUM } from '../OptimizationMetricBasis'
+import { finitePanelBounds } from './MeasuredSamplePlan'
 
 /** Stable raw-score response identity, independent of temporary media paths. */
 export function samplePanelResponseFingerprint(samples: readonly Pick<MeasuredCandidateSample, 'sampleIndex' | 'sampledDurationSeconds' | 'outputBytes' | 'screeningOnly' | 'vmafScores' | 'cambiScores' | 'cambiEncoding'>[], model: string | undefined) {
@@ -8,6 +9,12 @@ export function samplePanelResponseFingerprint(samples: readonly Pick<MeasuredCa
     model, sample.sampleIndex, sample.sampledDurationSeconds, sample.outputBytes, sample.screeningOnly ?? false,
     sample.vmafScores, sample.cambiScores, ...(sample.cambiEncoding?[sample.cambiEncoding.width,sample.cambiEncoding.height,sample.cambiEncoding.bitDepth]:[]),
   ]))).digest('hex')
+}
+
+/** Verify raw strict window response against the ordinary frozen base aggregate. */
+export function sameFrozenPanelBase(row: MeasuredCandidate, samples: readonly MeasuredCandidateSample[], geometry: Parameters<typeof finitePanelBounds>[1]) {
+  return samplePanelResponseFingerprint(samples.map((sample,index)=>reindexMeasuredWindowSample(sample,index)),row.metricBasis?.model)===row.sampleResponseFingerprint&&
+    JSON.stringify(finitePanelBounds(samples,geometry))===JSON.stringify(row.stratifiedPanelEvidence?.finitePanelBounds)
 }
 
 /** Dense finite frame evidence, shared by aggregation and cache admission. */

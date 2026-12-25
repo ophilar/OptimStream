@@ -20,7 +20,7 @@ import { fullRangePlanar420Filter, nativeOptimizationBitDepth, normalizeFfmpegPi
 export { nativeOptimizationBitDepth } from './utils/ffprobeMetadata'
 
 import { samplePanelResponseFingerprint, summarizeFrameScores, sameTuningWindowBinding, reindexMeasuredWindowSample, type TuningWindowBinding, type TuningWindowReceipt } from './transcoding/SamplePanelResponse'
-export { summarizeFrameScores, sameTuningWindowBinding, samplePanelResponseFingerprint, reindexMeasuredWindowSample } from './transcoding/SamplePanelResponse'
+export { summarizeFrameScores, sameTuningWindowBinding, samplePanelResponseFingerprint, reindexMeasuredWindowSample, sameFrozenPanelBase } from './transcoding/SamplePanelResponse'
 import { CandidateMeasurementError } from './transcoding/CandidateMeasurementError'
 import { ENCODER_PROBES } from './TranscodingCapabilities'
 import { buildMeasuredCandidateArgs, FfmpegMeasuredSampleEncoder, type MeasuredSampleEncoder } from './transcoding/MeasuredSampleEncoder'

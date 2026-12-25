@@ -1030,7 +1030,7 @@ export function createNestedFidelityProgression({candidateKey,baseWindows,baseSc
     {origin,row:origin,windows:baseWindows,scope:baseScope,wallMs,level:0,terminal:false}
   const parentKey=state=>fidelityPanelKey(state.scope,state.windows)
   const baseSlots=frozenPanel?.strata.map(stratum=>stratum.selected)
-  function recordFrozenPrefix(origin, summary, wallMs){
+  function recordFrozenPrefix(origin, summary, wallMs, samples){
     if(!frozenPanel||!summary||summary.recordedSlots!==baseSlots.length||summary.plannedSlots!==baseSlots.length||
       !Array.isArray(summary.bindings)||summary.bindings.length!==baseSlots.length)return false
     const bounds=origin.stratifiedPanelEvidence?.finitePanelBounds
@@ -1045,8 +1045,40 @@ export function createNestedFidelityProgression({candidateKey,baseWindows,baseSc
     }))return false
     const key=candidateKey(origin),prior=states.get(key)
     if(prior&&(prior.level!==0||prior.row.sampleResponseFingerprint!==origin.sampleResponseFingerprint))return false
-    states.set(key,{...read(origin,wallMs),frozenPrefix:bindings.map(binding=>({...binding}))})
+    if(samples!==undefined&&(!Array.isArray(samples)||samples.length!==baseSlots.length||!frozenPanel.sameBase(origin,samples)))return false
+    const verified=!!samples||prior?.verifiedFrozenBase===true&&bindings.every((binding,i)=>frozenPanel.sameBinding(binding,prior.frozenPrefix[i]))
+    states.set(key,{...read(origin,wallMs),frozenPrefix:bindings.map(binding=>({...binding})),verifiedFrozenBase:verified})
     return true
+  }
+  const matchedFrozenPrefix=(a,b)=>!!a.frozenPrefix&&!!b.frozenPrefix&&a.frozenPrefix.length===b.frozenPrefix.length&&
+    a.frozenPrefix.every((binding,i)=>frozenPanel.sameBinding(binding,b.frozenPrefix[i]))
+  /** Actual adjacent size-boundary coverage, never a monotonicity or feasibility certificate. */
+  function adjacentMeasuredBoundaryBrackets(rows,options,candidateFamilyKey){
+    if(!frozenPanel)return []
+    const result=[]
+    const cap=options.maximumVideoRate
+    const minimum=minimumMeaningfulSavingsBytes(options.sourceBytes,options.resolution)
+    const minimumRate=minimum===undefined?undefined:minimum/options.durationSeconds
+    for(const [family,bucket] of comparableRowsByFamily(rows,options,candidateFamilyKey)){
+      const ordered=[...bucket].sort((a,b)=>a.quality-b.quality)
+      for(let i=1;i<ordered.length;i++){
+        const a=ordered[i-1],b=ordered[i],sa=read(a),sb=read(b)
+        if(!sa.verifiedFrozenBase||!sb.verifiedFrozenBase||a.quality>=b.quality||sa.level!==0||sb.level!==0||sa.terminal||sb.terminal||
+          sa.row.sampleResponseFingerprint!==a.sampleResponseFingerprint||sb.row.sampleResponseFingerprint!==b.sampleResponseFingerprint||
+          !options.sameMetricContract(a.metricBasis,b.metricBasis)||!matchedFrozenPrefix(sa,sb))continue
+        const ar=recommendationVideoRate(a),br=recommendationVideoRate(b)
+        if(!(Number.isFinite(ar)&&ar>0&&Number.isFinite(br)&&br>0&&Number.isFinite(cap)&&cap>0)||(ar<cap)===(br<cap))continue
+        const fit=ar<cap?a:b,over=ar<cap?b:a,fitRate=Math.min(ar,br),overRate=Math.max(ar,br)
+        if(minimumRate!==undefined&&(cap-fitRate<minimumRate||overRate-cap<minimumRate))continue
+        const fq=recommendationQuality(fit,'primary-reference'),oq=recommendationQuality(over,'primary-reference')
+        if(!fq||!oq||oq.mean<=fq.mean||oq.p5<=fq.p5||
+          options.resolution&&meaningfulQualityDifference({beforeMean:fq.mean,beforeP5:fq.p5,afterMean:oq.mean,afterP5:oq.p5,resolution:options.resolution})!==true)continue
+        result.push({family,lo:a.quality,hi:b.quality,slots:sa.frozenPrefix.map(binding=>binding.slot),
+          fit:{key:candidateKey(fit),quality:fit.quality,rate:fitRate,...fq},over:{key:candidateKey(over),quality:over.quality,rate:overRate,...oq},
+          empiricalCross:over.quality+(fit.quality-over.quality)*Math.log(cap/overRate)/Math.log(fitRate/overRate)})
+      }
+    }
+    return result
   }
   function pairedFrozenSlots(rows,options,candidateFamilyKey){
     if(!frozenPanel)return []
@@ -1056,8 +1088,7 @@ export function createNestedFidelityProgression({candidateKey,baseWindows,baseSc
       const a=read([...below].sort((x,y)=>keyOrder({key:candidateKey(x)},{key:candidateKey(y)}))[0])
       const b=read([...above].sort((x,y)=>keyOrder({key:candidateKey(x)},{key:candidateKey(y)}))[0])
       if(a.level!==0||b.level!==0||a.terminal||b.terminal)continue
-      const matched=!!a.frozenPrefix&&!!b.frozenPrefix&&a.frozenPrefix.length===b.frozenPrefix.length&&
-        a.frozenPrefix.every((binding,i)=>frozenPanel.sameBinding(binding,b.frozenPrefix[i]))
+      const matched=matchedFrozenPrefix(a,b)
       const reason=matched?'missing-compatible-frozen-slot-value-and-cost':
         a.frozenPrefix&&b.frozenPrefix?'incompatible-frozen-slot-prefix':'unverified-frozen-slot-prefix'
       const candidates=[candidateKey(a.origin),candidateKey(b.origin)]
@@ -1120,6 +1151,7 @@ export function createNestedFidelityProgression({candidateKey,baseWindows,baseSc
           samples.push(receipt.sample)
         }
         if(!frozenPanel.sameBase(state.origin,samples))throw new Error('Frozen-slot anchor differs from its ordinary base response')
+        states.set(key,{...state,verifiedFrozenBase:true})
       }
       frozenPairs.set(pairKey,{...prior,verifiedBase:true})
     }
@@ -1177,7 +1209,7 @@ export function createNestedFidelityProgression({candidateKey,baseWindows,baseSc
     return plans.get(parent)
   }
   return {
-    read,recordFrozenPrefix,pairedFrozenSlots,priceFrozenPair,executeFrozenPair,advanceFrozenPair,
+    read,recordFrozenPrefix,adjacentMeasuredBoundaryBrackets,pairedFrozenSlots,priceFrozenPair,executeFrozenPair,advanceFrozenPair,
     project(rows,{nominationEvidence=false}={}){
       const coordinates=nominationEvidence?[]:undefined
       const projected=states.size?rows.map(row=>{
@@ -2653,16 +2685,20 @@ export function preferredProbeAcquisition(single, pair) {
  * bracket. Hypothetical feasible quality is relevance, not a predicted
  * feasible result or an expected payoff. Existing pair support is the stop.
  */
-function boundaryFidelityBrackets(rows, options, candidateFamilyKey) {
-  const feasible=measuredRecommendationPoints(rows,options)
-  if(!feasible?.length)return []
-  const frontier=prepareJointQualityDiscovery(feasible)
-  const fitting=new Set(feasible.map(point=>point.key)), groups=new Map(), brackets=[]
+function comparableRowsByFamily(rows,options,candidateFamilyKey){
+  const groups=new Map()
   for(const row of rows){
     if(!options.comparable(row))continue
     const family=candidateFamilyKey(row),bucket=groups.get(family)??[]
     bucket.push(row);groups.set(family,bucket)
   }
+  return groups
+}
+function boundaryFidelityBrackets(rows, options, candidateFamilyKey) {
+  const feasible=measuredRecommendationPoints(rows,options)
+  if(!feasible?.length)return []
+  const frontier=prepareJointQualityDiscovery(feasible)
+  const fitting=new Set(feasible.map(point=>point.key)),groups=comparableRowsByFamily(rows,options,candidateFamilyKey),brackets=[]
   for(const bucket of groups.values()){
     const fits=bucket.filter(row=>fitting.has(options.candidateKey(row)))
     if(!fits.length)continue
@@ -2715,7 +2751,7 @@ export function selectRecommendationAction({probe, refinements=[], qualification
     // Explicit conservative exploration cost rule, not a comparison of
     // unknown expected value with positive EI. Finish existing pair support
     // before opening another bracket; never displace a priced refinement.
-    const learn=allowColdLearning&&best.kind==='probe'&&bootstrap.filter(action=>action.kind!=='frozen-slot-pair'&&fits(action)&&action.costSeconds<=best.costSeconds)
+    const learn=allowColdLearning&&best.kind==='probe'&&bootstrap.filter(action=>action.kind!=='frozen-slot-pair'&&action.kind!=='boundary-probe'&&fits(action)&&action.costSeconds<=best.costSeconds)
       .sort((a,b)=>(b.pairSupport??0)-(a.pairSupport??0)||a.costSeconds-b.costSeconds)[0]
     return learn||best
   }
@@ -2725,6 +2761,14 @@ export function selectRecommendationAction({probe, refinements=[], qualification
   // stop first. If no priced action clears the rate, allow a bounded cold
   // learning action rather than deadlocking unresolved action coverage.
   if(!best||Number.isFinite(opportunityRate)&&best.gainPerSecond<=opportunityRate){
+    // A verified size-boundary interval is a specific unresolved coverage
+    // opportunity, not an expected gain. Prefer affordable boundary or missing
+    // lane coverage over unrelated unpriced probing; preserve priced actions.
+    if(cold.some(action=>action.kind==='boundary-probe'&&fits(action))){
+      const coverage=cold.filter(action=>['boundary-probe','coverage-probe'].includes(action.kind)&&fits(action)&&!priced(action))
+        .sort((a,b)=>a.costSeconds-b.costSeconds)
+      if(coverage.length)return coverage[0]
+    }
     if(probe&&!(Number.isFinite(probe.costSeconds)&&probe.costSeconds>0))return probe
     const unpriced=[...cold,...(!Number.isFinite(opportunityRate)&&probe&&
       (!Number.isFinite(probe.gainPerSecond)||probe.gainPerSecond<=0)?[probe]:[])]

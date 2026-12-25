@@ -1976,6 +1976,7 @@ export function searchDecisionProgress(decision, { catalogue, attempted, measure
     catalogue, attempted, measured, unresolvedAttempted: decision?.resolution?.unresolvedAttempted.length ?? null,
     acquisitionScope: scope?.stage ?? null, eligibleCoordinates: scope?.eligible ?? null, pendingCoordinates: scope?.pending ?? null,
     ...(scope?.observationalCoverage ? {observationalCoverage:scope.observationalCoverage} : {}),
+    ...(phase?.boundaryCoverage?{boundaryCoverage:phase.boundaryCoverage}:{}),
     ...(phase?.firstAdmissibleDiscovery?{firstAdmissibleDiscovery:{...phase.firstAdmissibleDiscovery,
       gainPerSecond:finiteProgressValue(decision?.prediction?.qualityDiscoveryAcquisition?.gainPerSecond),
       feasibleProbability:finiteProgressValue(decision?.prediction?.qualityDiscoveryAcquisition?.jointPayoffShadow?.feasibleProbability)}}:{}),
@@ -2939,7 +2940,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
           throw new Error('Complete ordinary tuning lacks strict durable window receipts')
         // Use one observation representation for live decisions, traces and
         // durable receipts. Never persist an unweighted substitute.
-        return {...result,stageTimings,...(tuningWindowEvidence?{tuningWindowEvidence}:{}),candidates:weightedPanel?result.candidates.map(row=>({
+        return {...result,stageTimings,...(tuningWindowEvidence?{tuningWindowEvidence,...(weightedEvidence?{frozenPrefixSamples:panelSamples}:{})}:{}),candidates:weightedPanel?result.candidates.map(row=>({
           ...row,stratifiedPanelEvidence:weightedEvidence??null
         })):result.candidates}
       } catch(error) {
@@ -3630,8 +3631,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       ...(samplingPlanKey&&!reviewDirectory&&strictTuningWindowEligible()&&contentSampling?.strata?.every(row=>Array.isArray(row.revealOrder))?{
         frozenPanel:{identity:samplingPlanKey,sourceKey,strata:contentSampling.strata,candidateWindows:contentSampling.candidateWindows,
           sameBinding:measurement.sameTuningWindowBinding,validBounds:measurement.isFinitePanelBounds,bounds:measurement.finitePanelBounds,
-          sameBase:(row,samples)=>measurement.samplePanelResponseFingerprint(samples.map((sample,index)=>measurement.reindexMeasuredWindowSample(sample,index)),row.metricBasis?.model)===row.sampleResponseFingerprint&&
-            JSON.stringify(measurement.finitePanelBounds(samples,{candidateWindows:contentSampling.candidateWindows,selected:costWindowSlots,windows:searchWindows,complete:true}))===JSON.stringify(row.stratifiedPanelEvidence?.finitePanelBounds)}}:{}),
+          sameBase:(row,samples)=>measurement.sameFrozenPanelBase(row,samples,{candidateWindows:contentSampling.candidateWindows,selected:costWindowSlots,windows:searchWindows,complete:true})}}:{}),
       async planNext(previous){
         const windowSeconds=previous[0].durationSeconds*2
         const reserved=[...auditPlan.windows]
@@ -5167,7 +5167,8 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       feasibilityPolicy: calibrationPath
         ? { ...calibratedPolicy, activateStopping: false, ...(outcomeResolution ? { outcomeResolution } : {}) }
         : { activateStopping: false, history: transferHistory, metricModel: metricBasis?.model, sourceContent, marginalUtilityHistory,
-          ...(strictWindowCosts?{tuningWindowCosts}:{}),
+          ...(strictWindowCosts?{tuningWindowCosts,...(stagingDiscovery?{boundaryCoverageBrackets:rows=>fidelityProgress.adjacentMeasuredBoundaryBrackets(rows,
+            {...initialRecommendationOptions,sameMetricContract:policy.sameOptimizationMetricContract,resolution:outcomeResolution},policy.candidateFamilyKey)}:{})}:{}),
           traceDispatchedForecasts: Boolean(trace),
           fidelityDiscrepancies,auditDiscrepancies,completedOutputDiscrepancies:outputFeedback,matchedOutputErrors,recommendationRefinement,
           recommendationEvidence:rows=>fidelityProgress.project(rows),
@@ -5357,7 +5358,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
           }
           if(sourceMatches&&result.tuningWindowEvidence)for(const row of result.candidates){
             if(policy.isComparableOptimStreamObservation(row))fidelityProgress.recordFrozenPrefix(row,result.tuningWindowEvidence,
-              resumedTuning?undefined:dispatchWallMs)
+              resumedTuning?undefined:dispatchWallMs,result.frozenPrefixSamples)
           }
           if (canPersistComparisonTuning(measurementKey,comparisonMux)) for (const candidate of result.candidates) {
             try {

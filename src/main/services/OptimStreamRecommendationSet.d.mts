@@ -227,6 +227,26 @@ export function evaluateJointActionEconomics(options: {
     priced?: number; minimumCostSeconds?: number }[]
 }): { complete: boolean; adequate: boolean; reason: string; unresolved?: string[]; estimatedOnly?: boolean;
   remainingUtility?: number; minimumCost?: number }
+export function createNestedFidelityProgression(options: {
+  candidateKey: (row: import('./MeasuredOptimizationPolicy').CandidateEncodingParameters) => string;
+  baseWindows: readonly {startSeconds:number;durationSeconds:number}[]; baseScope:string;
+  frozenPanel: {identity:string;sourceKey:string;strata:readonly {selected:number}[];
+    candidateWindows:readonly {startSeconds:number;durationSeconds:number}[];
+    sameBinding:typeof import('./transcoding/SamplePanelResponse').sameTuningWindowBinding;
+    validBounds:typeof import('./transcoding/MeasuredSamplePlan').isFinitePanelBounds;
+    sameBase:(row:import('./MeasuredOptimizationPolicy').MeasuredCandidate,samples:readonly import('./MeasuredOptimizationPolicy').MeasuredCandidateSample[])=>boolean}
+}): {
+  recordFrozenPrefix(origin:import('./MeasuredOptimizationPolicy').MeasuredCandidate, summary:{
+    plannedSlots:number;recordedSlots:number;bindings:readonly import('./transcoding/SamplePanelResponse').TuningWindowBinding[]
+  },wallMs:number,samples?:readonly import('./MeasuredOptimizationPolicy').MeasuredCandidateSample[]):boolean;
+  adjacentMeasuredBoundaryBrackets(rows:readonly import('./MeasuredOptimizationPolicy').MeasuredCandidate[],options:{
+    sourceBytes:number;durationSeconds:number;maximumVideoRate:number;
+    comparable:typeof import('./MeasuredOptimizationPolicy').isComparableOptimStreamObservation;
+    sameMetricContract:typeof import('./MeasuredOptimizationPolicy').sameOptimizationMetricContract;
+    resolution?:import('./OptimizationOutcomeResolution.mjs').OptimizationOutcomeResolution
+  },candidateFamilyKey:(row:import('./MeasuredOptimizationPolicy').CandidateEncodingParameters)=>string):
+    import('./OptimStreamObjective').MeasuredBoundaryCoverageBracket[]
+}
 export function selectRecommendationAction<T extends {kind:string;costSeconds?:number;gainPerSecond?:number;pairSupport?:number}>(options: {
   probe?: T; refinements?: readonly T[]; qualification?: readonly T[]; modelRefinement?: readonly T[];
   cold?: readonly T[]; bootstrap?: readonly T[]; remainingSeconds?:number; opportunityRate?:number; allowColdLearning?:boolean

@@ -5,7 +5,7 @@ import { vmafIncludesCambi, isComparableOptimStreamObservation } from './Optimiz
 import { minimumMeaningfulSavingsBytes, minimumMeaningfulEncodeSeconds, type OptimizationOutcomeResolution } from './OptimizationOutcomeResolution.mjs'
 import { isSourceContentDescriptor, type SourceContentDescriptor } from './transcoding/MeasuredSamplePlan.ts'
 import type { CandidateEncodingParameters, MeasuredCandidate } from './MeasuredOptimizationPolicy'
-import { candidateDeviceKey, candidateEncodingKey, validMeasuredRateControl } from './transcoding/OptimStreamSourceIdentity.mjs'
+import { candidateDeviceKey, candidateFamilyKey, candidateEncodingKey, validMeasuredRateControl } from './transcoding/OptimStreamSourceIdentity.mjs'
 
 export function solveOptimStreamProbe(...args: Parameters<typeof optimStreamObjectiveSteps>) {
   const steps = optimStreamObjectiveSteps(...args)
@@ -114,12 +114,22 @@ export type OptimStreamEconomicAssessment = {
 }
 export type OptimStreamEconomicStop = { optimisticAdditionalBytes: number; minimumEstimatedProbeCostBytes: number }
 
+export type MeasuredBoundaryCoverageBracket = {
+  family:string; lo:number; hi:number; slots:readonly number[]; empiricalCross:number;
+  fit:{key:string;quality:number;rate:number;mean:number;p5:number};
+  over:{key:string;quality:number;rate:number;mean:number;p5:number};
+}
+type BoundaryCoverageQuote = {
+  bracket:MeasuredBoundaryCoverageBracket; candidateKey:string; predictedRate:number; rawMean:number; rawP5:number;
+  costSeconds:number; logGap:number; vector:readonly number[];
+}
 export type OptimStreamRecommendationPhase = {
   phase: 'quality-discovery' | 'recommendation-search' | 'estimated-economic-stop' | 'fallback'
   coverage: 'model-covered' | 'model-uncovered' | 'incomplete' | 'unavailable'
   qualityCompletion?: 'supported' | 'incomplete'
   /** Cold first-admissible discovery has a different utility from the raw structural frontier. */
   firstAdmissibleDiscovery?: { evaluated: number; boundedNumericalOmissions: number; unpriced: number }
+  boundaryCoverage?: BoundaryCoverageQuote
   forecasts: number
   blocking: number
   total: number
@@ -200,6 +210,8 @@ export type OptimStreamFeasibilityPolicy = {
     remainingSeconds(key: string): number | undefined
     isPending(key: string): boolean
   }
+  /** Actual matched same-family unresolved size brackets; only for ordinary first-admission coverage. */
+  boundaryCoverageBrackets?: (rows:readonly MeasuredCandidate[])=>readonly MeasuredBoundaryCoverageBracket[]
   /** Exact admitted pending coordinates whose hardware depth lane has no comparable complete observation. */
   pendingLaneCoverage?: ReadonlySet<string>
   unsupportedKeys?: ReadonlySet<string>
@@ -957,6 +969,16 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
     })
     return payoff ? { ...payoff, replayInputs } : undefined
   }
+  type BoundaryNomination = BoundaryCoverageQuote & {kind:'boundary-probe'; proposal:HierarchicalPrediction}
+  const boundaryByFamily=new Map<string,MeasuredBoundaryCoverageBracket[]>()
+  if(firstAdmissibleDiscovery&&!policy.coverageOnly&&policy.tuningWindowCosts){
+    for(const bracket of policy.boundaryCoverageBrackets?.(baseRecommendationRows)??[]){
+      const bucket=boundaryByFamily.get(bracket.family)??[]
+      bucket.push(bracket);boundaryByFamily.set(bracket.family,bucket)
+    }
+  }
+  const boundaryNominations=new Map<MeasuredBoundaryCoverageBracket,BoundaryNomination>()
+  let selectedBoundary:BoundaryCoverageQuote|undefined
   let bestQuality: HierarchicalPrediction | undefined, bestQualityRate = -Infinity
   const firstAdmissionPricing={evaluated:0,boundedNumericalOmissions:0,unpriced:0}
   let pendingCoverage: HierarchicalPrediction | undefined
@@ -1489,6 +1511,26 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
         }
       }
     }
+    if(boundaryByFamily.size&&bestQualityRate<=0&&Number.isFinite(seconds)&&seconds>0&&seconds*1000<=available){
+      const brackets=boundaryByFamily.get(candidateFamilyKey(candidate))
+      const rawMeanChannel=separatePrimary?primaryMean:mean,rawP5Channel=separatePrimary?primaryP5:q
+      if(brackets&&rawMeanChannel&&rawP5Channel){
+        const predictedRate=estimatedRate*cap,rawMean=rawMeanChannel.mean*100,rawP5=rawP5Channel.mean*100
+        if([predictedRate,rawMean,rawP5].every(Number.isFinite)&&predictedRate>0){
+          const logGap=Math.abs(rate.mean)
+          for(const bracket of brackets){
+            if(candidate.quality<=bracket.lo||candidate.quality>=bracket.hi)continue
+            const prior=boundaryNominations.get(bracket)
+            if(prior&&(prior.logGap<logGap||prior.logGap===logGap&&
+              (prior.costSeconds<seconds||prior.costSeconds===seconds&&prior.candidateKey<=encodingKey)))continue
+            boundaryNominations.set(bracket,{kind:'boundary-probe',bracket,candidateKey:encodingKey,
+              predictedRate,rawMean,rawP5,costSeconds:seconds,logGap,proposal:proposal(),
+              vector:[Math.max(0,policy.primaryQualityGate!.vmafMean-rawMean),
+                Math.max(0,policy.primaryQualityGate!.vmafP5-rawP5),Math.abs(predictedRate-cap),seconds]})
+          }
+        }
+      }
+    }
     if (replacement && scope && q && mean && (replacement.effortReference === undefined || encode)) {
       const probeSeconds = Number.isFinite(seconds) && seconds > 0 ? seconds : undefined
       if (probeSeconds !== undefined && probeSeconds > 0) {
@@ -1901,19 +1943,33 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
     const valuationPhase = recommendationPhaseActive ? 'recommendation-search' : 'quality-discovery'
     const valuationReference = recommendationPhaseActive ? replacement?.effortReference : undefined
     const valuation = firstAdmissibleDiscovery?undefined:estimateTitleMarginalUtilityRate(policy.marginalUtilityReceipts ?? [], policy.marginalUtilityHistory ?? [], valuationPhase, valuationReference)
-    if (pendingCoverage && (!chosen || candidateEncodingKey(chosen.point) !== candidateEncodingKey(pendingCoverage.point))) {
-      const coverage = {kind:'coverage-probe',costSeconds:pendingCoverage.expectedProbeMs! / 1000}
-      const priced = chosen && Number.isFinite(chosen.gainPerSecond) && chosen.gainPerSecond! > 0 &&
-        Number.isFinite(chosen.expectedProbeMs) && chosen.expectedProbeMs! > 0
-        ? {kind:'probe',costSeconds:chosen.expectedProbeMs! / 1000,gainPerSecond:chosen.gainPerSecond} : undefined
-      // When first-admission gain is unresolved for both alternatives,
-      // retain a compatible quoted ordinary cost instead of forcing an
-      // expensive pending coverage action through an absent comparison.
+    const boundaryActions=firstAdmissibleDiscovery&&!qualityChoice?[...boundaryNominations.values()]:[]
+    // A projected Pareto coverage preference is not a material economic
+    // improvement. Use declared quality/size margins when available; no
+    // acquisition-cost materiality is inferred from output encode effort.
+    const rateMargin=minimumMeaningfulSavings===undefined||!resolution?0:
+      minimumMeaningfulSavings/resolution.sourceDurationSeconds
+    const margins=[resolution?.qualityMean??0,resolution?.qualityP5??0,rateMargin]
+    const nondominated=boundaryActions.filter(action=>!boundaryActions.some(other=>other!==action&&
+      other.vector.every((value,i)=>value<=action.vector[i])&&other.vector.slice(0,3).some((value,i)=>
+        value<action.vector[i]&&action.vector[i]-value>=margins[i])))
+      .sort((a,b)=>a.candidateKey<b.candidateKey?-1:a.candidateKey>b.candidateKey?1:0)
+    const pendingChoice=pendingCoverage&&(!chosen||candidateEncodingKey(chosen.point)!==candidateEncodingKey(pendingCoverage.point))?pendingCoverage:undefined
+    if(pendingChoice||nondominated.length){
+      type ColdAction = BoundaryNomination | {kind:'coverage-probe'|'probe';costSeconds?:number;gainPerSecond?:number}
+      const coverage:ColdAction|undefined=pendingChoice?{kind:'coverage-probe',costSeconds:pendingChoice.expectedProbeMs!/1000}:undefined
+      const priced:ColdAction|undefined=chosen&&Number.isFinite(chosen.gainPerSecond)&&chosen.gainPerSecond!>0&&
+        Number.isFinite(chosen.expectedProbeMs)&&chosen.expectedProbeMs!>0
+        ?{kind:'probe',costSeconds:chosen.expectedProbeMs!/1000,gainPerSecond:chosen.gainPerSecond}:undefined
       const ordinary=priced??(firstAdmissibleDiscovery&&chosen&&Number.isFinite(chosen.expectedProbeMs)&&chosen.expectedProbeMs!>0
-        ?{kind:'probe',costSeconds:chosen.expectedProbeMs! / 1000}:undefined)
-      if (selectRecommendationAction({probe:ordinary,cold:[coverage],bootstrap:[coverage],
-        remainingSeconds:Math.max(0,(decisionDeadline-performance.now())/1000),opportunityRate:valuation?.rate}) === coverage)
-        chosen = pendingCoverage
+        ?{kind:'probe' as const,costSeconds:chosen.expectedProbeMs!/1000}:undefined)
+      const selected=selectRecommendationAction<ColdAction>({probe:ordinary,cold:[...nondominated,...(coverage?[coverage]:[])],
+        bootstrap:coverage?[coverage]:[],remainingSeconds:Math.max(0,(decisionDeadline-performance.now())/1000),opportunityRate:valuation?.rate})
+      if(selected?.kind==='boundary-probe'){
+        const {kind,proposal,...quote}=selected
+        selectedBoundary=quote
+        chosen=proposal
+      }else if(coverage&&selected===coverage)chosen=pendingChoice
     }
     // Upper bound the utility of ANY future set within this frozen reference.
     // The first probe alone must cost more than the entire remaining volume.
@@ -1994,6 +2050,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
       coverage: !jointQuality ? 'unavailable' : !full ? 'incomplete' : covered ? 'model-covered' : 'model-uncovered',
       qualityCompletion,
       ...(firstAdmissibleDiscovery?{firstAdmissibleDiscovery:firstAdmissionPricing}:{}),
+      ...(selectedBoundary?{boundaryCoverage:selectedBoundary}:{}),
       forecasts: qualityForecasts, blocking: qualityBlockers, total: forecastPoints.length, missingMeasuredQuality,
       probePricing: { priced: pricedRecommendationForecasts, total: forecastPoints.length,
         ...(Number.isFinite(minimumRecommendationProbeSeconds)?{minimumCostSeconds:minimumRecommendationProbeSeconds}:{}),
