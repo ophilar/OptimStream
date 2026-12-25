@@ -32,7 +32,8 @@ export { OPTIMIZATION_QUALITY_PROFILES, type OptimizationQualityProfile } from '
 // Version 34 separates pure software quality responses from legacy source-capped responses.
 // Version 35 adds explicitly identified constrained-rate measurements and source-normalized covariance.
 // Version 36 binds model-aware active-picture geometry; version 37 binds encoded-side integrated CAMBI.
-export const MEASUREMENT_VERSION = 37
+// Version 38 binds stock seekable local decoding and mandatory verified native scoring references.
+export const MEASUREMENT_VERSION = 38
 export const OPTIMIZATION_SEARCH_VERSION = 88
 export const OPTIMSTREAM_DEFAULT_SEARCH_BUDGET_MS = 5 * 60 * 1000
 /** Hard bound on expensive full-sample evaluations in each encoder/preset domain. */

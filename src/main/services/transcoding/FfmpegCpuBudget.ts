@@ -1,4 +1,5 @@
-import { execFile, spawn, type SpawnOptionsWithStdioTuple } from 'node:child_process'
+import { execFile, spawn, type SpawnOptionsWithStdioTuple, type ChildProcessByStdio } from 'node:child_process'
+import type { Readable } from 'node:stream'
 import { availableParallelism, constants, setPriority } from 'node:os'
 import path from 'node:path'
 import { promisify } from 'node:util'
@@ -14,8 +15,10 @@ function windowsPowerShellPath(): string {
 }
 
 export function spawnMediaProcess(binary: string, args: readonly string[],
-  options: SpawnOptionsWithStdioTuple<'ignore', 'pipe', 'pipe'> = { stdio: ['ignore', 'pipe', 'pipe'] }) {
-  const child = spawn(binary, args, { ...options, windowsHide: true })
+  options: SpawnOptionsWithStdioTuple<'ignore', 'pipe', 'pipe'> = { stdio: ['ignore', 'pipe', 'pipe'] }, inheritedInputs: readonly number[] = []) {
+  // The first three stdio slots remain fixed; only scoped readonly media
+  // descriptors may follow them. Node duplicates these handles for the child.
+  const child = spawn(binary, args, { ...options, stdio:['ignore','pipe','pipe',...inheritedInputs], windowsHide: true }) as ChildProcessByStdio<null,Readable,Readable>
   if (child.pid) {
     try { setPriority(child.pid, constants.priority.PRIORITY_BELOW_NORMAL) }
     catch (error) {

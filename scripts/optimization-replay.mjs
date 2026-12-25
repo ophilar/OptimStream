@@ -50,7 +50,7 @@ async function verifyRequestedOutput(policy, measurement, modules, request, sign
     if (before.some(file => !file.isFile()) || before[0].dev === before[1].dev && before[0].ino === before[1].ino)
       throw new Error('Verification requires distinct regular source and staged output files')
     const service = new measurement.MeasuredOptimizationService({ getFFmpegPath: () => modules.ffmpeg },
-      undefined, { frameMetricScorer: modules.configuredFrameMetricScorer })
+      new measurement.ChildProcessMeasurementRunner(true), { frameMetricScorer: modules.configuredFrameMetricScorer })
     if (modules.scoringBackend) await service.getMeasurementFingerprint(signal)
     const { protocolVersion: _version, operation: _operation, measurementVersion: _measurementVersion,
       ffmpegPath: _ffmpeg, ffprobePath: _ffprobe, ...verification } = request

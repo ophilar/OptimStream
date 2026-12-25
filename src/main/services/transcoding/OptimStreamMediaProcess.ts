@@ -1,5 +1,8 @@
 import { addAbortListener } from 'node:events'
 import { spawnMediaProcess } from './FfmpegCpuBudget'
+import { lstat, open, type FileHandle } from 'node:fs/promises'
+import path from 'node:path'
+import { sameOptimStreamSourceStat } from './OptimStreamSourceIdentity.mjs'
 
 const MAX_DIAGNOSTIC_BYTES = 4 * 1024 * 1024
 const PROCESS_TIME_LIMIT_MS = 30 * 60 * 1_000
@@ -41,8 +44,58 @@ type MediaProcessMonitoring = {
   processGroup?: boolean
 }
 
+/** Scope stock decoder/encoder file input operands. The separate pinned
+ * scorer receives only engine-produced, verified scoring artifacts. */
+export function scopeLocalMediaInputs(args: readonly string[]): string[] {
+  const result:string[]=[]
+  for(let i=0;i<args.length;i++){
+    const arg=args[i]
+    if(arg==='-protocol_whitelist'){
+      if(!['file','fd'].includes(args[++i]))throw new Error('Nonlocal media input protocol is not admitted')
+      continue
+    }
+    if(arg==='-format_whitelist') { i++; continue }
+    if(arg==='-i')result.push('-protocol_whitelist','fd')
+    result.push(arg)
+  }
+  return result
+}
+
+/** Bind marked local media operands to seekable readonly descriptors. The
+ * native fd protocol cannot open a playlist's named files or network URLs.
+ * FFprobe uses a final positional operand; FFmpeg uses its scoped -i operand.
+ * No filename/format inference, no shell and no fallback to pathname input. */
+async function bindLocalMediaDescriptors(args: readonly string[], signal?: AbortSignal) {
+  const markers=args.flatMap((arg,index)=>arg==='-protocol_whitelist'&&args[index+1]==='fd'?[index]:[])
+  const handles: FileHandle[]=[]
+  const close=async()=>{await Promise.all(handles.map(handle=>handle.close()))}
+  if(!markers.length)return {args:[...args],handles,close}
+  if(args.includes('-fd'))throw new Error('Caller-supplied media descriptors are not admitted')
+  const operands=new Map<number,number>(), descriptorOptions=new Map<number,number>()
+  try {
+    for(const [index,marker] of markers.entries()){
+      signal?.throwIfAborted()
+      const end=markers[index+1]??args.length
+      const input=args.indexOf('-i',marker+2)
+      const operand=input>=0&&input<end?input+1:index===markers.length-1?args.length-1:-1
+      const file=args[operand]
+      if(operand<=marker+1||operand>=end||!file||!path.isAbsolute(file)||/^[/\\]{2}/.test(file)||operands.has(operand))
+        throw new Error('Scoped media input requires one absolute local regular file operand')
+      const expected=await lstat(file,{bigint:true})
+      if(!expected.isFile())throw new Error('Scoped media input must be a regular file, not a link')
+      const handle=await open(file,'r');handles.push(handle)
+      if(!sameOptimStreamSourceStat(expected,await handle.stat({bigint:true})))throw new Error('Scoped media input changed during descriptor binding')
+      operands.set(operand,handles.length+2);descriptorOptions.set(marker+1,handles.length+2)
+    }
+    const declaredInputs=args.flatMap((arg,i)=>arg==='-i'?[i+1]:[])
+    if(declaredInputs.length&&declaredInputs.some(i=>!operands.has(i)))throw new Error('Mixed scoped and unscoped media inputs are not admitted')
+    signal?.throwIfAborted()
+    return {args:args.flatMap((arg,i)=>operands.has(i)?['fd:']:descriptorOptions.has(i)?[arg,'-fd',String(descriptorOptions.get(i))]:[arg]),handles,close}
+  }catch(error){await close();throw error}
+}
+
 /** Run a media child without a shell. For opted-in Unix groups, require both leader close and group disappearance. */
-export function runOptimStreamMediaProcess(binary: string, args: readonly string[], signal?: AbortSignal, cwd?: string, monitoring: MediaProcessMonitoring = {}): Promise<{ stdout: string; stderr: string }> {
+export async function runOptimStreamMediaProcess(binary: string, args: readonly string[], signal?: AbortSignal, cwd?: string, monitoring: MediaProcessMonitoring = {}): Promise<{ stdout: string; stderr: string }> {
   if (terminationFailure) throw terminationFailure
   const { inactivityTimeoutMs, onStdout, onStderr, stderrTailBytes, processGroup } = monitoring
   if (processGroup && process.platform === 'win32') throw new Error('External process-group supervision requires Unix; Windows Job Object qualification is pending')
@@ -56,8 +109,9 @@ export function runOptimStreamMediaProcess(binary: string, args: readonly string
   const lifetime = signal && deadline ? AbortSignal.any([signal, deadline]) : signal ?? deadline
   lifetime?.throwIfAborted()
   const startedAt = performance.now()
-  return new Promise((resolve, reject) => {
-    const child = spawnMediaProcess(binary, args, { stdio: ['ignore', 'pipe', 'pipe'], cwd, detached: processGroup === true })
+  const bound=await bindLocalMediaDescriptors(args,lifetime)
+  try { return await new Promise<{stdout:string;stderr:string}>((resolve, reject) => {
+    const child = spawnMediaProcess(binary, bound.args, { stdio: ['ignore', 'pipe', 'pipe'], cwd, detached: processGroup === true },bound.handles.map(handle=>handle.fd))
     const stdout: Buffer[] = [], stderr: Buffer[] = []
     let bytes = 0
     let failure: { reason: unknown } | undefined
@@ -158,5 +212,5 @@ export function runOptimStreamMediaProcess(binary: string, args: readonly string
         if (!signalGroup(0)) finish()
       }, 25)
     })
-  })
+  }) } finally { await bound.close() }
 }

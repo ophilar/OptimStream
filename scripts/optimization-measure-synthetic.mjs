@@ -30,6 +30,24 @@ export function projectedVideoRateCeiling(sourceBytes, durationMs, retainedBytes
   return Math.max(0, Math.min(requestedCeiling, sourceBytes * 1000 / durationMs - retainedBytesPerSecond))
 }
 
+class UnsupportedLocalVideoInput extends Error {}
+
+/** Classify actual playable streams independently of attached artwork. The
+ * current stream-plan contract cannot prove retention of attached pictures. */
+export function selectStandalonePrimaryVideo(streams) {
+  const videoStreams=Array.isArray(streams)?streams.filter(stream=>stream.codec_type==='video'):[]
+  const primary=videoStreams.filter(stream=>!stream.disposition?.attached_pic)
+  if(primary.length!==1)throw new UnsupportedLocalVideoInput('Standalone measurement requires one playable video stream')
+  if(videoStreams.length!==primary.length)throw new UnsupportedLocalVideoInput('Selected output stream plan cannot preserve attached artwork; refusing to drop it')
+  return primary[0]
+}
+
+/** Demuxer aliases do not identify the exact container variant; an ambiguous
+ * source requires the existing measured target-mux allowance. */
+export function sourceContainerMatchesTarget(formatName,outputExtension) {
+  return outputExtension==='.mkv'?formatName==='matroska':outputExtension==='.mp4'&&formatName==='mp4'
+}
+
 /** A complete packet scan measures copied payload even when container
  * bitrate tags are missing. The source container residual is an observed
  * mux allowance, not a deterministic bound on a different output muxer.
@@ -318,7 +336,7 @@ function compactComparisonCheckpointReport(report, catalogue) {
 import { planColdTemporalContextPilot, observeMatchedContextCorpus, pairTemporalContextTrial, parseTemporalContextFrameHashes, sameTemporalContextFrames, fullFileCalibrationPolicyScope, boundFullFileQualificationScope, adaptiveCalibrationScope, adaptiveCatalogueDigest, prepareAdaptiveCalibration, calibrateJointDecisionResolution, evaluateLiveJointEpoch, createJointReferenceObserver, usesIsolatedJointEvidence, calibratedPanelEconomicHeadroom, calibratedFullFileEconomicHeadroom, evaluateFullFileApproval, evaluateAuditedStagingApproval, applyCalibratedCardinality, captureFullFileReference, createFullFileReferenceObserver, canonicalPriorSourceKeys, assertReferenceTrainingContext, evaluateResearchAuditStop, collectFullFileCalibrationTrajectory } from './optimstream-adaptive-calibration.mjs'
 import { calibratedOutputQualityBinding, resolveSelectedOutputQuality } from './optimstream-adaptive-calibration.mjs'
 
-const supportedFileExtensions = new Set(['.mkv', '.mp4', '.webm'])
+const localInput = ['-protocol_whitelist','fd']
 
 /** Lossless trace dictionary. Store each non-quality setting once, with
  * the original coordinate order independent of catalogue sort/group order. */
@@ -380,6 +398,39 @@ async function readProbeMetadata(measurement, binary, args, signal) {
   const { stdout, stderr } = await measurement.runOptimStreamMediaProcess(binary, args, signal)
   if (stderr.trim()) throw new Error(stderr.trim())
   return JSON.parse(stdout)
+}
+
+async function probeSourceMetadata(measurement,modules,sourcePath,signal){
+  try{return await readProbeMetadata(measurement,modules.ffprobe,
+    ['-v','error',...localInput,'-show_format','-show_streams','-show_data_hash','sha256','-of','json',sourcePath],signal)}
+  catch(error){
+    if(measurement.isMediaDecodeFailure(error)||error instanceof measurement.MediaProcessExitError&&error.code!==null&&
+      /Protocol .* not on whitelist|Unsafe file name|Unknown format|Invalid data found/i.test(error.stderr))
+      throw new UnsupportedLocalVideoInput('Input is not a recognized self-contained decodable video',{cause:error})
+    throw error
+  }
+}
+
+function inspectSourceAdmission(measurement,modules,sourcePath,metadata){
+  const video=selectStandalonePrimaryVideo(metadata.streams),analysis=modules.parser.parseFFprobeOutput(sourcePath,metadata)
+  const nativeBitDepth=measurement.nativeOptimizationBitDepth(analysis.video?.pixelFormat)
+  if(!nativeBitDepth)throw new UnsupportedLocalVideoInput('Standalone measurement requires a native 8-bit or 10-bit 4:2:0 video stream')
+  if(!Number.isFinite(analysis.durationMs)||analysis.durationMs<=0||!analysis.video?.frameRate||analysis.video.bitDepth!==nativeBitDepth)
+    throw new UnsupportedLocalVideoInput('Standalone measurement requires positive duration, known frame rate, and verified native bit depth')
+  if(analysis.video.dolbyVisionProfile!==undefined||analysis.video.hdrFormat&&!['SDR','HDR10','PQ'].includes(analysis.video.hdrFormat))
+    throw new UnsupportedLocalVideoInput('Standalone measurement does not encode Dolby Vision, HDR10+, HLG, or unrecognized HDR formats')
+  const legacyCapture=modules.options.capture?.metric==='legacy-audit'
+  if(legacyCapture&&(nativeBitDepth!==8||['smpte2084','arib-std-b67'].includes(video.color_transfer)))
+    throw new UnsupportedLocalVideoInput('Legacy benchmark capture is limited to 8-bit SDR evidence')
+  let metricBasis,scoringEligibility
+  if(!legacyCapture)try{
+    metricBasis=measurement.resolveOptimizationMetricBasis({width:video.width,height:video.height,sampleAspectRatio:video.sample_aspect_ratio,
+      pixelFormat:analysis.video.pixelFormat,colorTransfer:video.color_transfer,colorPrimaries:video.color_primaries,colorSpace:video.color_space,colorRange:analysis.video.colorRange})
+  }catch(error){
+    if(error?.name!=='OptimizationMetricEligibilityError'||!error.reason?.code)throw error
+    scoringEligibility=error.reason
+  }
+  return {video,analysis,nativeBitDepth,metricBasis,scoringEligibility}
 }
 
 async function countCalibrationVideoFrames(measurement,binary,file,inputArgs,signal){
@@ -1110,7 +1161,7 @@ export async function assessmentArtifactReceipt(reference, distorted, before, si
 
 export async function calibrateLocalVmaf(measurement, modules, reference, distorted, start, hdr = false, grain = false, outputGrainPolicy, hdrGrainRemoval = false) {
   for (const input of [reference, distorted]) {
-    if (!path.isAbsolute(input) || /^[/\\]{2}/.test(input) || !supportedFileExtensions.has(path.extname(input).toLowerCase()) || !(await lstat(input)).isFile()) {
+    if (!path.isAbsolute(input) || /^[/\\]{2}/.test(input) || !(await lstat(input)).isFile()) {
       throw new Error('VMAF calibration requires two absolute local regular video paths')
     }
   }
@@ -1118,11 +1169,11 @@ export async function calibrateLocalVmaf(measurement, modules, reference, distor
   const identities = grain || outputGrainPolicy || hdrGrainRemoval ? await Promise.all([reference, distorted].map(input => lstat(input, { bigint: true }))) : undefined
   const dir = await createOptimStreamScratch()
   try {
-    const worker = new measurement.ChildProcessMeasurementRunner()
+    const worker = new measurement.ChildProcessMeasurementRunner(true)
     const service = new measurement.MeasuredOptimizationService({ getFFmpegPath: () => modules.ffmpeg }, {
       run(binary, args, signal, cwd, onDiagnosticChunk) {
         return worker.run(binary, ['-filter_threads', '1', '-filter_complex_threads', '1', ...args.flatMap(arg =>
-          arg === '-i' ? ['-protocol_whitelist', 'file', '-format_whitelist', 'matroska,webm,mov,mp4,m4a,3gp,3g2,mj2', '-threads', '1', arg] : [arg])], signal, cwd, onDiagnosticChunk)
+          arg === '-i' ? ['-threads', '1', arg] : [arg])], signal, cwd, onDiagnosticChunk)
       },
     })
     const signal = AbortSignal.timeout(grain && start === 'auto' ? 360_000 : outputGrainPolicy || hdrGrainRemoval || grain ? 120_000 : 20_000)
@@ -1130,7 +1181,7 @@ export async function calibrateLocalVmaf(measurement, modules, reference, distor
       const analyses = []
       for (const input of [reference, distorted]) {
         const metadata = await readProbeMetadata(measurement, modules.ffprobe, [
-          '-v', 'error', '-protocol_whitelist', 'file', '-format_whitelist', 'matroska,webm,mov,mp4,m4a,3gp,3g2,mj2',
+          '-v', 'error', ...localInput,
           '-show_streams', '-show_format', '-of', 'json', input,
         ], signal)
         const streams = metadata.streams.filter(stream => stream.codec_type === 'video')
@@ -1153,7 +1204,7 @@ export async function calibrateLocalVmaf(measurement, modules, reference, distor
       let av1 = false, sourceDurationMs
       for (const input of new Set([reference, distorted])) {
         const metadata = await readProbeMetadata(measurement, modules.ffprobe, [
-          '-v', 'error', '-protocol_whitelist', 'file', '-format_whitelist', 'matroska,webm,mov,mp4,m4a,3gp,3g2,mj2',
+          '-v', 'error', ...localInput,
           '-show_streams', '-show_format', '-of', 'json', input,
         ], signal)
         const streams = metadata.streams.filter(stream => stream.codec_type === 'video')
@@ -1176,7 +1227,7 @@ export async function calibrateLocalVmaf(measurement, modules, reference, distor
     if (hdr) {
       for (const input of new Set([reference, distorted])) {
         const metadata = await readProbeMetadata(measurement, modules.ffprobe, [
-          '-v', 'error', '-protocol_whitelist', 'file', '-format_whitelist', 'matroska,webm,mov,mp4,m4a,3gp,3g2,mj2',
+          '-v', 'error', ...localInput,
           '-show_streams', '-show_format', '-of', 'json', input,
         ], signal)
         const videoStreams = metadata.streams.filter(stream => stream.codec_type === 'video')
@@ -1602,7 +1653,7 @@ export function freezeComparisonEvidence(key, value) {
  * Every arm has an independent search budget and isolated observations. */
 export async function compareLocalSolvers(policy, measurement, modules, sourcePath) {
   const started = performance.now()
-  if (!path.isAbsolute(sourcePath) || !supportedFileExtensions.has(path.extname(sourcePath).toLowerCase()))
+  if (!path.isAbsolute(sourcePath))
     throw new Error('Solver comparison requires an absolute local video path')
   const input = await lstat(sourcePath, { bigint: true })
   if (!input.isFile()) throw new Error('Solver comparison requires a regular source file')
@@ -2040,9 +2091,6 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
   if (typeof sourcePath !== 'string' || !path.isAbsolute(sourcePath) || /^[/\\]{2}/.test(sourcePath)) {
     throw new Error('--measure-file requires an absolute local file path')
   }
-  if (!supportedFileExtensions.has(path.extname(sourcePath).toLowerCase())) {
-    throw new Error('Standalone measurement supports local MKV, MP4 or WebM files only')
-  }
   const traceStarted = performance.now()
   const trace = modules.options.trace && ((event, details) => modules.options.trace({
     traceSchema: 2, event, file: path.basename(sourcePath), elapsedMs: Math.round(performance.now() - traceStarted), ...details,
@@ -2093,24 +2141,17 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
   trace?.('preflight', { stage: 'source-identity-complete', reused: Boolean(session), identityKind: sourceIdentity.kind ?? 'content-sha256',
     wallMs: Math.round(performance.now() - identityStartedAt), bytes: sourceIdentity.bytes })
   let signal = within(AbortSignal.timeout(10_000))
-  const formats = 'matroska,webm,mov,mp4,m4a,3gp,3g2,mj2'
-  const localInput = ['-protocol_whitelist', 'file', '-format_whitelist', formats]
-  const ffmpegRunner = new measurement.ChildProcessMeasurementRunner()
+  const ffmpegRunner = new measurement.ChildProcessMeasurementRunner(true)
   const probe = file => readProbeMetadata(measurement, modules.ffprobe,
     ['-v', 'error', ...localInput, '-show_format', '-show_streams', '-show_data_hash', 'sha256', '-of', 'json', file], signal)
   const metadataStartedAt = performance.now()
-  const metadata = session?.metadata ?? await probe(sourcePath)
+  const preflight=modules.sourcePreflight
+  if(preflight&&(preflight.sourcePath!==sourcePath||!sameOptimStreamSourceStat(preflight.input,input)))throw new Error('Source changed after folder input preflight')
+  const metadata = session?.metadata ?? preflight?.metadata ?? await probeSourceMetadata(measurement,modules,sourcePath,signal)
   if (session) session.metadata = metadata
   trace?.('preflight', { stage: 'source-metadata-complete', wallMs: Math.round(performance.now() - metadataStartedAt) })
-  const videos = metadata.streams.filter(stream => stream.codec_type === 'video')
-  const [video] = videos
-  if (videos.length !== 1 || video.disposition?.attached_pic) {
-    throw new Error('Standalone measurement requires one native 8-bit or 10-bit 4:2:0 video stream without attached artwork')
-  }
+  const {video,analysis,nativeBitDepth,metricBasis,scoringEligibility}=preflight?.admission??inspectSourceAdmission(measurement,modules,sourcePath,metadata)
   const retainedPlan = retainedStreamAccounting(metadata.streams,outputExtension)
-  const analysis = modules.parser.parseFFprobeOutput(sourcePath, metadata)
-  const nativeBitDepth = measurement.nativeOptimizationBitDepth(analysis.video?.pixelFormat)
-  if (!nativeBitDepth) throw new Error('Standalone measurement requires a native 8-bit or 10-bit 4:2:0 video stream')
   const qualityProfile = modules.options.qualityProfile ?? 'balanced'
   const grainPolicy = modules.grain.grainPolicy(modules.options)
   const referenceFilter = modules.grain.grainReferenceFilter({ grainPolicy })
@@ -2119,17 +2160,6 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
   const legacyCapture = capture?.metric === 'legacy-audit'
   if (legacyCapture && grainPolicy === 'remove') throw new Error('Legacy capture cannot change the original grain reference')
   const metricMode = legacyCapture ? 'legacy-audit' : 'automatic'
-  if (!Number.isFinite(analysis.durationMs) || analysis.durationMs < 2000 || !analysis.video?.frameRate ||
-      analysis.video.bitDepth !== nativeBitDepth) {
-    throw new Error('Standalone measurement requires at least two seconds, known frame rate, and verified native bit depth')
-  }
-  if (analysis.video.dolbyVisionProfile !== undefined ||
-      (analysis.video.hdrFormat && !['SDR', 'HDR10', 'PQ'].includes(analysis.video.hdrFormat))) {
-    throw new Error('Standalone measurement does not encode Dolby Vision, HDR10+, HLG, or unrecognized HDR formats')
-  }
-  if (legacyCapture && (nativeBitDepth !== 8 || ['smpte2084', 'arib-std-b67'].includes(video.color_transfer))) {
-    throw new Error('Legacy benchmark capture is limited to 8-bit SDR evidence')
-  }
   // Explicit diagnostics have their own bounded execution, outside search.
   // Native encoder grain estimation is exercised by measured candidates.
   const sourceNoise = modules.options.noiseDiagnostics
@@ -2139,28 +2169,15 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         executable: modules.options.libaomNoiseModel, fps: video.avg_frame_rate,
       } : undefined)
     : undefined
-  let metricBasis
-  if (!legacyCapture) {
-    try {
-      metricBasis = measurement.resolveOptimizationMetricBasis({
-        width: video.width, height: video.height, sampleAspectRatio:video.sample_aspect_ratio, pixelFormat: analysis.video.pixelFormat, colorTransfer: video.color_transfer,
-        colorPrimaries: video.color_primaries, colorSpace: video.color_space, colorRange: analysis.video.colorRange,
-      })
-    } catch (error) {
-      if (error?.name !== 'OptimizationMetricEligibilityError' || !error.reason?.code) throw error
-      if (!await sourceUnchanged()) throw new Error('The input changed during source analysis')
-      trace?.('source-not-scored', { reason: error.reason })
-      return {
-        evidenceKind: 'local-file-samples', decision: 'unsupported-scoring-domain', scoringEligibility: error.reason,
-      sourceIdentity, ...(sourceNoise ? { sourceNoise } : {}), qualityAcceptance: { evaluated: false }, measurements: [],
-        ...(modules.options.solverKind==='anchored-replacement-experimental'?{sourceBytes:Number(input.size),durationSeconds:analysis.durationMs/1000,
-          recommendations:[],recommendationUnavailableReason:error.reason.code}:{}),
-        qualityChoices: policy.summarizeMeasuredOptimizationQualityChoices({
-          candidates: [], complete: false, unavailableReason: 'unsupported-scoring-domain',
-        }),
-        ...(output ? { encoding: { status: 'not-qualified' } } : {}),
-      }
-    }
+  if(scoringEligibility){
+    if(!await sourceUnchanged())throw new Error('The input changed during source analysis')
+    trace?.('source-not-scored',{reason:scoringEligibility})
+    return {evidenceKind:'local-file-samples',decision:'unsupported-scoring-domain',scoringEligibility,
+      sourceIdentity,...(sourceNoise?{sourceNoise}:{}),qualityAcceptance:{evaluated:false},measurements:[],
+      ...(modules.options.solverKind==='anchored-replacement-experimental'?{sourceBytes:Number(input.size),durationSeconds:analysis.durationMs/1000,
+        recommendations:[],recommendationUnavailableReason:scoringEligibility.code}:{}),
+      qualityChoices:policy.summarizeMeasuredOptimizationQualityChoices({candidates:[],complete:false,unavailableReason:'unsupported-scoring-domain'}),
+      ...(output?{encoding:{status:'not-qualified'}}:{})}
   }
   if (metricBasis && (metricBasis.domain === 'hdr10') !== (['HDR10', 'PQ'].includes(analysis.video.hdrFormat))) {
     throw new Error('Encoded input HDR signaling and the scoring route disagree')
@@ -2291,7 +2308,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     }
     const runner = {
       run(binary, args, requestSignal, cwd, onDiagnosticChunk) {
-        const scopedArgs = args.flatMap(arg => arg === '-i' ? [...localInput, arg] : [arg])
+        const scopedArgs = [...args]
         // Only fixed captures retain the isolated single-thread experimental
         // configuration. Normal CLI and desktop use the same native CPU budget.
         const executionArgs = capture ? ['-filter_threads', '1', '-filter_complex_threads', '1',
@@ -2396,7 +2413,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         if(contextPacketAccounting)contextPacketReceipt={key,fingerprint:freezeComparisonEvidence(key,sourcePacketMetrics).digest,reused}
         sourceSizeProjection=projectRetainedPacketBudget({sourceBytes:Number(input.size),durationMs:analysis.durationMs,
           videoIndex:video.index,retainedIndexes:retainedPlan.timed,fixedRetainedBytes:retainedPlan.fixedBytes,
-          ...sourcePacketMetrics,sameContainer:path.extname(sourcePath).toLowerCase()===outputExtension})
+          ...sourcePacketMetrics,sameContainer:sourceContainerMatchesTarget(metadata.format?.format_name,outputExtension)})
         if(sourceSizeProjection.status==='observed-packet-budget'){
           retainedBytesPerSecond=sourceSizeProjection.effectiveRetainedBytesPerSecond
           retainedRateEvidence=sourceSizeProjection.retainedRateEvidence
@@ -5484,7 +5501,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
                 outputFrames:await countCalibrationVideoFrames(measurement,modules.ffprobe,staged,localInput,signal)
               })):undefined
               const quality = await exportStage('quality-verification', () => service.verifyOutputQuality({
-                sourcePath: sourcePath, outputPath: staged, outputDirectory: encodeScratch,
+                sourcePath: sourcePath, outputPath: staged, outputDirectory: encodeScratch, trustedStagedOutput:true,
                 durationMs: analysis.durationMs, samplePositions: validationPositions, qualityProfile, signal, referenceFilter,
                 approvedFinalist: auditPlan && currentValidation?.winner ? { plan: auditPlan, measurement: currentValidation.winner } : undefined,
                 calibratedOutput,
@@ -5986,18 +6003,34 @@ export async function measureLocalFolder(policy, measurement, modules, directory
   const startedAt = performance.now()
   let attempted = 0
   for (const entry of entries) {
-    if (!entry.isFile() || !supportedFileExtensions.has(path.extname(entry.name).toLowerCase())) {
-      results.push({ name: entry.name, status: 'skipped', reason: 'not a supported regular top-level file' })
+    if (!entry.isFile()) {
+      results.push({ name: entry.name, status: 'skipped', reason: 'not a regular top-level file' })
     } else if (attempted >= fileLimit) {
       results.push({ name: entry.name, status: 'skipped', reason: 'folder job limit reached' })
     } else {
+      const source=path.join(directory,entry.name)
+      let sourcePreflight
+      try{
+        const input=await lstat(source,{bigint:true})
+        if(!input.isFile())throw new UnsupportedLocalVideoInput('Input is not a regular file')
+        const timeout=AbortSignal.timeout(10000),signal=modules.options.signal?AbortSignal.any([modules.options.signal,timeout]):timeout
+        const metadata=await probeSourceMetadata(measurement,modules,source,signal)
+        const admission=inspectSourceAdmission(measurement,modules,source,metadata)
+        if(!sameOptimStreamSourceStat(input,await lstat(source,{bigint:true})))throw new Error('Source changed during folder preflight')
+        if(admission.scoringEligibility){results.push({name:entry.name,status:'skipped',reason:admission.scoringEligibility.code});continue}
+        sourcePreflight={sourcePath:source,input,metadata,admission}
+      }catch(error){
+        if(error instanceof measurement.OptimStreamTerminationError||modules.options.signal?.aborted)throw error
+        results.push({name:entry.name,status:error instanceof UnsupportedLocalVideoInput?'skipped':'failed',
+          reason:error instanceof Error?error.message.replaceAll(source,'<input>'):'File input preflight failed'})
+        continue
+      }
       attempted++
-      const source = path.join(directory, entry.name)
       const resultIndex = results.length
       results.push(null)
       jobs.push(async () => {
       try {
-        const result = await measureLocalVideo(policy, measurement, batchModules, source)
+        const result = await measureLocalVideo(policy, measurement, {...batchModules,sourcePreflight}, source)
         const status = result.decision === 'unsupported-scoring-domain' ? 'unsupported-scoring-domain' :
           result.decision === 'no-comparable-model-observations' ? 'insufficient-evidence' : 'measured'
         results[resultIndex] = { name: entry.name, status, result }

@@ -7,8 +7,8 @@ import { candidateEncodingKey, findLongestContinuousLowVmafRun, getImpossibleQua
 import { getErrorMessage } from './utils/errorUtils'
 import { requireFfmpegFilters, parseFfmpegFilterNames, ffmpegVersionEvidence } from './transcoding/FfmpegFilterCapabilities'
 import { ensureOptimStreamWindowsAffinity, withOptimStreamCpuBudget, withSingleThreadX265Pool } from './transcoding/FfmpegCpuBudget'
-import { isMediaDecodeFailure, MediaProcessExitError, OptimStreamTerminationError, runOptimStreamMediaProcess } from './transcoding/OptimStreamMediaProcess'
-export { runOptimStreamMediaProcess, withSingleThreadX265Pool }
+import { isMediaDecodeFailure, MediaProcessExitError, OptimStreamTerminationError, runOptimStreamMediaProcess, scopeLocalMediaInputs } from './transcoding/OptimStreamMediaProcess'
+export { runOptimStreamMediaProcess, scopeLocalMediaInputs, withSingleThreadX265Pool }
 export { isMediaDecodeFailure } from './transcoding/OptimStreamMediaProcess'
 export { OptimStreamTerminationError, MediaProcessExitError }
 import { isNativeVmafModel, isSdrVmafV1Model, normalizeScoringSar, scoringViewingGeometry, isCambiEncoding, sameCambiEncoding, type CambiEncoding } from './OptimizationMetricContract.mjs'
@@ -49,12 +49,14 @@ export interface MeasurementProcessRunner {
 }
 
 export class ChildProcessMeasurementRunner implements MeasurementProcessRunner {
+  private readonly scopedStockInputs: boolean
+  constructor(scopedStockInputs=false) { this.scopedStockInputs=scopedStockInputs }
   async run(binary: string, args: string[], signal?: AbortSignal, cwd?: string, onDiagnosticChunk?: (chunk: Buffer) => void): Promise<string> {
     signal?.throwIfAborted()
     await ensureOptimStreamWindowsAffinity()
     signal?.throwIfAborted()
     const { stdout, stderr } = await runOptimStreamMediaProcess(
-      PathUtils.resolveExecutablePath(binary), withOptimStreamCpuBudget(args), signal, cwd,
+      PathUtils.resolveExecutablePath(binary), withOptimStreamCpuBudget(this.scopedStockInputs?scopeLocalMediaInputs(args):args), signal, cwd,
       onDiagnosticChunk ? { onStderr: onDiagnosticChunk, stderrTailBytes: 64 * 1024 } : undefined,
     )
     return stdout + stderr
@@ -244,6 +246,8 @@ export interface OutputQualityVerificationRequest {
   outputDirectory: string
   durationMs: number
   qualityProfile: OptimizationQualityProfile
+  /** Internal only: the encoder produced this path in the owned staging directory. */
+  trustedStagedOutput?: true
   referenceFilter?: string
   referenceInputArgs?: string[]
   signal?: AbortSignal
@@ -789,7 +793,7 @@ export class MeasuredOptimizationService {
 
   constructor(
     private readonly environment: MeasurementEnvironment,
-    private readonly processRunner: MeasurementProcessRunner = new ChildProcessMeasurementRunner(),
+    private readonly processRunner: MeasurementProcessRunner = new ChildProcessMeasurementRunner(true),
     private readonly experiment: { skipPreliminaryScoring?: boolean; sampleEncoder?: MeasuredSampleEncoder; frameMetricScorer?: FrameMetricScorer; tuningWindowPlanner?: TuningWindowPlanner } = {},
   ) {
     this.sampleEncoder = experiment.sampleEncoder ?? new FfmpegMeasuredSampleEncoder(processRunner)
@@ -905,7 +909,7 @@ export class MeasuredOptimizationService {
       if (this.experiment.frameMetricScorer && !filterHelp.trim()) throw new Error('Experimental frame scorer requires an executable/configuration fingerprint')
       const encoderFingerprint = this.experiment.sampleEncoder ? await this.sampleEncoder.fingerprint(binary, budget) : undefined
       if (this.experiment.sampleEncoder && !encoderFingerprint?.trim()) throw new Error('Experimental sample encoder requires an executable/configuration fingerprint')
-      return { ffmpegVersion, fingerprint: createHash('sha256').update(JSON.stringify({ version, filterHelp, models: [SDR_VMAF_V1_MODEL, SDR_VMAF_V1_4K_MODEL, HDR_VMAF_V1_MODEL, HDR_VMAF_V1_4K_MODEL, LEGACY_VMAF_MODEL], viewingGeometryVersion:1,cambiEncodingContract:'encoded-side-v1', maximum: VMAF_MAXIMUM, colorDomain: 'automatic-vmaf-v1',
+      return { ffmpegVersion, fingerprint: createHash('sha256').update(JSON.stringify({ version, filterHelp, models: [SDR_VMAF_V1_MODEL, SDR_VMAF_V1_4K_MODEL, HDR_VMAF_V1_MODEL, HDR_VMAF_V1_4K_MODEL, LEGACY_VMAF_MODEL], viewingGeometryVersion:1,cambiEncodingContract:'encoded-side-v1',referenceInputContract:'verified-native-clip-fd-v1', maximum: VMAF_MAXIMUM, colorDomain: 'automatic-vmaf-v1',
         ...(encoderFingerprint === undefined ? {} : { encoderFingerprint }),
         ...(this.experiment.frameMetricScorer ? { experimentalFrameScorer: true } : {}) })).digest('hex') }
     })().catch(error => {
@@ -960,8 +964,8 @@ export class MeasuredOptimizationService {
     expected: SampleTimingEvidence, signal?: AbortSignal,
     onProgress?: MeasuredSampleRequest['onProgress']): Promise<boolean> {
     const reject = async (reason: string) => {
-      this.environment.log?.info('[MeasuredOptimization]', 'Reference clip equivalence unavailable; scoring original source', reason)
-      await onProgress?.('Reference clip equivalence unavailable; scoring original source: ' + reason)
+      this.environment.log?.info('[MeasuredOptimization]', 'Reference clip equivalence unavailable', reason)
+      await onProgress?.('Reference clip equivalence unavailable: ' + reason)
       return false
     }
     const { pixelFormat, colorRange } = normalizeFfmpegPixelEvidence(expected.pixelFormat, expected.colorRange)
@@ -1022,6 +1026,14 @@ export class MeasuredOptimizationService {
     if (!original.every((digest, index) => digest === prepared[index])) return reject('native frame SHA-256 mismatch')
     this.environment.log?.info('[MeasuredOptimization]', 'Verified reference clip native frame hashes', { frames: expected.frames, window })
     await onProgress?.('Verified reference clip native frame hashes')
+    return true
+  }
+
+  /** Only a proved native lossless artifact is eligible as an ordinary score input. */
+  private async requireVerifiedReferenceClip(binary:string,source:string,file:string,window:SampleWindow,
+    expected:SampleTimingEvidence,signal?:AbortSignal,onProgress?:MeasuredSampleRequest['onProgress']):Promise<boolean> {
+    if(!await this.prepareVerifiedReferenceClip(binary,source,file,window,expected,signal,onProgress))
+      throw new Error('Verified native scoring reference unavailable; refusing unproved source scoring')
     return true
   }
 
@@ -1260,6 +1272,7 @@ export class MeasuredOptimizationService {
 
   private async assessCompletedOutput(request: OutputQualityVerificationRequest, sampleDurationSeconds: number, structural: boolean, raw: boolean) {
     if (structural && (request.referenceFilter || request.referenceInputArgs?.length)) throw new Error('Structural verification requires an untransformed source')
+    if(request.referenceInputArgs?.length)throw new Error('Native output verification requires unmodified source decoder inputs')
     request.signal?.throwIfAborted()
     const binary = await this.environment.getFFmpegPath()
     requireFfmpegFilters(await this.getFilterListing(binary, request.signal), [
@@ -1292,9 +1305,16 @@ export class MeasuredOptimizationService {
         }
         basis = current
         alignedFrames+=reference.frames
+        const nativeReference=request.referenceFilter?await this.inspectWindow(binary,request.sourcePath,window,request.signal):reference
+        const referenceClip=path.join(directory,`reference-${index}.mkv`)
+        await this.requireVerifiedReferenceClip(binary,request.sourcePath,referenceClip,window,nativeReference,request.signal,request.onProgress)
+        const scoreWindow={startSeconds:0,durationSeconds:window.durationSeconds}
+        const distortedPath=request.trustedStagedOutput?request.outputPath:path.join(directory,`distorted-${index}.mkv`)
+        if(!request.trustedStagedOutput)await this.requireVerifiedReferenceClip(binary,request.outputPath,distortedPath,window,output,request.signal,request.onProgress)
+        const distortedStart=request.trustedStagedOutput?window.startSeconds:0
         if(raw){
-          const scores = await this.measureFrameMetrics(binary, request.outputPath, request.sourcePath, path.join(directory, `window-${index}.json`),
-            reference.frames, window, request.signal, undefined, window.startSeconds, request.referenceFilter, request.referenceInputArgs,
+          const scores = await this.measureFrameMetrics(binary, distortedPath, referenceClip, path.join(directory, `window-${index}.json`),
+            reference.frames, scoreWindow, request.signal, undefined, distortedStart, request.referenceFilter, [],
             fullWindowScorer(current, reference, output))
           if (scores.vmafScores.length !== reference.frames || scores.cambiScores.length !== reference.frames) {
             throw new Error('Completed-output assessment requires one score per aligned frame')
@@ -1305,14 +1325,16 @@ export class MeasuredOptimizationService {
           evidence.push({ ...window, frames: reference.frames, ...summarizeFrameScores(scores.vmafScores, scores.cambiScores) })
         }
         if (structural) {
-          const filtered = await this.measureFrameMetrics(binary, request.outputPath, request.sourcePath, path.join(directory, `structural-${index}.json`),
-            reference.frames, window, request.signal, undefined, window.startSeconds, GRAIN_REMOVAL_FILTER, [],
+          const filtered = await this.measureFrameMetrics(binary, distortedPath, referenceClip, path.join(directory, `structural-${index}.json`),
+            reference.frames, scoreWindow, request.signal, undefined, distortedStart, GRAIN_REMOVAL_FILTER, [],
             fullWindowScorer(current, reference, output), [], GRAIN_REMOVAL_FILTER)
           if(filtered.vmafScores.length!==reference.frames||filtered.cambiScores.length!==reference.frames)
             throw new Error('Structural output assessment requires one score per aligned frame')
           for (const score of filtered.vmafScores) structuralScores.push(score)
           structuralWindows.push({ frames: reference.frames, ...summarizeFrameScores(filtered.vmafScores, filtered.cambiScores) })
         }
+        await fs.rm(referenceClip,{force:true})
+        if(!request.trustedStagedOutput)await fs.rm(distortedPath,{force:true})
       }
       const pooledStructuralVmaf=structural&&structuralScores.length===alignedFrames&&alignedFrames>0
         ? summarizePooledStructuralScores(structuralScores):undefined
@@ -1552,6 +1574,9 @@ export class MeasuredOptimizationService {
     const sourceSelfVmafs: number[] = []
     const sourceCambiMeans: number[] = []
     const grainSources: GrainSourceEvidence[] = []
+    const nativeReferenceClips=legacyAudit?undefined:request.referenceClips??createMeasurementReferenceCache(request.outputDirectory)
+    if(nativeReferenceClips&&request.referenceClips&&!sourcePreparationKey)throw new Error('Shared scoring reference cache requires an exact source identity')
+    if(nativeReferenceClips&&request.referenceInputArgs?.length)throw new Error('Native scoring reference requires unmodified source decoder inputs')
     const ownedPaths = new Set<string>()
     const retainedPaths = new Set<string>()
     let failure: unknown
@@ -1560,6 +1585,15 @@ export class MeasuredOptimizationService {
     try {
       const { providedSourcePreparation, scoringReferences } = await stage('preparation', undefined, async () => {
       const preparationStartedAt = performance.now()
+      const scoringReferences: Array<string | undefined> = []
+      const prepareScoringReference=async(index:number,source:SampleTimingEvidence)=>{
+        if(!nativeReferenceClips)return undefined // explicit legacy audit only
+        const clip=await nativeReferenceClips.get((sourcePreparationKey??'request-local')+':'+index,file=>
+          this.requireVerifiedReferenceClip(binary,request.inputPath,file,windows[index],source,request.signal,request.onProgress))
+        if(!clip)throw new Error('Verified native scoring reference unavailable')
+        scoringReferences[index]=clip
+        return clip
+      }
       const providedSourcePreparation = matchesMeasurementSourcePreparation(request.sourcePreparation, sourcePreparationKey, windows.length, legacyAudit)
       const cachedSourcePreparation = providedSourcePreparation
         ? request.sourcePreparation
@@ -1571,6 +1605,7 @@ export class MeasuredOptimizationService {
         for (const sample of compatiblePreparation.samples) {
           establishReferenceBasis(sample.source, sample.reference)
           if (legacyAudit && request.includeSdrV1Diagnostic) assertSdrV1Domain(sample.reference)
+          await prepareScoringReference(sourceSamples.length,sample.source)
           sourceSamples.push(sample.source)
           referenceSamples.push(sample.reference)
           sourceSelfVmafs.push(sample.sourceSelfVmaf)
@@ -1615,30 +1650,17 @@ export class MeasuredOptimizationService {
         // Explicit reduction measures the intended reference against itself,
         // rather than mixing an original-grain CAMBI baseline with a denoised target.
         const controlFilter = request.referenceFilter === GRAIN_REMOVAL_FILTER ? request.referenceFilter : undefined
-        const controlInputArgs = controlFilter ? request.referenceInputArgs ?? [] : []
-        const control = await this.measureFrameMetrics(binary, request.inputPath, request.inputPath, sourceControlLogPath,
-          reference.frames, window, request.signal, undefined, start, controlFilter, controlInputArgs,
+        const clip=await prepareScoringReference(index,source)
+        const controlPath=clip??request.inputPath
+        const controlWindow=clip?{startSeconds:0,durationSeconds:length}:window
+        const controlInputArgs = clip?[]:controlFilter ? request.referenceInputArgs ?? [] : []
+        const control = await this.measureFrameMetrics(binary, controlPath, controlPath, sourceControlLogPath,
+          reference.frames, controlWindow, request.signal, undefined, controlWindow.startSeconds, controlFilter, controlInputArgs,
           fullWindowScorer(metricBasis!, controlFilter ? reference : source,source), controlInputArgs, controlFilter)
         sourceSelfVmafs.push(control.vmafScores.reduce((sum, score) => sum + score, 0) / control.vmafScores.length)
         sourceCambiMeans.push(control.cambiScores.reduce((sum, score) => sum + score, 0) / control.cambiScores.length)
         this.environment.log?.debug('[MeasuredOptimization]', 'Source sample control', { sampleIndex: index, window, source: sampleTimingSummary(source), reference: sampleTimingSummary(reference), selfVmaf: sourceSelfVmafs[index], cambiMean: sourceCambiMeans[index] })
         await fs.unlink(sourceControlLogPath)
-      }
-      const scoringReferences: Array<string | undefined> = []
-      if (request.referenceClips && sourcePreparationKey && !legacyAudit && !request.referenceFilter &&
-          !request.referenceInputArgs?.length && metricBasis?.domain === 'sdr') {
-        for (const [index, window] of windows.entries()) {
-          const startedAt = performance.now()
-          let prepared = false
-          const clip = await request.referenceClips.get(sourcePreparationKey + ':' + index, file => {
-            prepared = true
-            return this.prepareVerifiedReferenceClip(binary, request.inputPath, file, window, sourceSamples[index], request.signal, request.onProgress)
-          })
-          scoringReferences[index] = clip
-          this.environment.log?.debug('[MeasuredOptimization]', 'Reference clip timing', {
-            sampleIndex: index, window, prepared, verified: Boolean(clip), wallMs: Math.round(performance.now() - startedAt),
-          })
-        }
       }
       if (request.sourcePreparation) {
         request.sourcePreparation.identity = sourcePreparationKey
@@ -1775,6 +1797,7 @@ export class MeasuredOptimizationService {
             })
             const scoringStartedAt = performance.now()
             const validationFilter = request.referenceFilter
+            if(nativeReferenceClips&&!scoringReferences[index])throw new Error('Missing proved native scoring reference')
             const scoringReference = scoringReferences[index] ?? request.inputPath
             const scoringWindow = { startSeconds: scoringReferences[index] ? 0 : starts[index], durationSeconds: length }
             // Same-instance scoring reuse is only for the standard scorer
@@ -1846,7 +1869,7 @@ export class MeasuredOptimizationService {
             }
             const { vmafScores, cambiScores } = primary ?? await scoreWindow('primary', [logPath], () =>
               this.measureFrameMetrics(binary, outputPath, scoringReference, logPath, expectedFrames, scoringWindow,
-                request.signal, undefined, 0, validationFilter, request.referenceInputArgs, metric))
+                request.signal, undefined, 0, validationFilter, scoringReferences[index]?[]:request.referenceInputArgs, metric))
             this.environment.log?.debug('[MeasuredOptimization]', 'Primary scoring timing', {
               encoder: candidate.encoder, gpuId: candidate.gpuId, preset: candidate.preset, quality: candidate.quality,
               sampleIndex: index, screeningOnly, combined: pairedScoringCapacity === 2, referenceClip: Boolean(scoringReferences[index]),
@@ -1992,6 +2015,8 @@ export class MeasuredOptimizationService {
       failure = error
     } finally {
       const cleanup = failure instanceof OptimStreamTerminationError ? [] : await Promise.allSettled([...ownedPaths].filter(filePath => !retainedPaths.has(filePath)).map(filePath => fs.rm(filePath, { force: true })))
+      if(nativeReferenceClips&&!request.referenceClips&&!(failure instanceof OptimStreamTerminationError))
+        cleanup.push(...await Promise.allSettled([nativeReferenceClips.dispose()]))
       const errors = cleanup.filter((result): result is PromiseRejectedResult => result.status === 'rejected').map(result => result.reason)
       if (errors.length) cleanupFailure = new Error(`Measured optimization artifact cleanup failed: ${errors.map(getErrorMessage).join('; ')}`)
     }

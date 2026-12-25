@@ -1,4 +1,4 @@
-import { jointAuditContinuationScope, sampleProjectionCutoff, buildLocalSearchCatalogue, resolveBenchmarkCapturePoints, packReplayCatalogue, unpackReplayCatalogue, summarizeSolverDomains, summarizeCatalogueFamilies, withComparisonCheckpoint, compactComparisonReport, matchedMuxArms, canPersistComparisonTuning, usesMeasurementObservationScope, assertLocalMeasurementMode, readFrozenComparisonEvidence, freezeComparisonEvidence, outputQualityPassesConfiguredGate, requireConfiguredOutputQuality } from './optimization-measure-synthetic.mjs'
+import { jointAuditContinuationScope, sampleProjectionCutoff, sourceContainerMatchesTarget, selectStandalonePrimaryVideo, buildLocalSearchCatalogue, resolveBenchmarkCapturePoints, packReplayCatalogue, unpackReplayCatalogue, summarizeSolverDomains, summarizeCatalogueFamilies, withComparisonCheckpoint, compactComparisonReport, matchedMuxArms, canPersistComparisonTuning, usesMeasurementObservationScope, assertLocalMeasurementMode, readFrozenComparisonEvidence, freezeComparisonEvidence, outputQualityPassesConfiguredGate, requireConfiguredOutputQuality } from './optimization-measure-synthetic.mjs'
 import { candidateDeviceKey, candidateFamilyKey, candidateEncodingKey, optimStreamMeasurementKey, optimStreamMeasurementScope, optimStreamCommandFingerprint, optimStreamObservationMatches, hashOptimStreamSourceIdentity, resolveOptimStreamSourceIdentity, optimStreamSourceKey, sameOptimStreamSourceStat } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
 import { summarizeSoftwareDecodeChecks, auditAcquisitionProgress, controlContrastAuditProgress, comparableQualityDiscoveryProbe, hasPositiveCompletedSavings, acquisitionCoordinateToken, searchDecisionProgress, continuationEconomicsProgress, preflightOptimStreamOutputDelivery, traceDispatchedTuningForecast, settleDispatchedTuningForecast } from './optimization-measure-synthetic.mjs'
 import { auditRankedFinalists, independentComparisonPlan, independentValidationPlan, finalistValidationReserveMs, finalistPanelMayStart, createOptimizationTimeBudget, estimateFinalistPanelMs, planActionableFinalistReserve, evaluateFinalistMeasurement, validateSelectionBindings, createIndependentFinalistPanel, selectIndependentPanelFinalist } from '../src/main/services/OptimizationFinalistValidation.mjs'
@@ -169,6 +169,29 @@ test('independent output quality uses the configured tier gate after finalist re
     assert.equal(rejected.receipt.report,undefined)
     assert.equal(requestErrorEnvelope.parse(terminal(receiptShape).receipt).operation,'verify-output')
   }, true)
+})
+
+test('stock local media scoping marks every input and rejects external protocols',async()=>{
+  await withPolicy((_policy,measurement)=>{
+    const a=path.resolve('first.avi'),b=path.resolve('second.mkv')
+    assert.deepEqual(measurement.scopeLocalMediaInputs(['-ss','1','-protocol_whitelist','file','-format_whitelist','avi','-i',a,'-i',b,'-f','null','-']),
+      ['-ss','1','-protocol_whitelist','fd','-i',a,'-protocol_whitelist','fd','-i',b,'-f','null','-'])
+    assert.throws(()=>measurement.scopeLocalMediaInputs(['-protocol_whitelist','file,http','-i',a]),/Nonlocal media input protocol/)
+  },true)
+})
+
+test('actual input metadata determines primary video and exact target container independently of filename',()=>{
+  const video={index:2,codec_type:'video',codec_name:'mpeg4'},audio={index:0,codec_type:'audio'}
+  assert.equal(selectStandalonePrimaryVideo([audio,video]),video)
+  assert.throws(()=>selectStandalonePrimaryVideo([audio]),/one playable video/)
+  assert.throws(()=>selectStandalonePrimaryVideo([video,{...video,index:3}]),/one playable video/)
+  assert.throws(()=>selectStandalonePrimaryVideo([video,{...video,index:3,disposition:{attached_pic:1}}]),/cannot preserve attached artwork/)
+  assert.equal(sourceContainerMatchesTarget('avi','.mkv'),false)
+  assert.equal(sourceContainerMatchesTarget('matroska,webm','.mkv'),false)
+  assert.equal(sourceContainerMatchesTarget('mov,mp4,m4a,3gp,3g2,mj2','.mp4'),false)
+  assert.equal(sourceContainerMatchesTarget('matroska','.mkv'),true)
+  assert.equal(sourceContainerMatchesTarget('mp4','.mp4'),true)
+  assert.equal(sourceContainerMatchesTarget(undefined,'.mkv'),false)
 })
 
 test('explicit protocol software encoding skips hardware discovery and shared snapshot scope',()=>{
@@ -1377,6 +1400,39 @@ test('real stand-alone FFmpeg switches fixture and removes generated artifacts',
   }
 })
 
+test('ordinary short AVI uses descriptor decoding and verified native scoring references', {
+  skip: process.env.TOTALITY_FFMPEG_SMOKE !== '1' && 'set TOTALITY_FFMPEG_SMOKE=1 for the real FFmpeg smoke',
+}, async()=>{
+  const dir=mkdtempSync(path.join(os.tmpdir(),'optimstream-avi-input-test-'))
+  const source=path.join(dir,'short.avi'),bad=path.join(dir,'plain.txt'),playlist=path.join(dir,'manifest.ffconcat')
+  try{
+    const generated=spawnSync('ffmpeg',['-v','error','-f','lavfi','-i','testsrc2=size=320x240:rate=24',
+      '-t','1.5','-c:v','mpeg4','-threads','1',source],{encoding:'utf8',timeout:15000})
+    assert.equal(generated.status,0,generated.stderr)
+    const original=readFileSync(source),identity=await resolveOptimStreamSourceIdentity(source)
+    writeFileSync(bad,'not a video');writeFileSync(playlist,"ffconcat version 1.0\nfile '"+source.replaceAll('\\','/')+"'\n")
+    const store=path.join(dir,'isolated-observations');mkdirSync(path.join(store,'scratch'),{recursive:true})
+    const env={...process.env,OPTIMSTREAM_DATA_DIR:store,TOTALITY_OPTIMSTREAM_DATA_DIR:'',TEMP:dir,TMP:dir,TMPDIR:dir}
+    const request={protocolVersion:2,sourcePath:source,expectedSourceKey:identity.key,encoderPolicy:'software',targetCodec:'hevc',ffmpegPath:'ffmpeg',ffprobePath:'ffprobe',timeoutSeconds:30}
+    const result=runStandalone(['--request','-'],{env,input:JSON.stringify(request),timeout:45000})
+    assert.ok([0,2].includes(result.status),result.stderr+' '+result.stdout)
+    const report=JSON.parse(result.stdout).report
+    assert.equal(report.measurementVersion,38)
+    assert.equal(report.sourceIdentity.key,identity.key)
+    assert.ok(report.durationSeconds>0&&report.durationSeconds<2)
+    assert.ok(report.measurements.length>0,'actual measured native frame evidence required')
+    assert.ok(report.measurements.every(row=>Number.isFinite(row.vmafMean)&&Number.isFinite(row.vmafP5)))
+    assert.equal(report.selectionReceipts?.length??0,0,'short source cannot fabricate independent output qualification')
+    assert.deepEqual(readFileSync(source),original)
+    for(const invalid of [bad,playlist]){
+      const rejected=runStandalone(['--request','-'],{env,input:JSON.stringify({...request,sourcePath:invalid,expectedSourceKey:undefined}),timeout:15000})
+      assert.equal(rejected.status,1,rejected.stderr)
+      const failure=requestErrorEnvelope.parse(JSON.parse(rejected.stdout))
+      assert.match(failure.error.message,/self-contained decodable video|Source input/)
+    }
+  }finally{rmSync(dir,{recursive:true,force:true})}
+})
+
 test('public file CLI scans and samples its explicit input without writing media; folder reports skips and failure', {
   skip: process.env.TOTALITY_FFMPEG_SMOKE !== '1' && 'set TOTALITY_FFMPEG_SMOKE=1 for the real FFmpeg smoke',
 }, async () => {
@@ -1501,15 +1557,16 @@ test('public file CLI scans and samples its explicit input without writing media
     assert.ok(retained.measurements.every(candidate => candidate.samplePaths?.every(file => retainedPaths.has(file))))
     assert.deepEqual(readFileSync(fixture), original)
     const folder = runResearch(['--measure-folder', temp, '--timeout-seconds', '8'], { env, timeout })
-    assert.equal(folder.status, 2, folder.stderr)
+    assert.ok([0,2].includes(folder.status),folder.stderr)
     assert.ok(!folder.stderr.includes('{"trace":"optimstream"'))
     const summary = JSON.parse(folder.stdout)
+    assert.equal(folder.status,optimizationResultExitCode(summary))
     assert.equal(summary.hardwareCapabilityQueries, 1)
     const snapshots = summary.results.filter(row => row.status === 'measured').map(row => row.result.hardwareSnapshotFingerprint)
     assert.equal(snapshots.length, 2)
     assert.equal(snapshots[0], snapshots[1])
     assert.deepEqual(summary.results.map(row => [row.name, row.status]), [
-      ['a sample.mkv', 'measured'], ['b clip.mkv', 'measured'], ['nested', 'skipped'], ['readme.txt', 'skipped'], ['z unreadable.mkv', 'failed'],
+      ['a sample.mkv', 'measured'], ['b clip.mkv', 'measured'], ['nested', 'skipped'], ['readme.txt', 'skipped'], ['z unreadable.mkv', 'skipped'],
     ])
     // Durable observations are rooted in the canonical home, not the execution profile override.
     // A regular file blocking that root must fail before a new search.
