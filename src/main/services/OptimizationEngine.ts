@@ -658,10 +658,12 @@ export function createOptimizationEngine(deadline: number | (() => number), solv
           // subsequent economic envelopes on misses; never label these
           // adaptively selected residuals an independent-title certificate.
           const prediction = receipt ? receipt.decision?.prediction : lastPrediction
-          const phase = receipt ? receipt.decision?.recommendationPhase?.phase : lastRecommendationPhase?.phase
+          const recommendationPhase = receipt ? receipt.decision?.recommendationPhase : lastRecommendationPhase
+          const phase = recommendationPhase?.phase
           const scope = options.feasibilityPolicy?.recommendationSource
           const cap = maximumOutputBytesPerSecond
           if (!companion && points.length === 1 && solver.kind === 'anchored-replacement-experimental' &&
+              !recommendationPhase?.firstAdmissibleDiscovery &&
               (phase === 'quality-discovery' || phase === 'recommendation-search') &&
               scope && Number.isFinite(scope.sourceRate) && scope.sourceRate > 0 &&
               scope.retainedRate !== undefined && cap !== undefined && cap > 0 &&

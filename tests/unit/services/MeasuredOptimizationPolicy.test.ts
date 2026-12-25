@@ -265,7 +265,7 @@ describe('OptimStream search catalogue', () => {
       row]
     const catalogue=[...seeds,next,hevc],attempted=new Set([...seeds,hevc].map(candidateEncodingKey))
     const cap=157966.16231647634
-    const run=async (partialElapsedMs:number,complete=false)=>{
+    const run=async (partialElapsedMs:number,complete=false,shadow=false)=>{
       let decision:Parameters<NonNullable<Parameters<typeof nextOptimStreamProbeAsync>[4]['onDecision']>>[0]|undefined
       // Reuse the actual completed AV1 lane to show another partial
       // coordinate in an observed lane receives no coverage preference.
@@ -277,6 +277,7 @@ describe('OptimStream search catalogue', () => {
         feasibilityPolicy:{history:[],metricModel:'vmaf_v1.0.16_3d0h',recommendationQualityBasis:'symmetric-filtered',
           primaryQualityGate:{vmafMean:93,vmafP5:88},recommendationAcquisition:true,
           recommendationSource:{sourceRate:cap,retainedRate:0},economics:{sourceDurationSeconds:180},
+          ...(shadow?{jointPayoffIntegration:{method:'gauss-hermite',mode:'shadow'}}:{}),
           // Counterfactual cost controls use Freedom's real priced probe (15.406s)
           // and first-slot duration (57.976s), not claimed BSG elapsed timings.
           tuningWindowCosts:{observations:()=>[...seeds.map(point=>({point,elapsedMs:15406,durationSeconds:3})),
@@ -285,13 +286,26 @@ describe('OptimStream search catalogue', () => {
             isPending:key=>key===candidateEncodingKey(partial)}}})
       return {point,decision}
     }
-    const cheap=await run(4361.856)
+    // Preserve the original discriminating positive-priced structural
+    // comparison in its explicit shadow scope. Cold admission uses a
+    // different payoff, so its unresolved action may be chosen ordinarily.
+    const cheap=await run(4361.856,false,true)
     expect(cheap.point).toEqual(hevc)
     expect(cheap.decision?.acquisitionScope?.observationalCoverage).toMatchObject({admittedHardwareLanes:2,observedHardwareLanes:1,pendingUnobservedLanes:1,selectedPending:true})
     expect(cheap.decision?.priority).toBeUndefined()
-    const expensive=await run(57976)
+    const expensive=await run(57976,false,true)
     expect(expensive.point).toEqual(next)
+    expect(expensive.decision?.priority).toBeGreaterThan(0)
     expect(expensive.decision?.acquisitionScope?.observationalCoverage?.selectedPending).toBeUndefined()
+    const coldCheap=await run(4361.856)
+    expect(coldCheap.point).toEqual(hevc)
+    expect(coldCheap.decision?.priority).toBeUndefined()
+    expect(coldCheap.decision?.acquisitionScope?.observationalCoverage?.selectedPending).toBeUndefined()
+    const coldExpensive=await run(57976)
+    expect(coldExpensive.point,JSON.stringify({priority:coldExpensive.decision?.priority,expectedProbeMs:coldExpensive.decision?.expectedProbeMs,coverage:coldExpensive.decision?.acquisitionScope?.observationalCoverage,phase:coldExpensive.decision?.recommendationPhase?.phase,firstAdmissible:coldExpensive.decision?.recommendationPhase?.firstAdmissibleDiscovery})).toEqual(next)
+    expect(coldExpensive.decision?.priority).toBeUndefined()
+    expect(coldExpensive.decision?.acquisitionScope?.observationalCoverage?.selectedPending).toBeUndefined()
+    expect(coldExpensive.decision?.expectedProbeMs).toBeLessThan(57_976)
     const complete=await run(4361.856,true)
     expect(complete.point).toEqual(next)
     expect(complete.decision?.acquisitionScope?.observationalCoverage).toMatchObject({admittedHardwareLanes:1,observedHardwareLanes:1,pendingUnobservedLanes:0})

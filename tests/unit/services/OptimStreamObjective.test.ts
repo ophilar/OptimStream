@@ -1098,6 +1098,104 @@ it('filters the primary gate before equivalence collapse and starts with no unqu
   expect(discovery?.expectedMeaningfulGain).toBeUndefined()
 })
 
+it('prices first admissible discovery on the actual BSG v98 prefix with a common numerical marginal bound', () => {
+  // Exact completed prefix before the observed p2 CQ1 lookahead-off probe.
+  // The candidate subset is a pure retained-trace counterfactual, not a
+  // replay of the complete 683,992-coordinate native catalogue.
+  const data = [
+    ['nvenc_h265','p1',25.5,10,null,427836,89.85916624444444,79.530279,92.92043096666667,84.804833,2147.7454,8219.2972,1.070033655555556],
+    ['nvenc_av1','p1',31.5,10,null,302560,87.91020256666668,79.227952,91.58370641111111,86.681966,2344.4534,7739.2973,1.209194],
+    ['nvenc_av1','p1',31.5,8,null,309564,85.09351706666665,74.250776,88.42330320000002,80.935322,2068.2411,8553.9456,4.550427711111112],
+    ['nvenc_h265','p1',25.5,8,null,433272,87.27525113333334,77.349729,89.81328994444445,82.575049,2737.5026,10900.7775,3.7822882333333343],
+    ['nvenc_av1','p1',63,10,null,32282,26.231180955555562,0,32.380718566666665,1.658135,1947.0013,6929.2402,.9720455444444446],
+    ['nvenc_av1','p1',27,10,null,441041,91.4839883,82.954144,94.18029897777778,89.058511,2520.7842,8260.1936,1.1950845555555556],
+    ['nvenc_av1','p2',26,10,null,479357,92.29525127777781,84.093301,94.69844001111109,89.632437,2499.31,9295.4374,1.2282437111111113],
+    ['nvenc_av1','p2',5.5,8,null,3081747,96.03168908888888,90.490449,95.92143161111117,90.538827,2155.264,7685.6567,4.242479644444444],
+    ['nvenc_av1','p2',17.5,10,null,1007144,95.85076240000002,90.022692,96.79966629999998,92.303146,2397.5229,9350.5098,1.1826092222222224],
+    ['nvenc_av1','p2',14.5,10,'lookahead-off',1316319,96.53899412222225,90.295675,97.25383753333331,92.550164,2646.3349,8857.3979,1.175417777777778],
+    ['nvenc_av1','p2',15,10,'temporal-aq-off',1257960,96.54429826666666,91.247625,97.21598160000002,92.867565,3035.7665,10472.0844,1.1835641555555558],
+    ['nvenc_av1','p2',15.5,10,'spatial-aq-on',1329495,96.43319462222226,92.05362,97.0380343111111,92.776901,3595.7444,10630.0189,1.2040459555555558],
+    ['nvenc_av1','p2',18.5,10,null,935546,95.57794704444444,89.392332,96.66986344444445,92.225196,3434.9789,10633.3662,1.1883464888888888],
+  ] as const
+  const gpuId='win-d3d11-10de-2c05',duration=3.0000009,cap=157978.42
+  const rows=data.map(([encoder,preset,quality,measuredBitDepth,control,outputBytes,vmafMean,vmafP5,mean,p5,encodingDurationMs,,cambiMean])=>
+    measured({encoder,gpuId,preset,quality,measuredBitDepth,...(control?{measuredEncoderControl:control}:{})},
+      {outputBytes,sampledDurationSeconds:duration,vmafMean,vmafP5,encodingDurationMs,cambiMean,
+        pooledStructuralVmaf:{frames:90,vmafMean:mean,vmafP5:p5},incompleteMeasurement:false}))
+  const candidates:CandidateEncodingParameters[]=[
+    {encoder:'nvenc_av1',gpuId,preset:'p2',quality:1,measuredBitDepth:10,measuredEncoderControl:'lookahead-off'},
+    {encoder:'nvenc_av1',gpuId,preset:'p1',quality:37,measuredBitDepth:10,measuredEncoderControl:'lookahead-off'},
+    {encoder:'nvenc_av1',gpuId,preset:'p2',quality:18,measuredBitDepth:10,measuredEncoderControl:'lookahead-off'},
+    {encoder:'nvenc_av1',gpuId,preset:'p1',quality:19,measuredBitDepth:10,measuredEncoderControl:'lookahead-off'},
+    {encoder:'nvenc_av1',gpuId,preset:'p2',quality:18,measuredBitDepth:10},
+    {encoder:'nvenc_h265',gpuId,preset:'p1',quality:22,measuredBitDepth:10},
+    {encoder:'nvenc_h265',gpuId,preset:'p1',quality:21,measuredBitDepth:10},
+  ]
+  const catalogue=[...rows,...candidates]
+  const run=(eligible:CandidateEncodingParameters[],shadow=false,direct=false)=>{
+    let phase:import('@main/services/OptimStreamObjective').OptimStreamRecommendationPhase|undefined
+    const result=solveOptimStreamProbe(catalogue,eligible,rows,rows.map((point,i)=>({point,probeMs:data[i][11]})),
+      cap,{remainingMs:300000,enforceDispatchFit:true},false,createOptimStreamPosteriorCache(),[],{
+        history:[],metricModel:'vmaf_v1.0.16_3d0h',recommendationQualityBasis:'symmetric-filtered',
+        recommendationAcquisition:true,primaryQualityGate:{vmafMean:95,vmafP5:92},
+        recommendationSource:{sourceRate:cap,retainedRate:0},economics:{sourceDurationSeconds:245.2},
+        ...(direct?{}:{recommendationAdmission:createOptimStreamRecommendationAdmission(rows,'balanced',cap)}),
+        onRecommendationPhase:value=>{phase=value},
+        ...(shadow?{jointPayoffIntegration:{method:'gauss-hermite',mode:'shadow'}}:{})})
+    return {result,phase}
+  }
+  const old=run(candidates,true),current=run(candidates)
+  expect(old.result?.gainPerSecond).toBeGreaterThan(0)
+  expect(current.phase?.firstAdmissibleDiscovery?.evaluated).toBeGreaterThan(0)
+  expect(current.phase?.marginalValuation).toBeUndefined()
+  const direct=run(candidates,false,true)
+  expect(direct.phase?.firstAdmissibleDiscovery).toBeDefined()
+  expect(direct.phase?.recommendationStability?.measuredUtility).toBeUndefined()
+  expect(direct.phase?.phase).toBe('quality-discovery')
+  expect(direct.result?.point).toEqual(current.result?.point)
+  expect(direct.result?.gainPerSecond??0).toBeCloseTo(current.result?.gainPerSecond??0,12)
+  const exhaustive=candidates.map(point=>run([point]).result)
+  const best=Math.max(0,...exhaustive.map(choice=>choice?.gainPerSecond??0))
+  expect(current.result?.gainPerSecond??0).toBeCloseTo(best,12)
+  const payoff=current.result?.prediction?.qualityDiscoveryAcquisition?.jointPayoffShadow
+  const retainedKey='["nvenc_av1","win-d3d11-10de-2c05","p1",37,10,"lookahead-off"]'
+  expect(old.result&&candidateEncodingKey(old.result.point)).toBe(retainedKey)
+  expect(current.result&&candidateEncodingKey(current.result.point)).toBe(retainedKey)
+  expect(current.phase?.firstAdmissibleDiscovery).toEqual({evaluated:7,boundedNumericalOmissions:0,unpriced:0})
+  expect(current.result?.gainPerSecond).toBeUndefined()
+  if(best>0){
+    expect(payoff?.replayInputs?.baselinePoints).toEqual([])
+    expect(payoff?.replayInputs?.mode).toBe('acquisition')
+    expect(payoff?.replayInputs?.primaryQualityGate).toEqual({vmafMean:95,vmafP5:92})
+    expect(payoff?.integrationMethod??'gauss-hermite').toBe('gauss-hermite')
+  }else expect(current.result?.gainPerSecond).toBeUndefined()
+  // Non-vacuous arithmetic witness: same deterministic numerical draws
+  // of two retained BSG sample outcomes, considered separately rather than
+  // a native comparison across the different historical sample panels.
+  const identity=Array.from({length:5},(_,i)=>Array.from({length:5},(_,j)=>Number(i===j)))
+  const marginal=recommendations.prepareJointQualityDiscovery([],{
+    correlation:identity.slice(0,3).map(row=>row.slice(0,3))})
+  const priced=(key:string,mean:number,p5:number,logRate:number,primaryMean:number,primaryP5:number)=>{
+    const channels=[mean,p5,logRate,primaryMean,primaryP5].map(mean=>({mean,sd:0}))
+    const upper=marginal.expectedGain(channels[0],channels[1],channels[2])!
+    const gate=recommendations.evaluateJointPosteriorHypervolumePayoff({
+      baselinePoints:[],candidateKey:key,channels,
+      axes:['mean','p5','log-rate','primary-mean','primary-p5'],primaryQualityGate:{vmafMean:95,vmafP5:92},
+      correlation:identity,objective:'quality-discovery'})!
+    expect(upper).toBeGreaterThan(0)
+    expect(gate.expectedRawGain).toBeLessThanOrEqual(upper+Number.EPSILON*16)
+    return {upper,gated:gate.expectedRawGain}
+  }
+  const positive=priced('retained-search95-admissible-tuning',.9716,.9481,Math.log(147369.29/157965.16),.9644,.9307)
+  expect(positive.gated).toBeGreaterThan(0)
+  expect(positive.gated).toBeCloseTo(positive.upper,12)
+  const masked=priced('retained-search98-low-primary',.9418029897777778,.89058511,Math.log(147013.62/cap),.914839883,.82954144)
+  expect(masked.gated).toBe(0)
+  // Compare the actual decisions, not independent multipliers or final labels.
+  expect({point:current.result?.point,gain:current.result?.gainPerSecond})
+    .not.toEqual({point:old.result?.point,gain:old.result?.gainPerSecond})
+})
+
 it('preserves the raw quality frontier when no measured observation is recommendation-admitted', () => {
   const a=point('p5',20), b=point('p5',25), c=point('p5',35)
   const rows=[

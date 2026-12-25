@@ -118,6 +118,8 @@ export type OptimStreamRecommendationPhase = {
   phase: 'quality-discovery' | 'recommendation-search' | 'estimated-economic-stop' | 'fallback'
   coverage: 'model-covered' | 'model-uncovered' | 'incomplete' | 'unavailable'
   qualityCompletion?: 'supported' | 'incomplete'
+  /** Cold first-admissible discovery has a different utility from the raw structural frontier. */
+  firstAdmissibleDiscovery?: { evaluated: number; boundedNumericalOmissions: number; unpriced: number }
   forecasts: number
   blocking: number
   total: number
@@ -837,8 +839,12 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
   const jointReplacementPoints=jointAdmittedPoints.length===recommendationPoints.length?resolvedRecommendationPoints:resolveEquivalentPoints(jointAdmittedPoints)
   const jointPayoffAcquisition=policy.jointPayoffIntegration?.mode==='acquisition'
   const gatedAcquisition=jointPayoffAcquisition&&!!policy.primaryQualityGate
-  const decisionRecommendationPoints=gatedAcquisition?jointAdmittedPoints:recommendationPoints
-  const decisionResolvedPoints=gatedAcquisition?jointReplacementPoints:resolvedRecommendationPoints
+  // Before the first high-tier observation, the conditional lower-tier
+  // admission has no eligible savings reference. Use the existing actual gate,
+  // not a raw structural frontier whose improvements cannot qualify.
+  const firstAdmissibleDiscovery=anchoredDomain&&!policy.jointPayoffIntegration&&!!policy.primaryQualityGate&&!jointAdmittedPoints.length
+  const decisionRecommendationPoints=gatedAcquisition||firstAdmissibleDiscovery?jointAdmittedPoints:recommendationPoints
+  const decisionResolvedPoints=gatedAcquisition||firstAdmissibleDiscovery?jointReplacementPoints:resolvedRecommendationPoints
   const measuredFeasible = measured.filter(row => {
     const rate = recommendationVideoRate(row.point)
     return Number.isFinite(rate) && rate > 0 && rate < cap
@@ -895,12 +901,13 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
   const jointOutcomeCorrelation = jointOutcomeCovariance
     ? covarianceToCorrelation(jointOutcomeCovariance.covariance.slice(0, 3).map(row => row.slice(0, 3)))
     : undefined
-  const jointQuality = anchoredDomain ? prepareJointQualityDiscovery(gatedAcquisition?jointAdmittedPoints:qualityDiscoveryPoints, {
+  const jointQuality = anchoredDomain ? prepareJointQualityDiscovery(gatedAcquisition||firstAdmissibleDiscovery?jointAdmittedPoints:qualityDiscoveryPoints, {
     correlation: jointOutcomeCorrelation,
   }) : undefined
   const qualityFrontierKey = jointQuality ? JSON.stringify(jointQuality.frontier) : undefined
-  // Shared payoff construction for quality discovery and replacement. It is
-  // shadow-only unless the caller explicitly selects acquisition mode.
+  // Shared payoff construction for cold first admission, quality discovery
+  // and replacement. Ordinary first admission uses the same deterministic
+  // quadrature as its common marginal numerical upper bound.
   const buildJointPayoffShadow = (candidateKey: string, channels: readonly GaussianUtilityAxis[],
     probeSeconds: number, objective: 'quality-discovery' | 'anchored-replacement', effortReference?: number, primary?: readonly Gaussian[]) => {
     if (!scope || !(scope.sourceRate > 0) || (objective === 'anchored-replacement' && !jointReplacementPoints.length) ||
@@ -924,6 +931,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
       rateProjection: 'container-savings-v2' as const,
       objective,
       costSeconds: probeSeconds,
+      ...(firstAdmissibleDiscovery&&objective==='quality-discovery'?{mode:'acquisition' as const,integrationMethod:'gauss-hermite' as const}:{}),
       ...(policy.jointPayoffIntegration ? {
         ...(policy.jointPayoffIntegration.mode === undefined ? {} : { mode: policy.jointPayoffIntegration.mode }),
         integrationMethod: policy.jointPayoffIntegration.method,
@@ -941,6 +949,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
     return payoff ? { ...payoff, replayInputs } : undefined
   }
   let bestQuality: HierarchicalPrediction | undefined, bestQualityRate = -Infinity
+  const firstAdmissionPricing={evaluated:0,boundedNumericalOmissions:0,unpriced:0}
   let pendingCoverage: HierarchicalPrediction | undefined
   let qualityForecasts = 0, qualityBlockers = 0, pricedRecommendationForecasts = 0
   let minimumRecommendationProbeSeconds = Infinity
@@ -1402,14 +1411,37 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
           widen(rate, qualityResidual?.logRate),
         ]
         const discoveryStartedAt = performance.now()
-        const jointPayoffShadow = jointPayoffAcquisition
+        // With the empty admission frontier, adding the primary mask can
+        // only remove nonnegative gain. The existing three-dimensional
+        // correlated quadrature is its common first-three-coordinate marginal
+        // (the same lower Cholesky prefix and nodes). Charge the same finish
+        // factor and time. This bounds this numerical nomination, not the
+        // physical configuration region or the true probabilistic payoff.
+        const upper=firstAdmissibleDiscovery&&jointOutcomeCorrelation
+          ?jointQuality.expectedGain(discoveryChannels[0],discoveryChannels[1],discoveryChannels[2]):undefined
+        const upperRate=upper===undefined?undefined:upper*Math.exp(logFinish)/probeSeconds
+        const incumbentPayoff=bestQuality?.prediction?.qualityDiscoveryAcquisition?.jointPayoffShadow
+        // Conservative positive-summation rounding allowance from the actual
+        // quadrature sizes; it is not an outcome/materiality tolerance.
+        const terms=incumbentPayoff?.quadratureOrder&&incumbentPayoff.replayInputs?.axes
+          ?incumbentPayoff.scenarios*incumbentPayoff.replayInputs.axes.length+
+            incumbentPayoff.quadratureOrder**3*3:undefined
+        const gamma=terms===undefined?undefined:terms*Number.EPSILON/(1-terms*Number.EPSILON)
+        const omit=firstAdmissibleDiscovery&&upperRate!==undefined&&Number.isFinite(bestQualityRate)&&bestQualityRate>0&&
+          gamma!==undefined&&gamma>=0&&upperRate*(1+gamma)<bestQualityRate*(1-gamma)
+        if(omit)firstAdmissionPricing.boundedNumericalOmissions++
+        const jointPayoffShadow = !omit&&(jointPayoffAcquisition||firstAdmissibleDiscovery)
           ? buildJointPayoffShadow(encodingKey, discoveryChannels, probeSeconds, 'quality-discovery',undefined,primaryChannels) : undefined
+        if(firstAdmissibleDiscovery&&!omit){
+          if(jointPayoffShadow)firstAdmissionPricing.evaluated++
+          else firstAdmissionPricing.unpriced++
+        }
         const jointGain = jointPayoffShadow
           // No feasible incumbent means first-discovery payoff, not a
           // comparison against an invented materiality reference.
           ? (resolution && jointPayoffShadow.replayInputs.baselinePoints.length ? jointPayoffShadow.expectedMeaningfulGain : jointPayoffShadow.expectedRawGain)
           : undefined
-        const gain = jointGain ?? (jointPayoffAcquisition&&policy.primaryQualityGate?undefined:expectedGainWithMatchedOutputErrors(matchedOutputError,
+        const gain = jointGain ?? (firstAdmissibleDiscovery||jointPayoffAcquisition&&policy.primaryQualityGate?undefined:expectedGainWithMatchedOutputErrors(matchedOutputError,
           discoveryChannels,
           axes => jointQuality.expectedGain(axes[0], axes[1], axes[2])))
         discoveryUtilityMs += performance.now() - discoveryStartedAt
@@ -1419,7 +1451,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
           if (perSecond > bestQualityRate) {
             bestQualityRate = perSecond
             const candidateProposal = proposal()
-            if (!jointPayoffAcquisition) qualityShadow = () => buildJointPayoffShadow(encodingKey, discoveryChannels, probeSeconds, 'quality-discovery',undefined,primaryChannels)
+            if (!jointPayoffAcquisition&&!firstAdmissibleDiscovery) qualityShadow = () => buildJointPayoffShadow(encodingKey, discoveryChannels, probeSeconds, 'quality-discovery',undefined,primaryChannels)
             bestQuality = { ...candidateProposal, gainPerSecond: perSecond,
               ...(candidateProposal.prediction && qualityFrontierKey && recommendationBasis ? {
                 prediction: { ...candidateProposal.prediction, qualityDiscoveryAcquisition: {
@@ -1832,16 +1864,29 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
     const recommendationChoice = covered ? bestReplacement : undefined
     const qualityChoice = !covered && !recommendationChoice && bestQualityRate > 0 ? bestQuality : undefined
     let chosen = recommendationChoice ?? qualityChoice ?? bestQuality ?? best ?? fallback
+    // If the gated numerical model has no positive priced action, keep the
+    // existing unresolved cold nomination, never its ungated expected gain.
+    if(firstAdmissibleDiscovery&&!qualityChoice){
+      // A zero quadrature estimate is not a coverage certificate or a
+      // reason to choose the first zero-valued coordinate in catalogue order.
+      const unresolved=best??fallback??bestQuality
+      chosen=unresolved&&{...unresolved,gainPerSecond:undefined}
+    }
     const recommendationPhaseActive = Boolean(covered && replacement)
     const valuationPhase = recommendationPhaseActive ? 'recommendation-search' : 'quality-discovery'
     const valuationReference = recommendationPhaseActive ? replacement?.effortReference : undefined
-    const valuation = estimateTitleMarginalUtilityRate(policy.marginalUtilityReceipts ?? [], policy.marginalUtilityHistory ?? [], valuationPhase, valuationReference)
+    const valuation = firstAdmissibleDiscovery?undefined:estimateTitleMarginalUtilityRate(policy.marginalUtilityReceipts ?? [], policy.marginalUtilityHistory ?? [], valuationPhase, valuationReference)
     if (pendingCoverage && (!chosen || candidateEncodingKey(chosen.point) !== candidateEncodingKey(pendingCoverage.point))) {
       const coverage = {kind:'coverage-probe',costSeconds:pendingCoverage.expectedProbeMs! / 1000}
       const priced = chosen && Number.isFinite(chosen.gainPerSecond) && chosen.gainPerSecond! > 0 &&
         Number.isFinite(chosen.expectedProbeMs) && chosen.expectedProbeMs! > 0
         ? {kind:'probe',costSeconds:chosen.expectedProbeMs! / 1000,gainPerSecond:chosen.gainPerSecond} : undefined
-      if (selectRecommendationAction({probe:priced,cold:[coverage],bootstrap:[coverage],
+      // When first-admission gain is unresolved for both alternatives,
+      // retain a compatible quoted ordinary cost instead of forcing an
+      // expensive pending coverage action through an absent comparison.
+      const ordinary=priced??(firstAdmissibleDiscovery&&chosen&&Number.isFinite(chosen.expectedProbeMs)&&chosen.expectedProbeMs!>0
+        ?{kind:'probe',costSeconds:chosen.expectedProbeMs! / 1000}:undefined)
+      if (selectRecommendationAction({probe:ordinary,cold:[coverage],bootstrap:[coverage],
         remainingSeconds:Math.max(0,(decisionDeadline-performance.now())/1000),opportunityRate:valuation?.rate}) === coverage)
         chosen = pendingCoverage
     }
@@ -1923,6 +1968,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
       ...(remainingUtility === undefined ? {} : { remainingUtility }),
       coverage: !jointQuality ? 'unavailable' : !full ? 'incomplete' : covered ? 'model-covered' : 'model-uncovered',
       qualityCompletion,
+      ...(firstAdmissibleDiscovery?{firstAdmissibleDiscovery:firstAdmissionPricing}:{}),
       forecasts: qualityForecasts, blocking: qualityBlockers, total: forecastPoints.length, missingMeasuredQuality,
       probePricing: { priced: pricedRecommendationForecasts, total: forecastPoints.length,
         ...(Number.isFinite(minimumRecommendationProbeSeconds)?{minimumCostSeconds:minimumRecommendationProbeSeconds}:{}),

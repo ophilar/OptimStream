@@ -1975,6 +1975,9 @@ export function searchDecisionProgress(decision, { catalogue, attempted, measure
     catalogue, attempted, measured, unresolvedAttempted: decision?.resolution?.unresolvedAttempted.length ?? null,
     acquisitionScope: scope?.stage ?? null, eligibleCoordinates: scope?.eligible ?? null, pendingCoordinates: scope?.pending ?? null,
     ...(scope?.observationalCoverage ? {observationalCoverage:scope.observationalCoverage} : {}),
+    ...(phase?.firstAdmissibleDiscovery?{firstAdmissibleDiscovery:{...phase.firstAdmissibleDiscovery,
+      gainPerSecond:finiteProgressValue(decision?.prediction?.qualityDiscoveryAcquisition?.gainPerSecond),
+      feasibleProbability:finiteProgressValue(decision?.prediction?.qualityDiscoveryAcquisition?.jointPayoffShadow?.feasibleProbability)}}:{}),
     proposalCostSeconds: finiteProgressValue((decision?.prediction?.probeWallMs ?? decision?.expectedProbeMs) / 1000),
     preparationMs: finiteProgressValue(timing?.preparationMs), objectiveMs: finiteProgressValue(timing?.objectiveMs),
     selectorMs: finiteProgressValue(decision?.optimizerWallMs ?? timing?.totalMs),
@@ -3694,6 +3697,10 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       latestJointEconomics=undefined
       latestJointPanelDecision=undefined
       if (decision?.reason === 'objective-no-time-fit') return contextGate('new-coordinate-time-boundary')
+      // A raw structural frontier cannot price recourse on the empty
+      // first-admissible gate projection. Retain the existing audit reserve
+      // and wait for comparable action value rather than mixing objectives.
+      if (decision?.recommendationPhase?.firstAdmissibleDiscovery) return contextGate('unpriced-first-admissible-recourse')
       if (decision?.acquisitionScope?.observationalCoverage?.selectedPending) return contextGate('unpriced-observational-coverage')
       const stage = decision?.acquisitionScope?.stage
       const controlContrast = stage === 'control-contrast'
