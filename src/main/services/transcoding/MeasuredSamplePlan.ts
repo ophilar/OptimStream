@@ -276,45 +276,138 @@ type WeightedPanelSample = {
   structuralVmafScores?: readonly number[]; screeningOnly?: boolean
 }
 
+type FrozenFinitePanelGeometry = {
+  candidateWindows: readonly SampleWindow[]; selected: readonly number[]; windows: readonly SampleWindow[]; complete: boolean
+}
+
+type QualityInterval = { mean: readonly [number, number]; p5: readonly [number, number] }
+const finitePanelTarget = 'declared-finite-panel-planned-duration' as const
+export type FinitePanelBounds =
+  | { target: typeof finitePanelTarget; status: 'unavailable'; reason: 'incomplete-sample' | 'unverified-frozen-geometry' }
+  | { target: typeof finitePanelTarget; status: 'bounded'; statisticalCoverage: false;
+      populationSlots: number; observedSlots: number; populationSeconds: number; observedSeconds: number;
+      primary: QualityInterval; structural?: QualityInterval;
+      sampleBytesPerPlannedSecond: { lower: number; upper: number | null } }
+
+/** One exact shape validator for durable observations and replay. */
+export function isFinitePanelBounds(value: unknown): value is FinitePanelBounds {
+  if (!value || typeof value !== 'object') return false
+  const row = value as Partial<FinitePanelBounds>
+  if (row.target !== finitePanelTarget) return false
+  if (row.status === 'unavailable') return row.reason === 'incomplete-sample' || row.reason === 'unverified-frozen-geometry'
+  if (row.status !== 'bounded' || row.statisticalCoverage !== false) return false
+  const interval = (v: unknown) => Array.isArray(v) && v.length === 2 &&
+    Array.from(v).every(x => typeof x === 'number' && Number.isFinite(x) && x >= 0 && x <= 100) && v[0] <= v[1]
+  const quality = (v: unknown) => !!v && typeof v === 'object' && interval((v as QualityInterval).mean) && interval((v as QualityInterval).p5)
+  const positive = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v) && v > 0
+  const rate = row.sampleBytesPerPlannedSecond
+  if (!positive(row.populationSlots) || !Number.isSafeInteger(row.populationSlots) ||
+      !positive(row.observedSlots) || !Number.isSafeInteger(row.observedSlots) || row.observedSlots > row.populationSlots ||
+      !positive(row.populationSeconds) || !positive(row.observedSeconds) || row.observedSeconds > row.populationSeconds ||
+      !quality(row.primary) || (row.structural !== undefined && !quality(row.structural)) || !rate || !positive(rate.lower)) return false
+  const complete = row.observedSlots === row.populationSlots
+  const collapsed = (v: QualityInterval) => v.mean[0] === v.mean[1] && v.p5[0] === v.p5[1]
+  return complete ? row.observedSeconds === row.populationSeconds && rate.upper === rate.lower && collapsed(row.primary!) &&
+    (row.structural === undefined || collapsed(row.structural)) : row.observedSeconds < row.populationSeconds && rate.upper === null
+}
+
+const validPanelScores = (values: readonly number[], upper: number) => {
+  if (!values.length) return false
+  for (const v of values) if (!Number.isFinite(v) || v < 0 || v > upper) return false
+  return true
+}
+
+/** The common duration-weighted frame distribution. P5 uses the ordinary
+ * strict pooled order-statistic convention, including exact mass ties. */
+function weightedPanelDistribution(rows: readonly (readonly number[])[], durations: readonly number[], total: number) {
+  const mean = rows.reduce((sum, values, i) => sum + durations[i] / total * values.reduce((s,v) => s+v,0) / values.length, 0)
+  const scores = rows.flatMap((values, i) => values.map(value => ({ value, weight: durations[i] / total / values.length })))
+    .sort((a,b) => a.value-b.value)
+  const percentile = (initialMass = 0, tail = scores.at(-1)!.value, conservativeLower = false) => {
+    let cumulative = initialMass
+    const crosses = (mass: number) => conservativeLower ? mass >= .05 - Number.EPSILON * 8 : mass > .05 + Number.EPSILON * 8
+    if (initialMass > 0 && crosses(initialMass)) return 0
+    for (const row of scores) { cumulative += row.weight; if (crosses(cumulative)) return row.value }
+    return tail
+  }
+  return { mean, percentile }
+}
+
+/** Deterministic missing-mass envelope for the declared planned-duration
+ * slot population. It does not bound a whole title or the unknown actual
+ * duration-weighted population. Never assume the unobserved slots are IID. */
+function finitePanelBounds(samples: readonly WeightedPanelSample[], geometry: FrozenFinitePanelGeometry): FinitePanelBounds {
+  const unavailable = (reason: 'incomplete-sample' | 'unverified-frozen-geometry'): FinitePanelBounds => ({ target: finitePanelTarget, status: 'unavailable', reason })
+  if (!geometry.complete) return unavailable('incomplete-sample')
+  const { candidateWindows, selected, windows } = geometry
+  const validWindow = (w: SampleWindow) => w && Number.isFinite(w.startSeconds) && w.startSeconds >= 0 &&
+    Number.isFinite(w.durationSeconds) && w.durationSeconds > 0 && Number.isFinite(w.startSeconds+w.durationSeconds)
+  if (!candidateWindows.length || selected.length !== samples.length || windows.length !== samples.length ||
+      !Array.from(candidateWindows).every(validWindow) || !Array.from(windows).every(validWindow) ||
+      !Array.from(selected).every(i => Number.isSafeInteger(i) && i >= 0 && i < candidateWindows.length) ||
+      new Set(selected).size !== selected.length) return unavailable('unverified-frozen-geometry')
+  const ordered = [...candidateWindows].sort((a,b) => a.startSeconds-b.startSeconds)
+  if (ordered.some((w,i) => i > 0 && w.startSeconds < ordered[i-1].startSeconds+ordered[i-1].durationSeconds) ||
+      windows.some((w,i) => w.startSeconds !== candidateWindows[selected[i]].startSeconds || w.durationSeconds !== candidateWindows[selected[i]].durationSeconds))
+    return unavailable('unverified-frozen-geometry')
+  const selectedSet = new Set(selected)
+  let populationSeconds = 0, observedSeconds = 0
+  for (const [i,w] of candidateWindows.entries()) {
+    populationSeconds += w.durationSeconds
+    if (selectedSet.has(i)) observedSeconds += w.durationSeconds
+  }
+  const durations = selected.map(i => candidateWindows[i].durationSeconds)
+  const unknownMass = (populationSeconds-observedSeconds)/populationSeconds
+  const complete = selected.length === candidateWindows.length
+  if (!(Number.isFinite(populationSeconds) && populationSeconds>0 && Number.isFinite(observedSeconds) && observedSeconds>0 &&
+      (complete ? unknownMass===0 : unknownMass>0 && unknownMass<1))) return unavailable('unverified-frozen-geometry')
+  const quality = (rows: readonly (readonly number[])[]): QualityInterval => {
+    const observed = weightedPanelDistribution(rows,durations,populationSeconds)
+    const clamp = (value: number) => Math.max(0,Math.min(100,value))
+    if (complete) { const p5 = observed.percentile(); return { mean:[clamp(observed.mean),clamp(observed.mean)],p5:[p5,p5] } }
+    return { mean:[clamp(observed.mean),clamp(observed.mean+100*unknownMass)],
+      p5:[observed.percentile(unknownMass,100,true),observed.percentile(0,100)] }
+  }
+  const lower = samples.reduce((sum,row) => sum+row.outputBytes,0)/populationSeconds
+  const structural = samples.every(row => row.structuralVmafScores && row.structuralVmafScores.length===row.vmafScores.length &&
+    validPanelScores(row.structuralVmafScores,100)) ? quality(samples.map(row=>row.structuralVmafScores!)) : undefined
+  const result: FinitePanelBounds = { target:finitePanelTarget,status:'bounded',statisticalCoverage:false,
+    populationSlots:candidateWindows.length,observedSlots:selected.length,populationSeconds,observedSeconds,
+    primary:quality(samples.map(row=>row.vmafScores)),...(structural?{structural}:{}),
+    sampleBytesPerPlannedSecond:{lower,upper:complete?lower:null} }
+  return isFinitePanelBounds(result) ? result : unavailable('unverified-frozen-geometry')
+}
+
 /** Duration-weighted inverse-probability ratio estimates on the declared
  * finite panel. Distribute each sampled interval's weight across its actual
  * frame scores; invert the weighted pooled CDF, never average window P5s.
  * Raw measured bytes and durations remain unchanged. No confidence bound
  * or extrapolation to unrepresented source intervals is implied. */
-export function summarizeStratifiedPanel(samples: readonly WeightedPanelSample[], inclusionProbabilities: readonly number[]) {
+export function summarizeStratifiedPanel(samples: readonly WeightedPanelSample[], inclusionProbabilities: readonly number[], geometry?: FrozenFinitePanelGeometry) {
   if(!samples.length||samples.length!==inclusionProbabilities.length||
     Array.from(inclusionProbabilities).some(p=>!Number.isFinite(p)||p<=0||p>1))return undefined
-  const validScores=(values: readonly number[],upper: number)=>{
-    if(!values.length)return false
-    for(const v of values)if(!Number.isFinite(v)||v<0||v>upper)return false
-    return true
-  }
   if(Array.from(samples).some(row=>!row||row.screeningOnly||!Number.isFinite(row.sampledDurationSeconds)||row.sampledDurationSeconds<=0||
     !Number.isFinite(row.outputBytes)||row.outputBytes<=0||!Number.isFinite(row.encodingDurationMs)||row.encodingDurationMs<=0||
-    !validScores(row.vmafScores,100)||row.cambiScores.length!==row.vmafScores.length||!validScores(row.cambiScores,Infinity)))return undefined
+    !validPanelScores(row.vmafScores,100)||row.cambiScores.length!==row.vmafScores.length||!validPanelScores(row.cambiScores,Infinity)))return undefined
   const durations=samples.map((row,i)=>row.sampledDurationSeconds/inclusionProbabilities[i])
   const total=durations.reduce((sum,v)=>sum+v,0)
   if(!Number.isFinite(total)||total<=0)return undefined
   const mean=(rows: readonly (readonly number[])[])=>rows.reduce((sum,values,i)=>
     sum+durations[i]/total*values.reduce((s,v)=>s+v,0)/values.length,0)
   const quality=(rows: readonly (readonly number[])[])=>{
-    const scores=rows.flatMap((values,i)=>values.map(value=>({value,weight:durations[i]/total/values.length})))
-      .sort((a,b)=>a.value-b.value)
-    let cumulative=0
-    // Match the ordinary pooled order statistic at exact mass boundaries.
-    for(const row of scores){cumulative+=row.weight;if(cumulative>.05+Number.EPSILON*8)
-      return {vmafMean:mean(rows),vmafP5:row.value}}
-    return {vmafMean:mean(rows),vmafP5:scores.at(-1)!.value}
+    const distribution = weightedPanelDistribution(rows,durations,total)
+    return {vmafMean:distribution.mean,vmafP5:distribution.percentile()}
   }
   const rate=samples.reduce((sum,row,i)=>sum+row.outputBytes/inclusionProbabilities[i],0)/total
   const effort=samples.reduce((sum,row,i)=>sum+row.encodingDurationMs/inclusionProbabilities[i],0)/1000/total
   if(!Number.isFinite(rate)||!Number.isFinite(effort))return undefined
   const structural=samples.every(row=>row.structuralVmafScores&&row.structuralVmafScores.length===row.vmafScores.length&&
-    validScores(row.structuralVmafScores,100))?quality(samples.map(row=>row.structuralVmafScores!)):undefined
+    validPanelScores(row.structuralVmafScores,100))?quality(samples.map(row=>row.structuralVmafScores!)):undefined
   return {target:'declared-finite-panel' as const,estimatedPopulationSeconds:total,
     ...quality(samples.map(row=>row.vmafScores)),cambiMean:mean(samples.map(row=>row.cambiScores)),
     videoBytesPerSecond:rate,encodeSecondsPerSampleSecond:effort,
-    ...(structural?{structural}:{}),statisticalCoverage:false as const}
+    ...(structural?{structural}:{}),statisticalCoverage:false as const,
+    ...(geometry?{finitePanelBounds:finitePanelBounds(samples,geometry)}:{})}
 }
 
 /** Versioned summary of a fixed source-only probe panel. Different panel

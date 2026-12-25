@@ -14,7 +14,7 @@ import { samplePanelResponseFingerprint, summarizeFrameScores, isValidFrameScore
 import { validMeasuredRateControl, parseMeasuredEncoderControl } from './OptimizationEncoderPolicy'
 import { hasValidMeasuredCandidateMetrics, isOptimizationMetricBasis, sameOptimizationMetricContract, type OptimizationMetricBasis, VMAF_SCORE_MAXIMUM } from '../OptimizationMetricBasis'
 import { optimStreamCommandFingerprint, optimStreamMeasurementKey, optimStreamObservationMatches } from './OptimStreamSourceIdentity.mjs'
-import { isSourceContentDescriptor, type SourceContentDescriptor } from './MeasuredSamplePlan'
+import { isSourceContentDescriptor, isFinitePanelBounds, type SourceContentDescriptor } from './MeasuredSamplePlan'
 
 /** The durable observation deliberately has no source/sample path.  Paths are
  * run-local implementation details and must never become a cache identity. */
@@ -213,7 +213,8 @@ function validateCandidate(value: unknown): value is CachedOptimStreamCandidate 
     if (panel.target !== 'declared-finite-panel' || panel.statisticalCoverage !== false ||
         !isFinitePositive(panel.estimatedPopulationSeconds) || !isFinitePositive(panel.videoBytesPerSecond) ||
         !isFinitePositive(panel.encodeSecondsPerSampleSecond) || !isFiniteNonnegative(panel.cambiMean) ||
-        !quality(panel) || (panel.structural !== undefined && !quality(panel.structural))) return false
+        !quality(panel) || (panel.structural !== undefined && !quality(panel.structural)) ||
+        (panel.finitePanelBounds !== undefined && !isFinitePanelBounds(panel.finitePanelBounds))) return false
   }
   if (candidate.sourceSelfVmaf !== undefined && (!isFiniteNonnegative(candidate.sourceSelfVmaf) || candidate.sourceSelfVmaf > VMAF_SCORE_MAXIMUM)) return false
   if (candidate.sourceCambiMean !== undefined && !isFiniteNonnegative(candidate.sourceCambiMean)) return false

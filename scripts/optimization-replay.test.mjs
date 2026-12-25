@@ -3405,10 +3405,19 @@ test('native-anchored replay requires explicit matching context and preserves we
     encodingDurationMs:100,probeWallMs:100,vmafMean:80,vmafP5:70,cambiMean:1,incompleteMeasurement:false,
     stratifiedPanelEvidence:{target:'declared-finite-panel',estimatedPopulationSeconds:10,statisticalCoverage:false,
       videoBytesPerSecond:rate,encodeSecondsPerSampleSecond:.1,vmafMean:80,vmafP5:70,cambiMean:1,structural:{vmafMean:mean,vmafP5:p5}}})
-  const data={catalogue:[18,19,20].map(point),measurements:[row(18,90,99,98),row(19,80,97,95),row(20,70,95,93)],
+  const finitePanelBounds={target:'declared-finite-panel-planned-duration',status:'bounded',statisticalCoverage:false,
+    populationSlots:10,observedSlots:1,populationSeconds:10,observedSeconds:1,
+    primary:{mean:[8,98],p5:[0,80]},structural:{mean:[9.9,99.9],p5:[0,99]},sampleBytesPerPlannedSecond:{lower:12,upper:null}}
+  const observed=row(18,90,99,98)
+  const bounded={...observed,stratifiedPanelEvidence:{...observed.stratifiedPanelEvidence,finitePanelBounds}}
+  const data={catalogue:[18,19,20].map(point),measurements:[bounded,row(19,80,97,95),row(20,70,95,93)],
     qualityProfile:'transparent',maximumOutputBytesPerSecond:100,probeLimit:3,encodeBudgetMs:10000,costBasis:'probe-wall',
     solverKinds:['anchored-replacement-experimental','current-adaptive']}
   const nativeObjective={metricModel:metricBasis.model,qualityBasis:'symmetric-filtered',sourceRate:110,retainedRate:10,sourceDurationSeconds:10}
+  const invalid={...bounded,stratifiedPanelEvidence:{...bounded.stratifiedPanelEvidence,finitePanelBounds:{...finitePanelBounds,
+    sampleBytesPerPlannedSecond:{lower:12,upper:120}}}}
+  assert.throws(()=>replayOptimStreamBenchmark({...data,measurements:[invalid,...data.measurements.slice(1)],
+    objectiveMode:'native-anchored',nativeObjective}),/finitePanelBounds/)
   await assert.rejects(replayOptimStreamBenchmark({...data,objectiveMode:'native-anchored'}),/explicit native objective/)
   await assert.rejects(replayOptimStreamBenchmark({...data,nativeObjective}),/legacy replay is non-production/)
   await assert.rejects(replayOptimStreamBenchmark({...data,objectiveMode:'native-anchored',nativeObjective:{...nativeObjective,retainedRate:9}}),/matching metric and source geometry/)

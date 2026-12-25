@@ -8,7 +8,7 @@ import { createOptimizationDeviceScheduler, runOptimizationProbeBatch } from '@m
 import { FfmpegMeasuredSampleEncoder } from '@main/services/transcoding/MeasuredSampleEncoder'
 import { FfmpegFrameMetricScorer, VmafxFrameMetricScorer } from '@main/services/transcoding/FrameMetricScorer'
 import { SDR_VMAF_V1_MODEL } from '@main/services/OptimizationMetricBasis'
-import { parseContentWindowFeatures, selectContentRepresentatives, stratifyContentPanel, summarizeStratifiedPanel, EqualGapTuningWindowPlanner, planMeasuredSampleWindows, planTuningWindows, resolveMeasuredSampleWindows } from '@main/services/transcoding/MeasuredSamplePlan'
+import { parseContentWindowFeatures, selectContentRepresentatives, stratifyContentPanel, summarizeStratifiedPanel, isFinitePanelBounds, EqualGapTuningWindowPlanner, planMeasuredSampleWindows, planTuningWindows, resolveMeasuredSampleWindows } from '@main/services/transcoding/MeasuredSamplePlan'
 import { ChildProcessMeasurementRunner, fullWindowScorer, createMeasurementReferenceCache, matchesMeasurementSourcePreparation, createShowinfoInspection, inspectGrainShowinfo, compareAv1DecodedGrain, FullOutputQualityRegressionError, MeasuredOptimizationService, assertLegacySdrQualityBasis, isSampledSavingsImpossible, buildMeasuredCandidateArgs, findReusableMeasuredSample, measuredSampleStem, poolSourceControlMetrics, runMeasuredSearchRounds, resolveOptimizationMetricBasis, verifyOptimStreamEncoderFrameProduction, verifyQsvQualityMode, verifySampleFrameAlignment, verifyReferenceBoundScoredOutput, type SampleTimingEvidence } from '@main/services/MeasuredOptimizationService'
 
 it.skipIf(process.env.TOTALITY_FFMPEG_SMOKE !== '1')('runs real sample encoding and admission through the injectable encoder boundary', async () => {
@@ -1438,6 +1438,35 @@ it('weights pooled frame quality, rate and effort without changing raw receipts'
   expect(summarizeStratifiedPanel([{...samples[0],screeningOnly:true},samples[1]],[1,1])).toBeUndefined()
 })
 
+
+it('bounds only the declared planned-duration finite panel at every observed prefix',()=>{
+  const windows=[{startSeconds:0,durationSeconds:1},{startSeconds:2,durationSeconds:2},{startSeconds:5,durationSeconds:1}]
+  const sample=(values:number[],bytes:number,seconds:number,structuralVmafScores=values)=>({sampledDurationSeconds:seconds,outputBytes:bytes,
+    encodingDurationMs:1000,vmafScores:values,cambiScores:values.map(()=>1),structuralVmafScores})
+  const rows=[sample([80,100],100,1.01),sample([90],200,2.02),sample([10,100],300,1.01)]
+  const first=summarizeStratifiedPanel([rows[1]],[1/3],{candidateWindows:windows,selected:[1],windows:[windows[1]],complete:true})!
+  const bounds=first.finitePanelBounds!
+  expect(bounds).toMatchObject({target:'declared-finite-panel-planned-duration',status:'bounded',statisticalCoverage:false,
+    populationSlots:3,observedSlots:1,populationSeconds:4,observedSeconds:2,primary:{mean:[45,95],p5:[0,90]},
+    sampleBytesPerPlannedSecond:{lower:50,upper:null}})
+  // Actual decoded durations and the existing weighted point estimate are not relabeled planned-slot evidence.
+  expect(first.estimatedPopulationSeconds).toBeCloseTo(6.06)
+  const second=summarizeStratifiedPanel([rows[1],rows[0]],[1,1],{candidateWindows:windows,selected:[1,0],windows:[windows[1],windows[0]],complete:true})!.finitePanelBounds!
+  expect(second).toMatchObject({populationSlots:3,observedSlots:2,observedSeconds:3,primary:{mean:[67.5,92.5],p5:[0,80]},
+    sampleBytesPerPlannedSecond:{lower:75,upper:null}})
+  const census=summarizeStratifiedPanel(rows,[1,1,1],{candidateWindows:windows,selected:[0,1,2],windows,complete:true})!.finitePanelBounds!
+  expect(census).toMatchObject({populationSlots:3,observedSlots:3,observedSeconds:4,primary:{mean:[81.25,81.25],p5:[10,10]},
+    sampleBytesPerPlannedSecond:{lower:150,upper:150}})
+  expect([bounds,second,census].every(isFinitePanelBounds)).toBe(true)
+  expect(isFinitePanelBounds({...bounds,sampleBytesPerPlannedSecond:{lower:50,upper:100}})).toBe(false)
+  expect(isFinitePanelBounds({...bounds,primary:{mean:[95,45],p5:[0,100]}})).toBe(false)
+  expect(isFinitePanelBounds({...census,primary:{mean:[0,100],p5:[10,10]}})).toBe(false)
+  expect(summarizeStratifiedPanel([rows[0]],[1/3],{candidateWindows:windows,selected:[0],windows:[windows[1]],complete:true})!.finitePanelBounds)
+    .toMatchObject({status:'unavailable',reason:'unverified-frozen-geometry'})
+  expect(summarizeStratifiedPanel([rows[0]],[1/3],{candidateWindows:windows,selected:[0],windows:[windows[0]],complete:false})!.finitePanelBounds)
+    .toMatchObject({status:'unavailable',reason:'incomplete-sample'})
+  expect(summarizeStratifiedPanel([rows[0]],[1/3])!.finitePanelBounds).toBeUndefined()
+})
 
 it('compares aligned pooled denoised output independently of window percentiles',async()=>{
   const {comparePooledStructuralOutput}=await import('@main/services/MeasuredOptimizationService')

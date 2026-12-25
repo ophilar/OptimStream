@@ -5,6 +5,7 @@ import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { createServer } from 'vite'
 import { z } from 'zod'
+import { isFinitePanelBounds } from '../src/main/services/transcoding/MeasuredSamplePlan.ts'
 import { isDeepStrictEqual } from 'node:util'
 import { createInterface } from 'node:readline'
 import { candidateEncodingKey, sameOptimStreamSourceStat, resolveOptimStreamSourceIdentity } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
@@ -378,7 +379,8 @@ const replayRow = replayCoordinate.extend({
     stratifiedPanelEvidence: replayQualityPair.extend({target: z.literal('declared-finite-panel'),
       estimatedPopulationSeconds: z.number().positive(), statisticalCoverage: z.literal(false),
       videoBytesPerSecond: z.number().positive(), encodeSecondsPerSampleSecond: z.number().positive(),
-      cambiMean: z.number().nonnegative(), structural: replayQualityPair.optional()}).nullable().optional(),
+      cambiMean: z.number().nonnegative(), structural: replayQualityPair.optional(),
+      finitePanelBounds: z.custom(isFinitePanelBounds).optional()}).nullable().optional(),
     grainDiagnostics: z.array(grainWindow).optional(),
     sourceSelfVmaf: grainVmaf.optional(), sourceCambiMean: z.number().nonnegative().optional(),
     outputBytes: z.number().positive(), sampledDurationSeconds: z.number().positive(), encodingDurationMs: z.number().nonnegative().optional(),

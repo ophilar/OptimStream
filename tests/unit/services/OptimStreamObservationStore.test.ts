@@ -706,9 +706,13 @@ it('preserves weighted tuning receipts and transfers only their actual projectio
   const directory = await mkdtemp(path.join(os.tmpdir(), 'optimstream-weighted-'))
   try {
     const store = createOptimStreamObservationStore(directory)
+    const finitePanelBounds = { target:'declared-finite-panel-planned-duration' as const,status:'bounded' as const,statisticalCoverage:false as const,
+      populationSlots:9,observedSlots:3,populationSeconds:9,observedSeconds:3,
+      primary:{mean:[30,100] as const,p5:[0,98] as const},structural:{mean:[32,100] as const,p5:[0,99] as const},
+      sampleBytesPerPlannedSecond:{lower:100,upper:null} }
     const panel = { target: 'declared-finite-panel' as const, statisticalCoverage: false as const,
       estimatedPopulationSeconds: 9, videoBytesPerSecond: 300, encodeSecondsPerSampleSecond: .4,
-      vmafMean: 95, vmafP5: 91, cambiMean: 1, structural: {vmafMean: 98, vmafP5: 96} }
+      vmafMean: 95, vmafP5: 91, cambiMean: 1, structural: {vmafMean: 98, vmafP5: 96}, finitePanelBounds }
     const weighted = {...candidate, stratifiedPanelEvidence:panel}
     const warmSource = {sourceSha256:'b'.repeat(64),compatibility:'f'.repeat(64),maximumVideoRate:500}
     const command = () => ['-c:v','hevc_nvenc']
@@ -722,6 +726,8 @@ it('preserves weighted tuning receipts and transfers only their actual projectio
     expect(transfer[0]).toMatchObject({rateRatio:.6,mean:95,p5:91,structuralMean:98,structuralP5:96,encodeSecondsPerSampleSecond:.4})
     await expect(store.upsertMeasured(identity,{...weighted,stratifiedPanelEvidence:{...panel,videoBytesPerSecond:-1}},
       {probeWallMs:42},command)).rejects.toThrow('Invalid')
+    await expect(store.upsertMeasured(identity,{...weighted,stratifiedPanelEvidence:{...panel,finitePanelBounds:{...finitePanelBounds,
+      sampleBytesPerPlannedSecond:{lower:100,upper:300}}}},{probeWallMs:42},command)).rejects.toThrow('Invalid')
   } finally { await rm(directory,{recursive:true,force:true}) }
 })
 

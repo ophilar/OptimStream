@@ -2851,7 +2851,9 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
           throw new Error('Decoded sample measurement basis differs from the expected scoring route')
         }
         const weightedEvidence=weightedPanel&&result.candidates.length===1&&panelSamples.length===windows.length
-          ?measurement.summarizeStratifiedPanel(panelSamples,contentSampling.strata.map(row=>row.inclusionProbability)):undefined
+          ?measurement.summarizeStratifiedPanel(panelSamples,contentSampling.strata.map(row=>row.inclusionProbability),
+            samplingPlanKey?{candidateWindows:contentSampling.candidateWindows,selected:contentSampling.strata.map(row=>row.selected),
+              windows,complete:result.candidates[0].incompleteMeasurement===false}:undefined):undefined
         // Use one observation representation for live decisions, traces and
         // durable receipts. Never persist an unweighted substitute.
         return {...result,stageTimings,candidates:weightedPanel?result.candidates.map(row=>({
