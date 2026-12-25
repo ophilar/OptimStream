@@ -664,6 +664,29 @@ export function planProgressiveReserve(roles,windows,{price,history,pipelinedPai
     reserveMs:blocks?Math.ceil(coldPreparationMs+elapsed*1000):0}
 }
 
+/** The first ordinary independent panel is actionable evidence, not a
+ * convergence claim. A priced committed panel with pending blocks takes
+ * precedence over another speculative coordinate. Subsequent acquisition
+ * uses the existing completed-panel reentry authority. */
+export function initialIndependentPanelHandoff({stagingDiscovery,evidenceDrivenReserve,reenteringAfterPanel,
+  panel,auditPlan,remainingMs,validationAborted}) {
+  return Boolean(stagingDiscovery&&evidenceDrivenReserve&&!reenteringAfterPanel&&
+    !validationAborted&&auditPlan?.independent===true&&auditPlan.windows?.length&&
+    panel?.roles?.length&&panel.tuningSet?.keys?.length&&panel.plan?.status==='eligible-finalists'&&
+    panel.plan.blocks>0&&Number.isFinite(panel.plan.reserveMs)&&panel.plan.reserveMs>0&&
+    Number.isFinite(remainingMs)&&panel.plan.reserveMs<=remainingMs)
+}
+
+/** A later incomplete optional panel does not overwrite the last sealed,
+ * complete and independently admitted panel or its frozen denominator. */
+export function retainCompletedFinalistPanel(previous,next,plannedBlocks) {
+  const complete=result=>result?.panel?.status==='panel-observed'&&
+    result.panel.prefixes?.at(-1)?.blocks===plannedBlocks
+  if(complete(previous)&&previous.panel.recommendations?.length&&!complete(next))
+    return {...previous,retainedCompletedPanel:true}
+  return next
+}
+
 /** Price possible expansion of an already committed audit pool before dispatch.
  * This does not nominate, reject or resolve the speculative coordinates. */
 export function prospectiveFinalistReserveAdmission({roles,prospective,windows,remainingMs,dispatchMs,retainedMs,options}) {

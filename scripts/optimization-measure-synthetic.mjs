@@ -1,5 +1,5 @@
 import { measuredRecommendationSet, selectAnchoredRecommendationSet, prepareJointQualityDiscovery, isFeasibleAnchoredRecommendation, provisionalRecommendationSet, summarizeRecommendationProjection, recommendationQuality, measuredFidelityPair, matchedFidelityFrameEvidence, estimateFidelityAction, estimateJointFidelityAction, fidelityTransferGeometry, fidelityPairSupport, historicalFidelityPairs, nominateConcurrentRefinement, buildMixedMeasuredActionPanel, summarizeMixedConcurrentDomain, summarizeProbeMeasuredConcurrentDomain, combineConcurrentActionDomains, summarizeConcurrentActionDomain, measuredAuditPair, nominateAuditReplacementPool, selectRecommendationAction, accumulatePairedDiscrepancy, completedOutputDiscrepancies, modelMatchedOutputErrors, stagedOutputScenarios, priceStagedOutputAction, evaluateOutputContinuation, linkedFidelityOutputEvidence, priceAuditCompletion, priceProbeAuditCompletion, priceRefinementAuditCompletion, refinementContinuationHistory, priceJointAuditReveal, priceJointAcquisitionCompletion, priceAdaptiveAuditReveal, shadowQualificationChoice, outputRevealUtility, estimateOutputOpportunityRate, recommendationVideoRate, recommendationEncodeEffort, evaluateJointActionEconomics, jointEconomicStopReceipt, jointSearchCompletion, preferredProbeAcquisition, createNestedFidelityProgression, collapseEquivalentRecommendationPoints, estimateTitleMarginalUtilityRate, createMeasuredSubsetRefinement, measuredRecommendationPoints, compatibleRefinedKeys, summarizeMeasuredActionDomain } from '../src/main/services/OptimStreamRecommendationSet.mjs'
-import { independentComparisonPlan, independentValidationPlan, validateFrozenSamplingPlan, orderIndependentAuditPlan, isAbortFrom, createOptimizationTimeBudget, estimateFinalistPanelMs, planActionableFinalistReserve, approvedAuditScope, approvedTuningScope, coldAuditBlockSeconds, planProgressiveReserve, prospectiveFinalistReserveAdmission, progressiveAuditHasPendingWork, recycleProgressiveAuditReserve, finalistPanelMayStart, FINALIST_VALIDATION_POSITIONS, FINALIST_VALIDATION_WINDOW_SECONDS, COMPLETED_OUTPUT_VALIDATION_POSITIONS, createIndependentFinalistPanel, selectIndependentPanelFinalist, evaluateFinalistMeasurement, validateSelectionBindings, selectionApprovalBinding, qualifiedObservationBinding, chooseProgressiveAuditBatch, auditProgressiveRecommendationSet, captureMatchedCataloguePanels, createProgressiveAuditReceiptCache } from '../src/main/services/OptimizationFinalistValidation.mjs'
+import { independentComparisonPlan, independentValidationPlan, validateFrozenSamplingPlan, orderIndependentAuditPlan, isAbortFrom, createOptimizationTimeBudget, estimateFinalistPanelMs, planActionableFinalistReserve, approvedAuditScope, approvedTuningScope, coldAuditBlockSeconds, planProgressiveReserve, prospectiveFinalistReserveAdmission, initialIndependentPanelHandoff, retainCompletedFinalistPanel, progressiveAuditHasPendingWork, recycleProgressiveAuditReserve, finalistPanelMayStart, FINALIST_VALIDATION_POSITIONS, FINALIST_VALIDATION_WINDOW_SECONDS, COMPLETED_OUTPUT_VALIDATION_POSITIONS, createIndependentFinalistPanel, selectIndependentPanelFinalist, evaluateFinalistMeasurement, validateSelectionBindings, selectionApprovalBinding, qualifiedObservationBinding, chooseProgressiveAuditBatch, auditProgressiveRecommendationSet, captureMatchedCataloguePanels, createProgressiveAuditReceiptCache } from '../src/main/services/OptimizationFinalistValidation.mjs'
 import { link, lstat, mkdir, mkdtemp, open, readFile, readdir, rmdir, stat, statfs, unlink } from 'node:fs/promises'
 import { randomInt, randomUUID } from 'node:crypto'
 import { createOptimStreamScratch, createOptimStreamOutputStage, pruneOptimStreamScratch, cleanOptimStreamScratch } from '../src/main/services/transcoding/OptimStreamScratch.mjs'
@@ -4475,6 +4475,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     }
     let lastFinalistReserve
     let committedAuditPanel, pendingAuditExpansion, protectedAuditPanel
+    let initialPanelHandoff=false, retainedCompletedPanel=false
     let acquisitionWallMs = 0
     let completedProbeWallMs = 0
     const reconcileFinalistReserve = async reason => {
@@ -4777,6 +4778,18 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       },
       refineBeforeProbe: modules.options.jointPanelCapture ? undefined : async (decision,probeNomination) => {
         reentryProbeSelected=false
+        if(initialIndependentPanelHandoff({stagingDiscovery,evidenceDrivenReserve,reenteringAfterPanel,
+          panel:committedAuditPanel,auditPlan,remainingMs:Math.max(0,budget.totalDeadline-performance.now()),
+          validationAborted:budget.validationSignal.aborted})){
+          initialPanelHandoff=true
+          protectedAuditPanel=committedAuditPanel
+          const handoff={reason:'initial-independent-panel',reserveMs:committedAuditPanel.plan.reserveMs,
+            pendingBlocks:committedAuditPanel.plan.blocks,nomineeCount:committedAuditPanel.roles.length,
+            optimalityCertified:false}
+          progress?.('initial-finalist-panel-handoff',handoff)
+          trace?.('initial-finalist-panel-handoff',handoff)
+          return 'defer-to-finalists'
+        }
         const action = await learnFidelity(decision,probeNomination)
         if (action === true) await reconcileFinalistReserve('measured-fidelity-or-qualification')
         if (reenteringAfterPanel && (action==='defer-to-finalists' || !action&&!reentryProbeSelected)) {
@@ -5030,7 +5043,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     let reserveReentry
     if(stagingDiscovery&&evidenceDrivenReserve&&budget.reserveMs)trace?.('finalist-audit-handoff',{
       tuningElapsedMs,reserveMs:budget.reserveMs,attempted:attempted.size,measured:measured.length,
-      reason:searchTimedOut||search.noProbeFits||reachedTuningDeadline?'measurement-deadline':
+      reason:initialPanelHandoff?'initial-independent-panel':searchTimedOut||search.noProbeFits||reachedTuningDeadline?'measurement-deadline':
         search.deferredToFinalists?'priced-probe-below-opportunity-rate':'tuning-ended'})
     // Once the total operational deadline has expired, do not start a new
     // finalist panel. The run is already incomplete; beginning more audit
@@ -5062,9 +5075,19 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         reachedTuningDeadline=performance.now()>=budget.tuningDeadline
         let panel=state.panel
         if(cycle.newMeasurements||cycle.refinements||priorModelRefinements!==modelRefinementHistory.length){
-          nominationCandidates=projectFinalistCandidates()
-          tuningRecommendationSet=buildTuningRecommendationSet(nominationCandidates)
-          panel=await auditTuningPanel()
+          const previous={panel:state.panel,nominationCandidates,tuningRecommendationSet}
+          // Reuse the same frozen nominations and raw tuning scope when a
+          // speculative dispatch was interrupted before reserve reconciliation.
+          protectedAuditPanel??=pendingAuditExpansion
+          nominationCandidates=protectedAuditPanel?.rows??projectFinalistCandidates()
+          tuningRecommendationSet=protectedAuditPanel?.tuningSet??buildTuningRecommendationSet(nominationCandidates)
+          const next={panel:await auditTuningPanel(),nominationCandidates,tuningRecommendationSet}
+          const settled=retainCompletedFinalistPanel(previous,next,auditPlan.windows.length)
+          ;({panel,nominationCandidates,tuningRecommendationSet}=settled)
+          if(settled.retainedCompletedPanel){
+            retainedCompletedPanel=true
+            cycle.incompleteOptionalPanel=next.panel?.reason??next.panel?.status??'unavailable'
+          }
         }
         const settledAudits=qualificationReceipts.settledCount()
         cycle.newAuditReceipts=settledAudits-state.settledAudits
@@ -5073,7 +5096,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         reserveReentry.refinements+=cycle.refinements
         reserveReentry.cycles.push(cycle)
         trace?.('finalist-reserve-cycle-end',cycle)
-        return {panel,settledAudits,blockedByReserve:reserveBoundary()}
+        return {panel,settledAudits,blockedByReserve:!retainedCompletedPanel&&reserveBoundary()}
       })
       recommendationPanel=last.panel
     }
@@ -5087,16 +5110,16 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       search.stoppingEvidence(catalogue.length, resolvedCount, searchTimedOut)
     const jointCompletion = search.solverKind==='anchored-replacement-experimental'&&!capture&&!modules.options.jointPanelCapture
       ?jointSearchCompletion({economics:latestJointEconomics,catalogueExhausted:resolvedCount===catalogue.length,
-        interrupted:searchTimedOut||search.noProbeFits,economicStop:Boolean(search.economicStop),blockedReason:sizeAuthorityBlock}):undefined
-    const partialSearch = Boolean(sizeAuthorityBlock)||(jointCompletion?jointCompletion.status==='incomplete':!policy.isOptimizationSearchComplete(stopping))
+        interrupted:retainedCompletedPanel||searchTimedOut||search.noProbeFits,economicStop:Boolean(search.economicStop),blockedReason:sizeAuthorityBlock}):undefined
+    const partialSearch = retainedCompletedPanel||Boolean(sizeAuthorityBlock)||(jointCompletion?jointCompletion.status==='incomplete':!policy.isOptimizationSearchComplete(stopping))
     if (marginalUtilityScope && search.recommendationMarginalUtility.length) {
       if (!await sourceUnchanged()) throw new Error('Source changed before persisting marginal utility evidence')
       await modules.observationStore.upsertMarginalUtilityTrajectory(marginalUtilityScope,{
         sourceKey,complete:!partialSearch,receipts:search.recommendationMarginalUtility})
     }
-    const searchStop = sizeAuthorityBlock??(stopping.reason === 'operational-budget' ? 'measurement-deadline'
+    const searchStop = sizeAuthorityBlock??(retainedCompletedPanel?'optional-panel-incomplete-retained-completed-panel':stopping.reason === 'operational-budget' ? 'measurement-deadline'
       : reentryStoppedForValue ? 'recycled-reserve-no-comparable-continuation'
-      : search.deferredToFinalists ? 'priced-probe-below-opportunity-rate'
+      : search.deferredToFinalists ? (initialPanelHandoff&&!reenteringAfterPanel?'initial-independent-panel':'priced-probe-below-opportunity-rate')
       : stopping.reason === 'catalogue-exhausted' ? 'configured-catalogue-exhausted' : stopping.reason)
     progress?.('search-stop: ' + searchStop)
     trace?.('search-stop', { reason: searchStop, searchElapsedMs: tuningElapsedMs, finalistValidationReserveMs: budget.reserveMs, attempted: attempted.size, resolved: resolvedCount,

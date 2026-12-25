@@ -2799,6 +2799,40 @@ test('completed audit can reopen tuning without resetting the total deadline or 
   assert.equal(budget.resumeTuningAfterAudit(),false)
 })
 
+test('warm committed finalist panel takes priority over control contrast without claiming convergence',async()=>{
+  const {initialIndependentPanelHandoff,planProgressiveReserve,prospectiveFinalistReserveAdmission,
+    retainCompletedFinalistPanel}=await import('../src/main/services/OptimizationFinalistValidation.mjs')
+  const roles=Array.from({length:5},(_,i)=>({key:'candidate-'+i,nextBlock:0}))
+  const windows=[{startSeconds:10,durationSeconds:1},{startSeconds:30,durationSeconds:1},{startSeconds:60,durationSeconds:1}]
+  // Actual observed trace: 15 pending blocks priced 42.896s, remaining 598.498s;
+  // another probe and expanded reserve fit but would delay the first panel.
+  const options={price:()=>2.8,coldPreparationMs:896}
+  const plan=planProgressiveReserve(roles,windows,options)
+  assert.equal(plan.blocks,15)
+  assert.equal(plan.reserveMs,42896)
+  assert.equal(prospectiveFinalistReserveAdmission({roles,prospective:[{key:'new',nextBlock:0}],windows,
+    remainingMs:598498,dispatchMs:8058,retainedMs:42896,options}).status,'admitted')
+  const panel={roles,plan,tuningSet:{keys:roles.slice(0,3).map(r=>r.key)}}
+  const input={stagingDiscovery:true,evidenceDrivenReserve:true,reenteringAfterPanel:false,
+    panel,auditPlan:{independent:true,windows},remainingMs:598498,validationAborted:false}
+  assert.equal(initialIndependentPanelHandoff(input),true)
+  for(const changed of [{panel:undefined},{panel:{...panel,roles:[]}},{panel:{...panel,plan:{...plan,status:'unpriced-finalist'}}},
+    {panel:{...panel,plan:{...plan,blocks:0}}},{remainingMs:42895},{validationAborted:true},
+    {reenteringAfterPanel:true},{stagingDiscovery:false},{auditPlan:{independent:false,windows}}])
+    assert.equal(initialIndependentPanelHandoff({...input,...changed}),false)
+  const completed={panel:{status:'panel-observed',prefixes:[{blocks:3}],recommendations:[{key:'candidate-0'}]},
+    nominationCandidates:roles,tuningRecommendationSet:panel.tuningSet}
+  const partial={panel:{status:'panel-incomplete',prefixes:[{blocks:2}],recommendations:[]},
+    nominationCandidates:[...roles,{key:'new'}],tuningRecommendationSet:{keys:['new']}}
+  const retained=retainCompletedFinalistPanel(completed,partial,3)
+  assert.equal(retained.retainedCompletedPanel,true)
+  assert.equal(retained.panel,completed.panel)
+  assert.equal(retained.nominationCandidates,completed.nominationCandidates)
+  assert.equal(retained.tuningRecommendationSet,completed.tuningRecommendationSet)
+  assert.equal(retainCompletedFinalistPanel(partial,partial,3),partial)
+  assert.equal(retainCompletedFinalistPanel(completed,completed,3),completed)
+})
+
 test('audit reserve cycles reopen only after new settled evidence and keep the original deadline', async () => {
   const {recycleProgressiveAuditReserve}=await import('../src/main/services/OptimizationFinalistValidation.mjs')
   const budget=createOptimizationTimeBudget(190_000,{evidenceDrivenReserve:true})
