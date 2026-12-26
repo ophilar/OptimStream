@@ -18,9 +18,8 @@ import type { MediaItem } from '@main/types/database'
 import { normalizeVideoCodec } from './MediaNormalizer'
 import { OPTIMIZATION_QUALITY_PROFILES, OPTIMIZATION_QUALITY_PROFILE_LABELS, type OptimizationQualityProfile } from '../../shared/optimizationQualityProfiles'
 import { projectMeasuredOutputBytes, projectMeasuredSavingsBytes } from './OptimizationSavingsService'
-import { minimumMeaningfulSavingsBytes, type OptimizationOutcomeResolution } from './OptimizationOutcomeResolution.mjs'
 import { candidateDeviceKey, candidateFamilyKey, candidateEncodingKey } from './transcoding/OptimStreamSourceIdentity.mjs'
-import { meetsPrimaryQualityGate, recommendationQuality, recommendationVideoRate } from './OptimStreamRecommendationSet.mjs'
+import { meetsPrimaryQualityGate, recommendationQuality, recommendationVideoRate, projectedContainerBytes } from './OptimStreamRecommendationSet.mjs'
 export { candidateDeviceKey, candidateFamilyKey, candidateEncodingKey } from './transcoding/OptimStreamSourceIdentity.mjs'
 
 export { isOptimizationMetricBasis, sameOptimizationMetricContract } from './OptimizationMetricBasis'
@@ -34,7 +33,7 @@ export { OPTIMIZATION_QUALITY_PROFILES, type OptimizationQualityProfile } from '
 // Version 36 binds model-aware active-picture geometry; version 37 binds encoded-side integrated CAMBI.
 // Version 38 binds stock seekable local decoding and mandatory verified native scoring references.
 export const MEASUREMENT_VERSION = 38
-export const OPTIMIZATION_SEARCH_VERSION = 101
+export const OPTIMIZATION_SEARCH_VERSION = 102
 export const OPTIMSTREAM_DEFAULT_SEARCH_BUDGET_MS = 5 * 60 * 1000
 /** Hard bound on expensive full-sample evaluations in each encoder/preset domain. */
 export const MAX_MEASURED_CANDIDATES_PER_PRESET = 5
@@ -1883,37 +1882,36 @@ export function optimStreamRecommendationPrimaryGate(profile: OptimizationQualit
   return {vmafMean,vmafP5}
 }
 
-/** The shared measured admission policy. All high-tier rows pass independently;
- * a lower-tier row is only a conditional measured option when a caller supplies
- * a genuine materiality policy and the same comparable frozen evidence panel.
- * Ordinary execution callers omit that policy: a receipt does not currently
- * bind a lower-tier balanced reference or the extra-savings margin. */
-export function createOptimStreamRecommendationAdmission(
-  candidates: readonly MeasuredCandidate[], profile: OptimizationQualityProfile,
-  maximumOutputBytesPerSecond: number, outcomeResolution?: OptimizationOutcomeResolution,
-): (candidate: MeasuredCandidate) => boolean {
-  const highProfile = optimStreamRecommendationQualityProfile(profile)
-  const high = (row: MeasuredCandidate) => isEligibleOptimStreamRecommendation(row, highProfile, maximumOutputBytesPerSecond)
-  const minimum = outcomeResolution && minimumMeaningfulSavingsBytes(outcomeResolution.sourceBytes, outcomeResolution)
-  if (profile === 'transparent' || minimum === undefined || !outcomeResolution ||
-      !(Number.isFinite(outcomeResolution.sourceDurationSeconds) && outcomeResolution.sourceDurationSeconds > 0)) return high
-  // The panel is already source/window-bound by its caller. Refuse to mix
-  // incompatible score contracts; retain the smallest eligible high-quality
-  // rate as the conservative comparison. Do not rank or sort per candidate.
-  const references: { basis: MeasuredCandidate['metricBasis'], rate: number }[] = []
-  for (const row of candidates) {
-    if (!high(row) || !isOptimizationMetricBasis(row.metricBasis)) continue
-    const rate = recommendationVideoRate(row)
-    const reference = references.find(item => sameOptimizationMetricContract(item.basis, row.metricBasis))
-    if (reference) reference.rate = Math.min(reference.rate, rate)
-    else references.push({basis: row.metricBasis, rate})
+/** Total-container savings, identical in measured projection and completed output. */
+export const SPACE_SAVER_MINIMUM_SAVINGS_FRACTION = APP_CONFIG.transcoding.spaceSaverMinimumSavingsFraction
+export function spaceSaverOutputLimit(sourceBytes: number): number | undefined {
+  if (!Number.isSafeInteger(sourceBytes) || sourceBytes <= 0 || !(SPACE_SAVER_MINIMUM_SAVINGS_FRACTION > 0 && SPACE_SAVER_MINIMUM_SAVINGS_FRACTION < 1)) return undefined
+  return sourceBytes - Math.ceil(sourceBytes * SPACE_SAVER_MINIMUM_SAVINGS_FRACTION)
+}
+export interface RecommendationContainerProjection {
+  sourceBytes: number
+  durationSeconds: number
+  retainedBytesPerSecond: number
+}
+export type OptimStreamRecommendationTier = 'high' | 'space-saver'
+export function optimStreamRecommendationTier(candidate: MeasuredCandidate, profile: OptimizationQualityProfile,
+  maximumOutputBytesPerSecond: number, projection?: RecommendationContainerProjection, tuning?: MeasuredCandidate): OptimStreamRecommendationTier | undefined {
+  const high = (row: MeasuredCandidate) => isEligibleOptimStreamRecommendation(row, optimStreamRecommendationQualityProfile(profile), maximumOutputBytesPerSecond)
+  if(tuning&&(candidateEncodingKey(candidate)!==candidateEncodingKey(tuning)||!sameOptimizationMetricContract(candidate.metricBasis,tuning.metricBasis)))return undefined
+  if (high(candidate) && (!tuning || high(tuning))) return 'high'
+  if (profile === 'transparent' || !projection) return undefined
+  const limit = spaceSaverOutputLimit(projection.sourceBytes)
+  if (limit === undefined || !(Number.isFinite(projection.durationSeconds) && projection.durationSeconds > 0 &&
+    Number.isFinite(projection.retainedBytesPerSecond) && projection.retainedBytesPerSecond >= 0)) return undefined
+  const saver = (row: MeasuredCandidate) => {
+    if (!isEligibleOptimStreamRecommendation(row, 'maximum_savings', maximumOutputBytesPerSecond)) return false
+    const projectedBytes = projectedContainerBytes(recommendationVideoRate(row),projection.retainedBytesPerSecond,projection.durationSeconds)
+    return Number.isFinite(projectedBytes) && projectedBytes > 0 && projectedBytes <= limit
   }
-  return candidate => {
-    if (high(candidate)) return true
-    if (!isEligibleOptimStreamRecommendation(candidate, 'maximum_savings', maximumOutputBytesPerSecond)) return false
-    const reference = references.find(item => sameOptimizationMetricContract(item.basis, candidate.metricBasis))
-    if (!reference) return false
-    const extraSavingsBytes = (reference.rate - recommendationVideoRate(candidate)) * outcomeResolution.sourceDurationSeconds
-    return Number.isFinite(extraSavingsBytes) && extraSavingsBytes > 0 && extraSavingsBytes >= minimum
-  }
+  return saver(candidate) && (!tuning || saver(tuning)) ? 'space-saver' : undefined
+}
+/** Exact native admission; no balanced reference or separate lower-tier solver. */
+export function createOptimStreamRecommendationAdmission(profile: OptimizationQualityProfile,
+  maximumOutputBytesPerSecond: number, projection?: RecommendationContainerProjection): (candidate: MeasuredCandidate) => boolean {
+  return candidate => optimStreamRecommendationTier(candidate, profile, maximumOutputBytesPerSecond, projection) !== undefined
 }

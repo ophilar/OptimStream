@@ -1,17 +1,20 @@
 import type { GaussianUtilityAxis } from '@fluxcommon/optimization'
 
+export function projectedContainerBytes(videoRate:number,retainedRate:number,durationSeconds:number):number
 export interface RecommendationPoint {
   key: string
   mean: number
   p5: number
   savings: number
   effort?: number
+  spaceSaverOnly?: boolean
 }
 export interface RecommendationSet {
   axes: string[]
   effortReference?: number
   keys: string[]
   qualityAnchorKeys: string[]
+  spaceSaverKey?: string
   bounds: { k: number; keys: string[]; lower: number; upper: number; gap: number }[]
   evidence: 'measured-domain-only'
   optimalityCertified: false
@@ -73,7 +76,7 @@ export function summarizeRecommendationProjection<T extends RecommendationProjec
   estimatedEncodingSecondsUnavailableReason:'compatible-completed-output-timing-unavailable' })
 export function measuredRecommendationSet<T>(measurements: readonly T[], options: {
   sourceBytes: number; durationSeconds: number; retainedBytesPerSecond?: number; maximumVideoRate?: number;
-  candidateKey: (row: T) => string; comparable: (row: T) => boolean; effortReference?: number; includeEffort?: boolean; qualityBasis?: RecommendationQualityBasis
+  candidateKey: (row: T) => string; comparable: (row: T) => boolean; effortReference?: number; includeEffort?: boolean; qualityBasis?: RecommendationQualityBasis; recommendationTier?: (row:T)=>'high'|'space-saver'|undefined
 }): RecommendationSet | undefined
 
 export type MarginalUtilityPhase = 'quality-discovery' | 'recommendation-search'

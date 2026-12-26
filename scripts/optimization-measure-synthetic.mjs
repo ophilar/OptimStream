@@ -509,11 +509,11 @@ export async function compareOptimStreamReplay(policy, { catalogue, measurements
   if (!['legacy-non-production','native-anchored'].includes(objectiveMode) || native !== Boolean(nativeObjective))
     throw new Error('Native-anchored replay requires explicit native objective and source geometry; legacy replay is non-production')
   if(native){
-    const {metricModel,qualityBasis,sourceRate,retainedRate,sourceDurationSeconds}=nativeObjective
+    const {metricModel,qualityBasis,sourceBytes,sourceRate,retainedRate,sourceDurationSeconds}=nativeObjective
     if(!vmafIncludesCambi(metricModel)||!['primary-reference','symmetric-filtered'].includes(qualityBasis)||
       !Number.isFinite(sourceRate)||sourceRate<=0||!Number.isFinite(retainedRate)||retainedRate<0||
       sourceRate-retainedRate!==maximumOutputBytesPerSecond||!Number.isFinite(sourceDurationSeconds)||sourceDurationSeconds<=0||
-      !Number.isFinite(sourceRate*sourceDurationSeconds))
+      !Number.isSafeInteger(sourceBytes)||sourceBytes<=0||sourceRate!==sourceBytes/sourceDurationSeconds)
       throw new Error('Native-anchored replay requires matching metric and source geometry')
     if(!solverModule||costBasis!=='probe-wall')throw new Error('Native-anchored replay requires registered solvers and recorded probe-wall costs')
     if(sizeLowerBounds.length)throw new Error('Native-anchored replay requires scored observations, not censored sampled-rate bounds')
@@ -533,14 +533,15 @@ export async function compareOptimStreamReplay(policy, { catalogue, measurements
       selectedKeys:selection.keys,utility:measured.bounds.at(-1)?.lower??0}
   }
   const nativeProjection=native?{
-    qualityBasis:nativeObjective.qualityBasis,sourceBytes:nativeObjective.sourceRate*nativeObjective.sourceDurationSeconds,
+    qualityBasis:nativeObjective.qualityBasis,sourceBytes:nativeObjective.sourceBytes,
     durationSeconds:nativeObjective.sourceDurationSeconds,retainedBytesPerSecond:nativeObjective.retainedRate,
     maximumVideoRate:maximumOutputBytesPerSecond,candidateKey:policy.candidateEncodingKey,comparable:policy.isComparableOptimStreamObservation}:undefined
-  const replayAdmission=policy.createOptimStreamRecommendationAdmission([],qualityProfile,maximumOutputBytesPerSecond)
+  const replayAdmission=policy.createOptimStreamRecommendationAdmission(qualityProfile,maximumOutputBytesPerSecond)
+  const replayTier=row=>policy.optimStreamRecommendationTier(row,qualityProfile,maximumOutputBytesPerSecond,nativeProjection)
   const nativeEvidence=(rows,oracle=false)=>{
     if(!native)return undefined
     const qualityPoints=measuredRecommendationPoints(rows,nativeProjection)
-    const points=measuredRecommendationPoints(rows.filter(replayAdmission),nativeProjection)
+    const points=measuredRecommendationPoints(rows.filter(row=>replayTier(row)!==undefined),{...nativeProjection,recommendationTier:replayTier})
     const discovery=prepareJointQualityDiscovery(qualityPoints)
     const recommendationSet=selectAnchoredRecommendationSet(points)
     const commonEvaluation=qualificationScope?evaluateFrozenSet(points,oracle?
@@ -2117,9 +2118,10 @@ export function usesOrdinaryPacketAccounting({sourceIdentity,capture,session,rev
 /** Apply the existing measured-candidate admission authority to independent
  * output quality. Review labels remain diagnostic; activation still requires
  * the configured tier gate for uncalibrated SDR evidence. */
-export function outputQualityPassesConfiguredGate(policy, selected, quality, qualityProfile) {
+export function outputQualityPassesConfiguredGate(policy, selected, quality, qualityProfile, recommendationTier) {
   const metricBasis = quality?.metricBasis ?? quality?.matchedAuditEvidence?.metricBasis ?? selected?.metricBasis
   if (!quality) return false
+  if(recommendationTier==='space-saver'&&(qualityProfile==='transparent'||metricBasis?.qualityContract!=='uncalibrated'))return false
   if (metricBasis?.qualityContract !== 'uncalibrated') return true
   // Output verification is a new measurement. Never reuse the selected
   // sample panel's weighted quality in place of the actual output scores.
@@ -2135,15 +2137,15 @@ export function outputQualityPassesConfiguredGate(policy, selected, quality, qua
     playbackBlockers: [],
     ...(quality.pooledStructuralVmaf ? { pooledStructuralVmaf: quality.pooledStructuralVmaf } : {}),
     ...(quality.stratifiedPanelEvidence ? {stratifiedPanelEvidence:quality.stratifiedPanelEvidence}:{}),
-  }, policy.optimStreamRecommendationQualityProfile(qualityProfile))
+  }, recommendationTier==='space-saver'?'maximum_savings':policy.optimStreamRecommendationQualityProfile(qualityProfile))
 }
 
 /** The configured gate is shared by selected execution and protocol verification;
  * score inspection and calibrated whole-file verification remain distinct. */
-export function requireConfiguredOutputQuality(policy, measurement, selected, quality, qualityProfile) {
-  if (!outputQualityPassesConfiguredGate(policy, selected, quality, qualityProfile))
+export function requireConfiguredOutputQuality(policy, measurement, selected, quality, qualityProfile, recommendationTier) {
+  if (!outputQualityPassesConfiguredGate(policy, selected, quality, qualityProfile,recommendationTier))
     throw new measurement.FullOutputQualityRegressionError(
-      `Completed output failed the configured ${qualityProfile} quality gate`,
+      `Completed output failed the configured ${recommendationTier??qualityProfile} quality gate`,
       'primary', quality?.matchedAuditEvidence,
     )
 }
@@ -3002,6 +3004,16 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     const anchoredSolver = modules.options.solverKind === 'anchored-replacement-experimental' && !capture
     const stagingDiscovery=anchoredSolver&&!calibrationResearchMode&&!modules.options.jointCalibrationShadow
     const sizeAuthorityBlock=ordinaryStagingSizeAuthorityBlock(stagingDiscovery,selection,maximumOutputBytesPerSecond)
+    const spaceSaverProjection=(stagingDiscovery&&!selection||selection?.recommendationTier==='space-saver')&&
+      modules.options.videoRateCeiling===undefined&&(sourceSizeProjection?.status==='observed-packet-budget'||retainedStreams.length===0&&retainedBytesPerSecond===0)
+      ?{sourceBytes:Number(input.size),durationSeconds:analysis.durationMs/1000,retainedBytesPerSecond}:undefined
+    const recommendationTier=row=>policy.optimStreamRecommendationTier(row,qualityProfile,maximumOutputBytesPerSecond,spaceSaverProjection,
+      measured.find(tuning=>policy.candidateEncodingKey(tuning)===policy.candidateEncodingKey(row)))
+    const highAdmission=row=>policy.optimStreamRecommendationTier(row,qualityProfile,maximumOutputBytesPerSecond,undefined,
+      measured.find(tuning=>policy.candidateEncodingKey(tuning)===policy.candidateEncodingKey(row)))==='high'
+    const pairedTier=(row,tuning)=>tuning?policy.optimStreamRecommendationTier(row,qualityProfile,maximumOutputBytesPerSecond,spaceSaverProjection,tuning):undefined
+    const auditTier=row=>pairedTier(row,measured.find(tuning=>policy.candidateEncodingKey(tuning)===policy.candidateEncodingKey(row)))
+    const auditAdmission=row=>auditTier(row)!==undefined
     const declaredReferenceSeedPolicy=modules.options.referenceSeedPolicy??modules.options.fullFileReference?.referenceSeedPolicy??'cold'
     if(referenceRun&&!['cold','cache'].includes(declaredReferenceSeedPolicy))throw new Error('Invalid reference seed policy')
     const freshReference=referenceRun&&declaredReferenceSeedPolicy==='cold'
@@ -3281,7 +3293,8 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     const selectionBinding=(candidate,tuning,profile=qualityProfile,approval,pinsTuning=Boolean(approval))=>{
       const {targetCodec}=modules.options
       const observation=approval?exactQualificationObservation(candidate,tuning):undefined
-      return {version:1,qualification:approval?.qualification??'independently-measured-relative-recommendation',
+      const tier=approval?.qualification==='audited-staging-recommendation'?pairedTier(candidate,tuning):undefined
+      return {version:1,...(tier==='space-saver'?{recommendationTier:tier,minimumSavingsFraction:policy.SPACE_SAVER_MINIMUM_SAVINGS_FRACTION}:{}),qualification:approval?.qualification??'independently-measured-relative-recommendation',
         ...(approval?{qualificationScope:approval.scope,...(approval.calibrationFingerprint?{calibrationFingerprint:approval.calibrationFingerprint}:{}),
           qualificationObservationFingerprint:observation,
           ...(samplingPlanKey?{samplingPlanKey}:{}),
@@ -3329,7 +3342,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         optimStreamMeasurementKey(selectionApprovalBinding(selection))))
         throw new Error('Selected anchored configuration has no authoritative local staging or calibrated approval')
       if(anchoredSelection){
-        if(!policy.createOptimStreamRecommendationAdmission([],qualityProfile,maximumOutputBytesPerSecond)(selectedAudit)||
+        if(!pairedTier(selectedAudit,tuning)||
           !isFeasibleAnchoredRecommendation(selectedAudit,{
           sourceBytes:Number(input.size),durationSeconds:analysis.durationMs/1000,retainedBytesPerSecond,
           maximumVideoRate:maximumOutputBytesPerSecond,candidateKey:policy.candidateEncodingKey,
@@ -3414,7 +3427,8 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     const fidelityDiscrepancies=new Map(),auditDiscrepancies=new Map()
     const outputFeedbackScope=measurementKey&&sizeRejectionSource&&(anchoredSelection||modules.options.solverKind==='anchored-replacement-experimental')
       ?optimStreamMeasurementKey(['verified-output-feedback-v1',sizeRejectionSource.compatibility,evidenceTimingMode,
-        sourceSizeProjection?.muxEvidence??'retained-stream-metadata']):undefined
+        sourceSizeProjection?.muxEvidence??'retained-stream-metadata',
+        ...(selection?.recommendationTier==='space-saver'?[selection.recommendationTier,selection.minimumSavingsFraction]:[])]):undefined
     // Keep the frozen reference/calibration trajectory free of changing
     // production feedback; ordinary discovery learns without a campaign.
     // Exact same-source completed-output reporting is also valid for the
@@ -3675,15 +3689,13 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       frozenSlotPreparations.set(slot,evidence)
       return evidence
     }
-    // Automatic staging has one high-tier gate. The selected receipt cannot
-    // authenticate the comparison required for a lower-tier exception.
-    const nominationAdmission = policy.createOptimStreamRecommendationAdmission(
-      [], qualityProfile, maximumOutputBytesPerSecond)
+    // Numerical high-tier payoff and real lower-tier staging eligibility are distinct.
+    const nominationAdmission = row=>recommendationTier(row)!==undefined
     const initialRecommendationOptions = { sourceBytes:Number(input.size),durationSeconds:analysis.durationMs/1000,
       retainedBytesPerSecond,maximumVideoRate:maximumOutputBytesPerSecond,
       candidateKey:policy.candidateEncodingKey,comparable:policy.isComparableOptimStreamObservation,
       qualityBasis:grainPolicy === 'remove' ? 'primary-reference' : 'symmetric-filtered' }
-    const initialRecommendationPoints = measuredRecommendationPoints(fidelityProgress.project(measured).filter(nominationAdmission),initialRecommendationOptions)
+    const initialRecommendationPoints = measuredRecommendationPoints(fidelityProgress.project(measured).filter(highAdmission),initialRecommendationOptions)
     const frozenEffortReference = initialRecommendationPoints?.length
       ? selectAnchoredRecommendationSet(initialRecommendationPoints).effortReference : undefined
     // Historical four-axis sensitivity is explicit research, never a
@@ -3719,7 +3731,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         ...(outcomeResolution ? { outcomeResolution } : {}) }
       const modelStarted=performance.now()
       const qualityRows=fidelityProgress.project(measured)
-      const decisionRows=qualityRows.filter(nominationAdmission)
+      const decisionRows=qualityRows.filter(highAdmission)
       const rawPoints=measuredRecommendationPoints(decisionRows,options)
       const initialSet=measuredRecommendationSet(decisionRows, options)
       if(!initialSet||!rawPoints||!measured.length)return contextGate('missing-comparable-measured-projection')
@@ -3759,7 +3771,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         })
         if(auditRows.length){
           referenceObserver?.observe({measured,forecasts:lastJointEpoch.forecasts,auditRows,effortReference:set.effortReference})
-          const auditSet=measuredRecommendationSet(auditRows.filter(nominationAdmission),{...options,effortReference:set.effortReference,
+          const auditSet=measuredRecommendationSet(auditRows.filter(highAdmission),{...options,effortReference:set.effortReference,
             includeEffort:set.axes.includes('encode-effort')})
           if(jointEnvelope&&auditSet?.keys.length&&JSON.stringify(auditSet.axes)===JSON.stringify(set.axes))
             latestJointPanelDecision=evaluateLiveJointEpoch({envelope:jointEnvelope,excludedSources:jointExcludedSources,
@@ -4259,7 +4271,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       }
       const observeActionUtility=(beforeRows,afterRows,costSeconds)=>{
         if(!utilityPhase||utilityPhase==='recommendation-search'&&!projectionMatches)return
-        const utilityRows=rows=>utilityPhase==='quality-discovery'?rows:rows.filter(nominationAdmission)
+        const utilityRows=rows=>utilityPhase==='quality-discovery'?rows:rows.filter(highAdmission)
         const before=measuredRecommendationPoints(utilityRows(beforeRows),options),after=measuredRecommendationPoints(utilityRows(afterRows),options)
         if(!before||!after)return
         const utility=search.recordMeasuredMarginalUtility(before,after,{
@@ -4486,7 +4498,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       measuredActionBatches.push(receipt);trace?.('concurrent-measured-action-batch',receipt)
       return results.some(Boolean)
     }
-    const recommendationOptions = { ...initialRecommendationOptions, effortReference:frozenEffortReference,
+    const recommendationOptions = { ...initialRecommendationOptions, recommendationTier, effortReference:frozenEffortReference,
       retainedBytesPerSecond,maximumVideoRate:maximumOutputBytesPerSecond,
       candidateKey:policy.candidateEncodingKey,comparable:policy.isComparableOptimStreamObservation,
       qualityBasis:grainPolicy === 'remove' ? 'primary-reference' : 'symmetric-filtered',
@@ -4885,7 +4897,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
            return !state.rejected
         })
         if (auditPool?.omittedKeys?.length && (!reenteringAfterPanel || progressiveAuditHasPendingWork({
-          keys:nominatedKeys,nominationCandidates:admittedRows,tuningSet,options:recommendationOptions,progressForKey,nominationAdmission
+          keys:nominatedKeys,nominationCandidates:admittedRows,tuningSet,options:recommendationOptions,progressForKey,nominationAdmission,auditAdmission
         }))) {
           // Use the same measured feasible domain and frozen projection as the
           // actual audit replacement selector, not an extra ranking or gate.
@@ -5172,7 +5184,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
           traceDispatchedForecasts: Boolean(trace),
           fidelityDiscrepancies,auditDiscrepancies,completedOutputDiscrepancies:outputFeedback,matchedOutputErrors,recommendationRefinement,
           recommendationEvidence:rows=>fidelityProgress.project(rows),
-          recommendationAdmission:nominationAdmission,
+          recommendationAdmission:highAdmission,
           recommendationQualityBasis: grainPolicy === 'remove' ? 'primary-reference' : 'symmetric-filtered',
           recommendationSource: { sourceRate: Number(input.size) * 1000 / analysis.durationMs, retainedRate: retainedBytesPerSecond,
             effortReference: frozenEffortReference },
@@ -5429,7 +5441,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         nominationCandidates,
         tuningSet:tuningRecommendationSet,
         options:recommendationOptions,windows:auditPlan.windows,signal:budget.validationSignal,includeReplacements:true,
-        nominationAdmission,
+        nominationAdmission,auditAdmission,auditTier,
         allowAdaptiveStop:modules.options.jointAuditStop===true,
         ...(concurrentProbes?{
           selectBatch:pending=>chooseProgressiveAuditBatch(pending,{price:auditActionPrice,history:auditBatchHistory,
@@ -5524,7 +5536,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         ?evaluateAuditedStagingApproval({scope:fullFilePolicyScope,selectedKeys:panel?.set?.keys,
           auditComplete:freshCompleteAudit,outputPlanIndependent:qualifiedOutputPlan?.independent===true,
           eligible:Boolean(nativeMetric&&canBindQualifiedObservations&&modules.options.videoRateCeiling===undefined&&
-            panel?.recommendations.every(row=>nominationAdmission(row)&&isFeasibleAnchoredRecommendation(row,recommendationOptions)))})
+            panel?.recommendations.every(row=>auditAdmission(row)&&isFeasibleAnchoredRecommendation(row,recommendationOptions)))})
         :undefined
       return {qualifiedOutputPlan,cachedAuditExposure,freshCompleteAudit,stagingApproval}
     }
@@ -5538,7 +5550,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         const progress=qualificationReceipts.progress(candidate,progressiveBlocks.length,measurement.poolProgressiveAuditCandidate)
         if(!tuning?.sampleResponseFingerprint||!candidate.sampleResponseFingerprint||!progress.complete||
           progress.pooled?.sampleResponseFingerprint!==candidate.sampleResponseFingerprint||
-          !nominationAdmission(candidate)||!isFeasibleAnchoredRecommendation(candidate,recommendationOptions))continue
+          !pairedTier(candidate,tuning)||!isFeasibleAnchoredRecommendation(candidate,recommendationOptions))continue
         parentSignal?.throwIfAborted()
         if(!await sourceUnchanged())throw new Error('Source changed before persisting qualified audit')
         const scope=approvedAuditScope(auditMeasurementScope,exactQualificationObservation(candidate,tuning),true)
@@ -5631,7 +5643,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
           const next={panel,panelApproval:candidateApproval,stagingApproval:candidateApproval.stagingApproval,
             sealedReceipts:await sealQualifiedPanel(panel,candidateApproval.stagingApproval),
             nominationCandidates,refinedNominationEvidence,tuningRecommendationSet}
-          const union=selectSealedFinalistUnion(state,next,recommendationOptions)
+          const union=selectSealedFinalistUnion(state,next,{...recommendationOptions,recommendationTier:auditTier})
           if(union){
             // Preserve original audit histories; selecting from their union
             // does not create an additional independent panel or sampling claim.
@@ -5899,6 +5911,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
               lane:policy.candidateDeviceKey(selected), auditScope:auditMeasurementScope,
               ...(tuningAnchor?{tuningAnchor}:{}),
               sourceBytes: Number(input.size), durationSeconds:analysis.durationMs/1000, stageTimesMs: { ...stageTimes },
+              ...(selection?.recommendationTier==='space-saver'?{recommendationTier:selection.recommendationTier,minimumSavingsFraction:selection.minimumSavingsFraction}:{}),
               ...details,
             })
           }
@@ -5917,6 +5930,9 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
           trace?.('export-candidate-start', { coordinate })
           let sizeLimitBytes, selectedSizeEvidence, qualityRejection
           try {
+            const spaceSaverLimit=selection?.recommendationTier==='space-saver'?policy.spaceSaverOutputLimit(Number(input.size)):undefined
+            if(selection?.recommendationTier==='space-saver'&&(spaceSaverLimit===undefined||selection.minimumSavingsFraction!==policy.SPACE_SAVER_MINIMUM_SAVINGS_FRACTION))
+              throw new Error('Selected space-saver margin differs from installed policy')
             const outputCalibration=anchoredSelection?
               await resolveSelectedOutputQuality(selection,sourceKey,modules.observationStore,metricBasis):undefined
             const options = optionsFor(selected)
@@ -5925,7 +5941,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
               if (!await sourceUnchanged()) throw new Error('The input changed before encoding')
               const encoded = await modules.fullFileEncoder.encode({ binary: modules.ffmpeg, inputPath: sourcePath,
                 outputPath: staged, template, outputMode: 'new', inputArgs: localInput,
-                maxOutputBytes: Number(input.size), durationMs: analysis.durationMs, signal,
+                maxOutputBytes: spaceSaverLimit??Number(input.size), durationMs: analysis.durationMs, signal,
                 onOutputSizeLimit: (bytes, reason) => {
                   sizeLimitBytes = bytes
                   if (anchoredSelection) selectedSizeEvidence = { bytes, reason, censored: true }
@@ -5937,9 +5953,9 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
             await spend('verification', async () => {
               const stagedStat = await stat(staged, { bigint: true })
               completedBytes=Number(stagedStat.size)
-              if (!hasPositiveCompletedSavings(input.size, stagedStat.size)) {
-                const reason = new Error('Encoded result is empty or does not reduce the original size')
-                if (stagedStat.size >= input.size && stagedStat.size > 0n) {
+              if (!hasPositiveCompletedSavings(input.size, stagedStat.size)||spaceSaverLimit!==undefined&&stagedStat.size>BigInt(spaceSaverLimit)) {
+                const reason = new Error(spaceSaverLimit===undefined?'Encoded result is empty or does not reduce the original size':'Encoded result fails configured minimum total-file space-saver savings')
+                if (stagedStat.size > 0n) {
                   const bytes = Number(stagedStat.size)
                   await recordSizeRejection(bytes, reason.message)
                   if (anchoredSelection) selectedSizeEvidence = { bytes, reason, censored: false }
@@ -5953,23 +5969,23 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
                 ...outputCalibration,sourceFrames:await countCalibrationVideoFrames(measurement,modules.ffprobe,sourcePath,localInput,signal),
                 outputFrames:await countCalibrationVideoFrames(measurement,modules.ffprobe,staged,localInput,signal)
               })):undefined
-              const quality = await exportStage('quality-verification', () => service.verifyOutputQuality({
+              const quality = await exportStage('quality-verification', async () => {
+                const verified=await service.verifyOutputQuality({
                 sourcePath: sourcePath, outputPath: staged, outputDirectory: encodeScratch, ...(artworkIndexes.length?{}:{trustedStagedOutput:true}),
                 durationMs: analysis.durationMs, samplePositions: validationPositions, qualityProfile, signal, referenceFilter,
                 approvedFinalist: auditPlan && currentValidation?.winner ? { plan: auditPlan, measurement: currentValidation.winner } : undefined,
                 calibratedOutput,
-              })).catch(async error => {
+                })
+                // Fresh independent output must pass its sealed tier before any publication.
+                if (!calibratedOutput) requireConfiguredOutputQuality(policy, measurement, selected, verified, qualityProfile,selection?.recommendationTier)
+                return verified
+              }).catch(async error => {
                 if (error instanceof measurement.FullOutputQualityRegressionError) {
                   qualityRejection = matchedOutputQualityRejection(error, Number(input.size), Number(stagedStat.size), stageTimes)
                   if (qualityRejection.completeness) await recordRejection(qualityRejection)
                 }
                 throw error
               })
-              // Independent output windows are part of admission, not merely
-              // diagnostics. Reuse the configured tier gate so a finalist
-              // that passes the short audit cannot activate after its held-out
-              // output evidence falls below the same policy.
-              if (!calibratedOutput) requireConfiguredOutputQuality(policy, measurement, selected, quality, qualityProfile)
               completedQuality={outputQuality:quality,outputQualityPlan:calibratedOutput?
                 {heldOut:false,coverage:'all-aligned-frames',frames:calibratedOutput.sourceFrames}:
                 {heldOut:true,windows:heldOutWindows}}
@@ -6024,6 +6040,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
                     ...(quality.calibratedComparison?{fullFileQuality:{fingerprint:quality.calibratedComparison.fingerprint,
                       frames:quality.frameCount,lowerBounds:quality.calibratedComparison.lowerBounds,observed:quality.calibratedComparison.observed}}:{}),
                     sourceBytes:Number(input.size),actualOutputBytes:Number(stagedStat.size),durationSeconds:analysis.durationMs/1000,
+                    ...(selection?.recommendationTier==='space-saver'?{recommendationTier:selection.recommendationTier,minimumSavingsFraction:selection.minimumSavingsFraction}:{}),
                     retainedRate:retainedBytesPerSecond,auditVideoRate,auditMean:auditQuality.mean,auditP5:auditQuality.p5,
                     outputMean:outputQuality.mean,outputP5:outputQuality.p5,
                     ...(Number.isFinite(effort)&&effort>0?{auditEffort:effort}:{}),actualEncodeWallMs:stageTimes.encoding,
@@ -6261,7 +6278,8 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         recommendations:(provisionalSet?.recommendations??recommendationPanel?.recommendations??[]).map(candidate=>{
           const candidateKey=policy.candidateEncodingKey(candidate),ffmpegArgs=commandFor(candidate)
           const receipt=selectionReceipts.find(row=>row.candidateKey===candidateKey)
-          return {...observableCandidate(candidate),candidateKey,...summarizeRecommendationProjection(candidate,{...recommendationOptions,
+          const tier=provisionalSet?recommendationTier(candidate):auditTier(candidate)
+          return {...observableCandidate(candidate),candidateKey,...(tier==='space-saver'?{recommendationTier:tier,minimumSavingsFraction:policy.SPACE_SAVER_MINIMUM_SAVINGS_FRACTION}:{}),...summarizeRecommendationProjection(candidate,{...recommendationOptions,
               completedOutputTiming:admitCompletedOutputFeedback?{sourceKey,lane:policy.candidateDeviceKey(candidate),
                 commandFingerprint:optimStreamCommandFingerprint(ffmpegArgs),verified:completedVerifiedHistory,rejected:completedRejectedHistory}:undefined,
               projectionBasis:sourceSizeProjection?.status==='observed-packet-budget'?

@@ -63,15 +63,17 @@ function selectMeasuredRecommendationSet(points, { effortReference, preferredKey
   const rows = points.map(point => projectMeasuredRecommendationPoint(point, reference))
   // Pareto envelope identifies joint quality anchors, including all ties at
   // the same quality pair. Stable configuration keys break equal gains.
-  const qualityPairs = new Set(paretoEnvelope(rows.map(row => ({ x: row.mean, y: row.p5 })))
+  const highRows=rows.filter(row=>!row.spaceSaverOnly)
+  const qualityRows=highRows.length?highRows:rows
+  const qualityPairs = new Set(paretoEnvelope(qualityRows.map(row => ({ x: row.mean, y: row.p5 })))
     .map(row => JSON.stringify([row.x, row.y])))
-  const anchors = rows.filter(row => qualityPairs.has(JSON.stringify([row.mean, row.p5])))
+  const anchors = qualityRows.filter(row => qualityPairs.has(JSON.stringify([row.mean, row.p5])))
   // The first retained point is the quality reference for every tier. Pick it
   // lexicographically on the two authoritative quality axes before applying
   // savings or effort. The remaining slots still use anchored hypervolume.
-  const seed = anchors.sort(qualityOrder)[0]
-  const fastest=fastestMeasuredPoint(rows,reference)
-  return selectProjectedRecommendationSet(rows, { axes, reference, seed, fastest, anchors, preferredKeysByCardinality }, true)
+  const seed = highRows.length?anchors.sort(qualityOrder)[0]:[...rows].sort((a,b)=>b.savings-a.savings||qualityOrder(a,b))[0]
+  const fastest=fastestMeasuredPoint(highRows,reference)
+  return selectProjectedRecommendationSet(rows, { axes, reference, seed, fastest, anchors:highRows.length?anchors:seed?[seed]:[], preferredKeysByCardinality }, true)
 }
 
 /** One greedy selector for public diagnostics and a prepared posterior draw.
@@ -86,6 +88,7 @@ function selectProjectedRecommendationSet(rows, { axes, reference, seed, fastest
   // many anchors exist. The singleton bound covers every omitted anchor.
   const ranked = includeBounds ? [...rows].sort(singletonOrder) : undefined
   const selected = [seed], selectedKeys = new Set([seed.key])
+  const allowed=row=>!row.spaceSaverOnly||!selected.some(existing=>existing.spaceSaverOnly)
   let utility = seed.singleton
   const bounds = []
   for (let k = 1; k <= 3; k++) {
@@ -102,11 +105,11 @@ function selectProjectedRecommendationSet(rows, { axes, reference, seed, fastest
     for (let i = 0; i < pending.length; i++) {
       const entry = { row: pending[i], gain: batch[i] }
       if (gains) gains.push(entry)
-      else if (!best || gainOrder(entry, best) < 0) best = entry
+      else if (allowed(entry.row)&&(!best || gainOrder(entry, best) < 0)) best = entry
     }
     if (includeBounds) {
       gains.sort(gainOrder)
-      best = gains[0]
+      best = gains.find(entry=>allowed(entry.row))
       // For any <=k set A, submodularity implies U(A) <= U(R) +
       // sum of its k largest marginal gains relative to R. The independent
       // anchor+singleton bound covers even anchors not evaluated as seeds.
@@ -135,7 +138,7 @@ function selectProjectedRecommendationSet(rows, { axes, reference, seed, fastest
     for(const bound of bounds){
       const keys=preferredKeysByCardinality[bound.k-1]
       if(!Array.isArray(keys)||!keys.length||keys.length>bound.k||new Set(keys).size!==keys.length||
-        keys.some(key=>!byKey.has(key))||!requiredRecommendationKeys(seed,fastest,bound.k).every(key=>keys.includes(key))||!keys.some(key=>anchorKeys.has(key)))continue
+        keys.some(key=>!byKey.has(key))||keys.filter(key=>byKey.get(key)?.spaceSaverOnly).length>1||!requiredRecommendationKeys(seed,fastest,bound.k).every(key=>keys.includes(key))||!keys.some(key=>anchorKeys.has(key)))continue
       const vectors=keys.map(key=>byKey.get(key).values)
       const lower=vectors.reduce((sum,v,i)=>sum+marginal(v,uncoveredParetoBoxes(vectors.slice(0,i),dimensions)),0)
       if(lower>bound.lower){
@@ -147,7 +150,8 @@ function selectProjectedRecommendationSet(rows, { axes, reference, seed, fastest
   // error is not outward-rounded. Do not claim a certified gap or use it
   // as a stopping condition. No empirical utility resolution is assumed.
   return { axes, effortReference: reference, keys: [...bounds.at(-1).keys],
-    qualityAnchorKeys: anchors.map(row => row.key).sort(),
+    qualityAnchorKeys: seed.spaceSaverOnly?[]:anchors.map(row => row.key).sort(),
+    ...(bounds.at(-1).keys.some(key=>rows.find(row=>row.key===key)?.spaceSaverOnly)?{spaceSaverKey:bounds.at(-1).keys.find(key=>rows.find(row=>row.key===key)?.spaceSaverOnly)}:{}),
     ...(fastest?{fastestObservedSampleKey:fastest.key,fastestEvidence:'comparable-measured-sample-effort'}:{}),bounds,
     evidence: 'measured-domain-only', optimalityCertified: false }
 }
@@ -170,7 +174,7 @@ export function createMeasuredSubsetRefinement(points,{effortReference}={}){
   const done=()=>rows.length<2||i>=rows.length-1||best.every(b=>b.gap===0)
   const update=(set,value)=>{
     const keys=set.map(row=>row.key)
-    if(protectedAnchor===undefined||!keys.includes(protectedAnchor))return
+    if(protectedAnchor===undefined||!keys.includes(protectedAnchor)||set.filter(row=>row.spaceSaverOnly).length>1)return
     for(let k=set.length;k<=3;k++){
       if(k>=2&&fastest&&!keys.includes(fastest))continue
       const b=best[k-1]
@@ -261,13 +265,13 @@ function meetsPrimaryQualityValues(mean,p5,gate) {
 /** Adapt existing measured observations without changing approval or cache
  * ownership. Use source container bytes, retained rate and video-rate cap
  * separately; the cap itself is not the normalization denominator. */
-const projectedContainerBytes=(videoRate,retainedRate,durationSeconds)=>(videoRate+retainedRate)*durationSeconds
+export const projectedContainerBytes=(videoRate,retainedRate,durationSeconds)=>(videoRate+retainedRate)*durationSeconds
 const validProjectedBytes=bytes=>Number.isFinite(bytes)&&bytes>0
 const projectedSavingsPossible=(bytes,sourceBytes)=>validProjectedBytes(bytes)&&Math.round(bytes)<sourceBytes
 
 export function measuredRecommendationPoints(measurements, { sourceBytes, durationSeconds, retainedBytesPerSecond,
   maximumVideoRate, candidateKey, comparable, effortReference, includeEffort = true, qualityBasis = 'primary-reference',
-  includeInfeasible = false }) {
+  includeInfeasible = false, recommendationTier }) {
   if (!(Number.isFinite(sourceBytes) && sourceBytes > 0 && Number.isFinite(durationSeconds) && durationSeconds > 0 &&
       Number.isFinite(retainedBytesPerSecond) && retainedBytesPerSecond >= 0 && Number.isFinite(maximumVideoRate) && maximumVideoRate > 0))
     return undefined
@@ -275,13 +279,15 @@ export function measuredRecommendationPoints(measurements, { sourceBytes, durati
     (includeInfeasible || recommendationVideoRate(row) < maximumVideoRate))
   if (new Set(eligible.map(row => row.metricBasis?.model)).size > 1) throw new Error('Mixed recommendation metric models')
   const points = eligible.flatMap(row => {
+    const tier=recommendationTier?.(row)
+    if(recommendationTier&&tier===undefined)return []
     const outputBytes = projectedContainerBytes(recommendationVideoRate(row),retainedBytesPerSecond,durationSeconds)
     if (!validProjectedBytes(outputBytes) || (!includeInfeasible && !projectedSavingsPossible(outputBytes,sourceBytes))) return []
     const quality = recommendationQuality(row, qualityBasis)
     if (!quality) return []
     const effort = recommendationEncodeEffort(row)
     return [{ key: candidateKey(row), mean: quality.mean / 100, p5: quality.p5 / 100,
-      savings: 1 - outputBytes / sourceBytes, effort: includeEffort && Number.isFinite(effort) && effort > 0 ? effort : undefined }]
+      savings: 1 - outputBytes / sourceBytes, ...(tier==='space-saver'?{spaceSaverOnly:true}:{}), effort: includeEffort && Number.isFinite(effort) && effort > 0 ? effort : undefined }]
   })
   return points
 }
@@ -324,6 +330,7 @@ export function collapseEquivalentRecommendationPoints(points, options = {}) {
   const retained = []
   for (const point of [...points].sort((a,b)=>b.mean-a.mean||b.p5-a.p5||b.savings-a.savings||a.effort-b.effort||keyOrder(a,b))) {
     const equivalent = retained.some(existing => {
+      if(!!existing.spaceSaverOnly!==!!point.spaceSaverOnly)return false
       const quality = meaningfulQualityDifference({
         beforeMean: existing.mean * 100, afterMean: point.mean * 100,
         beforeP5: existing.p5 * 100, afterP5: point.p5 * 100, resolution,
@@ -440,7 +447,7 @@ function completedEncodeTiming(binding, candidateKey, sourceBytes, durationSecon
 export function summarizeRecommendationProjection(row, options) {
   const point = measuredRecommendationPoints([row], options)?.[0]
   if (!point) throw new Error('Recommendation lacks feasible comparable projection')
-  const estimatedOutputBytes = Math.round((recommendationVideoRate(row) + options.retainedBytesPerSecond) * options.durationSeconds)
+  const estimatedOutputBytes = Math.round(projectedContainerBytes(recommendationVideoRate(row),options.retainedBytesPerSecond,options.durationSeconds))
   const estimatedSavingsBytes = options.sourceBytes - estimatedOutputBytes
   const effort = recommendationEncodeEffort(row)
   const quality = recommendationQuality(row, options.qualityBasis)
@@ -460,7 +467,7 @@ export function matchedRecommendationPanelEvidence(tuning, audit, options) {
   const dims=options.includeEffort ? 4 : 3
   const reference=options.effortReference
   if(dims===4&&!(Number.isFinite(reference)&&reference>0))return undefined
-  const project=rows=>measuredRecommendationPoints(rows,{...options,includeInfeasible:true})
+  const project=rows=>measuredRecommendationPoints(rows,{...options,includeInfeasible:true,recommendationTier:undefined})
   const a=project(tuning),b=project(audit)
   if(!a?.length||!b||a.length!==tuning.length||b.length!==audit.length||a.length!==b.length)return undefined
   const keys=a.map(row=>row.key), lookup=new Map(b.map(row=>[row.key,row]))
@@ -543,8 +550,8 @@ function prepareMeasuredRecommendationUtility(points, baseline) {
   })
   return point => {
     const candidate = projectMeasuredRecommendationPoint(point, reference)
-    const seed = qualityOrder(candidate, originalSeed) < 0 ? candidate : originalSeed
-    const fastest=originalFastest&&speedOrder(candidate,originalFastest)<0?candidate:originalFastest
+    const seed = originalSeed.spaceSaverOnly||qualityOrder(candidate, originalSeed) < 0 ? candidate : originalSeed
+    const fastest=reference!==undefined&&(!originalFastest||speedOrder(candidate,originalFastest)<0)?candidate:originalFastest
     rows.push(candidate)
     try {
       return selectProjectedRecommendationSet(rows, { axes, reference, seed, fastest }, false, { steps, candidate })

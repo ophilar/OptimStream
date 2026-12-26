@@ -148,7 +148,7 @@ export async function recycleProgressiveAuditReserve(budget,state,runCycle){
 export function validateSelectionBindings(receipt, actual) {
   const fields=['sourceKey','measurementScope','auditScope','measurementVersion','searchVersion',
     'capabilityFingerprint','measurementFingerprint','candidateKey','commandFingerprint',
-    'qualityProfile','grainPolicy','outputContainer','encoderPolicy','gpuId','targetCodec','sampleDurationSeconds','qualification','qualificationScope','calibrationFingerprint','qualificationObservationFingerprint','samplingPlanKey','qualificationTimingMode']
+    'qualityProfile','grainPolicy','outputContainer','encoderPolicy','gpuId','targetCodec','sampleDurationSeconds','qualification','qualificationScope','calibrationFingerprint','qualificationObservationFingerprint','samplingPlanKey','qualificationTimingMode','recommendationTier','minimumSavingsFraction']
   if(receipt?.version!==1||!['independently-measured-relative-recommendation','calibrated-full-file-recommendation','audited-staging-recommendation'].includes(receipt.qualification))
     throw new Error('Unsupported selection receipt')
   for(const field of fields)if(receipt[field]!==actual[field])throw new Error('Stale selection binding: '+field)
@@ -191,7 +191,8 @@ export function selectionApprovalBinding(receipt){
     receipt.samplePositions,receipt.auditPlan.positions,receipt.auditPlan.windows.map(w=>[w.startSeconds,w.durationSeconds]),
     receipt.auditPlan.independent,receipt.auditPlan.overlaps,
     ...(receipt.samplingPlanKey!==undefined?[receipt.samplingPlanKey]:[]),
-    ...(receipt.qualificationTimingMode!==undefined?[receipt.qualificationTimingMode]:[])]
+    ...(receipt.qualificationTimingMode!==undefined?[receipt.qualificationTimingMode]:[]),
+    ...(receipt.recommendationTier!==undefined?[receipt.recommendationTier,receipt.minimumSavingsFraction]:[])]
 }
 
 /** Translate measured evidence using the same acceptance policy as search. */
@@ -207,7 +208,7 @@ export function evaluateFinalistMeasurement(policy, profile, maximumOutputBytesP
   // not become its own quality reference merely because no better row is in
   // the panel. Use the same authoritative measured recommendation policy as
   // discovery, replay, and engine nomination.
-  if (!policy.createOptimStreamRecommendationAdmission([], profile, maximumOutputBytesPerSecond)(row)) {
+  if (!policy.createOptimStreamRecommendationAdmission(profile, maximumOutputBytesPerSecond)(row)) {
     return { status: 'rejected', reason: 'quality_threshold_unmet', measurement: row }
   }
   try {
@@ -770,7 +771,9 @@ export function selectSealedFinalistUnion(previous,next,options) {
     JSON.stringify(replacement.axes)===JSON.stringify([...old.axes,'encode-effort'])&&
     Number.isFinite(replacement.effortReference)&&replacement.effortReference>0&&
     replacement.keys.length>old.keys.length&&old.keys.every(key=>replacement.keys.includes(key))
-  if(!sameProjection&&!effortMatured)return undefined
+  const roleMatured=previous.sealedReceipts.length===1&&previous.sealedReceipts[0].recommendationTier==='space-saver'&&
+    next.sealedReceipts.some(receipt=>receipt.recommendationTier===undefined)
+  if(!sameProjection&&!effortMatured&&!roleMatured)return undefined
   // Audit scope itself is a per-coordinate observation pin. The other
   // producer fields below define the shared comparison contract.
   const common=['sourceKey','measurementScope','measurementVersion','searchVersion','capabilityFingerprint',
@@ -798,7 +801,12 @@ export function selectSealedFinalistUnion(previous,next,options) {
     }
     if(state.sealedReceipts.some(receipt=>!rowKeys.has(receipt.candidateKey)))return undefined
   }
-  if(effortMatured){
+  // The exact producer receipt, not a later dynamic tuning projection, owns the role.
+  const sealedTier=row=>{
+    const receipt=receipts.get(candidateEncodingKey(row))
+    return receipt?receipt.recommendationTier==='space-saver'?'space-saver':'high':undefined
+  }
+  if(effortMatured&&!roleMatured){
     const basis=previous.panel.recommendations[0]?.metricBasis
     // The successor is already selected by the canonical measured selector.
     // Require its materiality/role contract and real comparable effort, not a
@@ -810,19 +818,19 @@ export function selectSealedFinalistUnion(previous,next,options) {
         replacement.keys.some(key=>{
           const row=rows.get(key)
           if(!row||!receipts.has(key)||!sameOptimizationMetricContract(basis,row.metricBasis)||
-             !isFeasibleAnchoredRecommendation(row,options))return true
+             !isFeasibleAnchoredRecommendation(row,{...options,recommendationTier:sealedTier}))return true
           const effort=recommendationEncodeEffort(row)
           return !Number.isFinite(effort)||effort<=0
         }))return undefined
     return {set:replacement,recommendations:replacement.keys.map(key=>rows.get(key)),sealedReceipts:replacement.keys.map(key=>receipts.get(key))}
   }
-  const set=measuredRecommendationSet([...rows.values()],{...options,
-    effortReference:old.effortReference,includeEffort:old.axes.includes('encode-effort'),
+  const set=measuredRecommendationSet([...rows.values()],{...options,recommendationTier:sealedTier,
+    effortReference:roleMatured?replacement.effortReference:old.effortReference,includeEffort:roleMatured||old.axes.includes('encode-effort'),
     // Existing feasible cardinality subsets remain candidates of the same
     // canonical selector when protected roles and axes still permit them.
     preferredKeysByCardinality:old.bounds?.map(bound=>bound.keys)})
-  if(!set?.keys.length||JSON.stringify(set.axes)!==JSON.stringify(old.axes)||
-      set.effortReference!==old.effortReference||set.keys.some(key=>!receipts.has(key)))return undefined
+  if(!set?.keys.length||(!roleMatured&&(JSON.stringify(set.axes)!==JSON.stringify(old.axes)||set.effortReference!==old.effortReference))||
+      roleMatured&&!set.qualityAnchorKeys.length||set.keys.some(key=>!receipts.has(key)))return undefined
   return {set,recommendations:set.keys.map(key=>rows.get(key)),sealedReceipts:set.keys.map(key=>receipts.get(key))}
 }
 /** A later incomplete optional panel does not overwrite the last sealed,
@@ -863,14 +871,14 @@ function auditReplacementKeys(nominationCandidates,projection,axes,excluded,admi
 /** Check the settled final-prefix nominations before restoring speculative
  * reserve. A failed/incomplete prefix may still need earlier catch-up;
  * when all blocks are present, use the actual final replacement selector. */
-export function progressiveAuditHasPendingWork({keys,nominationCandidates,tuningSet,options,progressForKey,nominationAdmission=()=>true}){
+export function progressiveAuditHasPendingWork({keys,nominationCandidates,tuningSet,options,progressForKey,nominationAdmission=()=>true,auditAdmission=nominationAdmission}){
   const projection={...options,effortReference:tuningSet.effortReference,includeEffort:tuningSet.axes.includes('encode-effort')}
   const admitted=new Set(keys),excluded=new Set()
   const pending=key=>{
     const progress=progressForKey(key)
     if(progress.rejected){excluded.add(key);return false}
     if(!progress.complete)return true
-    if(!isFeasibleAnchoredRecommendation(progress.pooled,projection)||!nominationAdmission(progress.pooled))excluded.add(key)
+    if(!isFeasibleAnchoredRecommendation(progress.pooled,projection)||!auditAdmission(progress.pooled))excluded.add(key)
     return false
   }
   for(const key of admitted)if(pending(key))return true
@@ -886,7 +894,7 @@ export function progressiveAuditHasPendingWork({keys,nominationCandidates,tuning
 
 export async function auditProgressiveRecommendationSet({tuningCandidates,nominationCandidates=tuningCandidates,tuningSet,options,
   windows,signal,measureBlock,poolBlocks,includeReplacements=false,onPrefix,allowAdaptiveStop=false,selectBatch,measureBatch,
-  nominationAdmission=()=>true}) {
+  nominationAdmission=()=>true,auditAdmission=nominationAdmission,auditTier=options.recommendationTier}) {
   const observations=[],prefixes=[],replacementEvents=[]
   let replacementPool
   let lastRows=[]
@@ -894,8 +902,8 @@ export async function auditProgressiveRecommendationSet({tuningCandidates,nomina
     if(!result?.set)return result
     // Preserve raw matched-panel evidence and reselect from every measured
     // admissible candidate, not only the raw three-slot shortlist.
-    const rows=lastRows.filter(nominationAdmission)
-    const set=measuredRecommendationSet(rows,projection)
+    const rows=lastRows.filter(auditAdmission)
+    const set=measuredRecommendationSet(rows,{...projection,recommendationTier:auditTier})
     if(!set||(set.keys.length&&JSON.stringify(set.axes)!==JSON.stringify(tuningSet.axes)))
       return incomplete('incompatible-admitted-objective-projection')
     const audited=new Map(rows.map(row=>[candidateEncodingKey(row),row]))
@@ -982,7 +990,7 @@ export async function auditProgressiveRecommendationSet({tuningCandidates,nomina
       // A partial prefix's size or quality estimate cannot reject the full panel.
       const excluded=new Set(frozen.filter(entry=>entry.rejected).map(entry=>entry.key))
       if(index===windows.length-1) for(const row of rows){
-        if(!isFeasibleAnchoredRecommendation(row,projection)||!nominationAdmission(row))excluded.add(candidateEncodingKey(row))
+        if(!isFeasibleAnchoredRecommendation(row,projection)||!auditAdmission(row))excluded.add(candidateEncodingKey(row))
       }
       const additions=auditReplacementKeys(nominationCandidates,projection,tuningSet.axes,excluded,admitted,nominationAdmission)
       if(additions.length){

@@ -180,6 +180,7 @@
     },
     "bytesPerComputeSecond": null,
     "kneeSensitivity": 1,
+    "spaceSaverMinimumSavingsFraction": 0.1,
     "qualityGates": {
       "transparent": { "vmafMean": 96, "vmafP5": 93, "cambiMean": 5 },
       "balanced": { "vmafMean": 95, "vmafP5": 92, "cambiMean": 8 },

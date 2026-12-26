@@ -62,7 +62,7 @@ const checkpoints=[...new Set([20,50,100,probeLimit].filter(n=>n<=probeLimit))]
 const catalogue=domain.map(p=>p.point),measurements=domain.map(p=>outcome(p,title,mode))
 const input={catalogue,measurements,qualityProfile:'transparent',maximumOutputBytesPerSecond:cap,
   probeLimit,encodeBudgetMs:100000,costBasis:'probe-wall',objectiveMode:'native-anchored',
-  nativeObjective:{metricModel:basis.model,qualityBasis:'symmetric-filtered',sourceRate:cap,retainedRate:0,sourceDurationSeconds:100},
+  nativeObjective:{metricModel:basis.model,qualityBasis:'symmetric-filtered',sourceBytes:cap*100,sourceRate:cap,retainedRate:0,sourceDurationSeconds:100},
   qualification:{effortReference,referenceBasis:'training-only',checkpoints,transfer},
   solverKinds:solverKinds.length?solverKinds:['anchored-replacement-experimental','current-adaptive','lexicographic']}
 const replay=await replayOptimStreamBenchmark(input)

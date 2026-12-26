@@ -168,6 +168,14 @@ test('independent output quality uses the configured tier gate after finalist re
     assert.equal(requestErrorEnvelope.parse(rejected.receipt).error.kind,'quality-regression')
     assert.equal(rejected.receipt.report,undefined)
     assert.equal(requestErrorEnvelope.parse(terminal(receiptShape).receipt).operation,'verify-output')
+    const lower={...good,vmafMean:93,vmafP5:88}
+    const spaceSaver={...request,recommendationTier:'space-saver',minimumSavingsFraction:.1,approvedFinalist:{measurement:{...selected,...lower}}}
+    const verifyLower=(quality,outputBytes,margin=.1)=>verifyOutputTerminal({policy,measurement,request:{...spaceSaver,minimumSavingsFraction:margin},quality,sourceBytes:1001,outputBytes})
+    assert.equal(verifyLower(lower,900).exitCode,0)
+    assert.equal(verifyLower(lower,901).exitCode,1)
+    assert.equal(verifyLower(lower,800,.09).exitCode,1)
+    assert.equal(verifyLower({...lower,vmafP5:87.9},800).exitCode,1)
+    assert.equal(terminal(lower).exitCode,1)
   }, true)
 })
 
@@ -2631,6 +2639,10 @@ test('selected execution binds source, exact stored outcomes, tools and independ
     samplePositions:[.1,.9],sampleDurationSeconds:1,tuningResponseFingerprint:h,auditResponseFingerprint:h,
     auditPlan:{independent:true,positions:[.5],windows:[{startSeconds:4,durationSeconds:1}],overlaps:[]}}
   assert.equal(validateSelectionBindings(receipt,receipt),true)
+  const lower={...receipt,qualification:'audited-staging-recommendation',qualificationScope:h,qualificationObservationFingerprint:h,recommendationTier:'space-saver',minimumSavingsFraction:.1}
+  assert.equal(validateSelectionBindings(lower,lower),true)
+  assert.throws(()=>validateSelectionBindings(lower,{...lower,minimumSavingsFraction:.09}),/minimumSavingsFraction/)
+  assert.throws(()=>validateSelectionBindings(lower,{...lower,recommendationTier:undefined}),/recommendationTier/)
   for(const field of ['sourceKey','measurementScope','auditScope','capabilityFingerprint','measurementFingerprint','candidateKey','commandFingerprint',
     'tuningResponseFingerprint','auditResponseFingerprint','grainPolicy','outputContainer','qualityProfile','searchVersion','measurementVersion'])
     assert.throws(()=>validateSelectionBindings(receipt,{...receipt,[field]:'changed'}),/selection/i)
@@ -3450,7 +3462,7 @@ test('native-anchored replay requires explicit matching context and preserves we
   const data={catalogue:[18,19,20].map(point),measurements:[bounded,row(19,80,97,95),row(20,70,95,93)],
     qualityProfile:'transparent',maximumOutputBytesPerSecond:100,probeLimit:3,encodeBudgetMs:10000,costBasis:'probe-wall',
     solverKinds:['anchored-replacement-experimental','current-adaptive']}
-  const nativeObjective={metricModel:metricBasis.model,qualityBasis:'symmetric-filtered',sourceRate:110,retainedRate:10,sourceDurationSeconds:10}
+  const nativeObjective={metricModel:metricBasis.model,qualityBasis:'symmetric-filtered',sourceBytes:1100,sourceRate:110,retainedRate:10,sourceDurationSeconds:10}
   const invalid={...bounded,stratifiedPanelEvidence:{...bounded.stratifiedPanelEvidence,finitePanelBounds:{...finitePanelBounds,
     sampleBytesPerPlannedSecond:{lower:12,upper:120}}}}
   assert.throws(()=>replayOptimStreamBenchmark({...data,measurements:[invalid,...data.measurements.slice(1)],
@@ -3482,7 +3494,19 @@ test('native-anchored replay requires explicit matching context and preserves we
     assert.ok(run.lastDecision.reason)
   }
   assert.ok(result.strategies.anchoredReplacementExperimental.trace.some(row=>row.recommendationPhase?.phase==='quality-discovery'))
+  const sourceBytes=1001,sourceDurationSeconds=11.2,sourceRate=sourceBytes/sourceDurationSeconds
+  const fractional={...nativeObjective,sourceBytes,sourceDurationSeconds,sourceRate,retainedRate:0}
+  assert.notEqual(sourceRate*sourceDurationSeconds,sourceBytes)
+  const saver={...bounded,vmafMean:95,vmafP5:89,stratifiedPanelEvidence:{...bounded.stratifiedPanelEvidence,
+    vmafMean:95,vmafP5:89,videoBytesPerSecond:70}}
+  const exact=await replayOptimStreamBenchmark({...data,qualityProfile:'balanced',maximumOutputBytesPerSecond:sourceRate,
+    measurements:[saver,...data.measurements.slice(1)],objectiveMode:'native-anchored',nativeObjective:fractional})
+  assert.equal(exact.nativeOracle.admitted,1)
+  assert.equal(exact.nativeOracle.recommendationSet.spaceSaverKey,candidateEncodingKey(saver))
+  await assert.rejects(replayOptimStreamBenchmark({...data,maximumOutputBytesPerSecond:sourceRate,objectiveMode:'native-anchored',
+    nativeObjective:{...fractional,sourceBytes:sourceBytes+1}}),/matching metric and source geometry/)
 })
+
 test('native replay owns one posterior cache per trajectory and preserves guarded decisions',async()=>{
   await withPolicy(async(policy,_measurement,_encoders,_modules,solverModule)=>{
     const {compareOptimStreamReplay}=await import('./optimization-measure-synthetic.mjs')
@@ -3518,7 +3542,7 @@ test('native replay owns one posterior cache per trajectory and preserves guarde
       }}
       const result=await compareOptimStreamReplay(policy,{catalogue,measurements,qualityProfile:'transparent',
         maximumOutputBytesPerSecond:100,probeLimit:5,encodeBudgetMs:100000,costBasis:'probe-wall',objectiveMode:'native-anchored',
-        nativeObjective:{metricModel:metricBasis.model,qualityBasis:'symmetric-filtered',sourceRate:100,retainedRate:0,sourceDurationSeconds:10},
+        nativeObjective:{metricModel:metricBasis.model,qualityBasis:'symmetric-filtered',sourceBytes:1000,sourceRate:100,retainedRate:0,sourceDurationSeconds:10},
         solverModule:observed,solverKinds:['anchored-replacement-experimental']})
       assert.equal(result.strategies.anchoredReplacementExperimental.trace.length,5)
       assert.equal(proposals,5)
@@ -3535,7 +3559,7 @@ test('native qualification seals oracle, validates transfer scope and freezes co
   const measurements=catalogue.map((p,i)=>({...p,metricBasis,outputBytes:i===0?120:70-i*5,sampledDurationSeconds:1,
     encodingDurationMs:100+100*i,probeWallMs:100,vmafMean:97-i,vmafP5:95-i,
     pooledStructuralVmaf:{frames:10,vmafMean:97-i,vmafP5:95-i},cambiMean:1,incompleteMeasurement:false,playbackBlockers:[]}))
-  const nativeObjective={metricModel:metricBasis.model,qualityBasis:'symmetric-filtered',sourceRate:100,retainedRate:0,sourceDurationSeconds:10}
+  const nativeObjective={metricModel:metricBasis.model,qualityBasis:'symmetric-filtered',sourceBytes:1000,sourceRate:100,retainedRate:0,sourceDurationSeconds:10}
   const target={sourceSha256:'a'.repeat(64),group:'test'},training={sourceSha256:'b'.repeat(64),group:'train'}
   const history=[{point:catalogue[0],sourceSha256:training.sourceSha256,rateRatio:.8,sourceRateRatio:1,
     structuralP5:90,structuralMean:95,encodeSecondsPerSampleSecond:.3,probeSecondsPerSampleSecond:.1}]
@@ -3624,7 +3648,7 @@ test('native constrained-rate capture and replay preserve active targets, legal 
   const measurements=catalogue.map((p,i)=>({...p,metricBasis,outputBytes:[240000,75000,160000][i],sampledDurationSeconds:1,
     encodingDurationMs:[300,190,230][i],probeWallMs:100,vmafMean:[98,90,96][i],vmafP5:[96,85,94][i],
     pooledStructuralVmaf:{frames:10,vmafMean:[98,90,96][i],vmafP5:[96,85,94][i]},cambiMean:1,incompleteMeasurement:false,playbackBlockers:[]}))
-  const nativeObjective={metricModel:metricBasis.model,qualityBasis:'symmetric-filtered',sourceRate:200000,retainedRate:0,sourceDurationSeconds:10}
+  const nativeObjective={metricModel:metricBasis.model,qualityBasis:'symmetric-filtered',sourceBytes:2000000,sourceRate:200000,retainedRate:0,sourceDurationSeconds:10}
   const target={sourceSha256:'a'.repeat(64),group:'target'},training={sourceSha256:'b'.repeat(64),group:'training'}
   const history=[{point:{...constrained},sourceSha256:training.sourceSha256,rateRatio:.6,sourceRateRatio:2,structuralP5:90,structuralMean:95,encodeSecondsPerSampleSecond:.3,probeSecondsPerSampleSecond:.1}]
   const qualification={effortReference:1,referenceBasis:'training-only',checkpoints:[1,2,3],transfer:{evidenceKind:'synthetic-fixture',tier:'cross-group',target,trainingSources:[training],history}}

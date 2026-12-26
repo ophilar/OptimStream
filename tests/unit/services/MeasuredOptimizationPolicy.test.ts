@@ -6,7 +6,7 @@ import { applyMeasuredEncoderControl, isPresetCoverageSeed, verifiedOptimization
 import { optimStreamGrainRankingBasis, rankAlternativeMeasuredFinalists, summarizeMeasuredOptimizationQualityChoices, matchesCurrentMeasurementCacheScope, MEASUREMENT_VERSION, OPTIMIZATION_SEARCH_VERSION } from '@main/services/MeasuredOptimizationPolicy'
 import { createOptimizationEngine, recordCompatibleConcurrentProbeTiming } from '@main/services/OptimizationEngine'
 import { createOptimizationSolver, optimizationSolverKinds, LexicographicOptimizationSolver, CurrentAdaptiveOptimizationSolver, ConstrainedParetoOptimizationSolver, HierarchicalFamilyOptimizationSolver } from '@main/services/OptimizationSolver'
-import { activeOptimStreamSearchCatalogue, indexActiveOptimStreamSearchCatalogue, buildOptimStreamControlCatalogue, createOptimStreamControlVerification, bestInBudgetOptimStreamObservation, inBudgetOptimStreamTradeoffs, inBudgetOptimStreamChoices, buildMeasuredSearchCatalogue, nextOptimStreamProbeAsync, buildJointComparisonLadder, eligibleCalibrationSeeds, buildAvailableCandidateLadder, buildCandidateLadder, isCompleteCalibrationObservation, calibrationInventoryKey, candidateDeviceKey, candidateFamilyKey, candidateEncodingKey, buildValidatedCalibrationEntries, summarizeCalibrationCoverage, findLongestContinuousLowVmafRun, getImpossibleQualityReason, getNonDominatedMeasuredCandidates, isMeasuredCandidateValidForCalibration, meetsConfiguredQualityGate, isEligibleOptimStreamRecommendation, createOptimStreamRecommendationAdmission, isValidOptimizationCalibrationEntry, nextCandidateSearch, scopedCalibrationEntries, selectCalibrationRepresentatives, selectMeasuredCandidate, type CalibrationCandidateEvidence, type CandidateEncodingParameters, type MeasuredCandidate, type OptimizationCalibrationEntry } from '@main/services/MeasuredOptimizationPolicy'
+import { activeOptimStreamSearchCatalogue, indexActiveOptimStreamSearchCatalogue, buildOptimStreamControlCatalogue, createOptimStreamControlVerification, bestInBudgetOptimStreamObservation, inBudgetOptimStreamTradeoffs, inBudgetOptimStreamChoices, buildMeasuredSearchCatalogue, nextOptimStreamProbeAsync, buildJointComparisonLadder, eligibleCalibrationSeeds, buildAvailableCandidateLadder, buildCandidateLadder, isCompleteCalibrationObservation, calibrationInventoryKey, candidateDeviceKey, candidateFamilyKey, candidateEncodingKey, buildValidatedCalibrationEntries, summarizeCalibrationCoverage, findLongestContinuousLowVmafRun, getImpossibleQualityReason, getNonDominatedMeasuredCandidates, isMeasuredCandidateValidForCalibration, meetsConfiguredQualityGate, isEligibleOptimStreamRecommendation, createOptimStreamRecommendationAdmission, optimStreamRecommendationTier, spaceSaverOutputLimit, SPACE_SAVER_MINIMUM_SAVINGS_FRACTION, isValidOptimizationCalibrationEntry, nextCandidateSearch, scopedCalibrationEntries, selectCalibrationRepresentatives, selectMeasuredCandidate, type CalibrationCandidateEvidence, type CandidateEncodingParameters, type MeasuredCandidate, type OptimizationCalibrationEntry } from '@main/services/MeasuredOptimizationPolicy'
 
 describe('measurement cache scope', () => {
   const cacheKey = 'a'.repeat(64), sourceSha256 = 'b'.repeat(64)
@@ -650,7 +650,7 @@ describe('selectMeasuredCandidate', () => {
     expect(isEligibleOptimStreamRecommendation(raw, 'maximum_savings', 4)).toBe(true)
   })
 
-  it('preserves every high-tier row and makes lower-tier savings conditional on a directed weighted comparison', () => {
+  it('preserves every high-tier row and admits standalone space-saver only at the paired 10% whole-file margin', () => {
     const basis = { model: 'vmaf_v1.0.16_3d0h', domain: 'sdr', vmafMaximum: 100,
       qualityContract: 'uncalibrated', colorEvidence: 'embedded', rangeEvidence: 'embedded' } as const
     const row = (quality: number, mean: number, p5: number, rate: number, raw: number) => candidate({
@@ -658,22 +658,33 @@ describe('selectMeasuredCandidate', () => {
       stratifiedPanelEvidence: {target:'declared-finite-panel',statisticalCoverage:false,estimatedPopulationSeconds:10,
         vmafMean:mean,vmafP5:p5,videoBytesPerSecond:rate,encodeSecondsPerSampleSecond:.2,
         structural:{vmafMean:mean,vmafP5:p5}} as never})
-    const high = row(18,98,96,80,10), smallHigh = row(20,95,92,60,100)
-    const lower = row(32,93,88,40,500), larger = row(33,94,91,90,1), negligible = row(34,94,91,59,1)
-    const belowMean = row(35,92,92,10,1), belowP5 = row(36,95,87,10,1)
-    const sameKeyWorse = row(20,93,88,60,1)
-    const resolution = {version:1,policyId:'explicit-test-policy',qualityMean:.1,qualityP5:.1,
-      sourceBytes:1000,sourceDurationSeconds:10,savingsAbsoluteBytes:100,savingsRelative:.1} as const
-    const automatic = createOptimStreamRecommendationAdmission([high,smallHigh], 'balanced', 100)
-    const conditional = createOptimStreamRecommendationAdmission([high,smallHigh], 'balanced', 100, resolution)
-    expect([high,smallHigh,lower,larger,negligible,belowMean,belowP5,sameKeyWorse].map(automatic))
-      .toEqual([true,true,false,false,false,false,false,false])
-    expect([high,smallHigh,lower,larger,negligible,belowMean,belowP5,sameKeyWorse].map(conditional))
-      .toEqual([true,true,true,false,false,false,false,false])
-    expect(createOptimStreamRecommendationAdmission([high], 'maximum_savings', 100)(lower)).toBe(false)
-    expect(createOptimStreamRecommendationAdmission([], 'balanced', 100, resolution)(lower)).toBe(false)
-    expect(createOptimStreamRecommendationAdmission([high], 'balanced', 100, {...resolution,savingsRelative:undefined})(lower)).toBe(false)
-    expect(createOptimStreamRecommendationAdmission([high], 'transparent', 100, resolution)(smallHigh)).toBe(false)
+    const projection = {sourceBytes:1000,durationSeconds:10,retainedBytesPerSecond:20}
+    const cap=80,high=row(18,98,96,79,10), smallHigh=row(20,95,92,60,100)
+    const lower=row(32,93,88,70,500), tooLarge=row(33,94,91,70.000001,1)
+    const belowMean=row(35,92,92,10,1),belowP5=row(36,95,87,10,1)
+    const automatic=createOptimStreamRecommendationAdmission('balanced',cap)
+    const ordinary=createOptimStreamRecommendationAdmission('balanced',cap,projection)
+    expect([high,smallHigh,lower,tooLarge,belowMean,belowP5].map(automatic)).toEqual([true,true,false,false,false,false])
+    expect([high,smallHigh,lower,tooLarge,belowMean,belowP5].map(ordinary)).toEqual([true,true,true,false,false,false])
+    expect(createOptimStreamRecommendationAdmission('transparent',cap,projection)(lower)).toBe(false)
+    const highSame={...high,quality:lower.quality},smallHighSame={...smallHigh,quality:lower.quality}
+    expect(optimStreamRecommendationTier(lower,'balanced',cap,projection,smallHigh)).toBeUndefined()
+    expect(optimStreamRecommendationTier(lower,'balanced',cap,projection,highSame)).toBeUndefined()
+    expect(optimStreamRecommendationTier(lower,'balanced',cap,projection,smallHighSame)).toBe('space-saver')
+    expect(optimStreamRecommendationTier(smallHighSame,'balanced',cap,projection,lower)).toBe('space-saver')
+    expect(optimStreamRecommendationTier(highSame,'balanced',cap,projection,smallHighSame)).toBe('high')
+    expect(optimStreamRecommendationTier(highSame,'balanced',cap,projection,smallHigh)).toBeUndefined()
+    expect(spaceSaverOutputLimit(1001)).toBe(900)
+    // Actual retained SEARCH101 BSG sample rates/raw weighted quality, exact total-file cap and retained mux rate.
+    const bsg={sourceBytes:42742464,durationSeconds:245.2,retainedBytesPerSecond:16328.421696574225}
+    const bsgCap=157988.31566068516
+    const actual=[row(22,96.02163013333333,89.39373,155997.28653414737,467992),
+      row(23,95.49993184444443,88.859411,151546.6212026803,454640),
+      row(24,95.30991904444443,88.453642,155831.28658394737,467494),
+      row(23,95.63818234444442,88.602986,153791.6205291805,461375),
+      row(23.5,95.33275413333334,88.771595,138849.9583450125,416550)]
+    expect(actual.map(r=>optimStreamRecommendationTier(r,'balanced',bsgCap,bsg))).toEqual([undefined,undefined,undefined,undefined,'space-saver'])
+    expect(SPACE_SAVER_MINIMUM_SAVINGS_FRACTION).toBe(.1)
   })
 
   it('builds candidates only for the explicitly selected encoder policy', () => {

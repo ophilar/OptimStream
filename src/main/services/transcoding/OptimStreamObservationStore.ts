@@ -6,7 +6,7 @@ import Database from 'better-sqlite3'
 import type { OptimStreamStorage } from './OptimStreamDataDirectory.mjs'
 import path from 'node:path'
 
-import { candidateEncodingKey, type CandidateEncodingParameters, type MeasuredCandidate, type MeasuredCandidateSample, VMAF_LOW_PERCENTILE } from '../MeasuredOptimizationPolicy'
+import { candidateEncodingKey, type CandidateEncodingParameters, type MeasuredCandidate, type MeasuredCandidateSample, VMAF_LOW_PERCENTILE, spaceSaverOutputLimit, SPACE_SAVER_MINIMUM_SAVINGS_FRACTION } from '../MeasuredOptimizationPolicy'
 import type { OptimizationStageTiming } from '../OptimizationEngine'
 import { recommendationQuality, recommendationVideoRate, recommendationEncodeEffort, type MarginalUtilityTrajectory } from '../OptimStreamRecommendationSet.mjs'
 import type { OptimStreamSizeLowerBound, OptimStreamTransferObservation } from '../OptimStreamObjective'
@@ -1313,7 +1313,7 @@ export function createOptimStreamObservationStore(directory: string, options: Op
     identity:string;sourceKey:string;candidateKey:string;lane:string;auditResponseFingerprint:string;commandFingerprint:string;
     sourceBytes:number;actualOutputBytes:number;durationSeconds:number;retainedRate:number;auditVideoRate:number;
     auditMean:number;auditP5:number;outputMean:number;outputP5:number;auditEffort?:number;actualEncodeWallMs:number
-    tuningAnchor?: OutputTuningAnchor;
+    tuningAnchor?: OutputTuningAnchor; recommendationTier?: 'space-saver'; minimumSavingsFraction?: number;
     matchedAudit?: { scope: string; quality: MatchedOutputAuditEvidence; stageTimesMs: Record<string,number> }
     fullFileQuality?: FullFileQuality
   })=>{
@@ -1327,6 +1327,9 @@ export function createOptimStreamObservationStore(directory: string, options: Op
           !Object.values(receipt.matchedAudit.stageTimesMs).every(isFiniteNonnegative))
         throw new Error('Invalid verified matched audit feedback')
     }
+    if(Boolean(receipt.recommendationTier)!==Boolean(receipt.minimumSavingsFraction)||receipt.recommendationTier==='space-saver'&&
+      (!receipt.tuningAnchor||receipt.minimumSavingsFraction!==SPACE_SAVER_MINIMUM_SAVINGS_FRACTION||receipt.actualOutputBytes>(spaceSaverOutputLimit(receipt.sourceBytes)??-1)))
+      throw new Error('Invalid verified space-saver output feedback')
     if(!receipt.candidateKey||!receipt.lane||
       ![receipt.sourceBytes,receipt.actualOutputBytes,receipt.durationSeconds,receipt.auditVideoRate,receipt.actualEncodeWallMs].every(isFinitePositive)||
       receipt.actualOutputBytes>=receipt.sourceBytes||!isFiniteNonnegative(receipt.retainedRate)||
@@ -1342,7 +1345,7 @@ export function createOptimStreamObservationStore(directory: string, options: Op
   const recordRejectedOutputFeedback = async (scope: string, receipt: {
     identity: string; sourceKey: string; candidateKey: string; commandFingerprint: string; auditResponseFingerprint: string;
     method: 'selected-output-v1'; sourceBytes: number; stageTimesMs: Record<string, number>;
-    outcome: 'rejected'; reason: string; lane?: string; auditScope?: string; durationSeconds?: number; tuningAnchor?: OutputTuningAnchor
+    outcome: 'rejected'; reason: string; lane?: string; auditScope?: string; durationSeconds?: number; tuningAnchor?: OutputTuningAnchor; recommendationTier?: 'space-saver'; minimumSavingsFraction?: number
   } & ({ stage: 'size'; completeness: 'completed-container-bytes'; actualOutputBytes: number } |
     { stage: 'size'; completeness: 'censored-container-bytes'; lowerBoundBytes: number } |
     { stage: 'primary' | 'structural' | 'pooled'; completeness: 'matched-quality-only'; actualOutputBytes: number;
@@ -1354,11 +1357,15 @@ export function createOptimStreamObservationStore(directory: string, options: Op
     for (const key of [receipt.identity, receipt.sourceKey, receipt.commandFingerprint, receipt.auditResponseFingerprint]) assertIdentity(key)
     validateOutputTuningAnchor(receipt.tuningAnchor)
     const bytes = 'lowerBoundBytes' in receipt ? receipt.lowerBoundBytes : receipt.actualOutputBytes
+    const saverLimit=receipt.recommendationTier==='space-saver'?spaceSaverOutputLimit(receipt.sourceBytes):undefined
+    if(Boolean(receipt.recommendationTier)!==Boolean(receipt.minimumSavingsFraction)||receipt.recommendationTier==='space-saver'&&
+      (!receipt.tuningAnchor||receipt.minimumSavingsFraction!==SPACE_SAVER_MINIMUM_SAVINGS_FRACTION||saverLimit===undefined))
+      throw new Error('Invalid rejected space-saver output feedback')
     if (!receipt.candidateKey || !receipt.reason || receipt.method !== 'selected-output-v1' || receipt.outcome !== 'rejected' ||
         ![receipt.sourceBytes, bytes].every(isFinitePositive) ||
         !isFiniteNonnegative(receipt.stageTimesMs.encoding) || !Object.values(receipt.stageTimesMs).every(isFiniteNonnegative) ||
         (receipt.durationSeconds !== undefined && !isFinitePositive(receipt.durationSeconds)) ||
-        (receipt.stage === 'size' ? bytes < receipt.sourceBytes : bytes >= receipt.sourceBytes))
+        (receipt.stage === 'size' ? saverLimit===undefined?bytes < receipt.sourceBytes:bytes <= saverLimit : bytes >= receipt.sourceBytes))
       throw new Error('Invalid rejected output feedback')
     if (receipt.stage !== 'size') {
       if(receipt.auditScope!==undefined)assertIdentity(receipt.auditScope)

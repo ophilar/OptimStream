@@ -15,6 +15,22 @@ const sample = [p('quality', .99, .98, .1, 2), p('compact', .9, .89, .8, 1),
   p('dominated', .8, .8, .1, 3)]
 
 
+test('one space-saver is permitted without a high anchor and cannot displace high quality or speed roles',()=>{
+  const model={model:'fixture'},unapproved={key:'raw',metricBasis:model,vmafMean:99,vmafP5:98,outputBytes:80,sampledDurationSeconds:1,encodingDurationMs:100}
+  const options={sourceBytes:100,durationSeconds:1,retainedBytesPerSecond:0,maximumVideoRate:100,candidateKey:row=>row.key,comparable:()=>true}
+  assert.equal(measuredRecommendationPoints([unapproved],options).length,1)
+  assert.deepEqual(measuredRecommendationPoints([unapproved],{...options,recommendationTier:()=>undefined}),[])
+  const lower={...p('space-saver',.96,.95,.55,.1),spaceSaverOnly:true}
+  const other={...p('other-lower',.95,.94,.4,.05),spaceSaverOnly:true}
+  const high=p('high-quality',.94,.93,.2,.8),fast=p('high-speed',.93,.92,.3,.3)
+  const only=selectAnchoredRecommendationSet([lower,other]);assert.deepEqual(only.keys,['space-saver'])
+  assert.deepEqual(only.qualityAnchorKeys,[]);assert.equal(only.fastestObservedSampleKey,undefined);assert.equal(only.spaceSaverKey,lower.key)
+  const mixed=selectAnchoredRecommendationSet([lower,other,high,fast]);assert.equal(mixed.keys[0],high.key)
+  assert.equal(mixed.fastestObservedSampleKey,fast.key);assert.ok(mixed.keys.includes(lower.key));assert.ok(!mixed.keys.includes(other.key))
+  const refined=createMeasuredSubsetRefinement([lower,other,high,fast]);while(!refined.snapshot().complete)refined.step()
+  assert.ok(refined.snapshot().keysByCardinality.every(keys=>keys.filter(key=>[lower.key,other.key].includes(key)).length<=1))
+})
+
 test('prepared posterior replacement exactly matches a complete selector on every draw', () => {
   const bases = [
     [p('a', .9, .9, .15, .2)],

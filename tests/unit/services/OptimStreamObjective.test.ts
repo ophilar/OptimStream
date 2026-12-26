@@ -1059,7 +1059,7 @@ it('retains separate primary admission channels and compatible prior evidence in
     profile:'balanced',maximumOutputBytesPerSecond:100,probeOptions:{onDecision,posteriorCache:createOptimStreamPosteriorCache(),
       probeWallMs:new Map(rows.map(row=>[candidateEncodingKey(row),1000])),feasibilityPolicy:{history,
         metricModel:'vmaf_v1.0.16_3d0h',recommendationQualityBasis:'symmetric-filtered',
-        recommendationSource:{sourceRate:100,retainedRate:0},recommendationAdmission:createOptimStreamRecommendationAdmission(rows,'balanced',100),
+        recommendationSource:{sourceRate:100,retainedRate:0},recommendationAdmission:createOptimStreamRecommendationAdmission('balanced',100),
         economics:{sourceDurationSeconds:10},liveObservationOrder:new Map(rows.map((r,i)=>[candidateEncodingKey(r),i])),
         jointPayoffIntegration:{mode:'shadow',method:'monte-carlo',sampleCount:64}}}})
   const decision=onDecision.mock.lastCall![0]
@@ -1151,7 +1151,7 @@ it('prices first admissible discovery on the actual BSG v98 prefix with a common
         history:[],metricModel:'vmaf_v1.0.16_3d0h',recommendationQualityBasis:'symmetric-filtered',
         recommendationAcquisition:true,primaryQualityGate:{vmafMean:95,vmafP5:92},
         recommendationSource:{sourceRate:cap,retainedRate:0},economics:{sourceDurationSeconds:245.2},
-        ...(direct?{}:{recommendationAdmission:createOptimStreamRecommendationAdmission(rows,'balanced',cap)}),
+        ...(direct?{}:{recommendationAdmission:createOptimStreamRecommendationAdmission('balanced',cap)}),
         onRecommendationPhase:value=>{phase=value},
         ...(shadow?{jointPayoffIntegration:{method:'gauss-hermite',mode:'shadow'}}:{})})
     return {result,phase}
@@ -1617,7 +1617,7 @@ it('preserves the raw quality frontier when no measured observation is recommend
     100,undefined,false,createOptimStreamPosteriorCache(),[],{
       history:[],metricModel:'vmaf_v1.0.16_3d0h',recommendationQualityBasis:'primary-reference',
       recommendationAcquisition:true,recommendationSource:{sourceRate:100,retainedRate:0},
-      recommendationAdmission:createOptimStreamRecommendationAdmission(rows,'balanced',100),
+      recommendationAdmission:createOptimStreamRecommendationAdmission('balanced',100),
       economics:{sourceDurationSeconds:10},
       jointPayoffIntegration:{method:'monte-carlo',mode:'acquisition',sampleCount:256},
     })

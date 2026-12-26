@@ -1189,6 +1189,11 @@ it('keeps immutable rejected output receipts separate from positive feedback', a
     await expect(store.readRejectedOutputFeedback(identity)).resolves.toEqual([
       receipt,{...receipt,identity:'d'.repeat(64),lowerBoundBytes:102}
     ])
+    const saver={...receipt,identity:'2'.repeat(64),recommendationTier:'space-saver',minimumSavingsFraction:.1,lowerBoundBytes:91,
+      tuningAnchor:{scope:identity,responseFingerprint:identity,selectionApprovalIdentity:identity}} as const
+    await store.recordRejectedOutputFeedback(identity,saver)
+    await expect(store.readRejectedOutputFeedback(identity)).resolves.toContainEqual(saver)
+    await expect(store.recordRejectedOutputFeedback(identity,{...saver,identity:'3'.repeat(64),lowerBoundBytes:90})).rejects.toThrow(/Invalid/)
     const primary={frames:24,approvedMean:93,approvedP5:90,outputMean:92,outputP5:89}
     const quality={metricBasis:candidate.metricBasis,windows:[{startSeconds:1,durationSeconds:1,frames:24}],
       primary,pooledDenoised:primary}

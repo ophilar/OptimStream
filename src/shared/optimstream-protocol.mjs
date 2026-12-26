@@ -77,6 +77,8 @@ export const verifyOutputRequest = z.strictObject({
   samplePositions: z.array(z.number().min(0).max(1)).min(1).optional(),
   referenceFilter: z.string().optional(),
   referenceInputArgs: z.array(z.string()).optional(),
+  recommendationTier: z.literal('space-saver').optional(),
+  minimumSavingsFraction: z.number().finite().gt(0).lt(1).optional(),
   approvedFinalist: z.strictObject({
     plan: z.strictObject({
       independent: z.literal(true),
@@ -96,6 +98,9 @@ export const verifyOutputRequest = z.strictObject({
   }),
   ffmpegPath: z.union([absoluteLocalPath, z.literal('ffmpeg')]),
   ffprobePath: z.union([absoluteLocalPath, z.literal('ffprobe')]),
+}).superRefine((request,ctx)=>{
+  if(Boolean(request.recommendationTier)!==Boolean(request.minimumSavingsFraction)||request.recommendationTier&&request.qualityProfile==='transparent')
+    ctx.addIssue({code:'custom',message:'Space-saver verification requires an explicit saving margin and non-transparent profile'})
 })
 export const identifySourceRequest = z.strictObject({
   protocolVersion: z.literal(protocolVersion),
@@ -113,6 +118,8 @@ export const selectionReceipt = z.strictObject({
   capabilityFingerprint: digest, measurementFingerprint: digest, commandFingerprint: digest,
   candidateKey: z.string().min(1).max(2048), tuningResponseFingerprint: digest, auditResponseFingerprint: digest,
   qualityProfile: z.enum(['transparent','balanced','maximum_savings']),
+  recommendationTier: z.literal('space-saver').optional(),
+  minimumSavingsFraction: z.number().finite().gt(0).lt(1).optional(),
   grainPolicy: z.enum(['preserve','remove']), outputContainer: z.enum(['mkv','mp4']),
   targetCodec: codec.optional(), encoderPolicy: z.enum(['automatic','hardware','software']),
   gpuId: z.string().min(1).optional(),
@@ -131,6 +138,8 @@ export const selectionReceipt = z.strictObject({
 }).superRefine((receipt,ctx)=>{
   const calibrated=receipt.qualification==='calibrated-full-file-recommendation'
   const staged=receipt.qualification==='audited-staging-recommendation'
+  if(Boolean(receipt.recommendationTier)!==Boolean(receipt.minimumSavingsFraction)||receipt.recommendationTier&&(!staged||receipt.qualityProfile==='transparent'))
+    ctx.addIssue({code:'custom',message:'Space-saver selection requires an audited staging receipt and explicit saving margin'})
   if((calibrated||staged)!==Boolean(receipt.qualificationScope&&receipt.qualificationObservationFingerprint)||
     calibrated!==Boolean(receipt.calibrationFingerprint)||
     (!calibrated&&!staged&&(receipt.qualificationScope||receipt.qualificationObservationFingerprint)))
@@ -283,12 +292,15 @@ export function validateAnchoredDiscoveryReport(report,expectedSourceKey){
         receipt.measurementScope!==report.measurementScope||receipt.measurementFingerprint!==report.measurementFingerprint||
         receipt.capabilityFingerprint!==report.hardwareSnapshotFingerprint||receipt.measurementVersion!==report.measurementVersion||
         receipt.searchVersion!==report.searchVersion||receipt.candidateKey!==key||receipt.outputContainer!==row.outputContainer||
+        receipt.recommendationTier!==row.recommendationTier||receipt.minimumSavingsFraction!==row.minimumSavingsFraction||
         receipt.auditResponseFingerprint!==row.sampleResponseFingerprint||
         receipt.commandFingerprint!==optimStreamCommandFingerprint(row.ffmpegArgs)||
         receipt.qualificationScope!==(row.qualification==='audited-staging-recommendation'?report.fullFilePolicyScope:report.fullFileQualificationScope))
         fail('anchored selection receipt binding')
       qualified.push(row.selectionReceipt)
     }else if(row.selectionReceipt!==undefined)fail('unqualified candidate contains an execution receipt')
+    if(row.recommendationTier!==undefined&&(row.recommendationTier!=='space-saver'||!positive(row.minimumSavingsFraction)||row.minimumSavingsFraction>=1||
+      row.estimatedSavingsBytes<Math.ceil(report.sourceBytes*row.minimumSavingsFraction)))fail('space-saver projected margin')
     if(row.qualification==='relative-sample-recommendation'&&!nonempty(row.qualificationReason))
       fail('provisional reason')
   }
@@ -301,6 +313,8 @@ export function validateAnchoredDiscoveryReport(report,expectedSourceKey){
       set.bounds.some((b,i)=>b.k!==i+1||![b.lower,b.upper,b.gap].every(Number.isFinite)||
         b.lower<0||b.upper>1+Number.EPSILON*16||b.upper<b.lower||b.gap!==b.upper-b.lower))
       fail('measured recommendation set binding')
+    const saverRows=report.recommendations.filter(row=>row.recommendationTier==='space-saver')
+    if(saverRows.length>1||set.spaceSaverKey!==saverRows[0]?.candidateKey||saverRows.some(row=>set.qualityAnchorKeys?.includes(row.candidateKey)||set.fastestObservedSampleKey===row.candidateKey))fail('space-saver recommendation role')
     if(set.fastestObservedSampleKey!==undefined&&(!set.keys?.includes(set.fastestObservedSampleKey)||set.axes?.length!==4||
       set.fastestEvidence!=='comparable-measured-sample-effort'))fail('fastest sample recommendation binding')
   }else if(keys.size)fail('recommendations lack measured set')

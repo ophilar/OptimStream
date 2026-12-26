@@ -21,12 +21,17 @@ import { compareJointPosteriorPayoffReplay } from '../src/main/services/OptimStr
 const root = path.resolve(import.meta.dirname, '..')
 /** Finalize independently measured output evidence at the protocol boundary.
  * Selected execution and standalone verification share the configured gate. */
-export function verifyOutputTerminal({policy, measurement, request, quality, scoringBackend, signal, error}) {
+export function verifyOutputTerminal({policy, measurement, request, quality, scoringBackend, signal, error, sourceBytes, outputBytes}) {
   const receipt = { protocolVersion, operation: 'verify-output' }
   try {
     if(error!==undefined)throw error
     signal?.throwIfAborted()
-    requireConfiguredOutputQuality(policy,measurement,request.approvedFinalist.measurement,quality,request.qualityProfile)
+    if(request.recommendationTier==='space-saver'){
+      const limit=policy.spaceSaverOutputLimit(sourceBytes)
+      if(request.minimumSavingsFraction!==policy.SPACE_SAVER_MINIMUM_SAVINGS_FRACTION||limit===undefined||!Number.isSafeInteger(outputBytes)||outputBytes<=0||outputBytes>limit)
+        throw new Error('Completed output fails configured minimum total-file space-saver savings')
+    }
+    requireConfiguredOutputQuality(policy,measurement,request.approvedFinalist.measurement,quality,request.qualityProfile,request.recommendationTier)
     return { receipt: { ...receipt, report: scoringBackend ? { ...quality, scoringBackend } : quality }, exitCode: 0 }
   } catch (error) {
     const kind = error instanceof measurement.OptimStreamTerminationError ? 'termination-unconfirmed'
@@ -43,6 +48,8 @@ async function verifyRequestedOutput(policy, measurement, modules, request, sign
     if (request.measurementVersion !== policy.MEASUREMENT_VERSION)
       throw new Error('Approved finalist measurement version differs from installed OptimStream')
     const approvedMeasurement=request.approvedFinalist.measurement
+    if(request.recommendationTier==='space-saver'&&!policy.meetsConfiguredQualityGate(approvedMeasurement,'maximum_savings'))
+      throw new Error('Approved space-saver finalist fails configured quality gate')
     if(!policy.isOptimizationMetricBasis(approvedMeasurement.metricBasis)||approvedMeasurement.metricBasis.qualityContract!=='uncalibrated'||
       !policy.isComparableOptimStreamObservation(approvedMeasurement))
       throw new Error('Verification requires complete comparable native quality evidence from the approved finalist')
@@ -54,13 +61,14 @@ async function verifyRequestedOutput(policy, measurement, modules, request, sign
       new measurement.ChildProcessMeasurementRunner(true), { frameMetricScorer: modules.configuredFrameMetricScorer })
     if (modules.scoringBackend) await service.getMeasurementFingerprint(signal)
     const { protocolVersion: _version, operation: _operation, measurementVersion: _measurementVersion,
-      ffmpegPath: _ffmpeg, ffprobePath: _ffprobe, ...verification } = request
+      ffmpegPath: _ffmpeg, ffprobePath: _ffprobe,recommendationTier:_tier,minimumSavingsFraction:_margin, ...verification } = request
     const result = await service.verifyOutputQuality({ ...verification, signal, onProgress })
     signal?.throwIfAborted()
     const after = await Promise.all(paths.map(file => stat(file, { bigint: true })))
     if (before.some((file, index) => !sameOptimStreamSourceStat(file, after[index])))
       throw new Error('Source or staged output changed during quality verification')
-    return verifyOutputTerminal({policy,measurement,request,quality:result,scoringBackend:modules.scoringBackend,signal})
+    return verifyOutputTerminal({policy,measurement,request,quality:result,scoringBackend:modules.scoringBackend,signal,
+      sourceBytes:Number(before[0].size),outputBytes:Number(before[1].size)})
   } catch (error) {
     return verifyOutputTerminal({policy,measurement,request,signal,error})
   }
@@ -394,7 +402,7 @@ const replayBudget = z.strictObject({ probeLimit: z.number().int().min(1).max(20
 const replayNativeObjective = z.strictObject({
   metricModel: z.enum(['vmaf_v1.0.16_3d0h','vmaf_v1.0.16_1d5h_2160','hdr_vmaf_v1.1.8_3d0h','hdr_vmaf_v1.1.8_1d5h_2160']),
   qualityBasis: z.enum(['primary-reference','symmetric-filtered']),
-  sourceRate: z.number().positive(), retainedRate: z.number().nonnegative(), sourceDurationSeconds: z.number().positive(),
+  sourceBytes: z.number().int().positive(), sourceRate: z.number().positive(), retainedRate: z.number().nonnegative(), sourceDurationSeconds: z.number().positive(),
 })
 const replayTransferSource = z.strictObject({sourceSha256:z.string().regex(/^[a-f0-9]{64}$/),group:z.string().min(1)})
 const replayTransferRow = z.strictObject({point:replayCoordinate,sourceSha256:replayTransferSource.shape.sourceSha256,
