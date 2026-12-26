@@ -51,15 +51,6 @@ export class TranscodeCommandFactory {
     }
   }
 
-  static resolveOutputMode(
-    requestedOutputMode: TranscodeOptions['outputMode'] | null | undefined,
-    _encoder?: string,
-    _hasCustomArgs = false
-  ): NonNullable<TranscodeOptions['outputMode']> {
-    if (!requestedOutputMode) throw new Error('Transcode output mode must be explicitly selected.')
-    return requestedOutputMode
-  }
-
   /** A persisted encoding command must still identify its reviewed encoder. */
   static assertEncodingCommand(args: string[] | undefined, encoder: string | undefined, target: OptimizationVideoCodec | undefined): void {
     const probe = encoder === undefined ? undefined : ENCODER_PROBES[encoder]
