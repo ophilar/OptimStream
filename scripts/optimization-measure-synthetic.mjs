@@ -5306,7 +5306,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         }
         const learned = await learnFidelity(decision,probeNomination)
         if (learned === true) await reconcileFinalistReserve('measured-fidelity-or-qualification')
-        const action=finalistReentryAction(reentryState,learned,reentryProbeSelected)
+        const action=finalistReentryAction(reentryState,learned,reentryProbeSelected,{decision,nomination:probeNomination})
         if (action==='return-audited-finalists') {
           reentryStoppedForValue=true
           trace?.('finalist-reserve-reentry-end',{reason:'no-worthwhile-comparable-action'})

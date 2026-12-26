@@ -3125,6 +3125,44 @@ test('qualified independent staged panel finalizes before optional reserve reent
   assert.equal(finalistReentryAction(sealed,false,true),false)
   assert.equal(finalistReentryAction(sealed,'defer-to-finalists',false),'return-audited-finalists')
   assert.equal(finalistReentryAction(sealed,true,false),true)
+  // Actual SEARCH103 Parasite: one sealed lower-tier row; 567.417 s left,
+  // ordinary first-high admission pending quote 3.666488 s, gain/probability
+  // unavailable. Optional comparable recourse has no price, but the regular
+  // engine nomination does. Do not mistake the lower-tier seal for high.
+  const lowerOnly={...sealed,panel:{...panel,set:{keys:['candidate-a']}},
+    stagingApproval:{...approval,keys:['candidate-a']},
+    sealedReceipts:[{candidateKey:'candidate-a',recommendationTier:'space-saver'}]}
+  const firstAdmission={decision:{reason:'objective-coverage',recommendationPhase:{firstAdmissibleDiscovery:{evaluated:0,boundedNumericalOmissions:0,unpriced:3342}}},
+    nomination:{points:[{encoder:'nvenc_h265'}],dispatchEstimates:[3666.488033241724]}}
+  assert.equal(hasSealedFinalistPanel(lowerOnly),true)
+  assert.equal(finalistReentryAction(lowerOnly,false,false,firstAdmission),false)
+  assert.equal(finalistReentryAction(lowerOnly,'defer-to-finalists',false,firstAdmission),'return-audited-finalists')
+  assert.equal(finalistReentryAction(sealed,false,false,firstAdmission),'return-audited-finalists')
+  const mixed={...sealed,sealedReceipts:[{candidateKey:'candidate-a',recommendationTier:'space-saver'},{candidateKey:'candidate-b'}]}
+  assert.equal(finalistReentryAction(mixed,false,false,firstAdmission),'return-audited-finalists')
+  for(const input of [
+    {...firstAdmission,decision:{reason:'objective-no-time-fit',recommendationPhase:firstAdmission.decision.recommendationPhase}},
+    {...firstAdmission,decision:{reason:'objective-coverage'}},
+    {...firstAdmission,nomination:{points:[],dispatchEstimates:[]}},
+    {...firstAdmission,nomination:{...firstAdmission.nomination,dispatchEstimates:[undefined]}},
+    {...firstAdmission,nomination:{...firstAdmission.nomination,dispatchEstimates:[]}},
+  ])assert.equal(finalistReentryAction(lowerOnly,false,false,input),'return-audited-finalists')
+  const lowerBudget=createOptimizationTimeBudget(600000,{evidenceDrivenReserve:true})
+  lowerBudget.reserveForFinalists(38517)
+  const lowerDeadline=lowerBudget.totalDeadline
+  let lowerCycles=0
+  const retainedLower=await recycleProgressiveAuditReserve(lowerBudget,lowerOnly,previous=>{
+    lowerCycles++
+    assert.equal(previous,lowerOnly)
+    assert.equal(lowerBudget.totalDeadline,lowerDeadline)
+    assert.equal(finalistReentryAction(previous,false,false,firstAdmission),false)
+    // An operationally interrupted continuation that settled no new audit
+    // keeps its previous receipt and cannot recycle the cached panel again.
+    return {...previous,blockedByReserve:true,retainedCompletedPanel:true}
+  })
+  assert.equal(lowerCycles,1)
+  assert.equal(retainedLower.sealedReceipts,lowerOnly.sealedReceipts)
+  assert.equal(retainedLower.panel,lowerOnly.panel)
 })
 
 test('sealed staged results may resume the original reserve but are not replaced by worse or incomparable panels',async()=>{
