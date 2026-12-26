@@ -3,3 +3,10 @@ ebdc68a76aa01a9a12ac45314006917a8956ffee02d6401bc1c524eb0e147112:scripts/optimiz
 
 # Historical synthetic CAMBI feature-receipt column name, derived from encoded geometry; not an API credential. Exact fingerprint only.
 89643e2d810e46a9ee3ddd0ccf4f16ad756e231e062b3cdeaff0fa67b5f443f6:scripts/metric-contract.test.mjs:generic-api-key:66
+
+# SHA-256 source-video content keys ("sourceKey") in a measured test fixture; a file hash, not a credential. Exact fingerprints only.
+d90237427e1159f7c186f061122bc0254ccb3d5cbf1fa95eb4f8595b72ccd739:tests/unit/services/OptimStreamObjective.test.ts:generic-api-key:1255
+d90237427e1159f7c186f061122bc0254ccb3d5cbf1fa95eb4f8595b72ccd739:tests/unit/services/OptimStreamObjective.test.ts:generic-api-key:1256
+
+# JS comparison expression (protectedAnchor===b.key) read as a key value; source code, not a credential. Exact fingerprint only.
+c8e6fba540bdbd3f33d3865389ff3037f467c05ad24e26bbf8b99591311ec196:src/main/services/OptimStreamRecommendationSet.mjs:generic-api-key:181
