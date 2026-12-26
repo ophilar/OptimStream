@@ -228,6 +228,51 @@ export function estimateIncrementalMuxOverhead(pairs,durationSeconds,onInvalid,e
     weightedSampleSeconds:weightedSeconds,videoOriginOffsets,statisticalCoverage:false}
 }
 
+/** Verify the actual final action domain without dispatching or valuing
+ * new work. The caller uses this only at physical catalogue exhaustion. */
+export async function ordinaryTerminalActionEconomics(policy,{catalogue,resolvedKeys,measured,nominationCandidates,
+  nominationAdmission,tuningRecommendationSet,fidelityProgress,qualificationReceipts,progressiveBlockCount,poolBlocks,
+  probeWallMsByCandidate,fidelityOptions,metricBasis,concurrentProbes,automaticPipeline,maxScoreCapacity,signal}){
+  signal?.throwIfAborted()
+  const pendingProbes=catalogue.filter(row=>!resolvedKeys.has(candidateEncodingKey(row)))
+  const probeDomain=summarizeMeasuredActionDomain('probe',pendingProbes.map(candidateEncodingKey),[])
+  // This is terminal inventory only, never a new dispatcher. A surviving
+  // physical action or unknown inventory cannot certify exhaustion.
+  if(!catalogue.length||!probeDomain.complete||probeDomain.pending)return undefined
+  const domainRows=comparableRowsInMetricContract(measured,metricBasis)
+  const nominations=comparableRowsInMetricContract(nominationCandidates,metricBasis)
+  if(!domainRows||!nominations||!tuningRecommendationSet||!Array.isArray(tuningRecommendationSet.keys)||
+    !Array.isArray(tuningRecommendationSet.bounds))return undefined
+  const fidelityActions=await fidelityProgress.inventory(domainRows,key=>probeWallMsByCandidate.get(key),signal)
+  const paired=fidelityProgress.pairedFrozenSlots(domainRows,fidelityOptions,policy.candidateFamilyKey)
+  const allFidelity=[...fidelityActions,...paired]
+  const fidelityDomain=summarizeMeasuredActionDomain('fidelity',allFidelity.map(row=>row.key),allFidelity)
+  const eligible=nominations.filter(nominationAdmission)
+  const eligibleKeys=new Set(eligible.map(candidateEncodingKey))
+  const selectedKeys=tuningRecommendationSet.keys
+  if(Boolean(eligible.length)!==Boolean(selectedKeys.length)||selectedKeys.some(key=>!eligibleKeys.has(key))||
+    eligible.length&&(!Number.isSafeInteger(progressiveBlockCount)||progressiveBlockCount<=0))return undefined
+  const qualificationActions=eligible.map(row=>{
+    const progress=qualificationReceipts.progress(row,progressiveBlockCount,poolBlocks)
+    return {key:candidateEncodingKey(row),status:progress.complete||progress.rejected?'resolved':
+      !progress.usable||!progressiveBlockCount?'unresolved':'pending'}
+  })
+  const qualificationDomain=summarizeMeasuredActionDomain('qualification',qualificationActions.map(row=>row.key),qualificationActions)
+  const bounds=tuningRecommendationSet.bounds
+  const modelResolved=tuningRecommendationSet.keys.length?bounds.length===3&&bounds.every(b=>b.gap===0):bounds.length===0
+  const modelDomain=summarizeMeasuredActionDomain('model-refinement',['measured-recommendation-subset'],
+    [{key:'measured-recommendation-subset',status:modelResolved?'resolved':'unresolved'}])
+  if([probeDomain,fidelityDomain,qualificationDomain,modelDomain].some(domain=>!domain.complete||domain.pending))return undefined
+  // With no pending physical singleton actions there can be no legal pair:
+  // use the existing concurrent inventory on the actual empty lane domain.
+  const concurrentDomain=summarizeConcurrentActionDomain(pendingProbes,new Map(),maxScoreCapacity,concurrentProbes,automaticPipeline)
+  const domains=[probeDomain,fidelityDomain,qualificationDomain,concurrentDomain,modelDomain]
+  const economics=evaluateJointActionEconomics({domains})
+  return economics.reason==='declared-action-domain-exhausted'?{...economics,
+    actionDomains:domains.map(({kind,complete,pending,priced})=>({kind,complete,pending,priced})),
+    measuredActionDomains:{fidelity:fidelityDomain,qualification:qualificationDomain}}:undefined
+}
+
 /** A completed negative result is limited to observed, comparable evidence.
  * Require every admitted nominee's actual planned audit blocks; a prefix
  * marked panel-observed after early rejection is not a complete panel. */
@@ -3809,6 +3854,8 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         sourceBytes: Number(input.size), sourceDurationSeconds: analysis.durationMs / 1000,
       })
       : undefined
+    const fidelityOptions={...initialRecommendationOptions,effortReference:frozenEffortReference,
+      ...(outcomeResolution?{outcomeResolution}:{})}
     let reentryState, reentryProbeSelected=false, reentryStoppedForValue=false
     const learnFidelity = async (decision,probeNomination) => {
       continuationProjection=undefined
@@ -3826,11 +3873,8 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       if (search.solverKind !== 'anchored-replacement-experimental' || capture || reviewDirectory || !auditPlan?.independent)
         return contextGate('ineligible-research-mode-or-audit')
       if (!(maximumOutputBytesPerSecond > 0)) return contextGate('missing-measured-positive-video-budget')
-      const qualityBasis = grainPolicy === 'remove' ? 'primary-reference' : 'symmetric-filtered'
-      const options = { ...initialRecommendationOptions, effortReference:frozenEffortReference,
-        retainedBytesPerSecond, maximumVideoRate: maximumOutputBytesPerSecond, candidateKey: policy.candidateEncodingKey,
-        comparable: policy.isComparableOptimStreamObservation, qualityBasis,
-        ...(outcomeResolution ? { outcomeResolution } : {}) }
+      const options=fidelityOptions
+      const qualityBasis=options.qualityBasis
       const modelStarted=performance.now()
       const qualityRows=fidelityProgress.project(measured)
       const decisionRows=qualityRows.filter(highAdmission)
@@ -3898,17 +3942,8 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       const nominatedKeys=new Set(pool?.keys??set.keys)
       const alternatives=domainRows.filter(row=>recommendationQuality(row,qualityBasis)&&
         (fullActions||nominatedKeys.has(policy.candidateEncodingKey(row))))
-      const domainStates=controlContrast&&!qualityContext?[]:domainRows.map(row=>fidelityProgress.read(row,probeWallMsByCandidate.get(policy.candidateEncodingKey(row))))
-      const actionKey=(state,plan)=>JSON.stringify([policy.candidateEncodingKey(state.origin),plan?.transitionKey])
-      const fidelityActions=[]
-      for(const state of domainStates){
-        searchSignal.throwIfAborted()
-        const plans=await fidelityProgress.alternatives(state)
-        if(plans.length){
-          for(const plan of plans)fidelityActions.push({state,plan,key:actionKey(state,plan),
-            status:fidelityProgress.failedAction(state,plan)?'unresolved':'pending'})
-        }else fidelityActions.push({state,key:actionKey(state),status:fidelityProgress.status(state)})
-      }
+      const fidelityActions=await fidelityProgress.inventory(controlContrast&&!qualityContext?[]:domainRows,
+        key=>probeWallMsByCandidate.get(key),searchSignal)
       const alternativeKeys=new Set(alternatives.map(policy.candidateEncodingKey))
       const candidates=fidelityActions.filter(({state,status})=>status==='pending'&&
         alternativeKeys.has(policy.candidateEncodingKey(state.origin)))
@@ -5827,6 +5862,25 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     // Coordinate exhaustion cannot qualify a missing size prerequisite.
     // This is a source preflight boundary, not a solver or budget stop.
     const completionBoundary=sizeAuthorityBlock??(qualifiedPanelHandoff?'qualified-panel-handoff':undefined)
+    if(stagingDiscovery&&!selection&&!output&&!completionBoundary&&!retainedCompletedPanel&&!searchTimedOut&&
+      !search.noProbeFits&&!searchSignal.aborted&&!budget.validationSignal.aborted&&resolvedCount===catalogue.length){
+      let terminalEconomics
+      try{
+        terminalEconomics=await ordinaryTerminalActionEconomics(policy,{catalogue,
+          resolvedKeys:policy.resolvedOptimizationCoordinateKeys(measured,sampledSavingsRejections,search.unsupportedKeys),
+          measured,nominationCandidates,nominationAdmission,tuningRecommendationSet,fidelityProgress,qualificationReceipts,
+          progressiveBlockCount:progressiveBlocks.length,poolBlocks:measurement.poolProgressiveAuditCandidate,probeWallMsByCandidate,
+          fidelityOptions,metricBasis,concurrentProbes,automaticPipeline,
+          maxScoreCapacity:modules.deviceScheduler?.maxScoreCapacity??1,signal:searchSignal})
+      }catch(error){if(!isAbortFrom(error,searchSignal))throw error}
+      parentSignal?.throwIfAborted()
+      // No effect on probabilistic dispatch or admission. Use the actual
+      // empty-domain certificate; otherwise keep any existing estimated bound.
+      searchTimedOut ||= searchSignal.aborted||budget.validationSignal.aborted
+      if(!searchSignal.aborted&&!budget.validationSignal.aborted&&terminalEconomics)
+        latestJointEconomics=terminalEconomics
+      else if(latestJointEconomics?.reason==='declared-action-domain-exhausted')latestJointEconomics=undefined
+    }
     const stopping = completionBoundary?{shouldStop:true,reason:completionBoundary,optimalityCertified:false,certification:'not-available'}:
       search.stoppingEvidence(catalogue.length, resolvedCount, searchTimedOut)
     const jointCompletion = search.solverKind==='anchored-replacement-experimental'&&!capture&&!modules.options.jointPanelCapture

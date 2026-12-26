@@ -1215,8 +1215,22 @@ export function createNestedFidelityProgression({candidateKey,baseWindows,baseSc
     }).catch(error=>{plans.delete(parent);throw error}))
     return plans.get(parent)
   }
+  const status=state=>state.terminal?'unresolved':unavailable.has(parentKey(state))?'excluded':'pending'
+  async function inventory(rows,wallMsFor,signal){
+    const actions=[]
+    for(const row of rows){
+      signal?.throwIfAborted()
+      const state=read(row,wallMsFor(candidateKey(row)))
+      const next=await alternatives(state)
+      const key=plan=>JSON.stringify([candidateKey(state.origin),plan?.transitionKey])
+      if(next.length){
+        for(const plan of next)actions.push({state,plan,key:key(plan),status:failedAction(state,plan)?'unresolved':'pending'})
+      }else actions.push({state,key:key(),status:status(state)})
+    }
+    return actions
+  }
   return {
-    read,recordFrozenPrefix,adjacentMeasuredBoundaryBrackets,pairedFrozenSlots,priceFrozenPair,executeFrozenPair,advanceFrozenPair,
+    read,recordFrozenPrefix,adjacentMeasuredBoundaryBrackets,pairedFrozenSlots,priceFrozenPair,executeFrozenPair,advanceFrozenPair,inventory,
     project(rows,{nominationEvidence=false}={}){
       const coordinates=nominationEvidence?[]:undefined
       const projected=states.size?rows.map(row=>{
@@ -1229,7 +1243,7 @@ export function createNestedFidelityProgression({candidateKey,baseWindows,baseSc
           coordinates,statisticalCoverage:false}:undefined}:projected
     },
     eligible:available,
-    status(state){return state.terminal?'unresolved':unavailable.has(parentKey(state))?'excluded':'pending'},
+    status,
     alternatives,
     failedAction,
     async plan(state){return (await alternatives(state))[0]},
@@ -2631,10 +2645,12 @@ export function evaluateJointActionEconomics({remainingUtility,valuation,domains
       (row.pending>0&&!(Number.isFinite(row.minimumCostSeconds)&&row.minimumCostSeconds>0))
   })
   if(unresolved.length)return {complete:false,reason:'unpriced-action-domain',unresolved,adequate:false}
+  const pending=domains.reduce((sum,row)=>sum+row.pending,0)
+  // An actually empty action set has no remaining utility to forecast.
+  // All five domain receipts have already been validated above.
+  if(!pending)return {complete:true,adequate:true,reason:'declared-action-domain-exhausted',estimatedOnly:true}
   if(!Number.isFinite(remainingUtility)||remainingUtility<0||remainingUtility>1)
     return {complete:false,reason:'unknown-remaining-utility',adequate:false}
-  const pending=domains.reduce((sum,row)=>sum+row.pending,0)
-  if(!pending)return {complete:true,adequate:true,reason:'declared-action-domain-exhausted',estimatedOnly:true}
   if(!(Number.isFinite(valuation)&&valuation>0))return {complete:false,reason:'unknown-opportunity-rate',adequate:false}
   const minimumCostSeconds=Math.min(...domains.filter(row=>row.pending>0).map(row=>row.minimumCostSeconds))
   const minimumCost=valuation*minimumCostSeconds

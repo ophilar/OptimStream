@@ -2007,7 +2007,12 @@ test('prices oversized but scored refinement targets without admitting them as m
 test('joint search distinguishes exhausted coordinates from exhausted actions and estimated convergence',()=>{
   const kinds=['probe','fidelity','qualification','concurrent','model-refinement']
   const domains=kinds.map(kind=>({kind,complete:true,pending:0,priced:0}))
-  const exhausted=evaluateJointActionEconomics({remainingUtility:.2,domains})
+  const exhausted=evaluateJointActionEconomics({domains})
+  assert.equal(exhausted.reason,'declared-action-domain-exhausted')
+  assert.deepEqual(evaluateJointActionEconomics({domains:[...domains].reverse()}),exhausted)
+  assert.equal(evaluateJointActionEconomics({domains:[...domains.slice(1),domains[1]]}).complete,false)
+  assert.equal(evaluateJointActionEconomics({domains:domains.map(row=>row.kind==='fidelity'?{...row,pending:1,priced:1,minimumCostSeconds:1}:row)}).reason,'unknown-remaining-utility')
+  assert.equal(evaluateJointActionEconomics({domains:domains.map(row=>row.kind==='fidelity'?{...row,complete:false}:row)}).complete,false)
   const args={economics:exhausted,catalogueExhausted:true,interrupted:false,economicStop:false}
   assert.equal(jointSearchCompletion(args).status,'catalogue-exhausted')
   const blockedReason='missing-measured-positive-video-budget'

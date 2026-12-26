@@ -1,12 +1,13 @@
 import { jointAuditContinuationScope, sampleProjectionCutoff, sourceContainerMatchesTarget, selectStandalonePrimaryVideo, buildLocalSearchCatalogue, resolveBenchmarkCapturePoints, packReplayCatalogue, unpackReplayCatalogue, summarizeSolverDomains, summarizeCatalogueFamilies, withComparisonCheckpoint, compactComparisonReport, matchedMuxArms, canPersistComparisonTuning, usesMeasurementObservationScope, assertLocalMeasurementMode, readFrozenComparisonEvidence, freezeComparisonEvidence, outputQualityPassesConfiguredGate, requireConfiguredOutputQuality } from './optimization-measure-synthetic.mjs'
 import { candidateDeviceKey, candidateFamilyKey, candidateEncodingKey, optimStreamMeasurementKey, optimStreamMeasurementScope, optimStreamCommandFingerprint, optimStreamObservationMatches, hashOptimStreamSourceIdentity, resolveOptimStreamSourceIdentity, optimStreamSourceKey, sameOptimStreamSourceStat } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
 import { summarizeSoftwareDecodeChecks, auditAcquisitionProgress, controlContrastAuditProgress, comparableQualityDiscoveryProbe, hasPositiveCompletedSavings, acquisitionCoordinateToken, searchDecisionProgress, continuationEconomicsProgress, preflightOptimStreamOutputDelivery, traceDispatchedTuningForecast, settleDispatchedTuningForecast } from './optimization-measure-synthetic.mjs'
-import { auditRankedFinalists, independentComparisonPlan, independentValidationPlan, finalistValidationReserveMs, finalistPanelMayStart, createOptimizationTimeBudget, estimateFinalistPanelMs, planActionableFinalistReserve, evaluateFinalistMeasurement, validateSelectionBindings, createIndependentFinalistPanel, selectIndependentPanelFinalist } from '../src/main/services/OptimizationFinalistValidation.mjs'
-import { usesOrdinaryPacketAccounting, optimStreamReportBinding, isTemporalContextPacketStudy, projectedVideoRateCeiling, projectRetainedPacketBudget, retainedStreamAccounting, retainedAttachmentSignature, resolveTargetMuxPacketBudget, estimateIncrementalMuxOverhead, ordinaryStagingSizeAuthorityBlock, completedNoQualificationEvidence, selectedOutputSizeRejection, matchedOutputQualityRejection, assessmentArtifactReceipt } from './optimization-measure-synthetic.mjs'
+import { auditRankedFinalists, independentComparisonPlan, independentValidationPlan, createProgressiveAuditReceiptCache, finalistValidationReserveMs, finalistPanelMayStart, createOptimizationTimeBudget, estimateFinalistPanelMs, planActionableFinalistReserve, evaluateFinalistMeasurement, validateSelectionBindings, createIndependentFinalistPanel, selectIndependentPanelFinalist } from '../src/main/services/OptimizationFinalistValidation.mjs'
+import { usesOrdinaryPacketAccounting, optimStreamReportBinding, isTemporalContextPacketStudy, projectedVideoRateCeiling, projectRetainedPacketBudget, retainedStreamAccounting, retainedAttachmentSignature, resolveTargetMuxPacketBudget, estimateIncrementalMuxOverhead, ordinaryStagingSizeAuthorityBlock, ordinaryTerminalActionEconomics, completedNoQualificationEvidence, selectedOutputSizeRejection, matchedOutputQualityRejection, assessmentArtifactReceipt } from './optimization-measure-synthetic.mjs'
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { StreamByteAccumulator } from '../src/main/services/transcoding/StreamByteAccounting.ts'
-import { evaluateJointActionEconomics, jointSearchCompletion } from '../src/main/services/OptimStreamRecommendationSet.mjs'
+import { planNextRefinedTuningWindows, planExpandedTuningWindows } from '../src/main/services/transcoding/MeasuredSamplePlan.ts'
+import { createNestedFidelityProgression, measuredRecommendationSet, evaluateJointActionEconomics, jointSearchCompletion } from '../src/main/services/OptimStreamRecommendationSet.mjs'
 import { requestErrorEnvelope, productionRequest } from '../src/shared/optimstream-protocol.mjs'
 import { nativeOptimStreamCacheDirectory, resolveOptimStreamStorage } from '../src/main/services/transcoding/OptimStreamDataDirectory.mjs'
 import { closeSync, openSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, rmdirSync, writeFileSync, statSync, symlinkSync } from 'node:fs'
@@ -2071,6 +2072,60 @@ test('terminal no-qualification requires exact exhausted action domain and compl
     assert.equal(optimizationResultExitCode({...report,measurements:[{}]}),2)
     assert.equal(optimizationResultExitCode({...report,encoding:{status:'no-verified-output'}}),2)
   })
+})
+
+test('ordinary exact terminal inventory derives exhaustion without forecasting or dispatching a candidate', async()=>{
+  await withPolicy(async(policy,measurement)=>{
+    const metricBasis={model:'vmaf_v1.0.16_3d0h',domain:'sdr',vmafMaximum:100,qualityContract:'uncalibrated',
+      colorEvidence:'embedded',rangeEvidence:'embedded'}
+    const row={encoder:'x265',preset:'medium',quality:24,metricBasis,outputBytes:50,sampledDurationSeconds:1,
+      encodingDurationMs:100,vmafMean:91,vmafP5:85,cambiMean:0,incompleteMeasurement:false}
+    const baseWindows=[{startSeconds:0,durationSeconds:1}]
+    const auditPlan={independent:true,windows:[{startSeconds:1,durationSeconds:1},{startSeconds:2,durationSeconds:1}]}
+    const projection={sourceBytes:300,durationSeconds:3,retainedBytesPerSecond:0}
+    const options={...projection,maximumVideoRate:100,candidateKey:candidateEncodingKey,
+      comparable:policy.isComparableOptimStreamObservation,qualityBasis:'primary-reference'}
+    const admitted=candidate=>policy.optimStreamRecommendationTier(candidate,'balanced',100,projection)!==undefined
+    const signal=new AbortController().signal
+    const progression=durationMs=>createNestedFidelityProgression({candidateKey:candidateEncodingKey,baseWindows,
+      baseScope:optimStreamMeasurementKey(baseWindows),async planNext(previous){
+        const request={inputPath:path.resolve('synthetic.mkv'),durationMs,positions:[.5],
+          windowSeconds:2*previous[0].durationSeconds,signal,refinement:{previous,reserved:auditPlan.windows}}
+        const context=planNextRefinedTuningWindows(request,1/30)
+        const expanded=planExpandedTuningWindows(request)
+        return [[context,'context-extension'],[expanded,'temporal-expansion']].flatMap(([windows,kind])=>
+          windows?[{windows,kind,scope:optimStreamMeasurementKey([kind,windows])}]:[])
+      }})
+    const measureCache=createProgressiveAuditReceiptCache(undefined,undefined,measurement.poolProgressiveAuditCandidate)
+    const input={catalogue:[row],resolvedKeys:policy.resolvedOptimizationCoordinateKeys([row]),
+      measured:[row],nominationCandidates:[row],nominationAdmission:admitted,
+      tuningRecommendationSet:measuredRecommendationSet([row].filter(admitted),options),
+      fidelityProgress:progression(3000),qualificationReceipts:measureCache,progressiveBlockCount:2,
+      poolBlocks:measurement.poolProgressiveAuditCandidate,probeWallMsByCandidate:new Map([[candidateEncodingKey(row),100]]),
+      fidelityOptions:options,metricBasis,concurrentProbes:true,automaticPipeline:true,maxScoreCapacity:1,signal}
+    const economics=await ordinaryTerminalActionEconomics(policy,input)
+    assert.equal(economics?.reason,'declared-action-domain-exhausted')
+    assert.deepEqual(economics.actionDomains,['probe','fidelity','qualification','concurrent','model-refinement'].map(kind=>({
+      kind,complete:true,pending:0,priced:0})))
+    assert.equal(economics.measuredActionDomains.fidelity.pending,0)
+    assert.equal(economics.measuredActionDomains.qualification.pending,0)
+    assert.equal(measureCache.settledCount(),0)
+    const completion=jointSearchCompletion({economics,catalogueExhausted:true,interrupted:false,economicStop:false})
+    assert.deepEqual(completedNoQualificationEvidence(policy,{completion,economics,total:1,resolved:1,partial:false,
+      measured:input.measured,nominationCandidates:input.nominationCandidates,nominationAdmission:admitted,
+      qualityProfile:'balanced',maximumVideoRate:100,spaceSaverProjection:projection,auditPlan,metricBasis}),
+      {status:'not-started-no-observed-qualifier',reason:'no-observed-quality-gate-pass'})
+    // A legal temporal expansion, an unresolved new coordinate or an eligible
+    // unmeasured independent audit must not be fabricated as an empty domain.
+    assert.equal(await ordinaryTerminalActionEconomics(policy,{...input,fidelityProgress:progression(4000)}),undefined)
+    assert.equal(await ordinaryTerminalActionEconomics(policy,{...input,resolvedKeys:new Set()}),undefined)
+    const high={...row,vmafMean:97,vmafP5:95}
+    assert.equal(await ordinaryTerminalActionEconomics(policy,{...input,measured:[high],nominationCandidates:[high],
+      tuningRecommendationSet:measuredRecommendationSet([high],options)}),undefined)
+    assert.equal(await ordinaryTerminalActionEconomics(policy,{...input,tuningRecommendationSet:undefined}),undefined)
+    assert.equal(jointSearchCompletion({economics,catalogueExhausted:true,interrupted:false,economicStop:false,
+      blockedReason:'qualified-panel-handoff'}).status,'incomplete')
+  },true)
 })
 
 test('OptimStream retains measurements across catalogue edits, not measurement edits', () => {
