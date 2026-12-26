@@ -37,7 +37,6 @@ export interface TranscodeOptions {
   targetProfileId?: string | null
   targetContainer?: 'mkv' | 'mp4'
   targetContainerSelection?: 'automatic' | 'user-selected'
-  targetAudioCodec?: 'aac' | 'ac3' | 'eac3'
   audioConversions?: Array<{ sourceIndex: number; codec: string; bitrateKbps: number }>
   /** Internal: the measurement candidate decodes an FFV1 lossless reference. */
   measurementReferenceInput?: boolean
