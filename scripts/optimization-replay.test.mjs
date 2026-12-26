@@ -40,6 +40,43 @@ test('built-in CUDA scorer preserves ordinary packet accounting and observation 
   }
 })
 
+test('capability and output verification loaders isolate unrelated resources while ordinary discovery resolves its actual capability',{
+  skip: process.env.TOTALITY_FFMPEG_SMOKE !== '1' && 'set TOTALITY_FFMPEG_SMOKE=1 for the real FFmpeg capability probe',
+},async()=>{
+  const dir=mkdtempSync(path.join(os.tmpdir(),'optimstream-loader-scope-'))
+  const names=['OPTIMSTREAM_DATA_DIR','TOTALITY_OPTIMSTREAM_DATA_DIR','OPTIMSTREAM_VMAFX_BACKEND','OPTIMSTREAM_VMAFX_FFMPEG']
+  const prior=Object.fromEntries(names.map(name=>[name,process.env[name]]))
+  const restore=()=>{for(const name of names)if(prior[name]===undefined)delete process.env[name];else process.env[name]=prior[name]}
+  try{
+    process.env.OPTIMSTREAM_DATA_DIR=dir;delete process.env.TOTALITY_OPTIMSTREAM_DATA_DIR
+    process.env.OPTIMSTREAM_VMAFX_BACKEND='invalid'
+    await withPolicy((policy,measurement,encoders,modules)=>{
+      assert.equal(policy,undefined);assert.equal(measurement,undefined);assert.equal(encoders,undefined)
+      assert.deepEqual(Object.keys(modules).sort(),['capabilities','capabilityQueries'])
+      assert.equal(typeof modules.capabilities,'function');assert.equal(modules.capabilityQueries(),0)
+    },false,{operation:'capabilities',software:true})
+    await assert.rejects(withPolicy(()=>assert.fail('Invalid scorer admitted'),true,{operation:'verify-output'}),/OPTIMSTREAM_VMAFX_BACKEND/)
+    restore()
+    process.env.OPTIMSTREAM_DATA_DIR=dir;process.env.TOTALITY_OPTIMSTREAM_DATA_DIR=path.join(dir,'conflict')
+    await withPolicy((policy,measurement,encoders,modules)=>{
+      assert.equal(typeof policy.meetsConfiguredQualityGate,'function')
+      assert.equal(typeof measurement.MeasuredOptimizationService,'function');assert.equal(encoders,undefined)
+      assert.deepEqual(Object.keys(modules).sort(),['configuredFrameMetricScorer','ffmpeg','ffprobe','scoringBackend'])
+      assert.equal(modules.ffmpeg,'ffmpeg');assert.equal(modules.ffprobe,'ffprobe')
+      assert.equal(modules.scoringBackend,prior.OPTIMSTREAM_VMAFX_BACKEND)
+    },true,{operation:'verify-output'})
+    delete process.env.TOTALITY_OPTIMSTREAM_DATA_DIR
+    await withPolicy(async(policy,measurement,encoders,modules)=>{
+      assert.equal(typeof policy.selectMeasuredCandidate,'function');assert.ok(measurement&&encoders&&modules.solver&&modules.engine)
+      const resolved=await modules.capabilities()
+      assert.match(resolved.fingerprint,/^[a-f0-9]{64}$/)
+      assert.deepEqual(resolved.snapshot.gpus,[])
+      assert.ok(resolved.snapshot.deviceEncoders.software.length>0)
+      assert.equal(await modules.capabilities(),resolved)
+      assert.equal(modules.capabilityQueries(),1)
+    },true,{software:true})
+  }finally{restore();rmSync(dir,{recursive:true,force:true})}
+})
 test('explicit context research enables measured packet costing with filesystem identity, excluding historical SHA and ordinary paths',()=>{
   const digest='a'.repeat(64)
   const identity=Object.freeze({sha256:digest,bytes:'1000'})

@@ -138,9 +138,11 @@ export async function withPolicy(run, measure = false, localFile = null, replayE
   })
   try {
     let capabilitySnapshot, capabilityQueries = 0, capabilityRechecks = 0
-    const capability = localFile ? await vite.ssrLoadModule('/src/main/services/transcoding/EncoderCapabilityService.ts') : null
-    const store = localFile||storageOnly ? await vite.ssrLoadModule('/src/main/services/transcoding/EncoderCapabilitySnapshotStore.ts') : null
-    const evidence = localFile||storageOnly ? await vite.ssrLoadModule('/src/main/services/transcoding/OptimStreamObservationStore.ts') : null
+    const capability = localFile && localFile.operation !== 'verify-output' ? await vite.ssrLoadModule('/src/main/services/transcoding/EncoderCapabilityService.ts') : null
+    const store = localFile && localFile.operation !== 'verify-output' || storageOnly
+      ? await vite.ssrLoadModule('/src/main/services/transcoding/EncoderCapabilitySnapshotStore.ts') : null
+    const evidence = localFile && localFile.operation !== 'capabilities' && localFile.operation !== 'verify-output' || storageOnly
+      ? await vite.ssrLoadModule('/src/main/services/transcoding/OptimStreamObservationStore.ts') : null
     const storage = store ? resolveOptimStreamStorage(store.canonicalTotalityDataDirectory(), store.standaloneTotalityDataDirectory()) : null
     if (storage?.ownership === 'legacy')
       process.stderr.write('OptimStream: retaining existing legacy observation store until coordinated cache migration.\n')
@@ -176,6 +178,8 @@ export async function withPolicy(run, measure = false, localFile = null, replayE
       const snapshot = await probe.getCapabilities({ refresh: localFile.refreshCapabilities })
       return { snapshot, fingerprint: probe.getCapabilitySnapshotFingerprint(snapshot) }
     })()
+    if (localFile?.operation === 'capabilities')
+      return await run(undefined, undefined, undefined, { capabilities, capabilityQueries: () => capabilityQueries })
     const measurementExperiment = localFile?.experiment
       ? localFile.experiment.sampling === 'equal-gap'
         ? { tuningWindowPlanner: new (await vite.ssrLoadModule('/src/main/services/transcoding/MeasuredSamplePlan.ts')).EqualGapTuningWindowPlanner() }
@@ -196,6 +200,10 @@ export async function withPolicy(run, measure = false, localFile = null, replayE
       ? new (await vite.ssrLoadModule('/src/main/services/transcoding/FrameMetricScorer.ts')).VmafxFrameMetricScorer(
           new (await vite.ssrLoadModule('/src/main/services/MeasuredOptimizationService.ts')).ChildProcessMeasurementRunner(), vmafxBackend, scorerBinary)
       : undefined
+    if (localFile?.operation === 'verify-output')
+      return await run(await vite.ssrLoadModule('/src/main/services/MeasuredOptimizationPolicy.ts'),
+        await vite.ssrLoadModule('/src/main/services/MeasuredOptimizationService.ts'), undefined,
+        { ffmpeg, ffprobe, configuredFrameMetricScorer, scoringBackend: vmafxBackend })
     const scoringResources = localFile && vmafxBackend === 'cuda' && storage ?
       (await vite.ssrLoadModule('/src/main/services/transcoding/EncoderCapabilityProbe.ts')).createScoringResourceOwner(storage.directory) : undefined
     const solver = await vite.ssrLoadModule('/src/main/services/OptimizationSolver.ts')
@@ -550,7 +558,7 @@ async function discoverCapabilities(options) {
   return withPolicy(async (_policy, _measurement, _encoderPolicy, modules) => {
     const { snapshot, fingerprint } = await modules.capabilities()
     return { fingerprint, detectedAt: snapshot.detectedAt, deviceEncoders: snapshot.deviceEncoders }
-  }, false, options)
+  }, false, { ...options, operation: 'capabilities' })
 }
 
 const localMeasureProgress = {
@@ -636,7 +644,7 @@ async function main() {
           const result = await withPolicy((policy, measurement, _, modules) =>
             verifyRequestedOutput(policy, measurement, modules, request, supervisor?.signal,
               phase => progress(phase, undefined, 'verification-progress')),
-            true, { ffmpegPath: request.ffmpegPath, ffprobePath: request.ffprobePath })
+            true, { operation: 'verify-output', ffmpegPath: request.ffmpegPath, ffprobePath: request.ffprobePath })
           console.log(JSON.stringify(result.receipt))
           process.exitCode = result.exitCode
           errorKind = result.receipt.error?.kind
