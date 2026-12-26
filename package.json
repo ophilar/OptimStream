@@ -4,6 +4,7 @@
   "description": "Measured media encoding optimization",
   "license": "MIT",
   "private": true,
+  "type": "module",
   "bin": {
     "optimstream": "scripts/optimization-replay.mjs"
   },
