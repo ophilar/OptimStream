@@ -2217,6 +2217,36 @@ export function outputQualityPassesConfiguredGate(policy, selected, quality, qua
   }, recommendationTier==='space-saver'?'maximum_savings':policy.optimStreamRecommendationQualityProfile(qualityProfile))
 }
 
+/** Read the already validated immutable approval/observation join. Legacy
+ * diagnostic rows without authoritative pins cannot block a new approval. */
+export async function linkedRejectedOutputs(store,rejections,sourceKey) {
+  const linked=[]
+  for(const feedback of rejections){
+    if(feedback.sourceKey!==sourceKey||feedback.stage!=='primary'||!feedback.outputObservation)continue
+    const link=await store.readLinkedOutputObservations(feedback)
+    if(link?.receipt)linked.push({feedback,approval:link.receipt})
+  }
+  return linked
+}
+
+/** A durable rejection may prevent another identical execution, not predict a
+ * different setting or downgrade its tier. Search-only version/scope are not
+ * physical encode bindings; all measured and independent geometry still bind. */
+export function exactRejectedOutput(policy, candidate, receipt, plan, linkedRejections) {
+  if(receipt?.qualification!=='audited-staging-recommendation'||!plan?.independent)return undefined
+  const binding=JSON.stringify(selectionApprovalBinding(receipt,{executionOnly:true}))
+  return linkedRejections.find(({feedback,approval})=>{
+    const actual=feedback.outputObservation
+    if(feedback.stage!=='primary'||!['matched-quality-only','independent-quality-only'].includes(feedback.completeness)||
+      !actual||actual.coverage!=='held-out-windows'||!policy.sameOptimizationMetricContract(candidate.metricBasis,actual.metricBasis)||
+      !approval||JSON.stringify(selectionApprovalBinding(approval,{executionOnly:true}))!==binding||
+      actual.windows.length!==plan.windows.length||
+      !actual.windows.every((window,index)=>window.startSeconds===plan.windows[index].startSeconds&&
+        window.durationSeconds===plan.windows[index].durationSeconds&&window.frames>0))return false
+    return !outputQualityPassesConfiguredGate(policy,candidate,actual,receipt.qualityProfile,receipt.recommendationTier)
+  })?.feedback
+}
+
 /** The configured gate is shared by selected execution and protocol verification;
  * score inspection and calibrated whole-file verification remain distinct. */
 export function requireConfiguredOutputQuality(policy, measurement, selected, quality, qualityProfile, recommendationTier) {
@@ -3090,7 +3120,15 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     const highAdmission=row=>policy.optimStreamRecommendationTier(row,qualityProfile,maximumOutputBytesPerSecond,undefined,
       measured.find(tuning=>policy.candidateEncodingKey(tuning)===policy.candidateEncodingKey(row)))==='high'
     const pairedTier=(row,tuning)=>tuning?policy.optimStreamRecommendationTier(row,qualityProfile,maximumOutputBytesPerSecond,spaceSaverProjection,tuning):undefined
-    const auditTier=row=>pairedTier(row,measured.find(tuning=>policy.candidateEncodingKey(tuning)===policy.candidateEncodingKey(row)))
+    const linkedOutputRejections=[]
+    const auditTier=row=>{
+      const tuning=measured.find(tuning=>policy.candidateEncodingKey(tuning)===policy.candidateEncodingKey(row))
+      const tier=pairedTier(row,tuning)
+      if(tier&&stagingDiscovery&&!selection&&row.sampleResponseFingerprint&&tuning?.sampleResponseFingerprint&&linkedOutputRejections.length&&exactRejectedOutput(
+        policy,row,selectionBinding(row,tuning,qualityProfile,{scope:fullFilePolicyScope,qualification:'audited-staging-recommendation'}),
+        currentFinalOutputPlan(),linkedOutputRejections))return undefined
+      return tier
+    }
     const auditAdmission=row=>auditTier(row)!==undefined
     const declaredReferenceSeedPolicy=modules.options.referenceSeedPolicy??modules.options.fullFileReference?.referenceSeedPolicy??'cold'
     if(referenceRun&&!['cold','cache'].includes(declaredReferenceSeedPolicy))throw new Error('Invalid reference seed policy')
@@ -3327,6 +3365,9 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     if (modules.options.replaySeedOnly) return { decision: 'replay-seed-only', catalogueSize: catalogue.length, initialMeasurements: measured.length }
     const requiresIndependentValidation = !capture && !qualification
     const tuningEvidence = searchWindows.map((window, i) => ({ ...window, label: `tuning-${i + 1}` }))
+    const currentFinalOutputPlan=()=>auditPlan?.independent?independentValidationPlan(measurement,analysis.durationMs,
+      COMPLETED_OUTPUT_VALIDATION_POSITIONS,modules.config.transcoding.sampleDurationSeconds,
+      [...tuningEvidence,...auditPlan.windows.map((window,i)=>({...window,label:'audit-'+i}))]):undefined
     const anchoredAudit=anchoredSelection||modules.options.solverKind==='anchored-replacement-experimental'
     const reservedOutputWindows=anchoredAudit?measurement.planMeasuredSampleWindows(analysis.durationMs,
       COMPLETED_OUTPUT_VALIDATION_POSITIONS,modules.config.transcoding.sampleDurationSeconds).map((w,i)=>({...w,label:'output-'+i})):[]
@@ -3571,10 +3612,11 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       comparable:policy.isComparableOptimStreamObservation,sameMetricContract:policy.sameOptimizationMetricContract,
       qualityBasis:grainPolicy==='remove'?'primary-reference':'symmetric-filtered'}
     const fidelityDiscrepancies=new Map(),auditDiscrepancies=new Map()
-    const outputFeedbackScope=measurementKey&&sizeRejectionSource&&(anchoredSelection||modules.options.solverKind==='anchored-replacement-experimental')
+    const outputFeedbackScopeFor=(tier,minimumSavingsFraction)=>measurementKey&&sizeRejectionSource&&(anchoredSelection||modules.options.solverKind==='anchored-replacement-experimental')
       ?optimStreamMeasurementKey(['verified-output-feedback-v1',sizeRejectionSource.compatibility,evidenceTimingMode,
         sourceSizeProjection?.muxEvidence??'retained-stream-metadata',
-        ...(selection?.recommendationTier==='space-saver'?[selection.recommendationTier,selection.minimumSavingsFraction]:[])]):undefined
+        ...(tier==='space-saver'?[tier,minimumSavingsFraction]:[])]):undefined
+    const outputFeedbackScope=outputFeedbackScopeFor(selection?.recommendationTier,selection?.minimumSavingsFraction)
     // Keep the frozen reference/calibration trajectory free of changing
     // production feedback; ordinary discovery learns without a campaign.
     // Exact same-source completed-output reporting is also valid for the
@@ -3586,6 +3628,11 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       measurement.isBuiltinVmafxFrameMetricScorer(configuredFrameMetricScorer)
     const completedVerifiedHistory=admitCompletedOutputFeedback?await modules.observationStore.readVerifiedOutputFeedback(outputFeedbackScope):[]
     const completedRejectedHistory=admitCompletedOutputFeedback?await modules.observationStore.readRejectedOutputFeedback(outputFeedbackScope):[]
+    if(admitCompletedOutputFeedback&&(stagingDiscovery||anchoredSelection)){
+      const saverScope=!selection&&spaceSaverProjection?outputFeedbackScopeFor('space-saver',policy.SPACE_SAVER_MINIMUM_SAVINGS_FRACTION):undefined
+      const rejections=saverScope?[...completedRejectedHistory,...await modules.observationStore.readRejectedOutputFeedback(saverScope)]:completedRejectedHistory
+      linkedOutputRejections.push(...await linkedRejectedOutputs(modules.observationStore,rejections,sourceKey))
+    }
     const verifiedOutputHistory=admitOutputFeedback?completedVerifiedHistory:[]
     const rejectedOutputHistory=admitOutputFeedback?completedRejectedHistory:[]
     const outputFeedback=completedOutputDiscrepancies(verifiedOutputHistory,sourceKey)
@@ -5685,9 +5732,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     // One approval authority for both the immediate handoff and final receipt
     // assembly. Reevaluate the output plan only if actual tuning evidence changes.
     const evaluatePanelApproval=panel=>{
-      const qualifiedOutputPlan=anchoredSolver&&auditPlan?.independent?independentValidationPlan(measurement,analysis.durationMs,
-        COMPLETED_OUTPUT_VALIDATION_POSITIONS,modules.config.transcoding.sampleDurationSeconds,
-        [...tuningEvidence,...auditPlan.windows.map((w,i)=>({...w,label:'audit-'+i}))]):undefined
+      const qualifiedOutputPlan=anchoredSolver?currentFinalOutputPlan():undefined
       const cachedAuditExposure=!stagingDiscovery&&qualificationReceipts.hasPersistedExposure()
       const freshCompleteAudit=!cachedAuditExposure&&!qualificationHistory.length&&panel?.status==='panel-observed'&&
         panel.prefixes.at(-1)?.blocks===auditPlan?.windows.length
@@ -5709,7 +5754,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         const progress=qualificationReceipts.progress(candidate,progressiveBlocks.length,measurement.poolProgressiveAuditCandidate)
         if(!tuning?.sampleResponseFingerprint||!candidate.sampleResponseFingerprint||!progress.complete||
           progress.pooled?.sampleResponseFingerprint!==candidate.sampleResponseFingerprint||
-          !pairedTier(candidate,tuning)||!isFeasibleAnchoredRecommendation(candidate,recommendationOptions))continue
+          !auditAdmission(candidate)||!isFeasibleAnchoredRecommendation(candidate,recommendationOptions))continue
         parentSignal?.throwIfAborted()
         if(!await sourceUnchanged())throw new Error('Source changed before persisting qualified audit')
         const scope=approvedAuditScope(auditMeasurementScope,exactQualificationObservation(candidate,tuning),true)
@@ -6009,14 +6054,13 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     if (!sameOptimStreamSourceStat(input, postAuditSource)) {
       throw new Error('The input changed during validation; the result was discarded')
     }
-    const validationSeconds = modules.config.transcoding.sampleDurationSeconds
-    const finalOutputPlan = requiresIndependentValidation && output ? independentValidationPlan(measurement, analysis.durationMs,
-      COMPLETED_OUTPUT_VALIDATION_POSITIONS, validationSeconds, [...tuningEvidence, ...auditPlan.windows.map((window, i) => ({ ...window, label: `audit-${i + 1}` }))]) : undefined
+    const finalOutputPlan = requiresIndependentValidation && output ? currentFinalOutputPlan() : undefined
     let encoding
     const outputRejections = []
     if (output) {
+      const priorRejection=selection&&selected?exactRejectedOutput(policy,selected,selection,finalOutputPlan,linkedOutputRejections):undefined
       const block = localEncodeEvidenceBlocker({ finalOutputPlan, requiresIndependentValidation, validation, partialSearch,
-        selected, maximumOutputBytesPerSecond, decision, metricBasis })
+        selected, maximumOutputBytesPerSecond, decision, metricBasis, priorRejection })
       if (block) {
         encoding = { status: 'not-qualified', ...block }
       } else {
@@ -6590,8 +6634,9 @@ export function hasPositiveCompletedSavings(sourceBytes, outputBytes) {
 }
 
 export function localEncodeEvidenceBlocker({
-  finalOutputPlan, requiresIndependentValidation, validation, partialSearch, selected, maximumOutputBytesPerSecond, decision, metricBasis,
+  finalOutputPlan, requiresIndependentValidation, validation, partialSearch, selected, maximumOutputBytesPerSecond, decision, metricBasis, priorRejection,
 }) {
+  if(priorRejection)return {reason:'exact-prior-output-quality-rejected',rejectedOutputFeedbackIdentity:priorRejection.identity}
   if (metricBasis?.qualityContract === 'uncalibrated' && !requiresIndependentValidation) return { reason: 'missing-independent-native-finalist' }
   if (requiresIndependentValidation && !finalOutputPlan) return { reason: 'final-output-validation-plan-unavailable' }
   if (finalOutputPlan && !finalOutputPlan.independent) {

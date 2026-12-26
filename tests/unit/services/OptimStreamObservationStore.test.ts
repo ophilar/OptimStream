@@ -1361,8 +1361,23 @@ it('links output observations to immutable exact approvals despite working overw
      auditScope:baseAuditScope,stage:'retained-stream' as const,completeness:'completed-container-and-quality' as const,rejectedStage:'retained-stream'}
    await store.recordRejectedOutputFeedback(identity,qualityFailure)
    await store.recordRejectedOutputFeedback(identity,technicalFailure)
+   const legacyQualityFailure={...qualityFailure,identity:'6'.repeat(64),tuningAnchor:legacy.tuningAnchor}
+   await store.recordRejectedOutputFeedback(identity,legacyQualityFailure)
    expect(await reopened.readVerifiedOutputFeedback(identity)).toEqual([success,legacy])
-   expect(await reopened.readRejectedOutputFeedback(identity)).toEqual([qualityFailure,technicalFailure])
+   const rejections=await reopened.readRejectedOutputFeedback(identity)
+   expect(rejections).toEqual([qualityFailure,technicalFailure,legacyQualityFailure])
+   const {linkedRejectedOutputs,exactRejectedOutput,localEncodeEvidenceBlocker}=await import('../../../scripts/optimization-measure-synthetic.mjs')
+   const policy=await import('@main/services/MeasuredOptimizationPolicy')
+   const bound=await linkedRejectedOutputs(reopened,rejections,identity)
+   expect(bound).toEqual([{feedback:qualityFailure,approval:receipt}])
+   const nextSearch={...receipt,searchVersion:receipt.searchVersion+1,qualificationScope:'7'.repeat(64)}
+   const outputPlan={independent:true,windows:outputObservation.windows.map(({startSeconds,durationSeconds})=>({startSeconds,durationSeconds}))}
+   const exactRejection=exactRejectedOutput(policy,audit,nextSearch,outputPlan,bound)
+   expect(exactRejection).toEqual(qualityFailure)
+   expect(localEncodeEvidenceBlocker({priorRejection:exactRejection})).toEqual({
+     reason:'exact-prior-output-quality-rejected',rejectedOutputFeedbackIdentity:qualityFailure.identity})
+   expect(await linkedRejectedOutputs(reopened,[legacyQualityFailure],identity)).toEqual([])
+   expect(exactRejectedOutput(policy,audit,nextSearch,outputPlan,[])).toBeUndefined()
    expect(await reopened.readLinkedOutputObservations({...success,tuningAnchor:{scope:baseTuningScope,responseFingerprint:candidate.sampleResponseFingerprint,selectionApprovalIdentity:approvalIdentity}})).toBeUndefined()
  }finally{await rm(directory,{recursive:true,force:true})}
 })

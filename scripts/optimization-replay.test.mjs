@@ -2886,6 +2886,42 @@ test('selected execution binds source, exact stored outcomes, tools and independ
   assert.throws(()=>validateSelectionBindings(receipt,{...receipt,auditResponseFingerprint:undefined}),/authoritative/)
 })
 
+test('exact prior completed output rejection blocks only identical staged execution and tier',async()=>{
+  const {exactRejectedOutput,localEncodeEvidenceBlocker}=await import('./optimization-measure-synthetic.mjs')
+  const {selectionApprovalBinding}=await import('../src/main/services/OptimizationFinalistValidation.mjs')
+  await withPolicy(policy=>{
+    const h='a'.repeat(64),other='b'.repeat(64)
+    const basis={model:'vmaf_v1.0.16_3d0h',domain:'sdr',vmafMaximum:100,
+      qualityContract:'uncalibrated',colorEvidence:'embedded',rangeEvidence:'embedded'}
+    const candidate={encoder:'qsv_h265',preset:'veryfast',quality:16,outputBytes:100, sampledDurationSeconds:3,
+      vmafMean:95.834007,vmafP5:95.050864,cambiMean:0,metricBasis:basis,incompleteMeasurement:false,playbackBlockers:[]}
+    const approval={version:1,qualification:'audited-staging-recommendation',qualificationScope:h,
+      qualificationObservationFingerprint:h,sourceKey:h,measurementScope:h,auditScope:h,measurementVersion:38,searchVersion:104,
+      capabilityFingerprint:h,measurementFingerprint:h,candidateKey:'candidate',commandFingerprint:h,
+      qualityProfile:'balanced',grainPolicy:'preserve',outputContainer:'mkv',targetCodec:'hevc',encoderPolicy:'hardware',gpuId:'qsv',
+      samplePositions:[.1,.9],sampleDurationSeconds:1,tuningResponseFingerprint:h,auditResponseFingerprint:h,
+      auditPlan:{independent:true,positions:[.5],windows:[{startSeconds:4,durationSeconds:1}],overlaps:[]}}
+    const current={...approval,searchVersion:105,qualificationScope:other}
+    assert.notDeepEqual(selectionApprovalBinding(current),selectionApprovalBinding(approval))
+    const plan={independent:true,windows:[{startSeconds:8,durationSeconds:1}]}
+    const observed={coverage:'held-out-windows',metricBasis:basis,windows:[{...plan.windows[0],frames:30}],
+      frameCount:30,vmafMean:94.093314,vmafP5:92.467092,cambiMean:0}
+    const feedback={identity:other,stage:'primary',completeness:'matched-quality-only',outputObservation:observed}
+    const rejected=[{feedback,approval}]
+    assert.equal(exactRejectedOutput(policy,candidate,current,plan,rejected),feedback)
+    assert.deepEqual(localEncodeEvidenceBlocker({priorRejection:feedback}),{
+      reason:'exact-prior-output-quality-rejected',rejectedOutputFeedbackIdentity:other})
+    for(const field of ['sourceKey','measurementScope','auditScope','capabilityFingerprint','measurementFingerprint',
+      'commandFingerprint','candidateKey','tuningResponseFingerprint','auditResponseFingerprint','qualificationObservationFingerprint'])
+      assert.equal(exactRejectedOutput(policy,candidate,{...current,[field]:other},plan,rejected),undefined,field)
+    assert.equal(exactRejectedOutput(policy,candidate,{...current,auditPlan:{...current.auditPlan,windows:[{startSeconds:5,durationSeconds:1}]}},plan,rejected),undefined)
+    assert.equal(exactRejectedOutput(policy,candidate,{...current,recommendationTier:'space-saver',minimumSavingsFraction:.1},plan,rejected),undefined)
+    assert.equal(exactRejectedOutput(policy,candidate,current,{...plan,windows:[{startSeconds:9,durationSeconds:1}]},rejected),undefined)
+    assert.equal(exactRejectedOutput(policy,candidate,current,plan,[{approval,feedback:{...feedback,outputObservation:{...observed,vmafMean:96}}}]),undefined)
+    assert.equal(exactRejectedOutput(policy,candidate,current,plan,[{approval,feedback:{...feedback,outputObservation:undefined}}]),undefined)
+  })
+})
+
 test('supervised choice summaries retain selected evidence without duplicating alternatives',()=>{
   const choices=[{profile:'balanced',status:'available',candidate:{quality:25},selectionReceipt:{version:1},alternatives:[{quality:24}]},
     {profile:'transparent',status:'measurement_incomplete',reason:'insufficient-profile-measurements'}]

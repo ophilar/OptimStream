@@ -190,11 +190,12 @@ export function approvedTuningScope(measurementScope,auditScope){
   return optimStreamMeasurementKey(['approved-tuning-v1',measurementScope,auditScope])
 }
 
-export function selectionApprovalBinding(receipt){
+export function selectionApprovalBinding(receipt,{executionOnly=false}={}){
   return ['optimstream-selected-approval-v1',...['version','sourceKey','measurementScope','auditScope',
     'measurementVersion','searchVersion','capabilityFingerprint','measurementFingerprint','commandFingerprint',
     'candidateKey','tuningResponseFingerprint','auditResponseFingerprint','qualityProfile','grainPolicy','outputContainer',
-    'targetCodec','encoderPolicy','gpuId','sampleDurationSeconds','qualification','qualificationScope','calibrationFingerprint','qualificationObservationFingerprint'].map(k=>receipt[k]??null),
+    'targetCodec','encoderPolicy','gpuId','sampleDurationSeconds','qualification','qualificationScope','calibrationFingerprint','qualificationObservationFingerprint']
+    .map(k=>executionOnly&&(k==='searchVersion'||k==='qualificationScope')?null:receipt[k]??null),
     receipt.samplePositions,receipt.auditPlan.positions,receipt.auditPlan.windows.map(w=>[w.startSeconds,w.durationSeconds]),
     receipt.auditPlan.independent,receipt.auditPlan.overlaps,
     ...(receipt.samplingPlanKey!==undefined?[receipt.samplingPlanKey]:[]),
