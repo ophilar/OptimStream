@@ -1,7 +1,6 @@
 import { createHash } from 'node:crypto'
 import { FFMPEG_PROGRESS_ARGS } from './OptimStreamMediaProcess'
 import type { FileAnalysisResult } from '../MediaFileAnalyzer'
-import type { TranscodingParams } from '../TranscodingService'
 import type { MeasurementProcessRunner, OutputQualityVerificationResult } from '../MeasuredOptimizationService'
 import type { TranscodeOptions } from './types'
 import { normalizeLanguage } from '../../constants/languages'
@@ -11,6 +10,15 @@ import { buildStreamSelectionPlan, type StreamSelectionPlan } from './StreamSele
 import { validateTargetTranscodeBitrate } from './TargetTranscodePlan'
 import type { OrderedRetainedPacketIdentity } from './StreamByteAccounting'
 import type { FFprobeOutput } from '../utils/ffprobeParser'
+
+type TranscodingParams = {
+  encoder?: string
+  sourceHdrFormat?: string
+  expectedAudioCount?: number
+  expectedSubtitleCount?: number
+  audioTracks?: FileAnalysisResult['audioTracks']
+  subtitleTracks?: FileAnalysisResult['subtitleTracks']
+}
 
 // Containers may omit an explicitly undetermined language tag. Preserve
 // language identity, not the container-specific spelling of "untagged".

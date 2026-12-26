@@ -1,8 +1,7 @@
-import type { OptimizationEncoderPolicy } from '../../../shared/optimizationEncoderPolicies'
 import type { APP_CONFIG } from '@main/config'
 import type { GpuInfo } from '../utils/GpuDetector'
 import { ENCODER_PROBES, getHardwareEncoder, type DeclaredPresetDomains, type DeclaredCqDomains } from '../TranscodingCapabilities'
-import { OPTIMIZATION_VIDEO_CODECS, getOptimizationVideoCodec, playbackProfileSupportsOptimizationCodec, type OptimizationVideoCodec } from './OptimizationCodecPolicy'
+import { OPTIMIZATION_VIDEO_CODECS, getOptimizationVideoCodec, type OptimizationVideoCodec } from './OptimizationCodecPolicy'
 
 export const OPTIMSTREAM_ENCODER_CONTROLS = {
   'lookahead-off': { encoders: ['nvenc_h265', 'nvenc_av1'], flag: '-rc-lookahead', value: '0', conflictGroup: undefined },
@@ -330,10 +329,6 @@ export interface OptimizationEncoderAvailability {
   deviceEncoders: Readonly<Record<string, readonly string[]>>
   declaredPresetDomains?: DeclaredPresetDomains
   declaredCqDomains?: DeclaredCqDomains
-  selectedGpuId?: string | null
-  encoderPolicy?: OptimizationEncoderPolicy | ''
-  playbackCodecs?: readonly string[]
-  playbackPolicy?: string
 }
 
 /** One capability-filtered device catalogue for UI, production search and calibration. */
@@ -361,49 +356,4 @@ export function verifiedOptimizationDevices(codec: OptimizationVideoCodec, input
     if (encoder && supportsMeasuredOptimizationEncoder(encoder) && input.deviceEncoders[gpu.id]?.includes(encoder)) add(encoder, gpu.id)
   }
   return devices
-}
-
-export function availableOptimizationEncoders(codec: OptimizationVideoCodec, input: OptimizationEncoderAvailability): {
-  software: boolean
-  hardware: boolean
-  selectedHardware: boolean
-} {
-  const devices = verifiedOptimizationDevices(codec, input)
-  return {
-    software: devices.some(device => device.gpuId === undefined),
-    hardware: devices.some(device => device.gpuId !== undefined),
-    selectedHardware: devices.some(device => device.gpuId !== undefined && device.gpuId === input.selectedGpuId),
-  }
-}
-
-/** One policy for library-wide, series and individual-file optimization choices. */
-export function supportedOptimizationCodecs(input: OptimizationEncoderAvailability): OptimizationVideoCodec[] {
-  return OPTIMIZATION_VIDEO_CODECS.map(codec => codec.value).filter(codec => {
-    if (input.playbackPolicy !== 'allow-transcoding' && !playbackProfileSupportsOptimizationCodec(codec, input.playbackCodecs)) return false
-    const encoders = availableOptimizationEncoders(codec, input)
-    if (input.encoderPolicy === 'software') return encoders.software
-    if (input.encoderPolicy === 'hardware') return encoders.selectedHardware
-    return encoders.software || encoders.hardware
-  })
-}
-
-export function unsupportedOptimizationCodecReason(
-  codec: OptimizationVideoCodec,
-  input: OptimizationEncoderAvailability & {
-    capabilitiesLoaded: boolean
-    playbackTargetName?: string
-    selectedGpuName?: string
-  },
-): string | undefined {
-  if (supportedOptimizationCodecs(input).includes(codec)) return undefined
-  if (input.playbackPolicy !== 'allow-transcoding' && !playbackProfileSupportsOptimizationCodec(codec, input.playbackCodecs)) {
-    return `Not supported by ${input.playbackTargetName ?? 'the selected playback target'}.`
-  }
-  if (!input.capabilitiesLoaded) return 'Checking encoder support.'
-  const label = getOptimizationVideoCodec(codec).shortLabel
-  if (input.encoderPolicy === 'software') return `Software encoding for ${label} is unavailable.`
-  if (input.encoderPolicy === 'hardware') return input.selectedGpuName
-    ? `${input.selectedGpuName} cannot encode ${label} with validated measured optimization.`
-    : `Choose a GPU with validated ${label} encoding support.`
-  return `No validated ${label} encoder is available.`
 }
