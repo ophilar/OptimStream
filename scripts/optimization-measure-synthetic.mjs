@@ -2368,8 +2368,8 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       sourceIdentity,...(sourceNoise?{sourceNoise}:{}),qualityAcceptance:{evaluated:false},measurements:[],
       ...(modules.options.solverKind==='anchored-replacement-experimental'?{sourceBytes:Number(input.size),durationSeconds:analysis.durationMs/1000,
         recommendations:[],recommendationUnavailableReason:scoringEligibility.code,
-        recommendationRoles:anchoredRecommendationRoles(undefined,scoringEligibility.code)}:{
-        qualityChoices:policy.summarizeMeasuredOptimizationQualityChoices({candidates:[],complete:false,unavailableReason:'unsupported-scoring-domain'})}),
+        recommendationRoles:anchoredRecommendationRoles(undefined,scoringEligibility.code)}:
+        (!selection?{qualityChoices:policy.summarizeMeasuredOptimizationQualityChoices({candidates:[],complete:false,unavailableReason:'unsupported-scoring-domain'})}:{})),
       ...(output?{encoding:{status:'not-qualified'}}:{})}
   }
   if (metricBasis && (metricBasis.domain === 'hdr10') !== (['HDR10', 'PQ'].includes(analysis.video.hdrFormat))) {
@@ -2382,7 +2382,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     return {evidenceKind:'local-file-samples',decision:'unsupported-scoring-domain',
       scoringEligibility:{domain:'hdr10',code:'unsupported-hdr10-domain',message:'Native HDR10 requires anchored discovery and calibrated selected execution'},
       sourceIdentity,qualityAcceptance:{evaluated:false},measurements:[],
-      qualityChoices:policy.summarizeMeasuredOptimizationQualityChoices({candidates:[],complete:false,unavailableReason:'unsupported-scoring-domain'}),
+      ...(!selection?{qualityChoices:policy.summarizeMeasuredOptimizationQualityChoices({candidates:[],complete:false,unavailableReason:'unsupported-scoring-domain'})}:{}),
       ...(output?{encoding:{status:'not-qualified'}}:{})}
   }
   const nativeMetric= isNativeVmafModel(metricBasis?.model)
@@ -6367,10 +6367,10 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     const selectionReceipts=[]
     const choiceOptions={candidates:measured,complete:!partialSearch,sourceSize:Number(input.size),
       sourceDurationSeconds:analysis.durationMs/1000,nonVideoBytesPerSecond:retainedBytesPerSecond,
-      maximumVideoBytesPerSecond:maximumOutputBytesPerSecond,...(selection?{searchedProfile:qualityProfile}:{})}
+      maximumVideoBytesPerSecond:maximumOutputBytesPerSecond}
     // The anchored recommendation set owns all ordinary discovery choices.
     // The isolated legacy review contract alone retains profile choices.
-    let qualityChoices=anchoredSolver?undefined:policy.summarizeMeasuredOptimizationQualityChoices(choiceOptions)
+    let qualityChoices=anchoredSolver||selection?undefined:policy.summarizeMeasuredOptimizationQualityChoices(choiceOptions)
     if(executionApproval?.status==='validated'&&!selection&&!output){
       const prepared=stagingDiscovery?sealedReceipts:await sealQualifiedPanel(recommendationPanel,executionApproval)
       if(prepared.length===executionApproval.keys.length&&new Set(prepared.map(receipt=>receipt.candidateKey)).size===executionApproval.keys.length&&
