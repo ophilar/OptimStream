@@ -3060,7 +3060,8 @@ test('warm committed finalist panel takes priority over control contrast without
 })
 
 test('qualified independent staged panel finalizes before optional reserve reentry',async()=>{
-  const {recycleProgressiveAuditReserve}=await import('../src/main/services/OptimizationFinalistValidation.mjs')
+  const {recycleProgressiveAuditReserve,finalistReentryAction,hasSealedFinalistPanel}=await import('../src/main/services/OptimizationFinalistValidation.mjs')
+  const {selectRecommendationAction}=await import('../src/main/services/OptimStreamRecommendationSet.mjs')
   const {evaluateAuditedStagingApproval}=await import('./optimstream-adaptive-calibration.mjs')
   const budget=createOptimizationTimeBudget(600000,{evidenceDrivenReserve:true})
   const deadline=budget.totalDeadline
@@ -3091,6 +3092,30 @@ test('qualified independent staged panel finalizes before optional reserve reent
   budget.reserveForFinalists(38517)
   const partial={...state,panel:{status:'panel-incomplete'},stagingApproval:unqualified}
   assert.equal(await recycleProgressiveAuditReserve(budget,partial,()=>{throw Error('partial panel reopened tuning')}),partial)
+  // Actual SEARCH102 BSG: a complete rejected panel and a priced next probe;
+  // missing first-admission recourse is not a rejection of that nomination.
+  const rejected={panel:{status:'panel-observed',set:{keys:[]},prefixes:[{blocks:3}]},
+    stagingApproval:unqualified,sealedReceipts:[],blockedByReserve:true,settledAudits:3}
+  const probe={kind:'probe',costSeconds:5.326579759366453,gainPerSecond:.00013778881113121904}
+  const cached=createOptimizationTimeBudget(600000,{evidenceDrivenReserve:true})
+  const originalSignal=cached.searchSignal,originalDeadline=cached.totalDeadline
+  let cachedCycles=0
+  const cachedResult=await recycleProgressiveAuditReserve(cached,rejected,previous=>{
+    cachedCycles++
+    assert.equal(cached.searchSignal,originalSignal)
+    assert.equal(cached.totalDeadline,originalDeadline)
+    assert.equal(selectRecommendationAction({probe,remainingSeconds:581.453,allowColdLearning:!hasSealedFinalistPanel(previous)}),probe)
+    assert.equal(finalistReentryAction(previous,false,false),false)
+    assert.equal(finalistReentryAction(previous,'defer-to-finalists',false),'defer-to-finalists')
+    return previous // no new audit evidence cannot trigger another cache-only cycle
+  })
+  assert.equal(cachedCycles,1);assert.equal(cachedResult,rejected)
+  const sealed={...state,sealedReceipts:panel.set.keys.map(candidateKey=>({candidateKey}))}
+  assert.equal(hasSealedFinalistPanel(sealed),true)
+  assert.equal(finalistReentryAction(sealed,false,false),'return-audited-finalists')
+  assert.equal(finalistReentryAction(sealed,false,true),false)
+  assert.equal(finalistReentryAction(sealed,'defer-to-finalists',false),'return-audited-finalists')
+  assert.equal(finalistReentryAction(sealed,true,false),true)
 })
 
 test('sealed staged results may resume the original reserve but are not replaced by worse or incomparable panels',async()=>{

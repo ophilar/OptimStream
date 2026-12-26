@@ -133,7 +133,10 @@ export async function recycleProgressiveAuditReserve(budget,state,runCycle){
   while(state.blockedByReserve&&state.panel?.status==='panel-observed'&&
       (state.stagingApproval?.status!=='validated'||hasSealedFinalistPanel(state))){
     const releasedReserveMs=budget.reserveMs
-    if(!budget.resumeTuningAfterAudit(hasSealedFinalistPanel(state)))break
+    // A completely settled rejected panel may be fully cached. The loop's
+    // completion/approval checks and strictly new audit evidence guard apply
+    // equally when no physical reserve was needed.
+    if(!budget.resumeTuningAfterAudit(true))break
     const next=await runCycle(state,{releasedReserveMs,remainingMs:Math.max(0,budget.tuningDeadline-performance.now())})
     const newAuditEvidence=next.settledAudits>state.settledAudits
     state=next
@@ -752,6 +755,13 @@ export function hasSealedFinalistPanel(state) {
     Array.isArray(receipts)&&receipts.length===keys.length&&new Set(keys).size===keys.length&&
     new Set(receipts.map(receipt=>receipt.candidateKey)).size===keys.length&&
     keys.every(key=>receipts.some(receipt=>receipt.candidateKey===key))
+}
+
+/** Only an actually sealed panel may turn missing optional recourse into a
+ * terminal handoff. A rejected panel owns no recommendations to return. */
+export function finalistReentryAction(state,action,probeSelected){
+  return hasSealedFinalistPanel(state)&&(action==='defer-to-finalists'||!action&&!probeSelected)
+    ?'return-audited-finalists':action
 }
 
 /** Re-select from the union of already independently qualified candidates.
