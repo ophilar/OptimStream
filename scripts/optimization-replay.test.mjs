@@ -8,7 +8,7 @@ import { createHash } from 'node:crypto'
 import { StreamByteAccumulator } from '../src/main/services/transcoding/StreamByteAccounting.ts'
 import { planNextRefinedTuningWindows, planExpandedTuningWindows } from '../src/main/services/transcoding/MeasuredSamplePlan.ts'
 import { createNestedFidelityProgression, measuredRecommendationSet, evaluateJointActionEconomics, jointSearchCompletion } from '../src/main/services/OptimStreamRecommendationSet.mjs'
-import { requestErrorEnvelope, productionRequest } from '../src/shared/optimstream-protocol.mjs'
+import { requestErrorEnvelope, productionRequest, validateAnchoredDiscoveryReport } from '../src/shared/optimstream-protocol.mjs'
 import { nativeOptimStreamCacheDirectory, resolveOptimStreamStorage } from '../src/main/services/transcoding/OptimStreamDataDirectory.mjs'
 import { closeSync, openSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, rmdirSync, writeFileSync, statSync, symlinkSync } from 'node:fs'
 import os from 'node:os'
@@ -1501,45 +1501,109 @@ test('ordinary short AVI uses descriptor decoding and verified native scoring re
   }finally{rmSync(dir,{recursive:true,force:true})}
 })
 
-test('public file CLI scans and samples its explicit input without writing media; folder reports skips and failure', {
-  skip: process.env.TOTALITY_FFMPEG_SMOKE !== '1' && 'set TOTALITY_FFMPEG_SMOKE=1 for the real FFmpeg smoke',
-}, async () => {
+const publicCliSmokeSkip=process.env.TOTALITY_FFMPEG_SMOKE !== '1' && 'set TOTALITY_FFMPEG_SMOKE=1 for the real FFmpeg smoke'
+
+async function withPublicCliSmokeFixture(includeFolder,run){
   const temp = mkdtempSync(path.join(os.tmpdir(), 'totality-cli-test-'))
   const fixture = path.join(temp, 'a sample.mkv'), bad = path.join(temp, 'z unreadable.mkv')
   const good2 = path.join(temp, 'b clip.mkv')
   const skipFile = path.join(temp, 'readme.txt')
   const nested = path.join(temp, 'nested')
+  const evidenceDirectory=process.env.OPTIMSTREAM_PUBLIC_SMOKE_EVIDENCE_DIR
+  if(evidenceDirectory!==undefined)assert.ok(path.isAbsolute(evidenceDirectory),'Smoke evidence directory must be explicit and absolute')
+  const retainSyntheticReceipt=(stage,result)=>{
+    if(!evidenceDirectory)return
+    // These are only the synthetic fixture's process receipts. Preserve them
+    // before asserting anything, outside its disposable media workspace.
+    writeFileSync(path.join(evidenceDirectory,stage+'-stdout.raw'),result.stdout??'',{flag:'wx'})
+    writeFileSync(path.join(evidenceDirectory,stage+'-stderr.raw'),result.stderr??'',{flag:'wx'})
+    writeFileSync(path.join(evidenceDirectory,stage+'-status.json'),JSON.stringify({
+      status:result.status,signal:result.signal,error:result.error?.message
+    }),{flag:'wx'})
+  }
   try {
     const generated = spawnSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=size=320x240:rate=4,setparams=range=limited:color_primaries=bt709:color_trc=bt709:colorspace=bt709',
       '-t', '2', '-c:v', 'ffv1', '-threads', '1', fixture], { encoding: 'utf8', timeout: 30000 })
     assert.equal(generated.status, 0, generated.stderr)
-    const second = spawnSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'smptebars=size=320x240:rate=4,setparams=range=limited:color_primaries=bt709:color_trc=bt709:colorspace=bt709',
-      '-t', '2', '-c:v', 'ffv1', '-threads', '1', good2], { encoding: 'utf8', timeout: 30000 })
-    assert.equal(second.status, 0, second.stderr)
+    if(includeFolder){
+      const second = spawnSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'smptebars=size=320x240:rate=4,setparams=range=limited:color_primaries=bt709:color_trc=bt709:colorspace=bt709',
+        '-t', '2', '-c:v', 'ffv1', '-threads', '1', good2], { encoding: 'utf8', timeout: 30000 })
+      assert.equal(second.status, 0, second.stderr)
+      writeFileSync(bad, 'not a movie')
+      writeFileSync(skipFile, 'ignored')
+    }
     const original = readFileSync(fixture)
-    writeFileSync(bad, 'not a movie')
-    writeFileSync(skipFile, 'ignored')
+    const original2=includeFolder?readFileSync(good2):undefined
     mkdirSync(nested)
     const timeout = 90_000
     const isolatedHome = directory => ({ APPDATA: directory, LOCALAPPDATA: directory, HOME: directory, XDG_CONFIG_HOME: directory, XDG_CACHE_HOME: directory, TOTALITY_OPTIMSTREAM_DATA_DIR: '', OPTIMSTREAM_DATA_DIR: '' })
     const env = { ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(temp|tmp|tmpdir|appdata|home|xdg_config_home)$/i.test(key))),
       ...isolatedHome(nested), TEMP: temp, TMP: temp, TMPDIR: temp, TOTALITY_USER_DATA_DIR: nested }
+    return await run({fixture,good2,bad,nested,temp,original,original2,env,timeout,isolatedHome,retainSyntheticReceipt})
+  } finally {
+    for (const file of [fixture, good2, bad, skipFile]) rmSync(file, { force: true })
+    rmSync(nested, { recursive: true, force: true })
+    rmdirSync(temp)
+  }
+}
+
+test('public file CLI scans and samples its explicit input without writing media; legacy review retains samples', {
+  skip:publicCliSmokeSkip,
+},()=>withPublicCliSmokeFixture(false,async({fixture,original,nested,temp,env,timeout,retainSyntheticReceipt})=>{
     const expected = await resolveOptimStreamSourceIdentity(fixture)
     // This is a real scored-media smoke, not a speed qualification. Leave
     // time for native device admission to finish before asserting scores.
     const file = runResearch(['--measure-file', fixture, '--expected-source-key', expected.key, '--timeout-seconds', '30', '--trace-search'], { env, timeout })
+    retainSyntheticReceipt('file-discovery',file)
     assert.ok([0, 2].includes(file.status), file.stderr)
     const measured = JSON.parse(file.stdout)
+    const description=JSON.stringify({decision:measured.decision,qualification:measured.recommendationQualification,
+      finalist:measured.finalistValidation?.status,reason:measured.recommendationUnavailableReason,partial:measured.partial})
+    assert.doesNotThrow(()=>validateAnchoredDiscoveryReport(measured,expected.key),description)
+    assert.equal(file.status,optimizationResultExitCode(measured),description)
     assert.equal(measured.evidenceKind, 'local-file-sample')
     assert.equal(measured.solverKind, 'anchored-replacement-experimental')
     assert.equal(measured.encoderPolicy, 'automatic')
     assert.deepEqual(measured.targetCodecs.toSorted(), ['av1', 'hevc'])
     assert.equal(measured.hardwareMeasured, measured.measurements.some(row => row.gpuId !== undefined))
     assert.equal(Object.hasOwn(measured, 'sourceNoise'), false)
-    assert.ok(['observed-no-qualification', 'insufficient-validation', 'search-incomplete-no-sample-qualifier'].includes(measured.decision))
+    const receipts=measured.selectionReceipts??[]
+    assert.equal(measured.encoding,undefined,description)
     assert.equal(measured.scoringEvidence.model, 'vmaf_v1.0.16_3d0h')
     assert.equal(measured.qualityAcceptance.evaluated, false)
-    assert.equal(measured.selected, undefined)
+    if(receipts.length){
+      assert.equal(measured.decision,'audited-staging-recommendation',description)
+      assert.equal(measured.finalistValidation?.status,'validated',description)
+      assert.ok(measured.selected,description)
+      assert.equal(candidateEncodingKey(measured.selected),receipts[0].candidateKey,description)
+    }else if(!measured.recommendations.length){
+      assert.equal(measured.selected,undefined,description)
+      if(measured.decision==='observed-no-qualification'){
+        // The canonical validator has checked actual finite exhaustion.
+        assert.equal(file.status,0,description)
+      }else{
+        assert.equal(measured.decision,'insufficient-validation',description)
+        assert.equal(file.status,2,description)
+      }
+    }else{
+      // Unsealed rows are informative sample/audit evidence, never executable.
+      assert.equal(measured.finalistValidation?.status,'insufficient-validation',description)
+      assert.equal(file.status,2,description)
+      const first=measured.recommendations[0]
+      if(first.qualification==='relative-sample-recommendation'){
+        assert.equal(measured.decision,'sample-relative-recommendation',description)
+        assert.ok(measured.recommendations.every(row=>row.qualification==='relative-sample-recommendation'&&
+          measured.measurements.some(witness=>candidateEncodingKey(witness)===row.candidateKey&&witness.incompleteMeasurement!==true)),description)
+        assert.equal(measured.selected,undefined,description)
+      }else{
+        assert.ok(['independently-measured-relative-recommendation','adaptively-audited-relative-recommendation'].includes(first.qualification),description)
+        const expectedDecision=measured.finalistValidation.reason==='qualified-selection-receipt-unavailable'?
+          'insufficient-validation':first.qualification
+        assert.equal(measured.decision,expectedDecision,description)
+        assert.ok(measured.selected,description)
+        assert.equal(candidateEncodingKey(measured.selected),first.candidateKey,description)
+      }
+    }
     assert.ok(measured.observationChart.length > 0)
     assert.ok(Array.isArray(measured.observedFrontier))
     assert.deepEqual(measured.samplePlan.samplePositions, [0.1, 0.5, 0.9])
@@ -1562,6 +1626,9 @@ test('public file CLI scans and samples its explicit input without writing media
     // Require decision evidence for the probes it actually dispatched.
     const probes = trace.filter(row => row.event === 'probe-start')
     assert.ok(probes.length > 0)
+    const attemptedKeys = new Set(probes.map(probe => candidateEncodingKey(probe.point)))
+    assert.equal(attemptedKeys.size, measured.catalogueCoverage.attempted)
+    assert.equal(new Set(measured.measurements.map(candidateEncodingKey)).size, measured.measurements.length)
     for (const probe of probes) {
       const choice = trace.slice(0, trace.indexOf(probe)).findLast(row =>
         row.event === 'search-choice' && row.point &&
@@ -1580,11 +1647,15 @@ test('public file CLI scans and samples its explicit input without writing media
     assert.ok(trace.findIndex(row => row.event === 'sample-scores') < trace.findIndex(row => row.event === 'probe-result'))
     const complete = trace.flatMap(row => row.event === 'probe-result' && row.phase === 'tuning' ? row.scores : [])
     assert.deepEqual(complete, compactComparisonReport({ measurements: measured.measurements }).measurements)
+    const tuningResults = trace.filter(row => row.event === 'probe-result' && row.phase === 'tuning')
+    assert.equal(tuningResults.length, measured.measurements.length)
+    assert.ok(tuningResults.every(row => row.tuningWindowEvidence?.plannedSlots === measured.samplePlan.samplePositions.length &&
+      row.tuningWindowEvidence.recordedSlots === row.tuningWindowEvidence.bindings.length &&
+      row.tuningWindowEvidence.timingRows.length === row.tuningWindowEvidence.recordedSlots))
     const stop = trace.find(row => row.event === 'search-stop')
     assert.ok(stop?.reason && stop.stopping?.reason, 'A bounded run must explain why it stopped')
     assert.equal(stop.reason, measured.catalogueCoverage.stop)
     assert.equal(stop.attempted, measured.catalogueCoverage.attempted)
-    assert.equal(stop.attempted, probes.length)
     assert.equal(trace.at(-1).decision, measured.decision)
     assert.ok(!file.stderr.includes(temp))
     // Real-media review must retain its scored samples even when the short
@@ -1596,6 +1667,7 @@ test('public file CLI scans and samples its explicit input without writing media
         videoRateCeiling: original.length / 2, timeoutSeconds: 30,
       }),
     })
+    retainSyntheticReceipt('legacy-review',review)
     assert.ok([0, 2].includes(review.status), review.stderr)
     const retained = JSON.parse(review.stdout).report
     assert.equal(retained.measurementCache.reused, 0)
@@ -1625,15 +1697,29 @@ test('public file CLI scans and samples its explicit input without writing media
     assert.ok(retained.measurements.length > 0)
     assert.ok(retained.measurements.every(candidate => candidate.samplePaths?.every(file => retainedPaths.has(file))))
     assert.deepEqual(readFileSync(fixture), original)
+ }))
+
+test('public folder CLI scans and samples native files; blocked store fails without writing media', {
+  skip:publicCliSmokeSkip,
+},()=>withPublicCliSmokeFixture(true,async({fixture,good2,bad,temp,original,original2,env,timeout,isolatedHome,retainSyntheticReceipt})=>{
     const folder = runResearch(['--measure-folder', temp, '--timeout-seconds', '8'], { env, timeout })
+    retainSyntheticReceipt('folder-discovery',folder)
     assert.ok([0,2].includes(folder.status),folder.stderr)
     assert.ok(!folder.stderr.includes('{"trace":"optimstream"'))
     const summary = JSON.parse(folder.stdout)
     assert.equal(folder.status,optimizationResultExitCode(summary))
     assert.equal(summary.hardwareCapabilityQueries, 1)
-    const folderReports = summary.results.filter(row => row.status === 'measured').map(row => row.result)
-    assert.ok(folderReports.every(report => report.solverKind === 'anchored-replacement-experimental'))
-    const snapshots = folderReports.map(report => report.hardwareSnapshotFingerprint)
+    const folderEntries=summary.results.filter(row=>row.status==='measured')
+    const expectedKeys=new Map(await Promise.all([fixture,good2].map(async source=>[
+      path.basename(source),(await resolveOptimStreamSourceIdentity(source)).key])))
+    for(const {name,result:report} of folderEntries){
+      assert.equal(report.solverKind,'anchored-replacement-experimental')
+      assert.ok(expectedKeys.has(name))
+      assert.doesNotThrow(()=>validateAnchoredDiscoveryReport(report,expectedKeys.get(name)),JSON.stringify({
+        decision:report.decision,qualification:report.recommendationQualification,partial:report.partial
+      }))
+    }
+    const snapshots = folderEntries.map(({result:report})=>report.hardwareSnapshotFingerprint)
     assert.equal(snapshots.length, 2)
     assert.equal(snapshots[0], snapshots[1])
     assert.deepEqual(summary.results.map(row => [row.name, row.status]), [
@@ -1643,17 +1729,14 @@ test('public file CLI scans and samples its explicit input without writing media
     // A regular file blocking that root must fail before a new search.
     const withoutCache = runResearch(['--measure-file', fixture, '--timeout-seconds', '3'],
       { env: { ...env, ...isolatedHome(bad) }, timeout })
+    retainSyntheticReceipt('blocked-store',withoutCache)
     assert.equal(withoutCache.status, 1)
     assert.match(withoutCache.stderr, /ENOTDIR|Could not read OptimStream observations/)
     assert.equal(withoutCache.stdout.trim(), '')
     assert.deepEqual(readFileSync(fixture), original)
+    assert.deepEqual(readFileSync(good2), original2)
     assert.deepEqual(readdirSync(temp).sort(), ['a sample.mkv', 'b clip.mkv', 'nested', 'readme.txt', 'z unreadable.mkv'])
-  } finally {
-    for (const file of [fixture, good2, bad, skipFile]) rmSync(file, { force: true })
-    rmSync(nested, { recursive: true, force: true })
-    rmdirSync(temp)
-  }
-})
+ }))
 
 test('OptimStream replay counts recorded probe wall time and preserves playback blockers', async () => {
   const point = quality => ({ encoder: 'x265', preset: 'medium', quality })
