@@ -12,7 +12,7 @@
     "node": ">=24"
   },
   "scripts": {
-    "setup": "node scripts/setup-fluxcommon.mjs && npm install",
+    "setup": "node scripts/setup-fluxcommon.mjs && npm ci",
     "start": "node scripts/optimization-replay.mjs",
     "validate:vmafx-bundle": "node scripts/validate-vmafx-bundle.mjs",
     "test": "vitest run && npm run test:benchmark",

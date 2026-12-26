@@ -20,6 +20,14 @@ optimstream --request request.json
 npm test
 ```
 
+For a reproducible clean checkout install, run `npm run setup` from the repository
+root. It verifies the clean pinned FluxCommon checkout at revision
+`c13a38fea67d6b93511d32d9c13f53e6f0217d09`, then installs the committed
+`package-lock.json` with `npm ci`. The private CLI distribution is the checkout
+itself; `npm link` is only a local convenience and does not publish or fetch a
+different package. To smoke-test the installed command without media, run
+`optimstream --version` and confirm it reports `{"name":"OptimStream","protocolVersion":2}`.
+
 The JSON request interface uses protocol version 2 and validates against the [public request schema](src/shared/optimstream-protocol.mjs). A minimal request is `{"protocolVersion":2,"sourcePath":"/absolute/input.mkv"}`. This discovers recommendations only; it never starts a full-file output encode. To stage an audited choice, submit a separate protocol-2 `encode-selection` request with its selection receipt and a distinct output path. Legacy direct-output requests retain their explicit `outputPath` contract. Input is read-only. Live discovery and research use local filesystem identity, with no full-source content hashing. This does not replace frame or output integrity checks. Protocol 2 requires a coordinated Totality adapter migration; keep the existing installed protocol 1 executable for the current desktop review route until cutover. The engine returns JSON and exit codes 0 (complete), 1 (error), or 2 (incomplete evidence). JSON request failures include a versioned `{protocolVersion, operation, error: {kind, message}}` terminal envelope; structured progress and terminal status always go to stderr, including supervised calls; stdout carries the protocol receipt. To obtain or validate the canonical local file identity without media probing, use `{"protocolVersion":2,"operation":"identify-source","sourcePath":"/absolute/input.mkv"}` (optionally supply `expectedSourceKey`).
 
 For native 8-bit 4:2:0, FFmpeg reports full range as yuv420p with pc range or as the equivalent yuvj420p. OptimStream uses the same layout and explicit range for both, rejects contradictory metadata, and checks the decoded reference and output. This does not change the eligibility rules for other color domains.
