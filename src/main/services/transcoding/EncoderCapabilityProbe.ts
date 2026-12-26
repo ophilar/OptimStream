@@ -92,17 +92,12 @@ export class FfmpegEncoderCapabilityProbe implements EncoderCapabilityProbe {
   constructor(private readonly environment: EncoderCapabilityEnvironment) {}
 
   async discover(options: EncoderProbeOptions, cacheFresh: boolean): Promise<GpuInfo[]> {
-    return this.resolveGpuEncoderDevices(await this.detectGpus(options, cacheFresh))
-  }
-
-  private async detectGpus(options: { refresh?: boolean; verifyEnvironment?: boolean }, cacheFresh: boolean): Promise<GpuInfo[]> {
-    const refresh = options.refresh || options.verifyEnvironment || !cacheFresh
     if (process.platform === 'win32') {
       const ffmpegPath = this.environment.getFFmpegPath()
       if (!ffmpegPath) throw new Error('FFmpeg path is unavailable for Windows GPU discovery')
-      return this.detectWindowsGpusWithFfmpeg(ffmpegPath)
+      return this.resolveGpuEncoderDevices(await this.detectWindowsGpusWithFfmpeg(ffmpegPath))
     }
-    return GpuDetector.detectGpus({ refresh })
+    return this.resolveGpuEncoderDevices(await GpuDetector.detectGpus())
   }
 
   private async detectWindowsGpusWithFfmpeg(ffmpegPath: string): Promise<GpuInfo[]> {

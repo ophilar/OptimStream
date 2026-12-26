@@ -21,7 +21,7 @@ export type GpuEncoderDeviceSelector =
   | { kind: 'drm'; path: string }
 
 export class GpuDetector {
-  static async detectGpus(_options: { refresh?: boolean } = {}): Promise<GpuInfo[]> {
+  static async detectGpus(): Promise<GpuInfo[]> {
     const platform = process.platform
     const gpus: GpuInfo[] = []
 
@@ -77,10 +77,6 @@ export class GpuDetector {
     }
 
     return gpus
-  }
-
-  static clearCache(): void {
-    // Compatibility no-op. Snapshot ownership belongs to TranscodingService.
   }
 
   private static async detectRenderDevices(): Promise<Map<string, string>> {

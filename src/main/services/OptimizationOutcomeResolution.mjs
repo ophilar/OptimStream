@@ -74,22 +74,6 @@ export function createOptimizationOutcomeResolution({
   })
 }
 
-export function outcomeResolutionKey(resolution) {
-  if (!resolution || resolution.version !== 1) return undefined
-  return JSON.stringify([
-    resolution.qualityMean, resolution.qualityP5,
-    resolution.savingsAbsoluteBytes, resolution.savingsRelative,
-    resolution.encodeTimeAbsoluteSeconds, resolution.encodeTimeRelative,
-    resolution.sourceBytes, resolution.sourceDurationSeconds,
-    resolution.policyId,
-  ])
-}
-
-export function meaningfulDifference(a, b, epsilon) {
-  if (![a, b, epsilon].every(Number.isFinite) || epsilon <= 0) return undefined
-  return Math.abs(a - b) >= epsilon
-}
-
 export function minimumMeaningfulSavingsBytes(sourceBytes, resolution) {
   if (!resolution || !Number.isFinite(resolution.savingsAbsoluteBytes) || !Number.isFinite(resolution.savingsRelative) ||
       !Number.isFinite(sourceBytes) || sourceBytes <= 0) return undefined
@@ -120,24 +104,6 @@ export function meaningfulQualityDifference({ beforeMean, afterMean, beforeP5, a
   if (!resolution || ![beforeMean, afterMean, beforeP5, afterP5].every(Number.isFinite)) return undefined
   return Math.abs(afterMean - beforeMean) >= resolution.qualityMean ||
     Math.abs(afterP5 - beforeP5) >= resolution.qualityP5
-}
-
-/**
- * Convert an outcome into a maximize-oriented vector. Quality is normalized to
- * the VMAF range, savings is a fraction, and effort is a maximize-oriented
- * ratio against the source duration.
- */
-export function outcomeVector({ mean, p5, outputBytes, sourceBytes, effortSeconds, sourceDurationSeconds }) {
-  if (![mean, p5, outputBytes, sourceBytes].every(Number.isFinite) || sourceBytes <= 0 ||
-      mean < 0 || mean > 100 || p5 < 0 || p5 > 100 || outputBytes <= 0)
-    return undefined
-  const vector = [mean / 100, p5 / 100, 1 - outputBytes / sourceBytes]
-  if (effortSeconds !== undefined) {
-    if (!Number.isFinite(effortSeconds) || effortSeconds <= 0 ||
-        !Number.isFinite(sourceDurationSeconds) || sourceDurationSeconds <= 0) return undefined
-    vector.push(1 - effortSeconds / sourceDurationSeconds)
-  }
-  return vector
 }
 
 /** A candidate contributes only when it crosses the supplied resolution. */

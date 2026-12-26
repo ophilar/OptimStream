@@ -17,7 +17,7 @@ import type { MeasurementSourcePreparation } from './MeasuredOptimizationService
 import type { MediaItem } from '@main/types/database'
 import { normalizeVideoCodec } from './MediaNormalizer'
 import { OPTIMIZATION_QUALITY_PROFILES, OPTIMIZATION_QUALITY_PROFILE_LABELS, type OptimizationQualityProfile } from '../../shared/optimizationQualityProfiles'
-import { projectMeasuredOutputBytes, projectMeasuredSavingsBytes } from './OptimizationSavingsService'
+import { projectMeasuredOutputBytes } from './OptimizationSavingsService'
 import { candidateDeviceKey, candidateFamilyKey, candidateEncodingKey } from './transcoding/OptimStreamSourceIdentity.mjs'
 import { meetsPrimaryQualityGate, recommendationQuality, recommendationVideoRate, projectedContainerBytes } from './OptimStreamRecommendationSet.mjs'
 export { candidateDeviceKey, candidateFamilyKey, candidateEncodingKey } from './transcoding/OptimStreamSourceIdentity.mjs'
@@ -1795,7 +1795,7 @@ export function summarizeMeasuredOptimizationQualityChoices(options: {
       })
       const sampleOutputBytes = candidate.outputBytes + nonVideoBytesPerSecond * candidate.sampledDurationSeconds
       const estimatedOutputBytes = projectMeasuredOutputBytes(sourceDurationSeconds, sampleOutputBytes, candidate.sampledDurationSeconds)
-      const estimatedSavingsBytes = projectMeasuredSavingsBytes(sourceSize, sourceDurationSeconds, sampleOutputBytes, candidate.sampledDurationSeconds)
+      const estimatedSavingsBytes = Math.min(sourceSize, Math.max(0, sourceSize - estimatedOutputBytes))
       const effort = measuredEncodeMillisecondsPerSecond(candidate)
       const structural = structuralVmafForRanking(candidate)
       return {

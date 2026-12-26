@@ -55,10 +55,6 @@ export function projectMeasuredOutputBytes(durationSeconds: number, sampleOutput
   return Math.round(sampleOutputBytes / sampleDurationSeconds * durationSeconds)
 }
 
-export function projectMeasuredSavingsBytes(sourceBytes: number, durationSeconds: number, sampleOutputBytes: number, sampleDurationSeconds: number): number {
-  return Math.min(sourceBytes, Math.max(0, sourceBytes - projectMeasuredOutputBytes(durationSeconds, sampleOutputBytes, sampleDurationSeconds)))
-}
-
 export function projectSavingsRate(calibratedSourceBytes: number, calibratedSavingsBytes: number, targetSourceBytes: number): number {
   return Math.round(targetSourceBytes * calibratedSavingsBytes / calibratedSourceBytes)
 }
