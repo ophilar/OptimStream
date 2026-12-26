@@ -767,13 +767,17 @@ export function hasSealedFinalistPanel(state) {
 /** Only an actually sealed panel may turn missing optional recourse into a
  * terminal handoff. An exclusively lower-tier seal protects its receipt but
  * does not establish a high-tier incumbent. Keep the ordinary first-admission
- * nomination when its dispatch is priced; the caller's reserve and engine's
- * dispatch deadline remain authoritative. Explicit deferral still hands off. */
+ * nomination or the solver's already-selected pending observational coverage
+ * when its actual dispatch is priced. This is no inferred gain or convergence;
+ * the caller's reserve and engine's deadline remain authoritative. */
 export function finalistReentryAction(state,action,probeSelected,firstAdmission){
   if(!hasSealedFinalistPanel(state))return action
   const {decision,nomination}=firstAdmission??{}
+  const selectedCoverage=decision?.reason==='objective-coverage'&&
+    decision.acquisitionScope?.observationalCoverage?.selectedPending===true&&decision.point!==undefined&&
+    nomination?.points?.some(point=>candidateEncodingKey(point)===candidateEncodingKey(decision.point))
   const unresolvedHigh=action===false&&state.sealedReceipts.every(receipt=>receipt.recommendationTier==='space-saver')&&
-    decision?.reason!=='objective-no-time-fit'&&Boolean(decision?.recommendationPhase?.firstAdmissibleDiscovery)&&
+    decision?.reason!=='objective-no-time-fit'&&(Boolean(decision?.recommendationPhase?.firstAdmissibleDiscovery)||selectedCoverage)&&
     nomination?.points?.length>0&&nomination.dispatchEstimates?.length===nomination.points.length&&
     nomination.dispatchEstimates.every(ms=>Number.isFinite(ms)&&ms>0)
   return !unresolvedHigh&&(action==='defer-to-finalists'||!action&&!probeSelected)

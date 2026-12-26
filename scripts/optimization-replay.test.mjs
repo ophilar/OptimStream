@@ -3408,6 +3408,30 @@ test('qualified independent staged panel finalizes before optional reserve reent
     {...firstAdmission,nomination:{...firstAdmission.nomination,dispatchEstimates:[undefined]}},
     {...firstAdmission,nomination:{...firstAdmission.nomination,dispatchEstimates:[]}},
   ])assert.equal(finalistReentryAction(lowerOnly,false,false,input),'return-audited-finalists')
+  // Actual SEARCH105 warm trace: rejected high remains valid tuning evidence,
+  // so firstAdmissibleDiscovery is absent; lower-only seal, 2/5 observed lanes,
+  // existing selected pending proposal quoted 3.8817345 s. This fixture uses
+  // representative exact candidate identity (the progress trace omits it).
+  const point={encoder:'nvenc_h265',gpuId:'fixture-gpu',preset:'p1',quality:32,measuredBitDepth:8}
+  const coverage={decision:{reason:'objective-coverage',point,acquisitionScope:{stage:'control-contrast',
+    observationalCoverage:{admittedHardwareLanes:5,observedHardwareLanes:2,pendingUnobservedLanes:3,selectedPending:true}}},
+    nomination:{points:[{...point}],dispatchEstimates:[3881.7345103812033]}}
+  assert.equal(finalistReentryAction(lowerOnly,false,false,coverage),false)
+  assert.equal(finalistReentryAction(lowerOnly,'defer-to-finalists',false,coverage),'return-audited-finalists')
+  assert.equal(finalistReentryAction(sealed,false,false,coverage),'return-audited-finalists')
+  assert.equal(finalistReentryAction(mixed,false,false,coverage),'return-audited-finalists')
+  for(const input of [
+    {...coverage,decision:{...coverage.decision,reason:'objective-no-time-fit'}},
+    {...coverage,decision:{...coverage.decision,reason:'objective-improvement'}},
+    {...coverage,decision:{...coverage.decision,point:undefined}},
+    {...coverage,decision:{...coverage.decision,acquisitionScope:{...coverage.decision.acquisitionScope,
+      observationalCoverage:{...coverage.decision.acquisitionScope.observationalCoverage,selectedPending:undefined}}}},
+    {...coverage,nomination:{points:[{...point,quality:33}],dispatchEstimates:coverage.nomination.dispatchEstimates}},
+    {...coverage,nomination:{points:[],dispatchEstimates:[]}},
+    {...coverage,nomination:{points:coverage.nomination.points,dispatchEstimates:[undefined]}},
+    {...coverage,nomination:{points:coverage.nomination.points,dispatchEstimates:[0]}},
+    {...coverage,nomination:{points:coverage.nomination.points,dispatchEstimates:[]}},
+  ])assert.equal(finalistReentryAction(lowerOnly,false,false,input),'return-audited-finalists')
   const lowerBudget=createOptimizationTimeBudget(600000,{evidenceDrivenReserve:true})
   lowerBudget.reserveForFinalists(38517)
   const lowerDeadline=lowerBudget.totalDeadline
@@ -3417,6 +3441,7 @@ test('qualified independent staged panel finalizes before optional reserve reent
     assert.equal(previous,lowerOnly)
     assert.equal(lowerBudget.totalDeadline,lowerDeadline)
     assert.equal(finalistReentryAction(previous,false,false,firstAdmission),false)
+    assert.equal(finalistReentryAction(previous,false,false,coverage),false)
     // An operationally interrupted continuation that settled no new audit
     // keeps its previous receipt and cannot recycle the cached panel again.
     return {...previous,blockedByReserve:true,retainedCompletedPanel:true}
