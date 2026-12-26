@@ -176,6 +176,10 @@ export function qualifiedObservationBinding(row){
     ...(row.stratifiedPanelEvidence!==undefined?[row.stratifiedPanelEvidence]:[])]
 }
 
+export function qualifiedObservationFingerprint(audit,tuning){
+  return optimStreamMeasurementKey(['qualified-observations-v1',...[audit,tuning].map(qualifiedObservationBinding)])
+}
+
 // A new timing replicate must never replace the observation behind an approval.
 export function approvedAuditScope(panelScope,observationFingerprint,pinsTuning=false){
   return observationFingerprint===undefined?panelScope:
@@ -738,10 +742,12 @@ export async function persistQualifiedSelectionApprovals(store,approval,receipts
   if(approval?.status!=='validated'||!Array.isArray(keys)||!keys.length||
       receipts.length!==keys.length||new Set(receipts.map(row=>row.candidateKey)).size!==keys.length||
       !keys.every(key=>receipts.some(row=>row.candidateKey===key)))return []
-  const identities=receipts.map(receipt=>optimStreamMeasurementKey(selectionApprovalBinding(receipt)))
-  await store.recordSelectionApprovals(identities)
-  for(const identity of identities)
-    if(!await store.hasSelectionApproval(identity))throw new Error('Selected approval persistence could not be verified')
+  const identities=await store.recordSelectionApprovals(receipts)
+  for(const [index,identity] of identities.entries()){
+    const persisted=await store.readSelectionApproval(identity)
+    if(!persisted||JSON.stringify(selectionApprovalBinding(persisted))!==JSON.stringify(selectionApprovalBinding(receipts[index])))
+      throw new Error('Selected approval persistence could not be verified')
+  }
   await onSealed?.(receipts)
   return receipts
 }

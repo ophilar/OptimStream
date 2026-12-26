@@ -157,6 +157,15 @@ test('independent output quality uses the configured tier gate after finalist re
     assert.equal(outputQualityPassesConfiguredGate(policy, selected, receiptShape, 'maximum_savings'), false)
     assert.doesNotThrow(()=>requireConfiguredOutputQuality(policy,measurement,selected,good,'balanced'))
     assert.throws(()=>requireConfiguredOutputQuality(policy,measurement,selected,receiptShape,'maximum_savings'),measurement.FullOutputQualityRegressionError)
+    const heldOut={...bad,frameCount:24,outputAssessment:{coverage:'held-out-windows',metricBasis:basis,
+      windows:[{startSeconds:8,durationSeconds:1,frames:24}]}}
+    assert.throws(()=>requireConfiguredOutputQuality(policy,measurement,selected,heldOut,'maximum_savings'),error=>{
+      const rejection=matchedOutputQualityRejection(error,1000,500,{encoding:12})
+      assert.equal(rejection.completeness,'independent-quality-only')
+      assert.deepEqual(rejection.outputObservation,{...heldOut.outputAssessment,frameCount:24,
+        vmafMean:99,vmafP5:80,cambiMean:1})
+      return true
+    })
     assert.throws(()=>requireConfiguredOutputQuality(policy,measurement,stale,{...good,vmafMean:45,vmafP5:20},'balanced'),measurement.FullOutputQualityRegressionError)
     const request={qualityProfile:'balanced',approvedFinalist:{measurement:selected}}
     const terminal=quality=>verifyOutputTerminal({policy,measurement,request,quality,scoringBackend:'cuda'})

@@ -1,4 +1,4 @@
-import { approvedAuditScope, approvedTuningScope, createOptimizationTimeBudget, persistQualifiedSelectionApprovals, recycleProgressiveAuditReserve, selectionApprovalBinding } from '@main/services/OptimizationFinalistValidation.mjs'
+import { approvedAuditScope, approvedTuningScope, qualifiedObservationFingerprint, createOptimizationTimeBudget, persistQualifiedSelectionApprovals, recycleProgressiveAuditReserve, selectionApprovalBinding } from '@main/services/OptimizationFinalistValidation.mjs'
 import Database from 'better-sqlite3'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
@@ -47,6 +47,7 @@ it('retains actual SQLite selection approvals when optional continuation is canc
       // Independent connection must observe the same committed receipt identity
       // before any caller sees the event or can cancel optional work.
       expect(await createOptimStreamObservationStore(directory).hasSelectionApproval(approvalIdentity)).toBe(true)
+      expect(await createOptimStreamObservationStore(directory).readSelectionApproval(approvalIdentity)).toEqual(receipt)
       emitted.push(qualifiedPanelSealedEvidence.parse({qualification:'audited-staging-recommendation',
         selectionReceipts,optimalityCertified:false,publicationQualified:false}))
     }
@@ -624,7 +625,7 @@ it.each([0, 1])('preserves unqualified legacy observations during schema %i migr
   expect(reopened.prepare('SELECT identity, candidate_key, payload, reason FROM archived_observations').all())
     .toEqual([{ identity: legacyIdentity, candidate_key: 'historic-key', payload: legacy,
       reason: 'legacy-missing-color-range-evidence' }])
-  expect(reopened.pragma('user_version', { simple: true })).toBe(3)
+  expect(reopened.pragma('user_version', { simple: true })).toBe(4)
   reopened.close()
 })
 
@@ -642,7 +643,7 @@ it('installs a versioned observation schema once and indexes same-source lookups
     expect(exec.mock.calls.filter(([sql]) => /CREATE TABLE|CREATE INDEX|ALTER TABLE/i.test(sql))).toHaveLength(0)
     const db = new Database(path.join(directory, 'optimstream-observations.sqlite3'))
     try {
-      expect(db.pragma('user_version', { simple: true })).toBe(3)
+      expect(db.pragma('user_version', { simple: true })).toBe(4)
       for (const table of ['observations', 'archived_observations']) {
         const rows = db.prepare("EXPLAIN QUERY PLAN SELECT payload FROM " + table + " WHERE json_extract(payload, '$.warmSource.sourceSha256') = ?").all(source.sourceSha256)
         expect(JSON.stringify(rows)).toMatch(/SEARCH .* USING INDEX/)
@@ -653,7 +654,7 @@ it('installs a versioned observation schema once and indexes same-source lookups
     } finally { db.close() }
     expect(await createOptimStreamObservationStore(directory).read(identity)).toHaveLength(1)
     const reopened = new Database(path.join(directory, 'optimstream-observations.sqlite3'))
-    try { expect(reopened.pragma('user_version', { simple: true })).toBe(3) } finally { reopened.close() }
+    try { expect(reopened.pragma('user_version', { simple: true })).toBe(4) } finally { reopened.close() }
   } finally { exec.mockRestore(); await rm(directory, { recursive: true, force: true }) }
 })
 
@@ -1167,6 +1168,91 @@ it('migrates existing frozen calibration plans and trajectory payloads in place'
    const retained=await store.recordFullFileCalibrationTrajectory(identity,sourceKey,{...report,changed:true},registration!.planId)
    expect(retained).toEqual([report])
    expect(await store.registerFullFileCalibrationPlan(identity,plan)).toBe(registration!.planId)
+ }finally{await rm(directory,{recursive:true,force:true})}
+})
+
+it('links output observations to immutable exact approvals despite working overwrite',async()=>{
+ const directory=await mkdtemp(path.join(os.tmpdir(),'optimstream-output-lineage-'))
+ try{
+   const store=createOptimStreamObservationStore(directory)
+   const {candidateEncodingKey}=await import('@main/services/MeasuredOptimizationPolicy')
+   const key=candidateEncodingKey(candidate)
+   const audit={...candidate,sampleResponseFingerprint:'c'.repeat(64),vmafMean:96,vmafP5:93,qualityWindows:[{startSeconds:5,durationSeconds:1,frames:24,vmafMean:96,vmafP5:93,cambiMean:2}]}
+   const baseAuditScope='d'.repeat(64),baseTuningScope='e'.repeat(64)
+   const fingerprint=qualifiedObservationFingerprint(audit,candidate)
+   const auditScope=approvedAuditScope(baseAuditScope,fingerprint,true)
+   const tuningScope=approvedTuningScope(baseTuningScope,auditScope)
+   const receipt={version:1,sourceKey:identity,measurementScope:baseTuningScope,auditScope,
+     measurementVersion:MEASUREMENT_VERSION,searchVersion:OPTIMIZATION_SEARCH_VERSION,
+     capabilityFingerprint:identity,measurementFingerprint:identity,commandFingerprint:identity,
+     candidateKey:key,tuningResponseFingerprint:candidate.sampleResponseFingerprint,auditResponseFingerprint:audit.sampleResponseFingerprint,
+     qualityProfile:'balanced',grainPolicy:'remove',outputContainer:'mkv',encoderPolicy:'software',
+     samplePositions:[0.15],sampleDurationSeconds:1,auditPlan:{independent:true,positions:[0.55],
+       windows:[{startSeconds:5,durationSeconds:1}],overlaps:[]},
+     qualification:'audited-staging-recommendation',qualificationScope:baseAuditScope,qualificationObservationFingerprint:fingerprint}
+   const exact={probeWallMs:42,timingMode:'isolated' as const,commandFingerprint:identity}
+   await store.upsert(tuningScope,{...exact,candidate})
+   await store.upsert(auditScope,{...exact,candidate:audit})
+   await store.upsert(baseTuningScope,{...exact,candidate})
+   const approvalIdentity=optimStreamMeasurementKey(selectionApprovalBinding(receipt))
+   await persistQualifiedSelectionApprovals(store,{status:'validated',keys:[key]},[receipt])
+   await store.upsert(baseTuningScope,{...exact,candidate:{...candidate,vmafMean:82,sampleResponseFingerprint:'f'.repeat(64)}})
+   const tuningAnchor={scope:baseTuningScope,responseFingerprint:candidate.sampleResponseFingerprint,selectionApprovalIdentity:approvalIdentity,
+     pinned:{tuningScope,auditScope,auditBaseScope:baseAuditScope,tuningTimingMode:'isolated' as const,auditTimingMode:'isolated' as const}}
+   const outputObservation={coverage:'held-out-windows' as const,metricBasis:candidate.metricBasis,windows:[{startSeconds:8,durationSeconds:1,frames:24}],
+     frameCount:24,vmafMean:96,vmafP5:94,cambiMean:2}
+   const common={sourceKey:identity,candidateKey:key,commandFingerprint:identity,auditResponseFingerprint:audit.sampleResponseFingerprint,
+     sourceBytes:10000,method:'selected-output-v1' as const,lane:'cpu',durationSeconds:10,tuningAnchor,
+     actualOutputBytes:8000,stageTimesMs:{encoding:42,'quality-verification':12},outputObservation}
+   const success={...common,identity:'1'.repeat(64),retainedRate:0,auditVideoRate:audit.outputBytes/audit.sampledDurationSeconds,
+     auditMean:96,auditP5:93,outputMean:96,outputP5:94,actualEncodeWallMs:42}
+   expect(await store.recordVerifiedOutputFeedback(identity,success)).toEqual({status:'stored',canonicalLink:true})
+   const reopened=createOptimStreamObservationStore(directory)
+   const linked=await reopened.readLinkedOutputObservations(success)
+   expect(linked?.receipt).toEqual(receipt)
+   expect(linked?.tuning.candidate).toEqual(candidate)
+   expect(linked?.audit.candidate).toEqual(audit)
+   await expect(store.recordVerifiedOutputFeedback(identity,{...success,identity:'2'.repeat(64),commandFingerprint:'2'.repeat(64)})).rejects.toThrow()
+   await expect(store.recordVerifiedOutputFeedback(identity,{...success,identity:'2'.repeat(64),outputObservation:{...outputObservation,windows:[{startSeconds:1,durationSeconds:1,frames:24}]}})).rejects.toThrow(/overlaps/)
+   const matchedAudit={scope:baseAuditScope,quality:{metricBasis:candidate.metricBasis,windows:[{startSeconds:5,durationSeconds:1,frames:24}],
+     primary:{frames:24,approvedMean:95,approvedP5:93,outputMean:96,outputP5:94}},stageTimesMs:common.stageTimesMs}
+   await expect(store.recordVerifiedOutputFeedback(identity,{...success,identity:'2'.repeat(64),matchedAudit})).rejects.toThrow(/approved score/)
+   const legacy={...success,identity:'5'.repeat(64),tuningAnchor:{scope:baseTuningScope,responseFingerprint:candidate.sampleResponseFingerprint,selectionApprovalIdentity:approvalIdentity}}
+   expect(await store.recordVerifiedOutputFeedback(identity,legacy)).toEqual({status:'stored',canonicalLink:false})
+   expect(await store.recordVerifiedOutputFeedback(identity,{...success,identity:legacy.identity})).toEqual({status:'retained-existing',canonicalLink:false})
+   const qualityFailure={...common,identity:'3'.repeat(64),outcome:'rejected' as const,reason:'independent quality',
+     auditScope:baseAuditScope,stage:'primary' as const,completeness:'independent-quality-only' as const,
+     outputObservation:{...outputObservation,vmafMean:92,vmafP5:86}}
+   const technicalFailure={...common,identity:'4'.repeat(64),outcome:'rejected' as const,reason:'retained streams',
+     auditScope:baseAuditScope,stage:'retained-stream' as const,completeness:'completed-container-and-quality' as const,rejectedStage:'retained-stream'}
+   await store.recordRejectedOutputFeedback(identity,qualityFailure)
+   await store.recordRejectedOutputFeedback(identity,technicalFailure)
+   expect(await reopened.readVerifiedOutputFeedback(identity)).toEqual([success,legacy])
+   expect(await reopened.readRejectedOutputFeedback(identity)).toEqual([qualityFailure,technicalFailure])
+   expect(await reopened.readLinkedOutputObservations({...success,tuningAnchor:{scope:baseTuningScope,responseFingerprint:candidate.sampleResponseFingerprint,selectionApprovalIdentity:approvalIdentity}})).toBeUndefined()
+ }finally{await rm(directory,{recursive:true,force:true})}
+})
+
+it('migrates actual schema-three digest-only approvals without inventing their payload',async()=>{
+ const directory=await mkdtemp(path.join(os.tmpdir(),'optimstream-approval-v3-'))
+ try{
+   const store=createOptimStreamObservationStore(directory)
+   await store.upsert(identity,observation)
+   const db=new Database(path.join(directory,'optimstream-observations.sqlite3'))
+   try{
+     db.exec('ALTER TABLE selected_approvals DROP COLUMN payload')
+     db.prepare('INSERT INTO selected_approvals(identity) VALUES (?)').run(identity)
+     db.pragma('user_version = 3')
+   }finally{db.close()}
+   const reopened=createOptimStreamObservationStore(directory)
+   expect(await reopened.hasSelectionApproval(identity)).toBe(true)
+   expect(await reopened.readSelectionApproval(identity)).toBeUndefined()
+   expect(await reopened.read(identity)).toEqual([observation])
+   const readback=new Database(path.join(directory,'optimstream-observations.sqlite3'))
+   try{
+     expect(readback.pragma('user_version',{simple:true})).toBe(4)
+     expect(readback.prepare('SELECT identity,payload FROM selected_approvals').all()).toEqual([{identity,payload:null}])
+   }finally{readback.close()}
  }finally{await rm(directory,{recursive:true,force:true})}
 })
 

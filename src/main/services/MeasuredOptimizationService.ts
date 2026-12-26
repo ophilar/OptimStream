@@ -366,11 +366,29 @@ export interface MatchedOutputAuditEvidence {
   primary: { frames: number; approvedMean: number; approvedP5: number; outputMean: number; outputP5: number }
   pooledDenoised?: { frames: number; approvedMean: number; approvedP5: number; outputMean: number; outputP5: number }
 }
+type CompletedOutputAssessmentGeometry = {
+  coverage:'held-out-windows'|'all-aligned-frames'
+  metricBasis: OptimizationMetricBasis
+  windows: (SampleWindow & { frames:number })[]
+}
+export interface CompletedOutputQualityObservation extends CompletedOutputAssessmentGeometry, QualityScores {
+  frameCount:number
+  pooledStructuralVmaf?: NonNullable<MeasuredCandidate['pooledStructuralVmaf']>
+}
+function outputAssessmentGeometry(observed:{metricBasis:OptimizationMetricBasis;windows:(SampleWindow & {frames:number})[]},
+  coverage:CompletedOutputAssessmentGeometry['coverage']):CompletedOutputAssessmentGeometry {
+  return {coverage,metricBasis:observed.metricBasis,windows:observed.windows.map(({startSeconds,durationSeconds,frames})=>({startSeconds,durationSeconds,frames}))}
+}
+export function completedOutputQualityObservation(quality:Pick<OutputQualityVerificationResult,'outputAssessment'|'frameCount'|'vmafMean'|'vmafP5'|'cambiMean'|'pooledStructuralVmaf'>):CompletedOutputQualityObservation|undefined {
+  if(!quality.outputAssessment)return undefined
+  return {...quality.outputAssessment,frameCount:quality.frameCount,vmafMean:quality.vmafMean,vmafP5:quality.vmafP5,cambiMean:quality.cambiMean,
+    ...(quality.pooledStructuralVmaf?{pooledStructuralVmaf:quality.pooledStructuralVmaf}:{})}
+}
 export class FullOutputQualityRegressionError extends Error {
   constructor(message: string, readonly stage: 'primary' | 'structural' | 'pooled',
     readonly evidence?: MatchedOutputAuditEvidence, readonly fullFileQuality?: {
       fingerprint:string; frames:number; lowerBounds:number[]; observed:number[]
-    }) { super(message) }
+    }, readonly outputObservation?:CompletedOutputQualityObservation) { super(message) }
 }
 export class CalibratedOutputQualityIncompleteError extends Error {}
 
@@ -386,6 +404,7 @@ export interface OutputQualityVerificationResult {
   matchedFinalist?: { vmafMean: number; vmafP5: number; cambiMean: number; sampleCount: number; frameCount: number;
     pooledStructuralVmaf?: { frames: number; vmafMean: number; vmafP5: number } }
   matchedAuditEvidence?: MatchedOutputAuditEvidence
+  outputAssessment?: CompletedOutputAssessmentGeometry
   comparison?: 'observed-output-quality-review' | 'calibrated-full-file-quality'
   comparisonMargin?: { vmafMean: number; vmafP5: number; provenance: 'optimization-decision-contract' }
   qualityReview?: {
@@ -1461,11 +1480,12 @@ export class MeasuredOptimizationService {
       const missed = axes.filter((_,i) => !signedScore(observed[i]) || observed[i] < lowerBounds[i])
       if (missed.length)
         throw new FullOutputQualityRegressionError(`Completed output fell below calibrated whole-file quality on ${missed.join(', ')}`, 'primary', matchedEvidence,
-          {fingerprint:calibrated.fingerprint,frames:whole.frameCount,lowerBounds,observed})
+          {fingerprint:calibrated.fingerprint,frames:whole.frameCount,lowerBounds,observed},
+          completedOutputQualityObservation({...whole,outputAssessment:outputAssessmentGeometry(whole,'all-aligned-frames')}))
       return {
         vmafModel:whole.metricBasis.model,vmafMaximum:VMAF_MAXIMUM,vmafMean:whole.vmafMean,vmafP5:whole.vmafP5,
         cambiMean:whole.cambiMean,sampleCount:whole.sampleCount,frameCount:whole.frameCount,
-        pooledStructuralVmaf:pooled,matchedAuditEvidence:matchedEvidence,
+        pooledStructuralVmaf:pooled,matchedAuditEvidence:matchedEvidence,outputAssessment:outputAssessmentGeometry(whole,'all-aligned-frames'),
         comparison:'calibrated-full-file-quality',calibratedComparison:{fingerprint:calibrated.fingerprint,axes,lowerBounds,observed}
       }
     }
@@ -1536,6 +1556,7 @@ export class MeasuredOptimizationService {
         sampleCount: matched.sampleCount, frameCount: matched.frameCount,
         ...(matched.pooledStructuralVmaf?{pooledStructuralVmaf:matched.pooledStructuralVmaf}:{}) },
       ...(matchedEvidence?{matchedAuditEvidence:matchedEvidence}:{}),
+      outputAssessment:outputAssessmentGeometry(extra,'held-out-windows'),
       comparison: 'observed-output-quality-review',
       qualityReview: { ...(reviewPolicy ? { policyVersion: reviewPolicy.version } : {}),
         primary: primaryReview, ...(structuralReview ? { structural: structuralReview } : {}) } }

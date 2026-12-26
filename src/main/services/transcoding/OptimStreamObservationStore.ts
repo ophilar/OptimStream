@@ -15,7 +15,9 @@ import { samplePanelResponseFingerprint, summarizeFrameScores, isValidFrameScore
 import { validMeasuredRateControl, parseMeasuredEncoderControl } from './OptimizationEncoderPolicy'
 import { hasValidMeasuredCandidateMetrics, isOptimizationMetricBasis, sameOptimizationMetricContract, type OptimizationMetricBasis, VMAF_SCORE_MAXIMUM } from '../OptimizationMetricBasis'
 import { optimStreamCommandFingerprint, optimStreamMeasurementKey, optimStreamObservationMatches } from './OptimStreamSourceIdentity.mjs'
-import { isSourceContentDescriptor, isFinitePanelBounds, type SourceContentDescriptor } from './MeasuredSamplePlan'
+import { isSourceContentDescriptor, isFinitePanelBounds, planMeasuredSampleWindows, type SourceContentDescriptor } from './MeasuredSamplePlan'
+import { selectionReceipt } from '../../../shared/optimstream-protocol.mjs'
+import { selectionApprovalBinding, approvedAuditScope, approvedTuningScope, qualifiedObservationFingerprint, validateFrozenSamplingPlan } from '../OptimizationFinalistValidation.mjs'
 
 /** The durable observation deliberately has no source/sample path.  Paths are
  * run-local implementation details and must never become a cache identity. */
@@ -94,7 +96,7 @@ interface PersistedObservationFile {
 }
 
 const DEFAULT_WARM_START_LIMIT = 256
-const OBSERVATION_DB_SCHEMA_VERSION = 3
+const OBSERVATION_DB_SCHEMA_VERSION = 4
 type StoredSizeRejection = {
   source: OptimStreamWarmSource
   bound: OptimStreamSizeLowerBound
@@ -322,8 +324,8 @@ function lacksLegacyColorRangeEvidence(value: unknown): boolean {
 }
 
 /** The same coordinate can have different commands and timing contexts. */
-function observationKey(item: {candidate: CandidateEncodingParameters; commandFingerprint?: string; timingMode?: OptimStreamObservation['timingMode']}): string {
-  return JSON.stringify([candidateEncodingKey(item.candidate), item.commandFingerprint ?? null, item.timingMode ?? 'isolated'])
+function observationKey(item: {candidate: CandidateEncodingParameters|string; commandFingerprint?: string; timingMode?: OptimStreamObservation['timingMode']}): string {
+  return JSON.stringify([typeof item.candidate==='string'?item.candidate:candidateEncodingKey(item.candidate), item.commandFingerprint ?? null, item.timingMode ?? 'isolated'])
 }
 
 function candidateEncodingIndex(points: readonly CandidateEncodingParameters[]): Map<string, CandidateEncodingParameters> {
@@ -449,7 +451,7 @@ export function createOptimStreamObservationStore(directory: string, options: Op
           payload TEXT NOT NULL, PRIMARY KEY(identity, candidate_key, timing_mode)
         );
         CREATE INDEX IF NOT EXISTS size_rejections_compatibility ON size_rejections(compatibility, source_rate);
-        CREATE TABLE IF NOT EXISTS selected_approvals (identity TEXT PRIMARY KEY);
+        CREATE TABLE IF NOT EXISTS selected_approvals (identity TEXT PRIMARY KEY, payload TEXT);
         CREATE TABLE IF NOT EXISTS sampling_plans (identity TEXT PRIMARY KEY, payload TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS source_packet_metrics (identity TEXT PRIMARY KEY, payload TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS mux_projections (identity TEXT PRIMARY KEY, payload TEXT NOT NULL);
@@ -538,6 +540,9 @@ export function createOptimStreamObservationStore(directory: string, options: Op
         db.exec(`CREATE INDEX IF NOT EXISTS observations_warm_source ON observations(json_extract(payload, '$.warmSource.sourceSha256'));
           CREATE INDEX IF NOT EXISTS archived_observations_warm_source ON archived_observations(json_extract(payload, '$.warmSource.sourceSha256'));
           CREATE INDEX IF NOT EXISTS archived_observations_by_identity ON archived_observations(identity);`)
+        // Preserve historical approval digests; only newly sealed producer evidence has a receipt payload.
+        if(!db.prepare<[],{name:string}>('PRAGMA table_info(selected_approvals)').all().some(c=>c.name==='payload'))
+          db.exec('ALTER TABLE selected_approvals ADD COLUMN payload TEXT')
         db.pragma('user_version = ' + OBSERVATION_DB_SCHEMA_VERSION)
       }).immediate()
       if (!imported) {
@@ -1017,13 +1022,31 @@ export function createOptimStreamObservationStore(directory: string, options: Op
   const archivedObservationCount = () => withDatabase(db => db.prepare<[], { count: number }>(
     'SELECT count(*) AS count FROM archived_observations').get()!.count)
 
-  const recordSelectionApprovals = async (identities: readonly string[]) => {
-    if(!identities.length)throw new Error('Missing selected approvals')
-    identities.forEach(assertIdentity)
-    await withDatabase(db=>db.transaction(()=>{
-      const insert=db.prepare('INSERT OR IGNORE INTO selected_approvals VALUES (?)')
-      for(const identity of identities)insert.run(identity)
+  type SelectionApproval=ReturnType<typeof selectionReceipt.parse>
+  const selectApproval=(db:Database.Database,identity:string):SelectionApproval|undefined=>{
+    const row=db.prepare<[string],{payload:string|null}>('SELECT payload FROM selected_approvals WHERE identity=?').get(identity)
+    if(!row?.payload)return undefined
+    const receipt=selectionReceipt.parse(JSON.parse(row.payload))
+    if(optimStreamMeasurementKey(selectionApprovalBinding(receipt))!==identity)throw new Error('Stored selected approval identity mismatch')
+    return receipt
+  }
+  const recordSelectionApprovals = async (receipts: readonly unknown[]):Promise<string[]> => {
+    if(!receipts.length)throw new Error('Missing selected approvals')
+    const rows=receipts.map(value=>{const receipt=selectionReceipt.parse(value);return {receipt,identity:optimStreamMeasurementKey(selectionApprovalBinding(receipt))}})
+    return withDatabase(db=>db.transaction(()=>{
+      // A fresh producer seal can supply its proven payload for an existing historical digest; no inferred payload migration.
+      const insert=db.prepare('INSERT INTO selected_approvals(identity,payload) VALUES (?,?) ON CONFLICT(identity) DO UPDATE SET payload=excluded.payload WHERE selected_approvals.payload IS NULL')
+      for(const {identity,receipt} of rows){
+        insert.run(identity,JSON.stringify(receipt))
+        const stored=selectApproval(db,identity)
+        if(!stored||!isDeepStrictEqual(JSON.parse(JSON.stringify(stored)),JSON.parse(JSON.stringify(receipt))))throw new Error('Conflicting selected approval receipt')
+      }
+      return rows.map(row=>row.identity)
     }).immediate())
+  }
+  const readSelectionApproval=async(identity:string)=>{
+    assertIdentity(identity)
+    return withDatabase(db=>selectApproval(db,identity))
   }
   const hasSelectionApproval = async (identity: string): Promise<boolean> => {
     assertIdentity(identity)
@@ -1270,9 +1293,52 @@ export function createOptimStreamObservationStore(directory: string, options: Op
   const readJointAuditReveals=(scope:string,sourceKey:string)=>
     readTransitionReceipts<JointAuditReveal>(scope,sourceKey,validJointAuditReveal)
 
-  type OutputTuningAnchor = { scope:string; responseFingerprint:string; selectionApprovalIdentity:string }
+  type OutputTuningAnchor = { scope:string; responseFingerprint:string; selectionApprovalIdentity:string;
+    pinned?:{tuningScope:string;auditScope:string;auditBaseScope:string;
+      tuningTimingMode:NonNullable<OptimStreamObservation['timingMode']>;auditTimingMode:NonNullable<OptimStreamObservation['timingMode']>} }
+  type OutputFeedbackAnchor={sourceKey:string;candidateKey:string;commandFingerprint:string;auditResponseFingerprint:string;
+    tuningAnchor?:OutputTuningAnchor;recommendationTier?:'space-saver';minimumSavingsFraction?:number;
+    auditScope?:string;matchedAudit?:{scope:string}}
   const validateOutputTuningAnchor = (anchor:OutputTuningAnchor|undefined) => {
     if(anchor)for(const key of [anchor.scope,anchor.responseFingerprint,anchor.selectionApprovalIdentity])assertIdentity(key)
+    if(anchor?.pinned)for(const key of [anchor.pinned.tuningScope,anchor.pinned.auditScope,anchor.pinned.auditBaseScope])assertIdentity(key)
+  }
+  /** Exact immutable approved observation join. Historical common anchors are deliberately not treated as pins. */
+  const linkedOutputObservations=(db:Database.Database,feedback:OutputFeedbackAnchor)=>{
+    const anchor=feedback.tuningAnchor,pinned=anchor?.pinned
+    if(!anchor||!pinned)return undefined
+    const receipt=selectApproval(db,anchor.selectionApprovalIdentity)
+    if(!receipt||receipt.qualification==='independently-measured-relative-recommendation'||
+      receipt.sourceKey!==feedback.sourceKey||receipt.candidateKey!==feedback.candidateKey||receipt.commandFingerprint!==feedback.commandFingerprint||
+      receipt.tuningResponseFingerprint!==anchor.responseFingerprint||receipt.auditResponseFingerprint!==feedback.auditResponseFingerprint||
+      receipt.measurementScope!==anchor.scope||receipt.auditScope!==pinned.auditScope||
+      receipt.recommendationTier!==feedback.recommendationTier||receipt.minimumSavingsFraction!==feedback.minimumSavingsFraction||
+      approvedAuditScope(pinned.auditBaseScope,receipt.qualificationObservationFingerprint,true)!==receipt.auditScope||
+      approvedTuningScope(receipt.measurementScope,receipt.auditScope)!==pinned.tuningScope||
+      feedback.auditScope!==undefined&&feedback.auditScope!==pinned.auditBaseScope||
+      feedback.matchedAudit&&feedback.matchedAudit.scope!==pinned.auditBaseScope)
+      throw new Error('Output feedback does not bind an exact selected approval')
+    const lookup=(scope:string,timingMode:NonNullable<OptimStreamObservation['timingMode']>,response:string)=>{
+      const key=observationKey({candidate:receipt.candidateKey,commandFingerprint:receipt.commandFingerprint,timingMode})
+      const stored=db.prepare<[string,string],{payload:string}>('SELECT payload FROM observations WHERE identity=? AND candidate_key=?').get(scope,key)
+      const row:unknown=stored&&JSON.parse(stored.payload)
+      if(!validateObservation(row)||row.tuningWindow||candidateEncodingKey(row.candidate)!==receipt.candidateKey||
+        row.commandFingerprint!==receipt.commandFingerprint||(row.timingMode??'isolated')!==timingMode||row.candidate.sampleResponseFingerprint!==response)
+        throw new Error('Missing or changed immutable selected output observation')
+      return row
+    }
+    const tuning=lookup(pinned.tuningScope,pinned.tuningTimingMode,receipt.tuningResponseFingerprint)
+    const audit=lookup(pinned.auditScope,pinned.auditTimingMode,receipt.auditResponseFingerprint)
+    const timing=receipt.qualificationTimingMode??'isolated'
+    const projection=(row:OptimStreamObservation)=>({...row.candidate,...((row.timingMode??'isolated')!==timing?{encodingDurationMs:undefined}:{})})
+    if(!sameOptimizationMetricContract(tuning.candidate.metricBasis,audit.candidate.metricBasis)||
+      qualifiedObservationFingerprint(projection(audit),projection(tuning))!==receipt.qualificationObservationFingerprint)
+      throw new Error('Selected output observation binding differs from approved pair')
+    return {receipt,tuning,audit}
+  }
+  const readLinkedOutputObservations=async(feedback:OutputFeedbackAnchor)=>{
+    validateOutputTuningAnchor(feedback.tuningAnchor)
+    return withDatabase(db=>linkedOutputObservations(db,feedback))
   }
   type MatchedOutputAuditEvidence = import('../MeasuredOptimizationService').MatchedOutputAuditEvidence
   const validMatchedOutputAudit = (quality: MatchedOutputAuditEvidence) => {
@@ -1285,6 +1351,52 @@ export function createOptimStreamObservationStore(directory: string, options: Op
       quality.windows.reduce((sum,w)=>sum+w.frames,0) === quality.primary.frames
   }
   type FullFileQuality = { fingerprint: string; frames: number; lowerBounds: readonly number[]; observed: readonly number[] }
+  type CompletedOutputQualityObservation=import('../MeasuredOptimizationService').CompletedOutputQualityObservation
+  const validOutputObservation=(row:CompletedOutputQualityObservation,durationSeconds:number|undefined,full?:FullFileQuality)=>{
+    if(!row||!isOptimizationMetricBasis(row.metricBasis)||!Number.isSafeInteger(row.frameCount)||row.frameCount<=0||
+      ![row.vmafMean,row.vmafP5].every(v=>isFiniteNonnegative(v)&&v<=VMAF_SCORE_MAXIMUM)||!isFiniteNonnegative(row.cambiMean)||
+      !isFinitePositive(durationSeconds)||!Array.isArray(row.windows)||!row.windows.length||
+      !row.windows.every(w=>isFiniteNonnegative(w.startSeconds)&&isFinitePositive(w.durationSeconds)&&
+        w.startSeconds+w.durationSeconds<=durationSeconds!&&Number.isSafeInteger(w.frames)&&w.frames>0)||
+      row.windows.reduce((sum,w)=>sum+w.frames,0)!==row.frameCount||row.windows.some((w,i)=>row.windows.slice(0,i).some(p=>
+        w.startSeconds<p.startSeconds+p.durationSeconds&&p.startSeconds<w.startSeconds+w.durationSeconds)))return false
+    const structural=row.pooledStructuralVmaf
+    if(structural&&(structural.frames!==row.frameCount||![structural.vmafMean,structural.vmafP5].every(v=>isFiniteNonnegative(v)&&v<=VMAF_SCORE_MAXIMUM)))return false
+    if(row.coverage==='held-out-windows')return full===undefined
+    return row.coverage==='all-aligned-frames'&&!!full&&full.frames===row.frameCount&&row.windows.length===1&&
+      row.windows[0].startSeconds===0&&row.windows[0].durationSeconds===durationSeconds&&!!structural&&
+      isDeepStrictEqual(full.observed,[row.vmafMean,row.vmafP5,structural.vmafMean,structural.vmafP5])
+  }
+  const verifyLinkedOutputCoverage=(db:Database.Database,observation:CompletedOutputQualityObservation|undefined,link:ReturnType<typeof linkedOutputObservations>,durationSeconds:number|undefined)=>{
+    if(!observation||!link)return
+    const {receipt,tuning,audit}=link
+    if(!sameOptimizationMetricContract(observation.metricBasis,audit.candidate.metricBasis))throw new Error('Completed output metric differs from approval')
+    if(observation.coverage!=='held-out-windows')return
+    if(!isFinitePositive(durationSeconds))throw new Error('Missing approved source duration')
+    const count=receipt.samplePositions.length
+    const plan=receipt.samplingPlanKey?db.prepare<[string],{payload:string}>('SELECT payload FROM sampling_plans WHERE identity=?').get(receipt.samplingPlanKey):undefined
+    if(receipt.samplingPlanKey&&!plan)throw new Error('Missing approved frozen tuning geometry')
+    const frozen=plan&&JSON.parse(plan.payload)
+    const tuningWindows=frozen?validateFrozenSamplingPlan(frozen,{version:frozen.version,durationSeconds,count,poolCount:3*count,
+      auditCount:receipt.auditPlan.windows.length,reservedOutputWindows:observation.windows}).windows:
+      planMeasuredSampleWindows(durationSeconds!*1000,receipt.samplePositions,receipt.sampleDurationSeconds)
+    const excluded=[...tuningWindows,...(tuning.candidate.qualityWindows??[]),...receipt.auditPlan.windows]
+    if(observation.windows.some(w=>excluded.some(p=>w.startSeconds<p.startSeconds+p.durationSeconds&&p.startSeconds<w.startSeconds+w.durationSeconds)))
+      throw new Error('Completed held-out output overlaps the approved tuning or audit geometry')
+  }
+  const verifyLinkedMatchedAudit=(quality:Omit<MatchedOutputAuditEvidence,'windows'>&Partial<Pick<MatchedOutputAuditEvidence,'windows'>>|undefined,link:ReturnType<typeof linkedOutputObservations>)=>{
+    if(!quality||!link)return
+    const audit=link.audit.candidate
+    const windows=audit.qualityWindows?.map(({startSeconds,durationSeconds,frames})=>({startSeconds,durationSeconds,frames}))
+    const structural=audit.pooledStructuralVmaf
+    if(!windows||!quality.windows||!isDeepStrictEqual(windows,quality.windows)||
+      !sameOptimizationMetricContract(audit.metricBasis,quality.metricBasis)||
+      quality.primary.approvedMean!==audit.vmafMean||quality.primary.approvedP5!==audit.vmafP5||
+      quality.primary.frames!==windows.reduce((n,w)=>n+w.frames,0)||
+      quality.pooledDenoised!==undefined&&(!structural||quality.pooledDenoised.frames!==structural.frames||
+        quality.pooledDenoised.approvedMean!==structural.vmafMean||quality.pooledDenoised.approvedP5!==structural.vmafP5))
+      throw new Error('Matched output audit does not bind the approved score and geometry')
+  }
   const scopedOutputFeedback = (scope: string, fingerprint?: string) => {
     assertIdentity(scope)
     if (fingerprint === undefined) return scope
@@ -1314,6 +1426,7 @@ export function createOptimStreamObservationStore(directory: string, options: Op
     sourceBytes:number;actualOutputBytes:number;durationSeconds:number;retainedRate:number;auditVideoRate:number;
     auditMean:number;auditP5:number;outputMean:number;outputP5:number;auditEffort?:number;actualEncodeWallMs:number
     tuningAnchor?: OutputTuningAnchor; recommendationTier?: 'space-saver'; minimumSavingsFraction?: number;
+    stageTimesMs?:Record<string,number>;outputObservation?:CompletedOutputQualityObservation;
     matchedAudit?: { scope: string; quality: MatchedOutputAuditEvidence; stageTimesMs: Record<string,number> }
     fullFileQuality?: FullFileQuality
   })=>{
@@ -1330,30 +1443,52 @@ export function createOptimStreamObservationStore(directory: string, options: Op
     if(Boolean(receipt.recommendationTier)!==Boolean(receipt.minimumSavingsFraction)||receipt.recommendationTier==='space-saver'&&
       (!receipt.tuningAnchor||receipt.minimumSavingsFraction!==SPACE_SAVER_MINIMUM_SAVINGS_FRACTION||receipt.actualOutputBytes>(spaceSaverOutputLimit(receipt.sourceBytes)??-1)))
       throw new Error('Invalid verified space-saver output feedback')
+    if(receipt.stageTimesMs&&(!Object.values(receipt.stageTimesMs).every(isFiniteNonnegative)||receipt.stageTimesMs.encoding!==receipt.actualEncodeWallMs)||
+      receipt.outputObservation&&!validOutputObservation(receipt.outputObservation,receipt.durationSeconds,receipt.fullFileQuality)||
+      receipt.tuningAnchor?.pinned&&(!receipt.outputObservation||!receipt.stageTimesMs))throw new Error('Invalid verified output assessment or timing evidence')
     if(!receipt.candidateKey||!receipt.lane||
       ![receipt.sourceBytes,receipt.actualOutputBytes,receipt.durationSeconds,receipt.auditVideoRate,receipt.actualEncodeWallMs].every(isFinitePositive)||
       receipt.actualOutputBytes>=receipt.sourceBytes||!isFiniteNonnegative(receipt.retainedRate)||
       ![receipt.auditMean,receipt.auditP5,receipt.outputMean,receipt.outputP5].every(v=>isFiniteNonnegative(v)&&v<=VMAF_SCORE_MAXIMUM)||
       (receipt.auditEffort!==undefined&&!isFinitePositive(receipt.auditEffort)))throw new Error('Invalid verified output feedback')
-    await withDatabase(db=>{
+    return withDatabase(db=>db.transaction(()=>{
+      const link=linkedOutputObservations(db,receipt)
+      verifyLinkedOutputCoverage(db,receipt.outputObservation,link,receipt.durationSeconds)
+      verifyLinkedMatchedAudit(receipt.matchedAudit?.quality,link)
+      if(link&&receipt.outputObservation){
+        const basis=link.receipt.grainPolicy==='remove'?'primary-reference':'symmetric-filtered'
+        const q=recommendationQuality(receipt.outputObservation,basis),audit=recommendationQuality(link.audit.candidate,basis)
+        if(!q||!audit||q.mean!==receipt.outputMean||q.p5!==receipt.outputP5||audit.mean!==receipt.auditMean||audit.p5!==receipt.auditP5||
+          recommendationVideoRate(link.audit.candidate)!==receipt.auditVideoRate)throw new Error('Verified feedback ranking projection differs from exact observed quality')
+      }
       // Preserve first verified outcome for the exact audit/command identity.
-      db.prepare('INSERT OR IGNORE INTO verified_output_feedback VALUES (?,?,?)').run(scope,receipt.identity,JSON.stringify(receipt))
-    })
+      const inserted=db.prepare('INSERT OR IGNORE INTO verified_output_feedback VALUES (?,?,?)').run(scope,receipt.identity,JSON.stringify(receipt)).changes===1
+      const stored=db.prepare<[string,string],{payload:string}>('SELECT payload FROM verified_output_feedback WHERE scope=? AND identity=?').get(scope,receipt.identity)
+      if(!stored)throw new Error('Verified output feedback was not retained')
+      const retained=JSON.parse(stored.payload)
+      return {status:inserted?'stored':'retained-existing',canonicalLink:!!linkedOutputObservations(db,retained)}
+    }).immediate())
   }
 
   // A rejection is diagnostic evidence, never sample reuse or positive feedback.
   const recordRejectedOutputFeedback = async (scope: string, receipt: {
     identity: string; sourceKey: string; candidateKey: string; commandFingerprint: string; auditResponseFingerprint: string;
     method: 'selected-output-v1'; sourceBytes: number; stageTimesMs: Record<string, number>;
-    outcome: 'rejected'; reason: string; lane?: string; auditScope?: string; durationSeconds?: number; tuningAnchor?: OutputTuningAnchor; recommendationTier?: 'space-saver'; minimumSavingsFraction?: number
+    outcome: 'rejected'; reason: string; lane?: string; auditScope?: string; durationSeconds?: number; tuningAnchor?: OutputTuningAnchor; recommendationTier?: 'space-saver'; minimumSavingsFraction?: number;
+    outputObservation?:CompletedOutputQualityObservation;fullFileQuality?:FullFileQuality
   } & ({ stage: 'size'; completeness: 'completed-container-bytes'; actualOutputBytes: number } |
     { stage: 'size'; completeness: 'censored-container-bytes'; lowerBoundBytes: number } |
     { stage: 'primary' | 'structural' | 'pooled'; completeness: 'matched-quality-only'; actualOutputBytes: number;
-      quality: Omit<MatchedOutputAuditEvidence, 'windows'> & Partial<Pick<MatchedOutputAuditEvidence, 'windows'>>;
-      fullFileQuality?: FullFileQuality })) => {
-    const full='fullFileQuality' in receipt?receipt.fullFileQuality:undefined
+      quality: Omit<MatchedOutputAuditEvidence, 'windows'> & Partial<Pick<MatchedOutputAuditEvidence, 'windows'>> } |
+    { stage:'primary'|'structural'|'pooled';completeness:'independent-quality-only';actualOutputBytes:number;outputObservation:CompletedOutputQualityObservation } |
+    { stage:'retained-stream';completeness:'completed-container-and-quality';actualOutputBytes:number;outputObservation:CompletedOutputQualityObservation;
+      rejectedStage:string;quality?:MatchedOutputAuditEvidence;retainedStreamMismatch?:unknown })) => {
+    const full=receipt.fullFileQuality
     scope=scopedOutputFeedback(scope,full?.fingerprint)
-    if(full) validateFullFileQuality(full,true)
+    if(full) validateFullFileQuality(full,receipt.stage!=='retained-stream')
+    if(receipt.outputObservation&&!validOutputObservation(receipt.outputObservation,receipt.durationSeconds,full))throw new Error('Invalid rejected output assessment')
+    if(receipt.completeness==='completed-container-and-quality'&&(!receipt.outputObservation||!receipt.rejectedStage)||
+      receipt.completeness==='independent-quality-only'&&!receipt.outputObservation)throw new Error('Missing completed rejected output assessment')
     for (const key of [receipt.identity, receipt.sourceKey, receipt.commandFingerprint, receipt.auditResponseFingerprint]) assertIdentity(key)
     validateOutputTuningAnchor(receipt.tuningAnchor)
     const bytes = 'lowerBoundBytes' in receipt ? receipt.lowerBoundBytes : receipt.actualOutputBytes
@@ -1367,7 +1502,7 @@ export function createOptimStreamObservationStore(directory: string, options: Op
         (receipt.durationSeconds !== undefined && !isFinitePositive(receipt.durationSeconds)) ||
         (receipt.stage === 'size' ? saverLimit===undefined?bytes < receipt.sourceBytes:bytes <= saverLimit : bytes >= receipt.sourceBytes))
       throw new Error('Invalid rejected output feedback')
-    if (receipt.stage !== 'size') {
+    if (receipt.stage !== 'size' && 'quality' in receipt&&receipt.quality) {
       if(receipt.auditScope!==undefined)assertIdentity(receipt.auditScope)
       if(receipt.quality.windows && !validMatchedOutputAudit({...receipt.quality,windows:receipt.quality.windows}))
         throw new Error('Invalid matched audit geometry')
@@ -1378,7 +1513,10 @@ export function createOptimStreamObservationStore(directory: string, options: Op
       }
     }
     const payload = JSON.stringify(receipt)
-    await withDatabase(db => db.transaction(() => {
+    await withDatabase(db=>db.transaction(()=>{
+      const link=linkedOutputObservations(db,receipt)
+      verifyLinkedOutputCoverage(db,receipt.outputObservation,link,receipt.durationSeconds)
+      verifyLinkedMatchedAudit('quality' in receipt?receipt.quality:undefined,link)
       db.prepare('INSERT OR IGNORE INTO rejected_output_feedback VALUES (?,?,?)').run(scope, receipt.identity, payload)
       if (db.prepare<[string, string], { payload: string }>(
         'SELECT payload FROM rejected_output_feedback WHERE scope=? AND identity=?').get(scope, receipt.identity)?.payload !== payload)
@@ -1562,5 +1700,5 @@ export function createOptimStreamObservationStore(directory: string, options: Op
     }).immediate())
   }
 
-  return { recordFidelityTransition, readFidelityTransitions, recordAuditRevealTransition, readAuditRevealTransitions, recordJointAuditReveal, readJointAuditReveals, recordTuningProbeReveal, readTuningProbeReveals, readVerifiedOutputFeedback, recordVerifiedOutputFeedback, readRejectedOutputFeedback, recordRejectedOutputFeedback, registerFullFileCalibrationPlan, readFullFileCalibrationPlan, recordFullFileCalibrationTrajectory, rejectFullFileCalibrationPlan, readActiveFullFileCalibration, readActiveFullFileCalibrationByFingerprint, readActiveOutputQualityCalibration, activateFullFileCalibration, readFullFileReferenceCoordinate, readContextPairByNomination, readMatchedContextShadowCorpus, recordFullFileReferenceCoordinate, readConcurrentBatchCosts, recordConcurrentBatchCost, trainingPriorFingerprint, readMuxProjection, recordMuxProjection, readSourcePacketMetrics, recordSourcePacketMetrics, readSamplingPlan, recordSamplingPlan, recordSelectionApprovals, hasSelectionApproval, read, readExact, readProgressiveAuditBlock, readProgressiveAuditBlocks, readTuningWindow, readTuningWindows, recordTuningWindow, upsert, upsertMany, upsertMeasured, readWarmStarts, readSameSourceWarmStarts, readTransferObservations, upsertSizeRejection, readSizeRejections, archivedObservationCount, upsertMarginalUtilityTrajectory, readMarginalUtilityHistory }
+  return { recordFidelityTransition, readFidelityTransitions, recordAuditRevealTransition, readAuditRevealTransitions, recordJointAuditReveal, readJointAuditReveals, recordTuningProbeReveal, readTuningProbeReveals, readVerifiedOutputFeedback, recordVerifiedOutputFeedback, readRejectedOutputFeedback, recordRejectedOutputFeedback, registerFullFileCalibrationPlan, readFullFileCalibrationPlan, recordFullFileCalibrationTrajectory, rejectFullFileCalibrationPlan, readActiveFullFileCalibration, readActiveFullFileCalibrationByFingerprint, readActiveOutputQualityCalibration, activateFullFileCalibration, readFullFileReferenceCoordinate, readContextPairByNomination, readMatchedContextShadowCorpus, recordFullFileReferenceCoordinate, readConcurrentBatchCosts, recordConcurrentBatchCost, trainingPriorFingerprint, readMuxProjection, recordMuxProjection, readSourcePacketMetrics, recordSourcePacketMetrics, readSamplingPlan, recordSamplingPlan, recordSelectionApprovals, readSelectionApproval, hasSelectionApproval, readLinkedOutputObservations, read, readExact, readProgressiveAuditBlock, readProgressiveAuditBlocks, readTuningWindow, readTuningWindows, recordTuningWindow, upsert, upsertMany, upsertMeasured, readWarmStarts, readSameSourceWarmStarts, readTransferObservations, upsertSizeRejection, readSizeRejections, archivedObservationCount, upsertMarginalUtilityTrajectory, readMarginalUtilityHistory }
 }

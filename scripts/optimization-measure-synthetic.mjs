@@ -1,5 +1,5 @@
 import { measuredRecommendationSet, selectAnchoredRecommendationSet, prepareJointQualityDiscovery, isFeasibleAnchoredRecommendation, provisionalRecommendationSet, summarizeRecommendationProjection, recommendationQuality, measuredFidelityPair, matchedFidelityFrameEvidence, estimateFidelityAction, estimateJointFidelityAction, fidelityTransferGeometry, fidelityPairSupport, historicalFidelityPairs, nominateConcurrentRefinement, buildMixedMeasuredActionPanel, summarizeMixedConcurrentDomain, summarizeProbeMeasuredConcurrentDomain, combineConcurrentActionDomains, summarizeConcurrentActionDomain, measuredAuditPair, nominateAuditReplacementPool, selectRecommendationAction, nominateBoundaryFidelityBootstrap, accumulatePairedDiscrepancy, completedOutputDiscrepancies, modelMatchedOutputErrors, stagedOutputScenarios, priceStagedOutputAction, evaluateOutputContinuation, linkedFidelityOutputEvidence, priceAuditCompletion, priceProbeAuditCompletion, priceRefinementAuditCompletion, refinementContinuationHistory, priceJointAuditReveal, priceJointAcquisitionCompletion, priceAdaptiveAuditReveal, shadowQualificationChoice, outputRevealUtility, estimateOutputOpportunityRate, recommendationVideoRate, recommendationEncodeEffort, evaluateJointActionEconomics, jointEconomicStopReceipt, jointSearchCompletion, preferredProbeAcquisition, createNestedFidelityProgression, collapseEquivalentRecommendationPoints, estimateTitleMarginalUtilityRate, createMeasuredSubsetRefinement, measuredRecommendationPoints, compatibleRefinedKeys, summarizeMeasuredActionDomain } from '../src/main/services/OptimStreamRecommendationSet.mjs'
-import { independentComparisonPlan, independentValidationPlan, validateFrozenSamplingPlan, resolveFrozenSamplingPlanIdentity, freezeSamplingRevealOrder, weightedTuningMeasurementScope, orderIndependentAuditPlan, isAbortFrom, createOptimizationTimeBudget, estimateFinalistPanelMs, planActionableFinalistReserve, approvedAuditScope, approvedTuningScope, coldAuditBlockSeconds, planProgressiveReserve, prospectiveFinalistReserveAdmission, initialIndependentPanelHandoff, retainCompletedFinalistPanel, hasSealedFinalistPanel, finalistReentryAction, selectSealedFinalistUnion, persistQualifiedSelectionApprovals, progressiveAuditHasPendingWork, recycleProgressiveAuditReserve, finalistPanelMayStart, FINALIST_VALIDATION_POSITIONS, FINALIST_VALIDATION_WINDOW_SECONDS, COMPLETED_OUTPUT_VALIDATION_POSITIONS, createIndependentFinalistPanel, selectIndependentPanelFinalist, evaluateFinalistMeasurement, validateSelectionBindings, selectionApprovalBinding, qualifiedObservationBinding, chooseProgressiveAuditBatch, auditProgressiveRecommendationSet, captureMatchedCataloguePanels, createProgressiveAuditReceiptCache } from '../src/main/services/OptimizationFinalistValidation.mjs'
+import { independentComparisonPlan, independentValidationPlan, validateFrozenSamplingPlan, resolveFrozenSamplingPlanIdentity, freezeSamplingRevealOrder, weightedTuningMeasurementScope, orderIndependentAuditPlan, isAbortFrom, createOptimizationTimeBudget, estimateFinalistPanelMs, planActionableFinalistReserve, approvedAuditScope, approvedTuningScope, coldAuditBlockSeconds, planProgressiveReserve, prospectiveFinalistReserveAdmission, initialIndependentPanelHandoff, retainCompletedFinalistPanel, hasSealedFinalistPanel, finalistReentryAction, selectSealedFinalistUnion, persistQualifiedSelectionApprovals, progressiveAuditHasPendingWork, recycleProgressiveAuditReserve, finalistPanelMayStart, FINALIST_VALIDATION_POSITIONS, FINALIST_VALIDATION_WINDOW_SECONDS, COMPLETED_OUTPUT_VALIDATION_POSITIONS, createIndependentFinalistPanel, selectIndependentPanelFinalist, evaluateFinalistMeasurement, validateSelectionBindings, selectionApprovalBinding, qualifiedObservationFingerprint, chooseProgressiveAuditBatch, auditProgressiveRecommendationSet, captureMatchedCataloguePanels, createProgressiveAuditReceiptCache } from '../src/main/services/OptimizationFinalistValidation.mjs'
 import { link, lstat, mkdir, mkdtemp, open, readFile, readdir, rmdir, stat, statfs, unlink } from 'node:fs/promises'
 import { randomInt, randomUUID } from 'node:crypto'
 import { createOptimStreamScratch, createOptimStreamOutputStage, pruneOptimStreamScratch, cleanOptimStreamScratch } from '../src/main/services/transcoding/OptimStreamScratch.mjs'
@@ -2146,7 +2146,7 @@ export function requireConfiguredOutputQuality(policy, measurement, selected, qu
   if (!outputQualityPassesConfiguredGate(policy, selected, quality, qualityProfile,recommendationTier))
     throw new measurement.FullOutputQualityRegressionError(
       `Completed output failed the configured ${recommendationTier??qualityProfile} quality gate`,
-      'primary', quality?.matchedAuditEvidence,
+      'primary', quality?.matchedAuditEvidence,undefined,quality?measurement.completedOutputQualityObservation(quality):undefined,
     )
 }
 
@@ -3288,8 +3288,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         optimStreamMeasurementKey(['batch-replicate-v1',randomUUID()]),
         {kind,keys,deviceIds,elapsedMs,predictedMaxMs,individualPredictedMs,scoreCapacity})
     }
-    const exactQualificationObservation=(candidate,tuning)=>optimStreamMeasurementKey(['qualified-observations-v1',
-      ...[candidate,tuning].map(qualifiedObservationBinding)])
+    const exactQualificationObservation=qualifiedObservationFingerprint
     const selectionBinding=(candidate,tuning,profile=qualityProfile,approval,pinsTuning=Boolean(approval))=>{
       const {targetCodec}=modules.options
       const observation=approval?exactQualificationObservation(candidate,tuning):undefined
@@ -3306,7 +3305,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         qualityProfile:profile,grainPolicy,outputContainer:outputExtension.slice(1),targetCodec,encoderPolicy,
         ...(encoderPolicy==='hardware'?{gpuId:selectedGpuId}:{}),samplePositions:[...samplePositions],sampleDurationSeconds,auditPlan}
     }
-    let selectedAudit
+    let selectedAudit,selectedTuningAnchor
     if(selection){
       if(!nativeMetric||metricBasis?.domain==='hdr10'&&!anchoredSelection)
         throw new Error('Selected output verification is not qualified for the current scoring model')
@@ -3338,9 +3337,16 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       if(!selectedAudit)throw new Error('Authoritative selected audit observation is missing; renew qualification')
       validateSelectionBindings(selection,selectionBinding(selectedAudit,measured[0],qualityProfile,
         anchoredSelection?{scope:selection.qualificationScope,qualification:selection.qualification,calibrationFingerprint:selection.calibrationFingerprint}:undefined,pinsTuning))
-      if(anchoredSelection&&!await modules.observationStore.hasSelectionApproval(
-        optimStreamMeasurementKey(selectionApprovalBinding(selection))))
-        throw new Error('Selected anchored configuration has no authoritative local staging or calibrated approval')
+      if(anchoredSelection){
+        const selectionApprovalIdentity=optimStreamMeasurementKey(selectionApprovalBinding(selection))
+        if(!await modules.observationStore.hasSelectionApproval(selectionApprovalIdentity))
+          throw new Error('Selected anchored configuration has no authoritative local staging or calibrated approval')
+        const durableSelection=await modules.observationStore.readSelectionApproval(selectionApprovalIdentity)
+        selectedTuningAnchor={scope:selection.measurementScope,responseFingerprint:selection.tuningResponseFingerprint,selectionApprovalIdentity,
+          ...(pinsTuning&&durableSelection?{pinned:{tuningScope,auditScope:selection.auditScope,auditBaseScope:auditMeasurementScope,
+            tuningTimingMode:tuningRead.measurements[0].observation.timingMode??'isolated',
+            auditTimingMode:cached.measurements[0].observation.timingMode??'isolated'}}:{})}
+      }
       if(anchoredSelection){
         if(!pairedTier(selectedAudit,tuning)||
           !isFeasibleAnchoredRecommendation(selectedAudit,{
@@ -5893,12 +5899,10 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         while (selected) {
           const coordinate = policy.candidateEncodingKey(selected)
           const stageTimes = {}
-          let activeStage,completedBytes,completedQuality
+          let activeStage,completedBytes,completedQuality,outputFeedbackPersistence
           const outputAttempt = randomUUID()
           // Only the already validated selected-execution receipt establishes this binding.
-          const tuningAnchor=anchoredSelection&&selection?{scope:selection.measurementScope,
-            responseFingerprint:selection.tuningResponseFingerprint,
-            selectionApprovalIdentity:optimStreamMeasurementKey(selectionApprovalBinding(selection))}:undefined
+          const tuningAnchor=selectedTuningAnchor
           const recordRejection = async details => {
             const approved = currentValidation?.winner
             if (!outputFeedbackScope || !approved?.sampleResponseFingerprint || !await sourceUnchanged()) return
@@ -6034,7 +6038,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
                 const commandFingerprint=optimStreamCommandFingerprint(commandFor(selected))
                 if(auditQuality&&outputQuality&&Number.isFinite(auditVideoRate)&&auditVideoRate>0&&
                   Number.isFinite(retainedBytesPerSecond)&&retainedBytesPerSecond>=0&&stageTimes.encoding>0){
-                  await modules.observationStore.recordVerifiedOutputFeedback(outputFeedbackScope,{
+                  outputFeedbackPersistence=await modules.observationStore.recordVerifiedOutputFeedback(outputFeedbackScope,{
                     identity:optimStreamMeasurementKey(['verified-output-v1',sourceKey,coordinate,commandFingerprint,approved.sampleResponseFingerprint]),
                     sourceKey,candidateKey:coordinate,lane:policy.candidateDeviceKey(selected),auditResponseFingerprint:approved.sampleResponseFingerprint,commandFingerprint,
                     ...(tuningAnchor?{tuningAnchor}:{}),
@@ -6045,6 +6049,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
                     retainedRate:retainedBytesPerSecond,auditVideoRate,auditMean:auditQuality.mean,auditP5:auditQuality.p5,
                     outputMean:outputQuality.mean,outputP5:outputQuality.p5,
                     ...(Number.isFinite(effort)&&effort>0?{auditEffort:effort}:{}),actualEncodeWallMs:stageTimes.encoding,
+                    stageTimesMs:{...stageTimes},outputObservation:measurement.completedOutputQualityObservation(quality),
                     ...(auditMeasurementScope&&quality.matchedAuditEvidence?{matchedAudit:{
                       scope:auditMeasurementScope,quality:quality.matchedAuditEvidence,stageTimesMs:{...stageTimes}
                     }}:{})})
@@ -6056,7 +6061,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
               signal.throwIfAborted()
               await link(staged, output)
               encoding = { status: 'verified-output', encodeTimeoutMs, verificationTimeoutMs, stageTimesMs: stageTimes, output, outputBytes: Number(stagedStat.size), bytesSaved: Number(input.size - stagedStat.size),
-                ...completedQuality, retainedAudio: analysis.audioTracks.length, retainedSubtitles: analysis.subtitleTracks.length }
+                ...completedQuality, ...(outputFeedbackPersistence?{outputFeedbackPersistence}:{}), retainedAudio: analysis.audioTracks.length, retainedSubtitles: analysis.subtitleTracks.length }
             })
             break
           } catch (error) {
@@ -6087,6 +6092,13 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
             if(rejectedStreams){
               if(!await sourceUnchanged())throw new Error('Source changed during rejected output verification')
               signal.throwIfAborted()
+              const observed=measurement.completedOutputQualityObservation(rejectedStreams.outputQuality)
+              if(observed)await recordRejection({reason:rejectedStreams.reason,stage:'retained-stream',completeness:'completed-container-and-quality',
+                actualOutputBytes:rejectedStreams.stagedBytes,outputObservation:observed,rejectedStage:rejectedStreams.rejectedStage,
+                ...(rejectedStreams.outputQuality.calibratedComparison?{fullFileQuality:{fingerprint:rejectedStreams.outputQuality.calibratedComparison.fingerprint,
+                  frames:rejectedStreams.outputQuality.frameCount,lowerBounds:rejectedStreams.outputQuality.calibratedComparison.lowerBounds,observed:rejectedStreams.outputQuality.calibratedComparison.observed}}:{}),
+                ...(rejectedStreams.outputQuality.matchedAuditEvidence?{quality:rejectedStreams.outputQuality.matchedAuditEvidence}:{}),
+                ...(rejectedStreams.retainedStreamMismatch?{retainedStreamMismatch:rejectedStreams.retainedStreamMismatch}:{})})
               outputRejections.push({coordinate,reason:rejectedStreams.reason,rejectedStage:rejectedStreams.rejectedStage})
               trace?.('export-candidate-rejected',outputRejections.at(-1))
               encoding=rejectedStreams
@@ -6384,7 +6396,8 @@ export function selectedOutputSizeRejection(error, evidence, stageTimesMs, signa
 export function matchedOutputQualityRejection(error, sourceBytes, actualOutputBytes, stageTimesMs) {
   return {
     reason: error.message, stage: error.stage, sourceBytes, actualOutputBytes, stageTimesMs: { ...stageTimesMs },
-    ...(error.evidence ? { completeness: 'matched-quality-only', quality: error.evidence } : {}),
+    ...(error.evidence ? { completeness: 'matched-quality-only', quality: error.evidence } : error.outputObservation?{completeness:'independent-quality-only'}:{}),
+    ...(error.outputObservation?{outputObservation:error.outputObservation}:{}),
     ...(error.fullFileQuality?{fullFileQuality:error.fullFileQuality}:{}),
   }
 }
