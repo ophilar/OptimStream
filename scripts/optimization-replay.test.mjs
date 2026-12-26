@@ -1529,6 +1529,7 @@ test('public file CLI scans and samples its explicit input without writing media
     assert.ok([0, 2].includes(file.status), file.stderr)
     const measured = JSON.parse(file.stdout)
     assert.equal(measured.evidenceKind, 'local-file-sample')
+    assert.equal(measured.solverKind, 'anchored-replacement-experimental')
     assert.equal(measured.encoderPolicy, 'automatic')
     assert.deepEqual(measured.targetCodecs.toSorted(), ['av1', 'hevc'])
     assert.equal(measured.hardwareMeasured, measured.measurements.some(row => row.gpuId !== undefined))
@@ -1628,7 +1629,9 @@ test('public file CLI scans and samples its explicit input without writing media
     const summary = JSON.parse(folder.stdout)
     assert.equal(folder.status,optimizationResultExitCode(summary))
     assert.equal(summary.hardwareCapabilityQueries, 1)
-    const snapshots = summary.results.filter(row => row.status === 'measured').map(row => row.result.hardwareSnapshotFingerprint)
+    const folderReports = summary.results.filter(row => row.status === 'measured').map(row => row.result)
+    assert.ok(folderReports.every(report => report.solverKind === 'anchored-replacement-experimental'))
+    const snapshots = folderReports.map(report => report.hardwareSnapshotFingerprint)
     assert.equal(snapshots.length, 2)
     assert.equal(snapshots[0], snapshots[1])
     assert.deepEqual(summary.results.map(row => [row.name, row.status]), [
@@ -2621,7 +2624,7 @@ test('public identity request uses the canonical resolver without media probing'
   } finally { rmSync(directory, { recursive: true, force: true }) }
 })
 
-test('standalone anchored learning route rejects publication and incompatible evidence modes before media execution', () => {
+test('obsolete anchored CLI flag fails explicitly before media execution', () => {
   const input=path.resolve('fixture.mkv')
   for(const conflicting of [
     ['--encode-to',path.resolve('output.mkv')],
@@ -2631,13 +2634,28 @@ test('standalone anchored learning route rejects publication and incompatible ev
   ]){
     const result=runResearch(['--measure-file',input,'--anchored-search',...conflicting])
     assert.notEqual(result.status,0)
-    assert.match(result.stderr,/--anchored-search requires standalone measurement-only search/)
+    assert.match(result.stderr,/--anchored-search is obsolete/)
   }
   const legacy=runResearch(['--measure-file',input,'--anchored-search'],{
     env:{...process.env,TOTALITY_OPTIMSTREAM_ADAPTIVE_QUALIFICATION:'1'}})
   assert.notEqual(legacy.status,0)
-  assert.match(legacy.stderr,/--anchored-search requires standalone measurement-only search/)
-  assert.match(runResearch(['--help']).stdout,/--anchored-search/)
+  assert.match(legacy.stderr,/--anchored-search is obsolete/)
+  const folder=runResearch(['--measure-folder',path.dirname(input),'--anchored-search'])
+  assert.notEqual(folder.status,0)
+  assert.match(folder.stderr,/--anchored-search is obsolete/)
+  assert.doesNotMatch(runResearch(['--help']).stdout,/--anchored-search/)
+})
+
+test('explicit context study retains isolation and refuses output or ordinary source-key scope',()=>{
+  const input=path.resolve('fixture.mkv')
+  for(const conflict of [
+    ['--encode-to',path.resolve('output.mkv')],
+    ['--expected-source-key','a'.repeat(64)],
+  ]){
+    const result=runResearch(['--measure-file',input,'--capture-context-evidence','--timeout-seconds','10',...conflict])
+    assert.notEqual(result.status,0)
+    assert.match(result.stderr,/Explicit anchored studies require isolated nonpublishing measurement/)
+  }
 })
 
 test('selected execution binds source, exact stored outcomes, tools and independent geometry',()=>{
@@ -3339,7 +3357,7 @@ test('joint audit continuation transfers across titles without merging exact bat
 test('local progress reports an early failure without adding stdout or logging source arguments',()=>{
   const source='PRIVATE_TEST_PATH_SENTINEL.mkv'
   const run=spawnSync(process.execPath,[path.resolve(import.meta.dirname,'optimization-research.mjs'),
-    '--measure-file',source,'--anchored-search','--capture-context-evidence'],{encoding:'utf8',timeout:10000})
+    '--measure-file',source,'--capture-context-evidence'],{encoding:'utf8',timeout:10000})
   assert.equal(run.status,1)
   assert.equal(run.stdout,'')
   const lifecycle=run.stderr.split(/\r?\n/).filter(line=>line.startsWith('{')).map(JSON.parse)
