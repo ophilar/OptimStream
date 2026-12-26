@@ -5993,7 +5993,12 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       throw new Error('The input changed during measurement; the result was discarded')
     }
     let selected, decision
-    if (anchoredSolver) {
+    if (selectedAudit) {
+      // The exact stored audit has already passed receipt binding and feasibility.
+      // A tuning-only estimate cannot veto this explicitly selected coordinate.
+      selected = auditOutcome.winner
+      decision = absoluteQualityUnestablished ? 'independently-measured-relative-recommendation' : 'audit-qualified-unverified-playback'
+    } else if (anchoredSolver) {
       selected = nominationCandidates.find(row => policy.candidateEncodingKey(row) === tuningRecommendationSet?.keys[0])
       decision = selected ? 'sample-relative-recommendation' : 'search-incomplete-no-sample-qualifier'
     } else try {
@@ -6008,7 +6013,9 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     const observedBest = selected
     const bestInBudgetSample = policy.bestInBudgetOptimStreamObservation(measured, maximumOutputBytesPerSecond)
     let validation
-    if (anchoredSolver) {
+    if (selectedAudit) {
+      validation = auditOutcome
+    } else if (anchoredSolver) {
       // Do not authorize export from an unqualified panel or substitute a legacy winner.
       selected = recommendationPanel?.recommendations[0]
       decision = selected ? recommendationPanel?.status==='panel-prefix-observed'?'research-prefix-relative-recommendation':

@@ -2865,6 +2865,27 @@ test('explicit context study retains isolation and refuses output or ordinary so
   }
 })
 
+test('selected audited winner remains export-admissible when its earlier tuning estimate is oversized',async()=>{
+  const {localEncodeEvidenceBlocker}=await import('./optimization-measure-synthetic.mjs')
+  await withPolicy(policy=>{
+    // Trace-shaped physical observations from the same selected NVENC point.
+    const tuning={encoder:'nvenc_h265',preset:'p1',quality:19,measuredBitDepth:8,
+      measuredEncoderControl:'lookahead-16',outputBytes:718151,sampledDurationSeconds:3.0029991,
+      vmafMean:96.700735,vmafP5:95.561182,cambiMean:0,incompleteMeasurement:false,playbackBlockers:[]}
+    const audit={...tuning,outputBytes:469611,vmafMean:96.753824,vmafP5:96.215801}
+    const cap=187367.48125679622
+    assert.throws(()=>policy.selectMeasuredCandidate('balanced',[tuning],cap),
+      error=>error instanceof policy.MeasuredQualityError&&error.decisionStatus==='no_positive_savings')
+    assert.equal(policy.selectMeasuredCandidate('balanced',[audit],cap),audit)
+    const validation={status:'validated',winner:audit,observations:[{candidate:tuning,status:'passed',measurement:audit}]}
+    const base={selected:audit,requiresIndependentValidation:true,validation,partialSearch:false,
+      maximumOutputBytesPerSecond:cap,finalOutputPlan:{independent:true}}
+    assert.equal(localEncodeEvidenceBlocker(base),undefined)
+    assert.equal(localEncodeEvidenceBlocker({...base,selected:tuning}).reason,'insufficient-validation')
+    assert.equal(localEncodeEvidenceBlocker({...base,validation:undefined}).reason,'insufficient-validation')
+    assert.equal(localEncodeEvidenceBlocker({...base,priorRejection:{identity:'exact-rejection'}}).reason,'exact-prior-output-quality-rejected')
+  })
+})
 test('selected execution binds source, exact stored outcomes, tools and independent geometry',()=>{
   const h='a'.repeat(64),receipt={version:1,qualification:'independently-measured-relative-recommendation',
     sourceKey:h,measurementScope:h,auditScope:h,measurementVersion:33,searchVersion:76,
