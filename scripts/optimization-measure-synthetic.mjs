@@ -6430,7 +6430,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     }
     // Report-time read only: no effect on candidate scheduling, valuation,
     // independent audits, output choice or release gates.
-    const matchedContextShadow=typeof modules.observationStore?.readMatchedContextShadowCorpus==='function'&&measurementKey&&metricBasis&&measurementFingerprint&&measured.length&&timingMode==='isolated'&&
+    const matchedContextShadow=trace&&typeof modules.observationStore?.readMatchedContextShadowCorpus==='function'&&measurementKey&&metricBasis&&measurementFingerprint&&measured.length&&timingMode==='isolated'&&
       grainPolicy==='preserve'&&!referenceRun&&!session&&!isolatedJointEvidence&&!configuredFullFileCalibration&&
       !experimentalMeasurement&&!reviewDirectory&&!modules.options.compareSolvers&&!modules.options.captureContextEvidence
       ?await observeMatchedContextCorpus({
