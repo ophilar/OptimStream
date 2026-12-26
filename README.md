@@ -49,17 +49,22 @@ optimstream --request request.json
 
 Keep the bundle's matching VMAFx DLL beside its FFmpeg; do not install it onto
 PATH or replace the regular FFmpeg/FFprobe. The ordinary tools still handle
-probing, encoding and stream checks. The bundled scorer has an embedded
+probing, encoding and stream checks. The qualified private scorer has an embedded
 VMAF v1 model and supports the documented SDR input codecs only. Unsupported
 inputs, a missing filter, incomplete scores or CPU fallback in any CUDA
 extractor fail the scoring request. Backend and scorer identity are separated
 from default CPU measurement evidence. For an already staged output, use the
 existing protocol-2 `verify-output` request and approved finalist evidence;
 it scores and returns the existing quality decision without encoding again.
-The opt-in also supports measurement-only discovery; selected execution remains
-on the default path. Use a fresh CLI environment without these variables for
-ordinary CPU operation.
-See the local bundle's build manifest for pinned revisions and constraints.
+The opt-in supports ordinary measurement-only discovery and audited protocol-2
+selected execution with the same configured scorer. The selected output must
+still pass independent full-file verification. Use a fresh CLI environment
+without these variables for ordinary CPU operation.
+The source-checkout preview does not include a CUDA scorer binary. Supply a
+separate VMAFx-enabled FFmpeg and its matching adjacent DLL. CUDA binary
+redistribution is not qualified: the exact current artifact still needs a
+matching corresponding-source archive and per-file license evidence. See the
+local scorer build manifest for pinned revisions and constraints.
 
 Before redistribution, validate that manifest and the bundle itself with
 `npm run validate:vmafx-bundle -- <manifest.json> <bundle-root>`. The manifest
