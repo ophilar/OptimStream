@@ -77,22 +77,6 @@ export function parsePacketByteLine(line: string, includeSideData = false): Pack
   return { streamIndex, bytes, durationSeconds, ...timing }
 }
 
-export function parsePacketByteOutput(output: string): PacketByteRecord[] {
-  return output.split(/\r?\n/)
-    .map(parsePacketByteLine)
-    .filter((record): record is PacketByteRecord => record !== null)
-}
-
-export function sumStreamBytes(records: PacketByteRecord[], streamIndex: number): number | null {
-  const streamRecords = records.filter(record => record.streamIndex === streamIndex)
-  if (streamRecords.length === 0 || streamRecords.some(record => record.bytes === null)) return null
-  return streamRecords.reduce((sum, record) => {
-    const total = sum + record.bytes!
-    if (!Number.isSafeInteger(total)) throw new Error(`Packet byte total exceeds the safe integer range for stream ${streamIndex}`)
-    return total
-  }, 0)
-}
-
 function addPacketByteRecord(totals: Map<number, { bytes: number; complete: boolean }>, record: PacketByteRecord): void {
   const total = totals.get(record.streamIndex) ?? { bytes: 0, complete: true }
   if (record.bytes === null) {
@@ -104,13 +88,6 @@ function addPacketByteRecord(totals: Map<number, { bytes: number; complete: bool
     }
   }
   totals.set(record.streamIndex, total)
-}
-
-export function toStreamByteMap(records: PacketByteRecord[]): Record<number, number> {
-  const totals = new Map<number, { bytes: number; complete: boolean }>()
-  for (const record of records) addPacketByteRecord(totals, record)
-
-  return Object.fromEntries([...totals].filter(([, total]) => total.complete).map(([index, total]) => [index, total.bytes]))
 }
 
 export interface PacketBitrateMetrics {
