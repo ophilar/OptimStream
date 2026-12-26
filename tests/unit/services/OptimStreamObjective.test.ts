@@ -2,7 +2,8 @@ import { describe, expect, it, vi } from 'vitest'
 import { gaussianAxisIntegral } from '@fluxcommon/optimization'
 import * as recommendations from '@main/services/OptimStreamRecommendationSet.mjs'
 import { nextOptimStreamProbeAsync, candidateEncodingKey, candidateFamilyKey, isComparableOptimStreamObservation, sameOptimizationMetricContract, countResolvedOptimizationCoordinates, createOptimStreamRecommendationAdmission } from '@main/services/MeasuredOptimizationPolicy'
-import { optimStreamObjectiveSteps, solveOptimStreamProbe, boundedQualityImprovement, createOptimStreamPosteriorCache, softCompressionSlope, logBoundedQualityImprovement, logNormalCdf, lowerBoundGaussianUpdate, calibratedAdaptiveParetoGap, titleLaneQualityPrior } from '@main/services/OptimStreamObjective'
+import { logBoundedExpectedImprovement } from '@fluxcommon/optimization'
+import { optimStreamObjectiveSteps, solveOptimStreamProbe, boundedQualityImprovement, createOptimStreamPosteriorCache, softCompressionSlope, logNormalCdf, lowerBoundGaussianUpdate, calibratedAdaptiveParetoGap, titleLaneQualityPrior } from '@main/services/OptimStreamObjective'
 import { createOptimizationSolver } from '@main/services/OptimizationSolver'
 import type { CandidateEncodingParameters, MeasuredCandidate, MeasuredCandidateSample } from '@main/services/MeasuredOptimizationPolicy'
 import { sameTuningWindowBinding, sameFrozenPanelBase } from '@main/services/transcoding/SamplePanelResponse'
@@ -419,12 +420,12 @@ describe('objective-driven OptimStream proposals', () => {
 
   it('ranks tiny constrained improvements in log space instead of underflowing to a tie', () => {
     expect(logNormalCdf(-40)).toBeLessThan(-800)
-    const small = logBoundedQualityImprovement(.9, .1, .01)
-    const larger = logBoundedQualityImprovement(.9, .2, .01)
+    const small = logBoundedExpectedImprovement(.9, .1, .01, 1)
+    const larger = logBoundedExpectedImprovement(.9, .2, .01, 1)
     expect(Number.isFinite(small)).toBe(true)
     expect(larger).toBeGreaterThan(small)
-    expect(Math.exp(logBoundedQualityImprovement(.9, .9, .1))).toBeCloseTo(.0315627, 5)
-    expect(logBoundedQualityImprovement(1, .9, .1)).toBe(-Infinity)
+    expect(Math.exp(logBoundedExpectedImprovement(.9, .9, .1, 1))).toBeCloseTo(.0315627, 5)
+    expect(logBoundedExpectedImprovement(1, .9, .1, 1)).toBe(-Infinity)
   })
 
   it('learns positive savings and negative fidelity slopes, with soft rather than hard sign constraints', () => {
@@ -1830,23 +1831,34 @@ it('evaluates joint-payoff shadow only for the dispatched forecast, without chan
     rows.map(point => ({ point, probeMs: 1000 })), 100, undefined, false,
     createOptimStreamPosteriorCache(), [],
     { ...policy, ...(mode ? { jointPayoffIntegration: { method: 'monte-carlo' as const, mode, sampleCount: 64 } } : {}) })
-  const integration = vi.spyOn(recommendations, 'evaluateJointPosteriorHypervolumePayoff')
+  // Production prepares a reusable evaluator per decision scope. Count
+  // actual integrations, not preparations or the old one-shot replay API.
+  const prepare = recommendations.prepareJointPosteriorHypervolumePayoff
+  const evaluatedKeys: string[] = []
+  const integration = vi.spyOn(recommendations, 'prepareJointPosteriorHypervolumePayoff').mockImplementation(scope => {
+    const evaluate = prepare(scope)
+    if (!evaluate) return undefined
+    return input => {
+      evaluatedKeys.push(input.candidateKey)
+      return evaluate(input)
+    }
+  })
   try {
     const shadow = run('shadow')
-    expect(integration).toHaveBeenCalledTimes(1)
+    expect(evaluatedKeys).toEqual([candidateEncodingKey(shadow!.point)])
     const receipt = shadow?.prediction?.qualityDiscoveryAcquisition?.jointPayoffShadow ??
       shadow?.prediction?.recommendationAcquisition?.jointPayoffShadow
     expect(receipt?.replayInputs?.candidateKey).toBe(candidateEncodingKey(shadow!.point))
     expect(receipt?.scenarios).toBe(64)
-    integration.mockClear()
+    evaluatedKeys.length = 0
     const defaultMode = run()
-    expect(integration).toHaveBeenCalledTimes(1)
+    expect(evaluatedKeys).toEqual([candidateEncodingKey(defaultMode!.point)])
     expect(defaultMode?.point).toEqual(shadow?.point)
     expect(defaultMode?.gainPerSecond).toBe(shadow?.gainPerSecond)
-    integration.mockClear()
+    evaluatedKeys.length = 0
     const active = run('acquisition')
     expect(active).toBeDefined()
-    expect(integration.mock.calls.length).toBeGreaterThan(1)
+    expect(evaluatedKeys.length).toBeGreaterThan(1)
   } finally {
     integration.mockRestore()
   }

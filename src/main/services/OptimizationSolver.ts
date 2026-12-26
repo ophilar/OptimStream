@@ -7,7 +7,6 @@ import {
   optimStreamRecommendationPrimaryGate,
   candidateEncodingKey,
   candidateFamilyKey,
-  selectMeasuredCandidate,
   isComparableOptimStreamObservation,
   measuredBytesPerSecond,
   type CandidateEncodingParameters,
@@ -34,7 +33,6 @@ export interface OptimizationSolverContext {
 export interface OptimizationSolver {
   readonly kind: OptimizationSolverKind
   nextProbe(signal: AbortSignal | undefined, context: OptimizationSolverContext): Promise<CandidateEncodingParameters | undefined>
-  selectFinal(context: OptimizationSolverContext): MeasuredCandidate
 }
 
 /** Catalogue membership and attempted-coordinate filtering shared by proposal strategies.
@@ -117,9 +115,6 @@ abstract class MeasuredOptimizationSolver implements OptimizationSolver {
   abstract readonly kind: OptimizationSolverKind
   abstract nextProbe(signal: AbortSignal | undefined, context: OptimizationSolverContext): Promise<CandidateEncodingParameters | undefined>
 
-  selectFinal(context: OptimizationSolverContext) {
-    return selectMeasuredCandidate(context.profile, [...context.measurements], context.maximumOutputBytesPerSecond)
-  }
 }
 
 /** Common ordered coordinate ranking used by the native and bracket proposals.
@@ -387,7 +382,7 @@ export class SizeBracketOptimizationSolver extends MeasuredOptimizationSolver {
     this.kind = interpolation === 'linear' ? 'size-bracket-linear' : 'size-bracket-quadratic'
   }
 
-  async nextProbe(signal: AbortSignal | undefined, context: OptimizationSolverContext, useFamilyAdaptiveInterpolation = false) {
+  async nextProbe(signal: AbortSignal | undefined, context: OptimizationSolverContext) {
     signal?.throwIfAborted()
     const cap = context.maximumOutputBytesPerSecond
     const options = context.probeOptions
@@ -429,7 +424,7 @@ export class SizeBracketOptimizationSolver extends MeasuredOptimizationSolver {
       if (!pending.length) continue
       const proposal = observations.length ? proposeThresholdProbe({
         size: grid.length, seed: Math.floor(grid.length / 2), pending, observations,
-        interpolation: useFamilyAdaptiveInterpolation && observations.length < 3 ? 'linear' : this.interpolation,
+        interpolation: this.interpolation,
       }) : undefined
       // Closed, contradictory or unavailable brackets return the full pending
       // family to ordinary search. No monotonicity-based exclusions.

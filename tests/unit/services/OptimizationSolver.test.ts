@@ -103,7 +103,7 @@ describe('experimental size boundary solvers', () => {
     for (const kind of ['size-bracket-linear', 'size-bracket-quadratic'] as const) {
       const solver = createOptimizationSolver(kind)
       expect(await solver.nextProbe(undefined, state)).toEqual(catalogue[5])
-      expect(solver.selectFinal(state)).toEqual(state.measurements[0])
+      expect(selectMeasuredCandidate(state.profile, state.measurements, state.maximumOutputBytesPerSecond)).toEqual(state.measurements[0])
     }
   })
 
@@ -162,13 +162,7 @@ it.each(['current-adaptive', 'constrained-pareto', 'hierarchical-family', 'hybri
         timeBudget: { remainingMs: 10000, enforceDispatchFit: true, candidateMs: p => p.gpuId === undefined ? 5000 : 1 } } })).toEqual(software)
   })
 
-describe('shared measured solver contract', () => {
-  it.each(optimizationSolverKinds)('%s applies the common final selection contract', kind => {
-    const state = context([observation(30, 90), observation(20, 110), observation(27, 95)])
-    expect(createOptimizationSolver(kind).selectFinal(state)).toEqual(
-      selectMeasuredCandidate(state.profile, state.measurements, state.maximumOutputBytesPerSecond))
-  })
-
+describe('measured solver contracts', () => {
   it.each(['lexicographic', 'hierarchical-family', 'constrained-pareto', 'size-bracket-linear', 'size-bracket-quadratic', 'hybrid-adaptive-lexicographic'] as const)(
     '%s respects the candidate subset and attempted coordinates', async kind => {
       const state = context([observation(30, 90), observation(20, 110)])
@@ -204,7 +198,7 @@ describe('hybrid adaptive lexicographic search', () => {
     expect(point).toBeDefined()
     expect(candidateEncodingKey(point!)).not.toBe(blocked)
     expect(state.attempted.has(candidateEncodingKey(point!))).toBe(false)
-    expect(solver.selectFinal(state)).toEqual(selectMeasuredCandidate(state.profile, state.measurements, state.maximumOutputBytesPerSecond))
+    expect(selectMeasuredCandidate(state.profile, state.measurements, state.maximumOutputBytesPerSecond)).toEqual(state.measurements[0])
   })
 })
 
@@ -218,7 +212,7 @@ describe('automatic measured frontier contrast', () => {
     expect(next?.preset).toBe('medium')
     expect(decisions).toEqual(['objective-improvement'])
     expect(state.attempted.has(candidateEncodingKey(next!))).toBe(false)
-    expect(solver.selectFinal(state)).toEqual(selectMeasuredCandidate(state.profile, state.measurements, state.maximumOutputBytesPerSecond))
+    expect(selectMeasuredCandidate(state.profile, state.measurements, state.maximumOutputBytesPerSecond)).toEqual(state.measurements[0])
     const updated = { ...state, attempted: new Set([...state.attempted, candidateEncodingKey(next!)]) }
     expect((await solver.nextProbe(undefined, updated))?.preset).toBe('slow')
   })
