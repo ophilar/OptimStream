@@ -1,7 +1,8 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import path from 'node:path'
-import { protocolVersion, productionRequest, requestErrorEnvelope, qualifiedPanelSealedEvidence, validateAnchoredDiscoveryReport, resolveProductionDiscoverySolver } from '../src/shared/optimstream-protocol.mjs'
+import { optimStreamCommandFingerprint } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
+import { protocolVersion, productionRequest, requestErrorEnvelope, qualifiedPanelSealedEvidence, anchoredRecommendationRoles, validateAnchoredDiscoveryReport, resolveProductionDiscoverySolver } from '../src/shared/optimstream-protocol.mjs'
 
 const minimal = { protocolVersion, sourcePath: path.resolve('input.mkv') }
 
@@ -166,30 +167,43 @@ test('anchored discovery validates bounded recommendations, projection, source a
     recommendationQuality:{mean:98,p5:96,basis:'symmetric-filtered'},outputContainer:'mkv',ffmpegArgs:['-i','<input>','<output>'],
     qualification:'relative-sample-recommendation',qualificationReason:'incomplete-panel'}
   const report={sourceIdentity:{kind:'filesystem-v1',key:h,bytes:'1000'},sourceBytes:1000,durationSeconds:10,
-    qualityChoices:['transparent','balanced','maximum_savings'].map(profile=>({profile,status:'measurement_incomplete',reason:'cardinality-aware-recommendation-set'})),
+    recommendationRoles:{quality:{candidateKey:candidate.candidateKey},
+      fastestObservedSample:{reason:'no-distinct-comparable-sample-effort-axis'},
+      spaceSaver:{reason:'no-dedicated-space-saver-in-selected-set'}},
     solverKind:'anchored-replacement-experimental',searchCompleteness:'incomplete',partial:true,decision:'sample-relative-recommendation',
     stopReason:'measurement-deadline',
     measurementScope:h,measurementFingerprint:h,hardwareSnapshotFingerprint:h,measurementVersion:1,searchVersion:1,scoringEvidence:metricBasis,
-    recommendations:[candidate],recommendationSet:{keys:[candidate.candidateKey],axes:['mean','p5','savings'],
+    recommendations:[candidate],recommendationSet:{keys:[candidate.candidateKey],qualityAnchorKeys:[candidate.candidateKey],axes:['mean','p5','savings'],
       bounds:[1,2,3].map(k=>({k,lower:.1,upper:.1,gap:0}))},recommendationQualification:'relative-sample-recommendation'}
   assert.equal(validateAnchoredDiscoveryReport(report,h),report)
-  const tierCandidate={encoder:'x265',preset:'medium',outputBytes:80,sampledDurationSeconds:1,
-    vmafMean:97,vmafP5:95,cambiMean:0,metricBasis}
-  const tierReport={...report,qualityChoices:[
-    {profile:'transparent',status:'available',qualification:'relative-sample-recommendation',
-      estimatedOutputBytes:900,estimatedSavingsBytes:100,estimatedSavingsPercent:10,
-      estimatedEncodingSecondsUnavailableReason:'encoding effort not measured',candidate:tierCandidate},
-    {profile:'balanced',status:'measurement_incomplete',reason:'insufficient-profile-measurements'},
-    {profile:'maximum_savings',status:'measurement_incomplete',reason:'insufficient-profile-measurements'},
-  ]}
-  assert.equal(validateAnchoredDiscoveryReport(tierReport,h),tierReport)
-  assert.throws(()=>validateAnchoredDiscoveryReport({...tierReport,qualityChoices:[
-    {...tierReport.qualityChoices[0],estimatedEncodingSecondsUnavailableReason:undefined},
-    ...tierReport.qualityChoices.slice(1)]}),/quality tier choices/)
-  const completeTierReport={...report,searchCompleteness:'catalogue-exhausted',partial:false,qualityChoices:[
-    'transparent','balanced','maximum_savings'].map(profile=>({profile,status:'available',qualification:'relative-sample-recommendation',
-      estimatedOutputBytes:900,estimatedSavingsBytes:100,estimatedSavingsPercent:10,estimatedEncodingSeconds:1,candidate:tierCandidate}))}
-  assert.equal(validateAnchoredDiscoveryReport(completeTierReport,h),completeTierReport)
+  assert.throws(()=>validateAnchoredDiscoveryReport({...report,qualityChoices:[]}),/duplicate quality tier choices/)
+  assert.throws(()=>validateAnchoredDiscoveryReport({...report,recommendationRoles:{
+    ...report.recommendationRoles,quality:{candidateKey:'not-selected'}}}),/recommendation roles/)
+  assert.throws(()=>validateAnchoredDiscoveryReport({...report,recommendationSet:{
+    ...report.recommendationSet,qualityAnchorKeys:'invalid'}}),/measured recommendation set binding/)
+  assert.throws(()=>validateAnchoredDiscoveryReport({...report,recommendationSet:{
+    ...report.recommendationSet,qualityAnchorKeys:[]}}),/quality anchor recommendation role/)
+  const calibratedReceipt={version:1,sourceKey:h,measurementScope:h,auditScope:h,
+    measurementVersion:1,searchVersion:1,capabilityFingerprint:h,measurementFingerprint:h,
+    commandFingerprint:optimStreamCommandFingerprint(candidate.ffmpegArgs),candidateKey:candidate.candidateKey,
+    tuningResponseFingerprint:h,auditResponseFingerprint:h,qualityProfile:'balanced',grainPolicy:'preserve',
+    outputContainer:'mkv',encoderPolicy:'automatic',samplePositions:[.1],sampleDurationSeconds:1,
+    auditPlan:{independent:true,positions:[.5],windows:[{startSeconds:4,durationSeconds:1}],overlaps:[]},
+    qualification:'calibrated-full-file-recommendation',qualificationScope:h,
+    qualificationObservationFingerprint:h,calibrationFingerprint:h}
+  const calibratedSet={...report.recommendationSet,qualityAnchorKeys:['original-audited-anchor']}
+  const calibratedReport={...report,fullFileQualificationScope:h,recommendationSet:calibratedSet,
+    recommendationRoles:{quality:{reason:'no-retained-measured-quality-anchor'},
+      fastestObservedSample:{reason:'no-distinct-comparable-sample-effort-axis'},
+      spaceSaver:{reason:'no-dedicated-space-saver-in-selected-set'}},
+    recommendations:[{...candidate,sampleResponseFingerprint:h,qualification:calibratedReceipt.qualification,
+      selectionReceipt:calibratedReceipt}],selectionReceipts:[calibratedReceipt],
+    recommendationQualification:calibratedReceipt.qualification}
+  assert.equal(validateAnchoredDiscoveryReport(calibratedReport,h),calibratedReport)
+  assert.throws(()=>validateAnchoredDiscoveryReport({...calibratedReport,recommendationRoles:{
+    ...calibratedReport.recommendationRoles,quality:{candidateKey:candidate.candidateKey}}}),/recommendation roles/)
+  const completeReport={...report,searchCompleteness:'catalogue-exhausted',partial:false}
+  assert.equal(validateAnchoredDiscoveryReport(completeReport,h),completeReport)
   assert.throws(()=>validateAnchoredDiscoveryReport({...report,stopReason:undefined,catalogueCoverage:undefined}),/stop reason/)
   const modify=fields=>({...report,recommendations:[{...candidate,...fields}]})
   assert.throws(()=>validateAnchoredDiscoveryReport(modify({estimatedSavingsBytes:99})),/whole-file projection/)
@@ -200,9 +214,27 @@ test('anchored discovery validates bounded recommendations, projection, source a
   assert.throws(()=>validateAnchoredDiscoveryReport({...report,recommendationSet:undefined}),/lack measured set/)
   assert.throws(()=>validateAnchoredDiscoveryReport(report,'b'.repeat(64)),/source identity/)
   const empty={...report,recommendations:[],recommendationSet:undefined,recommendationUnavailableReason:'unknown-source-size-ceiling',
+    recommendationRoles:anchoredRecommendationRoles(undefined,'unknown-source-size-ceiling'),
     recommendationQualification:'calibrated-qualification-pending'}
   assert.equal(validateAnchoredDiscoveryReport(empty),empty)
   assert.throws(()=>validateAnchoredDiscoveryReport({...empty,recommendationUnavailableReason:undefined}),/availability/)
   const unsupported={...empty,decision:'unsupported-scoring-domain',scoringEligibility:{code:'unsupported-hlg',message:'HLG requires a separate domain'}}
   assert.equal(validateAnchoredDiscoveryReport(unsupported),unsupported)
+})
+
+test('anchored recommendation roles preserve a coincident quality and speed key without inventing a third setting',()=>{
+  const shared='high',saver='saver'
+  const keys=[shared,saver]
+  const roles=anchoredRecommendationRoles({keys,qualityAnchorKeys:[shared,'not-retained'],
+    fastestObservedSampleKey:shared,spaceSaverKey:saver})
+  assert.deepEqual(roles,{quality:{candidateKey:shared},fastestObservedSample:{candidateKey:shared},spaceSaver:{candidateKey:saver}})
+  assert.deepEqual(keys,[shared,saver])
+  assert.deepEqual(anchoredRecommendationRoles({keys:[saver],qualityAnchorKeys:[],spaceSaverKey:saver}),{
+    quality:{reason:'no-high-tier-recommendation'},fastestObservedSample:{reason:'no-high-tier-recommendation'},spaceSaver:{candidateKey:saver}})
+  assert.deepEqual(anchoredRecommendationRoles({keys:['retained-high'],qualityAnchorKeys:['excluded-anchor'],
+    axes:['mean','p5','savings','encode-effort'],fastestObservedSampleKey:'retained-high'}),{
+    quality:{reason:'no-retained-measured-quality-anchor'},fastestObservedSample:{candidateKey:'retained-high'},
+    spaceSaver:{reason:'no-dedicated-space-saver-in-selected-set'}})
+  assert.deepEqual(anchoredRecommendationRoles(undefined,'measurement-deadline'),{
+    quality:{reason:'measurement-deadline'},fastestObservedSample:{reason:'measurement-deadline'},spaceSaver:{reason:'measurement-deadline'}})
 })

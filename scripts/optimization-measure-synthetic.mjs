@@ -5,7 +5,7 @@ import { randomInt, randomUUID } from 'node:crypto'
 import { createOptimStreamScratch, createOptimStreamOutputStage, pruneOptimStreamScratch, cleanOptimStreamScratch } from '../src/main/services/transcoding/OptimStreamScratch.mjs'
 import path from 'node:path'
 import { admitCompletedReviewCheckpoint } from './optimstream-review-resume.mjs'
-import { protocolVersion, qualifiedPanelSealedEvidence } from '../src/shared/optimstream-protocol.mjs'
+import { protocolVersion, qualifiedPanelSealedEvidence, anchoredRecommendationRoles } from '../src/shared/optimstream-protocol.mjs'
 import { hashOptimStreamSourceIdentity, resolveOptimStreamSourceIdentity, optimStreamSourceKey, sameOptimStreamSourceStat, optimStreamMeasurementKey, optimStreamMeasurementScope, optimStreamCommandFingerprint, candidateEncodingKey, validMeasuredRateControl } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
 import { createOptimizationOutcomeResolution, describeQualityOutcomeTopology } from '../src/main/services/OptimizationOutcomeResolution.mjs'
 import { optimizationQualityReviewPolicyFor } from '../src/main/config/OptimizationQualityReviewPolicy.mjs'
@@ -2261,8 +2261,9 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     return {evidenceKind:'local-file-samples',decision:'unsupported-scoring-domain',scoringEligibility,
       sourceIdentity,...(sourceNoise?{sourceNoise}:{}),qualityAcceptance:{evaluated:false},measurements:[],
       ...(modules.options.solverKind==='anchored-replacement-experimental'?{sourceBytes:Number(input.size),durationSeconds:analysis.durationMs/1000,
-        recommendations:[],recommendationUnavailableReason:scoringEligibility.code}:{}),
-      qualityChoices:policy.summarizeMeasuredOptimizationQualityChoices({candidates:[],complete:false,unavailableReason:'unsupported-scoring-domain'}),
+        recommendations:[],recommendationUnavailableReason:scoringEligibility.code,
+        recommendationRoles:anchoredRecommendationRoles(undefined,scoringEligibility.code)}:{
+        qualityChoices:policy.summarizeMeasuredOptimizationQualityChoices({candidates:[],complete:false,unavailableReason:'unsupported-scoring-domain'})}),
       ...(output?{encoding:{status:'not-qualified'}}:{})}
   }
   if (metricBasis && (metricBasis.domain === 'hdr10') !== (['HDR10', 'PQ'].includes(analysis.video.hdrFormat))) {
@@ -6231,11 +6232,9 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     const choiceOptions={candidates:measured,complete:!partialSearch,sourceSize:Number(input.size),
       sourceDurationSeconds:analysis.durationMs/1000,nonVideoBytesPerSecond:retainedBytesPerSecond,
       maximumVideoBytesPerSecond:maximumOutputBytesPerSecond,...(selection?{searchedProfile:qualityProfile}:{})}
-    // All tier views come from the same measured evidence. Anchored search
-    // does not run three searches; when its finite search is incomplete the
-    // shared summarizer keeps every slot explicitly incomplete.
-    const tierChoiceOptions = anchoredSolver ? { ...choiceOptions, searchedProfile: undefined } : choiceOptions
-    let qualityChoices=policy.summarizeMeasuredOptimizationQualityChoices(tierChoiceOptions)
+    // The anchored recommendation set owns all ordinary discovery choices.
+    // The isolated legacy review contract alone retains profile choices.
+    let qualityChoices=anchoredSolver?undefined:policy.summarizeMeasuredOptimizationQualityChoices(choiceOptions)
     if(executionApproval?.status==='validated'&&!selection&&!output){
       const prepared=stagingDiscovery?sealedReceipts:await sealQualifiedPanel(recommendationPanel,executionApproval)
       if(prepared.length===executionApproval.keys.length&&new Set(prepared.map(receipt=>receipt.candidateKey)).size===executionApproval.keys.length&&
@@ -6310,6 +6309,10 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       : sourceSizeProjection?.status === 'observed-packet-budget'
         ? 'sample video-only container rate plus measured retained packet payload and declared mux allowance; actual bytes require verified output'
         : 'sample video rate plus retained stream metadata; final mux not measured; actual savings require verified output'
+    const reportedRecommendationSet=provisionalSet?.set??recommendationPanel?.set
+    const reportedRecommendations=provisionalSet?.recommendations??recommendationPanel?.recommendations??[]
+    const recommendationUnavailableReason=reportedRecommendations.length?undefined:
+      validation?.reason??(maximumOutputBytesPerSecond===undefined?'unknown-source-size-ceiling':'no-feasible-measured-recommendation')
     return {
       evidenceKind: 'local-file-sample', runtimeMeasured: true, hardwareMeasured: measured.some(row => row.gpuId !== undefined),
       executionMode: modules.options.throughputCapture ? 'throughput-capture' : modules.deviceScheduler ? 'parallel-device-search' : 'isolated-search',
@@ -6334,8 +6337,8 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         jointCompletion?.status??(partialSearch ? 'incomplete' : stopping.optimalityCertified ? 'calibrated' : 'catalogue-exhausted'),
       ...(jointCompletion?{jointSearchCompletion:jointCompletion}:{}),
       ...(outputRejections.length ? { outputRejections } : {}),
-      qualityChoices: qualityChoices.map(choice=>choice.candidate?{...choice,outputContainer:outputExtension.slice(1),
-        ffmpegArgs:commandFor(choice.candidate),projectionBasis:savingsBasis}:choice),
+      ...(qualityChoices?{qualityChoices:qualityChoices.map(choice=>choice.candidate?{...choice,outputContainer:outputExtension.slice(1),
+        ffmpegArgs:commandFor(choice.candidate),projectionBasis:savingsBasis}:choice)}:{}),
       ...(capture ? { benchmarkCapture: catalogue, benchmarkCaptureMetric: capture.metric } : {}),
       ...(adaptiveQualification ? { adaptiveQualification: { ...adaptiveQualification, catalogue } } : {}),
       ...(jointCataloguePanels ? { jointCataloguePanels: { ...jointCataloguePanels, catalogue, tuningWindows:searchWindows,
@@ -6369,11 +6372,10 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       ...(automaticCalibrationUpdate?{automaticCalibrationUpdate}:{}),
       ...(concurrentProbes ? { concurrentAcquisition: { policy:automaticPipeline?'stage-pipeline-adaptive-pair-v1':'distinct-device-adaptive-score-pair-v3', choices:concurrentChoices,batches:concurrentBatches,auditBatches,measuredActionBatches, statisticalCoverage:false } } : {}),
       ...(anchoredSolver ? { sourceBytes:Number(input.size),durationSeconds:analysis.durationMs/1000,recommendationPanel,
-        ...((provisionalSet?.recommendations??recommendationPanel?.recommendations??[]).length?{}:{
-          recommendationUnavailableReason:validation?.reason??
-            (maximumOutputBytesPerSecond===undefined?'unknown-source-size-ceiling':'no-feasible-measured-recommendation')}),
-        recommendationSet:provisionalSet?.set??recommendationPanel?.set,
-        recommendations:(provisionalSet?.recommendations??recommendationPanel?.recommendations??[]).map(candidate=>{
+        ...(recommendationUnavailableReason===undefined?{}:{recommendationUnavailableReason}),
+        recommendationSet:reportedRecommendationSet,
+        recommendationRoles:anchoredRecommendationRoles(reportedRecommendationSet,recommendationUnavailableReason),
+        recommendations:reportedRecommendations.map(candidate=>{
           const candidateKey=policy.candidateEncodingKey(candidate),ffmpegArgs=commandFor(candidate)
           const receipt=selectionReceipts.find(row=>row.candidateKey===candidateKey)
           const tier=provisionalSet?recommendationTier(candidate):auditTier(candidate)
@@ -6389,7 +6391,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
               recommendationPanel?.status==='panel-prefix-observed'?'research-prefix-relative-recommendation':
               recommendationPanel?.adaptiveExposure?'adaptively-audited-relative-recommendation':'independently-measured-relative-recommendation'),
             ...(receipt?{selectionReceipt:receipt}:{}),
-            ...((provisionalSet?.set??recommendationPanel?.set)?.fastestObservedSampleKey===candidateKey?{fastestObservedSample:{
+            ...(reportedRecommendationSet?.fastestObservedSampleKey===candidateKey?{fastestObservedSample:{
               scope:receipt?'audited-staging-recommendations':'measured-recommendations',notFullFileTiming:true,
               materiality:'not-established'}}:{}),
             ...(provisionalSet?{qualificationReason:provisionalSet.reason}:{})}

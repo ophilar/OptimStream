@@ -2628,15 +2628,36 @@ test('calibrated cardinality minimizes supported slots against the full three-sl
  const approval=evaluateFullFileApproval(calibration,evaluation,evaluation.selectedKeys,{auditComplete:true,outputPlanIndependent:true})
  assert.equal(approval.status,'validated')
  assert.deepEqual(approval.keys,['a','b'])
- const panel={set:{keys:['a','b','c'],bounds:bounds.cardinalityBounds},recommendations:['a','b','c'].map(key=>({key}))}
+ const panel={set:{keys:['a','b','c'],bounds:bounds.cardinalityBounds,qualityAnchorKeys:['a'],
+   fastestObservedSampleKey:'b',fastestEvidence:'comparable-measured-sample-effort',spaceSaverKey:'c'},
+   recommendations:['a','b','c'].map(key=>({key}))}
  const reduced=applyCalibratedCardinality(panel,approval,row=>row.key)
  assert.deepEqual(reduced.set.keys,['a','b'])
  assert.deepEqual(reduced.recommendations,[panel.recommendations[0],panel.recommendations[1]])
  assert.equal(reduced.set.bounds,panel.set.bounds)
+ assert.equal(reduced.set.fastestObservedSampleKey,'b')
+ assert.equal(reduced.set.fastestEvidence,'comparable-measured-sample-effort')
+ assert.equal(reduced.set.spaceSaverKey,undefined)
+ assert.equal(panel.set.spaceSaverKey,'c')
  assert.deepEqual(reduced.preReductionKeys,panel.set.keys)
  assert.deepEqual(panel.set.keys,['a','b','c'])
  assert.throws(()=>applyCalibratedCardinality({...panel,recommendations:panel.recommendations.slice(0,1)},approval,row=>row.key),/unaudited/)
  assert.equal(applyCalibratedCardinality(panel,{status:'insufficient-validation'},row=>row.key),panel)
+ // A valid independently calibrated subset can retain a non-anchor high row.
+ const alternateBounds={...bounds,cardinalityBounds:[
+   {k:1,keys:['b'],lower:.68,upper:.69},
+   {k:2,keys:['b','a'],lower:.69,upper:.70},
+   bounds.cardinalityBounds[2]]}
+ const alternate=evaluateFullFileApproval(calibration,{...evaluation,bounds:alternateBounds},evaluation.selectedKeys,
+   {auditComplete:true,outputPlanIndependent:true})
+ assert.equal(alternate.status,'validated')
+ assert.deepEqual(alternate.keys,['b'])
+ const alternateReduced=applyCalibratedCardinality(panel,alternate,row=>row.key)
+ assert.deepEqual(alternateReduced.set.keys,['b'])
+ assert.deepEqual(alternateReduced.set.qualityAnchorKeys,['a'])
+ assert.equal(alternateReduced.set.fastestObservedSampleKey,'b')
+ assert.equal(alternateReduced.set.spaceSaverKey,undefined)
+ assert.deepEqual(alternateReduced.recommendations,[panel.recommendations[1]])
 })
 
 

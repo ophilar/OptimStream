@@ -209,6 +209,25 @@ export const requestErrorEnvelope = z.strictObject({
   }),
 })
 
+/** Display only: all role keys come from the one selected recommendation set.
+ * Coincident roles refer to one row; absent roles never trigger a new selection. */
+export function anchoredRecommendationRoles(set,unavailableReason){
+  const keys=set?.keys??[]
+  if(!keys.length)return {
+    quality:{reason:unavailableReason},fastestObservedSample:{reason:unavailableReason},
+    spaceSaver:{reason:unavailableReason}
+  }
+  const qualityKey=keys.find(key=>set.qualityAnchorKeys?.includes(key))
+  const hasHigh=keys.some(key=>key!==set.spaceSaverKey)
+  return {
+    quality:qualityKey?{candidateKey:qualityKey}:{reason:hasHigh?'no-retained-measured-quality-anchor':'no-high-tier-recommendation'},
+    fastestObservedSample:set.fastestObservedSampleKey?{candidateKey:set.fastestObservedSampleKey}:
+      {reason:!hasHigh?'no-high-tier-recommendation':
+        set.axes?.includes('encode-effort')?'no-fastest-sample-key-in-selected-set':'no-distinct-comparable-sample-effort-axis'},
+    spaceSaver:set.spaceSaverKey?{candidateKey:set.spaceSaverKey}:{reason:'no-dedicated-space-saver-in-selected-set'}
+  }
+}
+
 /** Stable anchored discovery result. Validate public fields and cross-field
  * evidence bindings without parsing large diagnostic arrays or duplicating
  * the existing producer-issued selection receipt schema. */
@@ -223,34 +242,15 @@ export function validateAnchoredDiscoveryReport(report,expectedSourceKey){
     !Number.isSafeInteger(report.sourceBytes)||report.sourceBytes<=0||
     String(report.sourceBytes)!==report.sourceIdentity.bytes||!positive(report.durationSeconds))fail('source identity or dimensions')
   if(!Array.isArray(report.recommendations)||report.recommendations.length>3)fail('recommendation cardinality')
-  const profiles=['transparent','balanced','maximum_savings']
-  const choiceStatuses = new Set(['available','quality_threshold_unmet','no_positive_savings','incompatible','measurement_incomplete'])
-  if(!Array.isArray(report.qualityChoices)||report.qualityChoices.length!==profiles.length||
-    report.qualityChoices.some((choice,i)=>{
-      if(choice?.profile!==profiles[i]||!choiceStatuses.has(choice.status))return true
-      if(choice.status!=='available')return !nonempty(choice.reason)||choice.candidate!==undefined||choice.selectionReceipt!==undefined
-      const candidate=choice.candidate
-      return choice.qualification!=='relative-sample-recommendation'||
-        !candidate||!isOptimizationMetricBasis(candidate.metricBasis)||
-        !sameOptimizationMetricContract(report.scoringEvidence,candidate.metricBasis)||
-        !nonempty(candidate.encoder)||!nonempty(candidate.preset)||
-        !positive(candidate.outputBytes)||!positive(candidate.sampledDurationSeconds)||
-        !quality(candidate.vmafMean)||!quality(candidate.vmafP5)||
-        !Number.isFinite(candidate.cambiMean)||candidate.cambiMean<0||
-        !Number.isSafeInteger(choice.estimatedOutputBytes)||choice.estimatedOutputBytes<=0||
-        !Number.isSafeInteger(choice.estimatedSavingsBytes)||choice.estimatedSavingsBytes<=0||
-        choice.estimatedOutputBytes+choice.estimatedSavingsBytes!==report.sourceBytes||
-        choice.estimatedSavingsPercent!==100*choice.estimatedSavingsBytes/report.sourceBytes||
-        (choice.estimatedEncodingSeconds===undefined
-          ? !nonempty(choice.estimatedEncodingSecondsUnavailableReason)
-          : !positive(choice.estimatedEncodingSeconds)||choice.estimatedEncodingSecondsUnavailableReason!==undefined)
-    }))fail('quality tier choices')
+  if(report.qualityChoices!==undefined)fail('duplicate quality tier choices')
   const receipts=report.selectionReceipts??[]
   if(!Array.isArray(receipts)||receipts.length>3)fail('selection receipts')
   if(report.decision==='unsupported-scoring-domain'){
     if(!nonempty(report.scoringEligibility?.code)||!nonempty(report.scoringEligibility?.message)||
       report.recommendations.length||receipts.length||report.recommendationSet!==undefined||
       !nonempty(report.recommendationUnavailableReason))fail('unsupported scoring outcome')
+    if(JSON.stringify(report.recommendationRoles)!==JSON.stringify(anchoredRecommendationRoles(undefined,report.recommendationUnavailableReason)))
+      fail('recommendation roles')
     return report
   }
   if(report.solverKind!=='anchored-replacement-experimental'||
@@ -307,12 +307,20 @@ export function validateAnchoredDiscoveryReport(report,expectedSourceKey){
   const set=report.recommendationSet
   if(set!==undefined){
     if(!Array.isArray(set.keys)||JSON.stringify(set.keys)!==JSON.stringify([...keys])||
+      !Array.isArray(set.qualityAnchorKeys)||set.qualityAnchorKeys.some(key=>!nonempty(key))||
+      new Set(set.qualityAnchorKeys).size!==set.qualityAnchorKeys.length||
       ![['mean','p5','savings'],['mean','p5','savings','encode-effort']].some(axes=>JSON.stringify(axes)===JSON.stringify(set.axes))||
       (set.axes.length===4?!positive(set.effortReference):set.effortReference!==undefined)||
       !Array.isArray(set.bounds)||set.bounds.length!==(set.keys.length?3:0)||
       set.bounds.some((b,i)=>b.k!==i+1||![b.lower,b.upper,b.gap].every(Number.isFinite)||
         b.lower<0||b.upper>1+Number.EPSILON*16||b.upper<b.lower||b.gap!==b.upper-b.lower))
       fail('measured recommendation set binding')
+    const highRows=report.recommendations.filter(row=>row.recommendationTier!=='space-saver')
+    // The ordinary selector protects its first measured quality anchor.
+    // Explicit calibrated cardinality may retain a different audited high
+    // coordinate under its existing simultaneous bound; do not relabel it.
+    if(highRows.length&&report.recommendationQualification!=='calibrated-full-file-recommendation'&&
+      !set.qualityAnchorKeys.includes(set.keys[0]))fail('quality anchor recommendation role')
     const saverRows=report.recommendations.filter(row=>row.recommendationTier==='space-saver')
     if(saverRows.length>1||set.spaceSaverKey!==saverRows[0]?.candidateKey||saverRows.some(row=>set.qualityAnchorKeys?.includes(row.candidateKey)||set.fastestObservedSampleKey===row.candidateKey))fail('space-saver recommendation role')
     if(set.fastestObservedSampleKey!==undefined&&(!set.keys?.includes(set.fastestObservedSampleKey)||set.axes?.length!==4||
@@ -320,6 +328,8 @@ export function validateAnchoredDiscoveryReport(report,expectedSourceKey){
   }else if(keys.size)fail('recommendations lack measured set')
   if(keys.size?report.recommendationUnavailableReason!==undefined:!nonempty(report.recommendationUnavailableReason))
     fail('recommendation availability')
+  if(JSON.stringify(report.recommendationRoles)!==JSON.stringify(anchoredRecommendationRoles(set,report.recommendationUnavailableReason)))
+    fail('recommendation roles')
   const executable=['calibrated-full-file-recommendation','audited-staging-recommendation'].includes(report.recommendationQualification)
   if(!['calibrated-full-file-recommendation','audited-staging-recommendation','relative-sample-recommendation',
     'research-prefix-adequate; full qualification pending','calibrated-qualification-pending',

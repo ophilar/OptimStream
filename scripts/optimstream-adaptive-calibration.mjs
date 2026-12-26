@@ -1354,7 +1354,10 @@ export function applyCalibratedCardinality(panel,approval,candidateKey){
     throw new Error('Calibrated cardinality lost its audited panel')
   const byKey=new Map(panel.recommendations.map(row=>[candidateKey(row),row]))
   if(choice.keys.some(key=>!byKey.has(key)))throw new Error('Calibrated cardinality includes an unaudited coordinate')
-  return {...panel,set:{...panel.set,keys:[...choice.keys]},
+  const {fastestObservedSampleKey,fastestEvidence,spaceSaverKey,...set}=panel.set
+  return {...panel,set:{...set,keys:[...choice.keys],
+    ...(choice.keys.includes(fastestObservedSampleKey)?{fastestObservedSampleKey,fastestEvidence}:{}),
+    ...(choice.keys.includes(spaceSaverKey)?{spaceSaverKey}:{})},
     recommendations:choice.keys.map(key=>byKey.get(key)),
     cardinalityDecision:choice,preReductionKeys:[...panel.set.keys]}
 }
