@@ -392,6 +392,81 @@ describe('OptimStreamObservationStore', () => {
         await restartStore.recordTuningForecastSettlement(folderScope,{sourceKey:binding.sourceKey,dispatchIdentity:folderId,status:'unmeasured',elapsedMs:10})
         expect(await restartStore.readTuningForecastReceipts(folderScope,'f'.repeat(64))).toContainEqual(expect.objectContaining({kind:'tuning-forecast-dispatch',preexistingSlots:0}))
       }
+      // Both audit forecasts refer to exact strict tuning panels already stored.
+      const auditDiagnosticScope=optimStreamMeasurementKey(['fixture-ordinary-audit-target'])
+      const auditWindows=[12,14,16].map(startSeconds=>({startSeconds,durationSeconds:1}))
+      const auditScope=scopeForWindows(auditWindows,'audit-target-panel')
+      const auditBlocks=auditWindows.map(window=>({scope:scopeForWindows([window],'audit-target-block'),...window}))
+      const auditPlan={independent:true,positions:[.6,.7,.8],windows:auditWindows,overlaps:[]}
+      const firstInput={sourceKey:binding.sourceKey,runIdentity:'e'.repeat(64),tuning:{forecast,plannedSlots:dispatchInput.plannedSlots,sourceDurationSeconds:20},
+        responseFingerprint,nominationResponseFingerprint:'c'.repeat(64),slots,auditScope,auditPlan,auditBlocks,maximumVideoRate:200}
+      // A nomination may refine the actual base; only base response binds this forecast.
+      const overlapping=[auditWindows[0],{startSeconds:12.5,durationSeconds:1},auditWindows[2]]
+      await expect(restartStore.recordAuditTargetDispatch(auditDiagnosticScope,{...firstInput,auditPlan:{...auditPlan,windows:overlapping},
+        auditBlocks:overlapping.map((w,i)=>({...w,scope:auditBlocks[i].scope}))})).rejects.toThrow(/geometry/)
+      await expect(restartStore.recordAuditTargetDispatch(auditDiagnosticScope,{...firstInput,auditPlan:{...auditPlan,windows:[...auditWindows].reverse()}})).rejects.toThrow(/geometry/)
+      const frozenPlanKey=optimStreamMeasurementKey(['fixture-audit-frozen-plan'])
+      const pool=[{startSeconds:4,durationSeconds:1},{startSeconds:0,durationSeconds:1},window,
+        {startSeconds:2,durationSeconds:1},{startSeconds:6,durationSeconds:1},{startSeconds:8,durationSeconds:1}]
+      const frozen={version:2,windows:forecast.windows,auditPlan,sourceContent:{version:1,contract:'fixture',values:[0,0,0,0,0,0]},
+        contentSampling:{probabilitySampling:true,featureVersion:1,inferenceTarget:'declared-finite-panel',revealOrderOrigin:'before-initial-scoring',
+          candidateWindows:pool,strata:[{selected:0,medoid:0,members:[0,1,3],inclusionProbability:1/3,revealOrder:[0,1,3]},
+            {selected:2,medoid:2,members:[2,4,5],inclusionProbability:1/3,revealOrder:[2,4,5]}]}}
+      await restartStore.recordSamplingPlan(frozenPlanKey,frozen)
+      const weightedScope=scopeForWindows(forecast.windows,'forecast-weighted-tuning')
+      const weighted=summarizeStratifiedPanel(ordered,[1/3,1/3],{candidateWindows:pool,selected:[0,2],windows:forecast.windows,complete:true})
+      await restartStore.upsertMeasured(weightedScope,{...aggregate,stratifiedPanelEvidence:weighted},
+        {probeWallMs:75,timingMode:'isolated'},()=>forecastCommand)
+      const foreignAudit=[auditWindows[0],auditWindows[1],{startSeconds:17,durationSeconds:1}]
+      await expect(restartStore.recordAuditTargetDispatch(auditDiagnosticScope,{...firstInput,runIdentity:'b'.repeat(64),
+        tuning:{...firstInput.tuning,forecast:{...forecast,scope:weightedScope},samplingPlanKey:frozenPlanKey},
+        auditScope:scopeForWindows(foreignAudit,'audit-target-panel'),auditPlan:{...auditPlan,windows:foreignAudit},
+        auditBlocks:foreignAudit.map(w=>({scope:scopeForWindows([w],'audit-target-block'),...w}))})).rejects.toThrow(/frozen plan/)
+      // Complete physical slots can exist after a crash while the compatible
+      // parent is absent. This is ordinary unavailable diagnostic evidence.
+      const missingParent=await restartStore.recordAuditTargetDispatch(auditDiagnosticScope,{...firstInput,runIdentity:'b'.repeat(64),
+        tuning:{...firstInput.tuning,forecast:{...forecast,scope:scopeForWindows(forecast.windows,'missing-current-timing-parent')}}})
+      expect(missingParent.disposition).toBe('unsupported-tuning-lineage')
+      await restartStore.recordAuditTargetSettlement(auditDiagnosticScope,{sourceKey:binding.sourceKey,dispatchIdentity:missingParent.identity,status:'unsupported-tuning-lineage',elapsedMs:1})
+      // A genuinely conflicting existing aggregate is still an invariant error.
+      const firstAudit=await restartStore.recordAuditTargetDispatch(auditDiagnosticScope,firstInput)
+      expect(firstAudit.disposition).toBe('ready')
+      expect(await restartStore.readAuditTargetReceipts(auditDiagnosticScope,'f'.repeat(64))).toContainEqual(expect.objectContaining({identity:firstAudit.identity,responseFingerprint,nominationResponseFingerprint:'c'.repeat(64)}))
+      const auditRefs=[]
+      for(const block of auditBlocks){
+        const scored={...point,sampleIndex:0,vmafScores:[90,96],structuralVmafScores:[91,97],outputBytes:200}
+        const {samplePath,grainDiagnostic,fidelityReference,...auditSample}=scored
+        const raw=summarizeFrameScores(scored.vmafScores,scored.cambiScores)
+        const audited={...candidate,quality:point.quality,...raw,outputBytes:scored.outputBytes,sampledDurationSeconds:scored.sampledDurationSeconds,
+          encodingDurationMs:scored.encodingDurationMs,pooledStructuralVmaf:poolMeasuredStructuralVmaf([scored],[2]),
+          qualityWindows:[{startSeconds:block.startSeconds,durationSeconds:block.durationSeconds,frames:2,...raw}],
+          sampleResponseFingerprint:samplePanelResponseFingerprint([scored],candidate.metricBasis.model)}
+        const evidence={probeWallMs:42,timingMode:'isolated' as const,auditSample}
+        expect(await restartStore.recordIndependentAuditBlock(block.scope,{...audited,incompleteMeasurement:true},evidence,()=>forecastCommand)).toBe('unmeasured')
+        expect(await restartStore.recordIndependentAuditBlock(block.scope,audited,evidence,()=>forecastCommand)).toBe('stored')
+        expect(await restartStore.recordIndependentAuditBlock(block.scope,audited,evidence,()=>forecastCommand)).toBe('retained-existing')
+        auditRefs.push({scope:block.scope,responseFingerprint:audited.sampleResponseFingerprint})
+      }
+      const auditSettlement={sourceKey:binding.sourceKey,dispatchIdentity:firstAudit.identity,status:'paired-complete-audit',elapsedMs:130,blocks:auditRefs}
+      await expect(restartStore.recordAuditTargetSettlement(auditDiagnosticScope,{...auditSettlement,blocks:auditRefs.slice(0,2)})).rejects.toThrow(/prospectively fresh/)
+      await restartStore.recordAuditTargetSettlement(auditDiagnosticScope,auditSettlement)
+      const oldAudit=await restartStore.recordAuditTargetDispatch(auditDiagnosticScope,{...firstInput,runIdentity:'f'.repeat(64)})
+      expect(oldAudit.disposition).toBe('prior-audit-exposure')
+      await expect(restartStore.recordAuditTargetSettlement(auditDiagnosticScope,{...auditSettlement,dispatchIdentity:oldAudit.identity})).rejects.toThrow(/prospectively fresh/)
+      const secondScope=scopeForWindows([{startSeconds:4,durationSeconds:1},window],'audit-target-second-tuning')
+      const secondFingerprint=samplePanelResponseFingerprint(resumed,candidate.metricBasis.model)
+      const secondAggregate={...candidate,...summarizeFrameScores(resumed.flatMap(s=>s.vmafScores),resumed.flatMap(s=>s.cambiScores)),
+        outputBytes:resumed.reduce((n,s)=>n+s.outputBytes,0),sampledDurationSeconds:2,
+        encodingDurationMs:resumed.reduce((n,s)=>n+s.encodingDurationMs,0),pooledStructuralVmaf:poolMeasuredStructuralVmaf(resumed,[2,2]),sampleResponseFingerprint:secondFingerprint}
+      await restartStore.upsertMeasured(secondScope,secondAggregate,{probeWallMs:75,timingMode:'isolated'},()=>command)
+      const secondAudit=await restartStore.recordAuditTargetDispatch(auditDiagnosticScope,{...firstInput,responseFingerprint:secondFingerprint,
+        tuning:{...firstInput.tuning,forecast:{...forecast,coordinate:candidateEncodingKey(sample),scope:secondScope,commandFingerprint:optimStreamCommandFingerprint(command)}}})
+      expect(secondAudit.disposition).toBe('ready')
+      const auditEvidence=await restartStore.readAuditTargetReceipts(auditDiagnosticScope,'f'.repeat(64))
+      const prior=auditEvidence.find(r=>r.kind==='audit-target-settlement'&&r.dispatchIdentity===firstAudit.identity)
+      const next=auditEvidence.find(r=>r.kind==='audit-target-dispatch'&&r.identity===secondAudit.identity)
+      expect(prior).toMatchObject({kind:'audit-target-settlement',status:'paired-complete-audit'})
+      expect(next).toMatchObject({kind:'audit-target-dispatch',distribution:'unidentified',signed:{model:'same-title-first-pair',priorIdentity:prior?.identity}})
       expect(await restartStore.readTuningProbeReveals(optimStreamMeasurementKey(['fixture-experimental']),binding.sourceKey)).toEqual([])
       expect(await restartStore.readTuningWindow(identity,binding,sample,candidate.metricBasis,'isolated',command)).toBeDefined()
       expect(await restartStore.readTuningWindow(scopeForWindows([{startSeconds:4,durationSeconds:1}],'tuning-window-v1'),secondBinding,fresh,candidate.metricBasis,'isolated',command)).toBeDefined()

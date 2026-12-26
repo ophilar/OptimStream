@@ -6,12 +6,12 @@ import Database from 'better-sqlite3'
 import type { OptimStreamStorage } from './OptimStreamDataDirectory.mjs'
 import path from 'node:path'
 
-import { candidateEncodingKey, type CandidateEncodingParameters, type MeasuredCandidate, type MeasuredCandidateSample, VMAF_LOW_PERCENTILE, spaceSaverOutputLimit, SPACE_SAVER_MINIMUM_SAVINGS_FRACTION } from '../MeasuredOptimizationPolicy'
+import { candidateEncodingKey, candidateFamilyKey, type CandidateEncodingParameters, type MeasuredCandidate, type MeasuredCandidateSample, VMAF_LOW_PERCENTILE, spaceSaverOutputLimit, SPACE_SAVER_MINIMUM_SAVINGS_FRACTION } from '../MeasuredOptimizationPolicy'
 import type { OptimizationStageTiming } from '../OptimizationEngine'
 import { recommendationQuality, recommendationVideoRate, recommendationEncodeEffort, type MarginalUtilityTrajectory } from '../OptimStreamRecommendationSet.mjs'
 import type { OptimStreamSizeLowerBound, OptimStreamTransferObservation } from '../OptimStreamObjective'
 import type { FileAnalysisResult } from '../MediaFileAnalyzer'
-import { samplePanelResponseFingerprint, summarizeFrameScores, reindexMeasuredWindowSample, poolMeasuredStructuralVmaf, isValidFrameScoreVector, validTuningWindowBinding, sameTuningWindowBinding, type TuningWindowBinding, type TuningWindowReceipt } from './SamplePanelResponse'
+import { samplePanelResponseFingerprint, summarizeFrameScores, reindexMeasuredWindowSample, poolMeasuredStructuralVmaf, poolProgressiveAuditCandidate, isValidFrameScoreVector, validTuningWindowBinding, sameTuningWindowBinding, type TuningWindowBinding, type TuningWindowReceipt } from './SamplePanelResponse'
 import { validMeasuredRateControl, parseMeasuredEncoderControl } from './OptimizationEncoderPolicy'
 import { hasValidMeasuredCandidateMetrics, isOptimizationMetricBasis, sameOptimizationMetricContract, type OptimizationMetricBasis, VMAF_SCORE_MAXIMUM } from '../OptimizationMetricBasis'
 import { optimStreamCommandFingerprint, optimStreamMeasurementKey, optimStreamObservationMatches } from './OptimStreamSourceIdentity.mjs'
@@ -635,15 +635,43 @@ export function createOptimStreamObservationStore(directory: string, options: Op
 
   /** Persist only complete current measured evidence, without run-local sample paths.
    * Callers still verify source identity and own timing, scheduling and playback policy. */
-  const upsertMeasured = async (identity: string, measured: MeasuredCandidate,
+  const persistMeasuredObservation = async (identity: string, measured: MeasuredCandidate,
     evidence: Omit<OptimStreamObservation, 'candidate' | 'commandFingerprint'>,
-    command: () => readonly string[]): Promise<boolean> => {
+    command: () => readonly string[],immutableAuditBlock=false): Promise<'stored'|'retained-existing'|'unmeasured'> => {
     if (measured.incompleteMeasurement !== false || measured.qualityRejectedReason ||
-        measured.playbackBlockers?.length || !measured.metricBasis) return false
+        measured.playbackBlockers?.length || !measured.metricBasis) return 'unmeasured'
     const candidate = compactCandidate(measured)
-    await upsert(identity, { ...evidence, candidate, commandFingerprint: optimStreamCommandFingerprint(command()) })
-    return true
+    const observation={...evidence,candidate,commandFingerprint:optimStreamCommandFingerprint(command())}
+    if(immutableAuditBlock){
+      if(!observation.auditSample||observation.tuningWindow||!validateObservation(observation)||
+        !trimToBounds(identity,[observation],1,Math.min(maxBytes,MAX_OBSERVATION_BYTES)).length)
+        throw new Error('Invalid independent audit block')
+      assertIdentity(identity)
+      const key=observationKey(observation)
+      return withDatabase(db=>db.transaction(()=>{
+        const query=db.prepare<[string,string],{payload:string}>('SELECT payload FROM observations WHERE identity=? AND candidate_key=?')
+        const prior=query.get(identity,key)
+        if(prior){
+          const saved:unknown=JSON.parse(prior.payload)
+          if(!validateObservation(saved)||saved.tuningWindow||
+            !isDeepStrictEqual(saved.auditSample,JSON.parse(JSON.stringify(observation.auditSample)))||
+            !isDeepStrictEqual(saved.candidate,JSON.parse(JSON.stringify(candidate))))throw new Error('Conflicting exact independent audit block')
+          return 'retained-existing'
+        }
+        const payload=JSON.stringify(observation)
+        db.prepare('INSERT INTO observations (identity,candidate_key,payload) VALUES (?,?,?)').run(identity,key,payload)
+        if(query.get(identity,key)?.payload!==payload)throw new Error('Independent audit block was not retained')
+        return 'stored'
+      }).immediate())
+    }
+    await upsert(identity, observation)
+    return 'stored'
   }
+
+  const upsertMeasured=async(identity:string,measured:MeasuredCandidate,evidence:Omit<OptimStreamObservation,'candidate'|'commandFingerprint'>,
+    command:()=>readonly string[])=>await persistMeasuredObservation(identity,measured,evidence,command,false)==='stored'
+  const recordIndependentAuditBlock=(identity:string,measured:MeasuredCandidate,evidence:Omit<OptimStreamObservation,'candidate'|'commandFingerprint'>,
+    command:()=>readonly string[])=>persistMeasuredObservation(identity,measured,evidence,command,true)
 
   const readTuningWindow = async (identity: string, binding: TuningWindowBinding, point: CandidateEncodingParameters,
     metricBasis: OptimizationMetricBasis, timingMode: NonNullable<OptimStreamObservation['timingMode']>,
@@ -1227,6 +1255,57 @@ export function createOptimStreamObservationStore(directory: string, options: Op
       plannedSlots.filter(s=>db.prepare('SELECT 1 FROM observations WHERE identity=? AND candidate_key=?').get(s.scope,key)).length}))
     return identity
   }
+  type ExactTuningPanel={forecast:Pick<TuningForecast,'scope'|'coordinate'|'commandFingerprint'|'metricBasis'|'timingMode'|'windows'>;
+    plannedSlots:TuningForecastDispatch['plannedSlots'];samplingPlanKey?:string;sourceDurationSeconds:number}
+  type ExactTuningSlot={scope:string;binding:TuningWindowBinding}
+  const verifyExactTuningPanel=(db:Database.Database,sourceKey:string,panel:ExactTuningPanel,responseFingerprint:string,slots:readonly ExactTuningSlot[],allowMissingParent=false)=>{
+    const f=panel.forecast
+    if(slots.length!==f.windows.length||slots.length!==panel.plannedSlots.length)throw new Error('Incomplete exact tuning panel')
+    const key=observationKey({candidate:f.coordinate,commandFingerprint:f.commandFingerprint,timingMode:f.timingMode})
+    const observation=(identity:string)=>db.prepare<[string,string],{payload:string}>('SELECT payload FROM observations WHERE identity=? AND candidate_key=?').get(identity,key)
+    const parent=observation(f.scope)
+    if(!parent&&allowMissingParent)return undefined
+    const aggregate:unknown=parent&&JSON.parse(parent.payload)
+    if(!validateObservation(aggregate)||aggregate.tuningWindow||aggregate.candidate.sampleResponseFingerprint!==responseFingerprint||
+      !sameOptimizationMetricContract(aggregate.candidate.metricBasis,f.metricBasis))throw new Error('Missing exact aggregate forecast observation')
+    // Reconstruct the exact observation in the original panel order using
+    // immutable already-scored slots. No alternate scores or copies are stored.
+    const samples=slots.map(({scope,binding},i)=>{
+      assertIdentity(scope)
+      if(!validTuningWindowBinding(binding)||binding.sourceKey!==sourceKey||binding.startSeconds!==f.windows[i].startSeconds||
+        binding.durationSeconds!==f.windows[i].durationSeconds||scope!==panel.plannedSlots[i].scope||
+        binding.slot!==panel.plannedSlots[i].slot)throw new Error('Forecast slot differs from its planned geometry')
+      const saved=observation(scope)
+      const stored:unknown=saved&&JSON.parse(saved.payload)
+      if(!validateObservation(stored))throw new Error('Missing immutable forecast slot receipt')
+      return reindexMeasuredWindowSample(restoreTuningWindow(stored,binding,f.metricBasis).sample,i)
+    })
+    const candidate=aggregate.candidate
+    const primary=summarizeFrameScores(samples.flatMap(s=>s.vmafScores),samples.flatMap(s=>s.cambiScores))
+    const pooled=poolMeasuredStructuralVmaf(samples,slots.map(s=>s.binding.referenceFrames))
+    if(samplePanelResponseFingerprint(samples,f.metricBasis.model)!==responseFingerprint||
+      primary.vmafMean!==candidate.vmafMean||primary.vmafP5!==candidate.vmafP5||primary.cambiMean!==candidate.cambiMean||
+      !isDeepStrictEqual(pooled,candidate.pooledStructuralVmaf)||
+      samples.reduce((n,s)=>n+s.outputBytes,0)!==candidate.outputBytes||
+      samples.reduce((n,s)=>n+s.sampledDurationSeconds,0)!==candidate.sampledDurationSeconds||
+      samples.reduce((n,s)=>n+s.encodingDurationMs,0)!==candidate.encodingDurationMs)
+      throw new Error('Forecast aggregate differs from its immutable raw slot responses')
+    let frozenPlan
+    if(panel.samplingPlanKey){
+      const frozen=db.prepare<[string],{payload:string}>('SELECT payload FROM sampling_plans WHERE identity=?').get(panel.samplingPlanKey)
+      if(!frozen)throw new Error('Missing immutable forecast sampling plan')
+      const raw=JSON.parse(frozen.payload)
+      const plan=frozenPlan=validateFrozenSamplingPlan(raw,{version:raw.version,durationSeconds:panel.sourceDurationSeconds,count:f.windows.length,
+        poolCount:3*f.windows.length,auditCount:raw.auditPlan?.windows?.length,reservedOutputWindows:[]})
+      const selected=plan.contentSampling.strata.map((s:{selected:number})=>s.selected)
+      if(!isDeepStrictEqual(plan.windows,f.windows)||!isDeepStrictEqual(selected,panel.plannedSlots.map(s=>s.slot)))
+        throw new Error('Forecast geometry differs from its frozen sampling plan')
+      const weighted=summarizeStratifiedPanel(samples,plan.contentSampling.strata.map((s:{inclusionProbability:number})=>s.inclusionProbability),
+        {candidateWindows:plan.contentSampling.candidateWindows,selected,windows:f.windows,complete:true})
+      if(!weighted||!isDeepStrictEqual(weighted,candidate.stratifiedPanelEvidence))throw new Error('Forecast weighted aggregate differs from its immutable raw slot responses')
+    }else if(candidate.stratifiedPanelEvidence!==undefined)throw new Error('Missing frozen plan for weighted forecast aggregate')
+    return {candidate,frozenPlan}
+  }
   const recordTuningForecastSettlement=async(scope:string,input:{sourceKey:string;dispatchIdentity:string;status:string;elapsedMs:number;
     responseFingerprint?:string;slots?:readonly {scope:string;binding:TuningWindowBinding}[]})=>{
     const {sourceKey,dispatchIdentity,status,elapsedMs,responseFingerprint,slots}=input
@@ -1247,50 +1326,116 @@ export function createOptimStreamObservationStore(directory: string, options: Op
       const f=dispatch.forecast
       if(f.status!=='available'||dispatch.preexistingSlots!==0||!slots||slots.length!==f.windows.length||new Set(slots.map(s=>s.binding.slot)).size!==slots.length)
         throw new Error('Incomplete strict matched forecast geometry')
-      const key=observationKey({candidate:f.coordinate,commandFingerprint:f.commandFingerprint,timingMode:f.timingMode})
-      const observation=(identity:string)=>db.prepare<[string,string],{payload:string}>('SELECT payload FROM observations WHERE identity=? AND candidate_key=?').get(identity,key)
-      const parent=observation(f.scope)
-      const aggregate:unknown=parent&&JSON.parse(parent.payload)
-      if(!validateObservation(aggregate)||aggregate.tuningWindow||aggregate.candidate.sampleResponseFingerprint!==responseFingerprint||
-        !sameOptimizationMetricContract(aggregate.candidate.metricBasis,f.metricBasis))throw new Error('Missing exact aggregate forecast observation')
-      // Reconstruct the exact observation in the original panel order using
-      // immutable already-scored slots. No alternate scores or copies are stored.
-      const samples=slots.map(({scope,binding},i)=>{
-        assertIdentity(scope)
-        if(!validTuningWindowBinding(binding)||binding.sourceKey!==sourceKey||binding.startSeconds!==f.windows[i].startSeconds||
-          binding.durationSeconds!==f.windows[i].durationSeconds||scope!==dispatch.plannedSlots[i].scope||
-          binding.slot!==dispatch.plannedSlots[i].slot)throw new Error('Forecast slot differs from its planned geometry')
-        const saved=observation(scope)
-        const stored:unknown=saved&&JSON.parse(saved.payload)
-        if(!validateObservation(stored))throw new Error('Missing immutable forecast slot receipt')
-        return reindexMeasuredWindowSample(restoreTuningWindow(stored,binding,f.metricBasis).sample,i)
-      })
-      const candidate=aggregate.candidate
-      const primary=summarizeFrameScores(samples.flatMap(s=>s.vmafScores),samples.flatMap(s=>s.cambiScores))
-      const pooled=poolMeasuredStructuralVmaf(samples,slots.map(s=>s.binding.referenceFrames))
-      if(samplePanelResponseFingerprint(samples,f.metricBasis.model)!==responseFingerprint||
-        primary.vmafMean!==candidate.vmafMean||primary.vmafP5!==candidate.vmafP5||primary.cambiMean!==candidate.cambiMean||
-        !isDeepStrictEqual(pooled,candidate.pooledStructuralVmaf)||
-        samples.reduce((n,s)=>n+s.outputBytes,0)!==candidate.outputBytes||
-        samples.reduce((n,s)=>n+s.sampledDurationSeconds,0)!==candidate.sampledDurationSeconds||
-        samples.reduce((n,s)=>n+s.encodingDurationMs,0)!==candidate.encodingDurationMs)
-        throw new Error('Forecast aggregate differs from its immutable raw slot responses')
-      if(dispatch.samplingPlanKey){
-        const frozen=db.prepare<[string],{payload:string}>('SELECT payload FROM sampling_plans WHERE identity=?').get(dispatch.samplingPlanKey)
-        if(!frozen)throw new Error('Missing immutable forecast sampling plan')
-        const raw=JSON.parse(frozen.payload)
-        const plan=validateFrozenSamplingPlan(raw,{version:raw.version,durationSeconds:dispatch.sourceDurationSeconds,count:f.windows.length,
-          poolCount:3*f.windows.length,auditCount:raw.auditPlan?.windows?.length,reservedOutputWindows:[]})
-        const selected=plan.contentSampling.strata.map((s:{selected:number})=>s.selected)
-        if(!isDeepStrictEqual(plan.windows,f.windows)||!isDeepStrictEqual(selected,dispatch.plannedSlots.map(s=>s.slot)))
-          throw new Error('Forecast geometry differs from its frozen sampling plan')
-        const weighted=summarizeStratifiedPanel(samples,plan.contentSampling.strata.map((s:{inclusionProbability:number})=>s.inclusionProbability),
-          {candidateWindows:plan.contentSampling.candidateWindows,selected,windows:f.windows,complete:true})
-        if(!weighted||!isDeepStrictEqual(weighted,candidate.stratifiedPanelEvidence))throw new Error('Forecast weighted aggregate differs from its immutable raw slot responses')
-      }else if(candidate.stratifiedPanelEvidence!==undefined)throw new Error('Missing frozen plan for weighted forecast aggregate')
+      verifyExactTuningPanel(db,sourceKey,dispatch,responseFingerprint!,slots)
     })
   }
   const readTuningForecastReceipts=(scope:string,excludedSource:string)=>readTransitionReceipts<TuningForecastDispatch|{kind:'tuning-forecast-settlement';identity:string;sourceKey:string;dispatchIdentity:string;status:string}>(scope,excludedSource)
+  type AuditTargetVector={primaryMean:number;primaryP5:number;structuralMean?:number;structuralP5?:number;logRate:number;logEncodeEffort:number}
+  const auditTargetVector=(row:MeasuredCandidate,maximumVideoRate:number):AuditTargetVector|undefined=>{
+    const primary=recommendationQuality(row,'primary-reference'),structural=recommendationQuality(row,'symmetric-filtered')
+    const rate=recommendationVideoRate(row),effort=recommendationEncodeEffort(row)
+    if(!primary||!isFinitePositive(rate)||!isFinitePositive(effort)||!isFinitePositive(maximumVideoRate))return undefined
+    return {primaryMean:primary.mean/100,primaryP5:primary.p5/100,
+      ...(structural?{structuralMean:structural.mean/100,structuralP5:structural.p5/100}:{}),
+      logRate:Math.log(rate/maximumVideoRate),logEncodeEffort:Math.log1p(effort)}
+  }
+  const targetDelta=(before:AuditTargetVector,after:AuditTargetVector)=>Object.fromEntries(Object.entries(before).flatMap(([axis,v])=>
+    Number.isFinite(after[axis as keyof AuditTargetVector])?[[axis,after[axis as keyof AuditTargetVector]!-v]]:[])) as Partial<AuditTargetVector>
+  type AuditTargetDispatch={
+    identity:string;kind:'audit-target-dispatch';sourceKey:string;runIdentity:string;tuning:ExactTuningPanel;
+    responseFingerprint:string;nominationResponseFingerprint?:string;slots:readonly ExactTuningSlot[];auditScope:string;
+    auditBlocks:readonly {scope:string;startSeconds:number;durationSeconds:number}[];maximumVideoRate:number;
+    family:string;preexistingBlocks:number;baseline?:AuditTargetVector;distribution:'unidentified';
+    signed?:{priorIdentity:string;forecast:AuditTargetVector;model:'same-title-first-pair'}
+  }
+  type AuditTargetSettlement={identity:string;kind:'audit-target-settlement';sourceKey:string;dispatchIdentity:string;
+    status:string;elapsedMs:number;blocks?:readonly {scope:string;responseFingerprint:string}[];residual?:Partial<AuditTargetVector>}
+  const recordAuditTargetDispatch=async(scope:string,input:Omit<AuditTargetDispatch,'identity'|'kind'|'family'|'preexistingBlocks'|'baseline'|'distribution'|'signed'>&{
+    auditPlan:{independent:boolean;positions:readonly number[];windows:readonly {startSeconds:number;durationSeconds:number}[];overlaps:readonly unknown[]}})=>{
+    const {auditPlan,...binding}=input
+    const {sourceKey,runIdentity,tuning,responseFingerprint,nominationResponseFingerprint,slots,auditBlocks,auditScope,maximumVideoRate}=binding
+    for(const id of [runIdentity,responseFingerprint,auditScope])assertIdentity(id)
+    if(nominationResponseFingerprint!==undefined&&!SHA256.test(nominationResponseFingerprint)||
+      !auditPlan.independent||auditPlan.overlaps.length!==0||auditPlan.positions.length!==auditBlocks.length||
+      !isDeepStrictEqual(auditPlan.windows,auditBlocks.map(({startSeconds,durationSeconds})=>({startSeconds,durationSeconds})))||
+      !isFinitePositive(maximumVideoRate)||!auditBlocks.length||new Set(auditBlocks.map(b=>b.scope)).size!==auditBlocks.length||
+      auditBlocks.some(b=>!SHA256.test(b.scope)||!isFiniteNonnegative(b.startSeconds)||!isFinitePositive(b.durationSeconds)||
+        b.startSeconds+b.durationSeconds>tuning.sourceDurationSeconds||
+        tuning.forecast.windows.some(w=>w.startSeconds<b.startSeconds+b.durationSeconds&&b.startSeconds<w.startSeconds+w.durationSeconds))||
+      auditBlocks.some((b,i)=>auditBlocks.slice(0,i).some(w=>w.startSeconds<b.startSeconds+b.durationSeconds&&b.startSeconds<w.startSeconds+w.durationSeconds)))throw new Error('Invalid independent audit-target geometry')
+    const identity=optimStreamMeasurementKey(['ordinary-audit-target-dispatch-v1',runIdentity,sourceKey,tuning.forecast.coordinate,responseFingerprint,auditScope])
+    const row:AuditTargetDispatch={...binding,identity,kind:'audit-target-dispatch',preexistingBlocks:0,family:'',distribution:'unidentified'}
+    const key=observationKey({candidate:tuning.forecast.coordinate,commandFingerprint:tuning.forecast.commandFingerprint,timingMode:tuning.forecast.timingMode})
+    let disposition:'ready'|'prior-audit-exposure'|'unsupported-tuning-lineage'='unsupported-tuning-lineage'
+    await recordTransitionReceipt(scope,row,undefined,(db,retained)=>{
+      if(retained){disposition=!retained.baseline?'unsupported-tuning-lineage':retained.preexistingBlocks?'prior-audit-exposure':'ready'
+        return {...row,preexistingBlocks:retained.preexistingBlocks,family:retained.family,baseline:retained.baseline,signed:retained.signed}}
+      const preexistingBlocks=auditBlocks.filter(b=>db.prepare('SELECT 1 FROM observations WHERE identity=? AND candidate_key=?').get(b.scope,key)).length
+      const verified=verifyExactTuningPanel(db,sourceKey,tuning,responseFingerprint,slots,true)
+      // A prior quality-only aggregate can be reused while a current-timing
+      // panel parent remains absent after an interrupted run. Diagnostic
+      // evidence is unavailable, not a reason to abort its ordinary audit.
+      if(!verified){disposition='unsupported-tuning-lineage';return {...row,preexistingBlocks}}
+      const {candidate,frozenPlan}=verified
+      if(frozenPlan&&(!isDeepStrictEqual(frozenPlan.auditPlan.windows,auditPlan.windows)||!isDeepStrictEqual(frozenPlan.auditPlan.positions,auditPlan.positions)))
+        throw new Error('Independent audit target differs from its frozen plan')
+      const family=candidateFamilyKey(candidate),baseline=auditTargetVector(candidate,maximumVideoRate)
+      // First complete prior within the same title, exact family and geometry.
+      // No held-out-title transfer, fitting or variance is inferred here.
+      let signed:AuditTargetDispatch['signed']
+      if(baseline&&!preexistingBlocks)for(const {payload} of db.prepare<[string,string],{payload:string}>(
+        "SELECT payload FROM fidelity_transition_receipts WHERE scope=? AND source_key=? AND json_extract(payload,'$.kind')='audit-target-settlement' ORDER BY rowid").iterate(scope,sourceKey)){
+        const previous:AuditTargetSettlement=JSON.parse(payload)
+        if(previous.status!=='paired-complete-audit'||!previous.residual)continue
+        const before=db.prepare<[string,string],{payload:string}>('SELECT payload FROM fidelity_transition_receipts WHERE scope=? AND identity=?').get(scope,previous.dispatchIdentity)
+        const prior:AuditTargetDispatch|undefined=before&&JSON.parse(before.payload)
+        if(!prior||prior.family!==family||prior.tuning.forecast.coordinate===tuning.forecast.coordinate||
+          prior.auditScope!==auditScope||!isDeepStrictEqual(prior.auditBlocks,auditBlocks)||!isDeepStrictEqual(prior.tuning.forecast.windows,tuning.forecast.windows)||
+          prior.tuning.forecast.timingMode!==tuning.forecast.timingMode||!sameOptimizationMetricContract(prior.tuning.forecast.metricBasis,tuning.forecast.metricBasis))continue
+        if(!['primaryMean','primaryP5','logRate','logEncodeEffort'].every(axis=>Number.isFinite(previous.residual![axis as keyof AuditTargetVector])))continue
+        const forecast=Object.fromEntries(Object.entries(baseline).flatMap(([axis,v])=>Number.isFinite(previous.residual![axis as keyof AuditTargetVector])
+          ?[[axis,v+previous.residual![axis as keyof AuditTargetVector]!]]:[])) as AuditTargetVector
+        if(forecast.structuralMean===undefined||forecast.structuralP5===undefined){delete forecast.structuralMean;delete forecast.structuralP5}
+        signed={priorIdentity:previous.identity,forecast,model:'same-title-first-pair'}
+        break
+      }
+      disposition=preexistingBlocks?'prior-audit-exposure':baseline?'ready':'unsupported-tuning-lineage'
+      return {...row,family,preexistingBlocks,baseline,...(signed?{signed}:{})}
+    })
+    return {identity,disposition}
+  }
+  const recordAuditTargetSettlement=async(scope:string,input:Omit<AuditTargetSettlement,'identity'|'kind'|'residual'>)=>{
+    if(!isFinitePositive(input.elapsedMs)||!['paired-complete-audit','prior-audit-exposure','reused-block','unmeasured','interrupted-or-failed','unsupported-tuning-lineage'].includes(input.status)||
+      (input.status==='paired-complete-audit'?!input.blocks?.length:input.blocks!==undefined))throw new Error('Invalid audit target settlement')
+    assertIdentity(input.dispatchIdentity)
+    const identity=optimStreamMeasurementKey(['ordinary-audit-target-settlement-v1',input.dispatchIdentity])
+    const row:AuditTargetSettlement={...input,identity,kind:'audit-target-settlement'}
+    await recordTransitionReceipt(scope,row,undefined,(db,retained)=>{
+      if(retained)return {...row,residual:retained.residual}
+      const stored=db.prepare<[string,string],{payload:string}>('SELECT payload FROM fidelity_transition_receipts WHERE scope=? AND identity=?').get(scope,input.dispatchIdentity)
+      const dispatch:AuditTargetDispatch|undefined=stored&&JSON.parse(stored.payload)
+      if(!dispatch||dispatch.kind!=='audit-target-dispatch'||dispatch.sourceKey!==input.sourceKey)throw new Error('Missing exact audit-target dispatch')
+      if(input.status!=='paired-complete-audit')return row
+      if(dispatch.preexistingBlocks||!dispatch.baseline||input.blocks!.length!==dispatch.auditBlocks.length)throw new Error('Audit panel was not prospectively fresh')
+      const f=dispatch.tuning.forecast,key=observationKey({candidate:f.coordinate,commandFingerprint:f.commandFingerprint,timingMode:f.timingMode})
+      const blocks=input.blocks!.map((block,index)=>{
+        const expected=dispatch.auditBlocks[index]
+        if(block.scope!==expected.scope||!SHA256.test(block.responseFingerprint))throw new Error('Audit target block geometry changed')
+        const stored=db.prepare<[string,string],{payload:string}>('SELECT payload FROM observations WHERE identity=? AND candidate_key=?').get(block.scope,key)
+        const existing:unknown=stored&&JSON.parse(stored.payload)
+        if(!validateObservation(existing)||existing.tuningWindow||!existing.auditSample||existing.candidate.sampleResponseFingerprint!==block.responseFingerprint||
+          !sameOptimizationMetricContract(existing.candidate.metricBasis,f.metricBasis)||existing.candidate.qualityWindows?.length!==1||
+          existing.candidate.qualityWindows[0].startSeconds!==expected.startSeconds||existing.candidate.qualityWindows[0].durationSeconds!==expected.durationSeconds)
+          throw new Error('Missing exact independent audit-target block')
+        return {candidate:existing.candidate,sample:{...existing.auditSample,samplePath:''}}
+      })
+      const pooled=poolProgressiveAuditCandidate(blocks)
+      const actual=pooled&&auditTargetVector(pooled,dispatch.maximumVideoRate)
+      if(!actual)throw new Error('Independent audit panel cannot be pooled')
+      return {...row,residual:targetDelta(dispatch.baseline,actual)}
+    })
+  }
+  const readAuditTargetReceipts=(scope:string,excludedSource:string)=>readTransitionReceipts<AuditTargetDispatch|AuditTargetSettlement>(scope,excludedSource)
   type FidelityTransitionReceipt = {
     identity:string; sourceKey:string; candidateKey:string; geometry:string; pairIdentity?:string;
     lineage?: { anchorScope:string; anchorResponseFingerprint:string; baselineResponseFingerprint:string; refinedResponseFingerprint:string; commandFingerprint:string };
@@ -1810,5 +1955,5 @@ export function createOptimStreamObservationStore(directory: string, options: Op
     }).immediate())
   }
 
-  return { recordFidelityTransition, readFidelityTransitions, recordAuditRevealTransition, readAuditRevealTransitions, recordJointAuditReveal, readJointAuditReveals, recordTuningProbeReveal, readTuningProbeReveals, recordTuningForecastDispatch, recordTuningForecastSettlement, readTuningForecastReceipts, readVerifiedOutputFeedback, recordVerifiedOutputFeedback, readRejectedOutputFeedback, recordRejectedOutputFeedback, registerFullFileCalibrationPlan, readFullFileCalibrationPlan, recordFullFileCalibrationTrajectory, rejectFullFileCalibrationPlan, readActiveFullFileCalibration, readActiveFullFileCalibrationByFingerprint, readActiveOutputQualityCalibration, activateFullFileCalibration, readFullFileReferenceCoordinate, readContextPairByNomination, readMatchedContextShadowCorpus, recordFullFileReferenceCoordinate, readConcurrentBatchCosts, recordConcurrentBatchCost, trainingPriorFingerprint, readMuxProjection, recordMuxProjection, readSourcePacketMetrics, recordSourcePacketMetrics, readSamplingPlan, recordSamplingPlan, recordSelectionApprovals, readSelectionApproval, hasSelectionApproval, readLinkedOutputObservations, read, readExact, readProgressiveAuditBlock, readProgressiveAuditBlocks, readTuningWindow, readTuningWindows, recordTuningWindow, upsert, upsertMany, upsertMeasured, readWarmStarts, readSameSourceWarmStarts, readTransferObservations, upsertSizeRejection, readSizeRejections, archivedObservationCount, upsertMarginalUtilityTrajectory, readMarginalUtilityHistory }
+  return { recordFidelityTransition, readFidelityTransitions, recordAuditRevealTransition, readAuditRevealTransitions, recordJointAuditReveal, readJointAuditReveals, recordTuningProbeReveal, readTuningProbeReveals, recordTuningForecastDispatch, recordTuningForecastSettlement, readTuningForecastReceipts, recordAuditTargetDispatch, recordAuditTargetSettlement, readAuditTargetReceipts, readVerifiedOutputFeedback, recordVerifiedOutputFeedback, readRejectedOutputFeedback, recordRejectedOutputFeedback, registerFullFileCalibrationPlan, readFullFileCalibrationPlan, recordFullFileCalibrationTrajectory, rejectFullFileCalibrationPlan, readActiveFullFileCalibration, readActiveFullFileCalibrationByFingerprint, readActiveOutputQualityCalibration, activateFullFileCalibration, readFullFileReferenceCoordinate, readContextPairByNomination, readMatchedContextShadowCorpus, recordFullFileReferenceCoordinate, readConcurrentBatchCosts, recordConcurrentBatchCost, trainingPriorFingerprint, readMuxProjection, recordMuxProjection, readSourcePacketMetrics, recordSourcePacketMetrics, readSamplingPlan, recordSamplingPlan, recordSelectionApprovals, readSelectionApproval, hasSelectionApproval, readLinkedOutputObservations, read, readExact, recordIndependentAuditBlock, readProgressiveAuditBlock, readProgressiveAuditBlocks, readTuningWindow, readTuningWindows, recordTuningWindow, upsert, upsertMany, upsertMeasured, readWarmStarts, readSameSourceWarmStarts, readTransferObservations, upsertSizeRejection, readSizeRejections, archivedObservationCount, upsertMarginalUtilityTrajectory, readMarginalUtilityHistory }
 }

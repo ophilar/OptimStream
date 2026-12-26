@@ -3268,6 +3268,8 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     const auditPreparation = { samples: [] }
     const auditMeasurementScope = auditPlan?.independent ? scopeForWindows(auditPlan.windows,
       anchoredAudit?'anchored-qualified-audit-v1':'finalist-audit') : undefined
+    const auditTargetScope=tuningForecastScope&&auditPlan?.independent&&auditMeasurementScope?
+      optimStreamMeasurementKey(['ordinary-audit-target-diagnostic-v1',tuningForecastScope]):undefined
     const batchCostScope=concurrentProbes&&measurementKey&&!isolatedJointEvidence?
       optimStreamMeasurementKey(['concurrent-batch-cost-v1',measurementScope,auditMeasurementScope??null,
         timingMode,catalogueDigest,modules.deviceScheduler.maxScoreCapacity]):undefined
@@ -3389,15 +3391,19 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
             // Do not expose them as tuning or historical-transfer evidence,
             // or reuse revealed holdouts as fresh independent validation.
             const scope = block?.scope ?? auditMeasurementScope
+            let auditBlockStatus
             if (measurementKey && scope && !session && result.candidates.length) {
               if (!await sourceUnchanged()) throw new Error('Source changed before persisting finalist evidence')
               for (const row of result.candidates) {
-                if (await modules.observationStore.upsertMeasured(scope, row,
-                  { probeWallMs, timingMode, stageTimings:result.stageTimings,
-                    ...(block?.scope && auditSample && row.sampleResponseFingerprint?{auditSample}:{} ) }, () => commandFor(row))) auditCache.saved++
+                const evidence={probeWallMs,timingMode,stageTimings:result.stageTimings,
+                  ...(block?.scope&&auditSample&&row.sampleResponseFingerprint?{auditSample}:{})}
+                if(auditTargetScope&&block?.scope&&auditSample){
+                  auditBlockStatus=await modules.observationStore.recordIndependentAuditBlock(scope,row,evidence,()=>commandFor(row))
+                  if(auditBlockStatus==='stored')auditCache.saved++
+                }else if(await modules.observationStore.upsertMeasured(scope,row,evidence,()=>commandFor(row)))auditCache.saved++
               }
             }
-            return result
+            return auditBlockStatus===undefined?result:{...result,auditBlockStatus}
           }
         const result = await measure().catch(error => {
           if (auditSignal.aborted || !(error instanceof measurement.CandidateMeasurementError)) throw error
@@ -3416,9 +3422,61 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         preparation:{samples:[]},scope:scopeForWindows([window],stagingDiscovery?'reserved-finalist-v1':'finalist-audit')})) : []
     // Only the reserved post-nomination scope can supply reusable staging blocks.
     const reusableAuditCache=measurementKey&&!session&&!isolatedJointEvidence&&!referenceRun&&!configuredFullFileCalibration&&!reviewDirectory
+    // Diagnostic run-local identities only; the existing audit cache owns measurements.
+    const auditTargetRuns=new Map()
+    const settleAuditTarget=async(state,status)=>{
+      if(!state||state.settled)return
+      state.settled=true
+      await modules.observationStore.recordAuditTargetSettlement(auditTargetScope,{
+        sourceKey,dispatchIdentity:state.identity,status,elapsedMs:performance.now()-state.started,
+        ...(status==='paired-complete-audit'?{blocks:state.blocks}:{})
+      })
+    }
     const qualificationReceipts=createProgressiveAuditReceiptCache(async(candidate,index,requestSignal)=>{
-      let sample
-      const result=await measureFinalist(candidate,requestSignal,{...progressiveBlocks[index],onScoredSample:row=>{sample=row}})
+      const coordinate=policy.candidateEncodingKey(candidate)
+      let diagnostic=auditTargetRuns.get(coordinate)
+      if(auditTargetScope&&!diagnostic){
+        // Same base authority as sealing the final selection; a refined
+        // nominee's response does not replace the original tuning panel.
+        const baseTuning=measured.find(row=>policy.candidateEncodingKey(row)===coordinate)
+        const known=windowCosts.get(coordinate)?.windows
+        const bindings=costWindowSlots.map(slot=>known?.get(slot)?.binding)
+        if(bindings.every(Boolean)&&baseTuning?.sampleResponseFingerprint&&Number.isFinite(baseTuning.encodingDurationMs)&&baseTuning.encodingDurationMs>0){
+          if(!await sourceUnchanged())throw new Error('Source changed before independent audit forecast')
+          const slots=bindings.map(binding=>({scope:scopeForWindows([{startSeconds:binding.startSeconds,durationSeconds:binding.durationSeconds}],'tuning-window-v1'),binding}))
+          const started=performance.now()
+          const dispatch=await modules.observationStore.recordAuditTargetDispatch(auditTargetScope,{
+            sourceKey,runIdentity:tuningForecastRunIdentity,responseFingerprint:baseTuning.sampleResponseFingerprint,
+            nominationResponseFingerprint:candidate.sampleResponseFingerprint,slots,
+            tuning:{forecast:{coordinate,scope:measurementScope,commandFingerprint:optimStreamCommandFingerprint(commandFor(candidate)),
+              metricBasis,timingMode,windows:searchWindows},sourceDurationSeconds:analysis.durationMs/1000,
+              ...(samplingPlanKey?{samplingPlanKey}:{}),plannedSlots:slots.map(s=>({scope:s.scope,slot:s.binding.slot}))},
+            auditScope:auditMeasurementScope,auditPlan,auditBlocks:progressiveBlocks.map(b=>({scope:b.scope,...b.windows[0]})),maximumVideoRate:maximumOutputBytesPerSecond})
+          diagnostic={identity:dispatch.identity,started,blocks:[]}
+          auditTargetRuns.set(coordinate,diagnostic)
+          if(dispatch.disposition!=='ready')await settleAuditTarget(diagnostic,dispatch.disposition)
+        }else{
+          trace?.('audit-target-unavailable',{coordinate,reason:!Number.isFinite(baseTuning?.encodingDurationMs)||!(baseTuning.encodingDurationMs>0)?'incompatible-base-timing':'missing-exact-tuning-slot-lineage'})
+        }
+      }
+      let sample,result
+      try{
+        result=await measureFinalist(candidate,requestSignal,{...progressiveBlocks[index],onScoredSample:row=>{sample=row}})
+      }catch(error){
+        await settleAuditTarget(diagnostic,'interrupted-or-failed')
+        throw error
+      }
+      if(diagnostic&&!diagnostic.settled){
+        const row=result?.candidates[0]
+        if(result?.auditBlockStatus!=='stored'||!sample||!row?.sampleResponseFingerprint)
+          await settleAuditTarget(diagnostic,result?.auditBlockStatus==='retained-existing'?'reused-block':'unmeasured')
+        else if(index!==diagnostic.blocks.length)
+          await settleAuditTarget(diagnostic,'prior-audit-exposure')
+        else{
+          diagnostic.blocks.push({scope:progressiveBlocks[index].scope,responseFingerprint:row.sampleResponseFingerprint})
+          if(diagnostic.blocks.length===progressiveBlocks.length)await settleAuditTarget(diagnostic,'paired-complete-audit')
+        }
+      }
       return {candidate:result?.candidates[0],sample}
     },async(candidate,index)=>{
       if(!reusableAuditCache||!stagingDiscovery)return undefined
@@ -5346,7 +5404,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
           const probeWallMs = performance.now() - probeStarted
           const dispatchWallMs = performance.now() - dispatchStartedAt
           if(strictWindowCosts&&result.tuningWindowEvidence){
-            for(const row of result.tuningWindowEvidence.timingRows)rememberWindowTiming(point,row)
+            for(const row of result.tuningWindowEvidence.timingRows)rememberWindowTiming(point,{...row,binding:result.tuningWindowEvidence.bindings.find(b=>b.slot===row.slot)})
             const state=windowCosts.get(policy.candidateEncodingKey(point))
             if(state)state.settled=!result.partialTuning
           }
