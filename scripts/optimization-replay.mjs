@@ -14,7 +14,7 @@ import { replayJointDecision, replayJointCatalogueTrajectory, assembleJointRefer
 import { benchmarkPrefixScoring } from './optimization-screening-benchmark.mjs'
 import { compareExternalOutputs } from './optimstream-external-comparison.mjs'
 import { buildAliases } from '../buildAliases.mts'
-import { codec, protocolVersion, productionRequest, requestErrorEnvelope, validateAnchoredDiscoveryReport, resolveProductionDiscoverySolver } from '../src/shared/optimstream-protocol.mjs'
+import { codec, protocolVersion, productionRequest, requestErrorEnvelope, validateAnchoredDiscoveryReport, resolveProductionDiscoverySolver, completedObservedNoQualification } from '../src/shared/optimstream-protocol.mjs'
 import { resolveOptimStreamStorage } from '../src/main/services/transcoding/OptimStreamDataDirectory.mjs'
 import { compareJointPosteriorPayoffReplay } from '../src/main/services/OptimStreamRecommendationSet.mjs'
 
@@ -1143,7 +1143,7 @@ export function optimizationResultExitCode(result) {
   if (result.encoding?.status === 'verified-output') return 0
   if (['not-qualified', 'encoding-incomplete', 'verification-incomplete', 'no-verified-output'].includes(result.encoding?.status) || result.decision === 'no-comparable-model-observations' ||
     result.decision === 'unsupported-scoring-domain') return 2
-  if (result.decision === 'observed-no-qualification') return 0
+  if (result.decision === 'observed-no-qualification') return completedObservedNoQualification(result)?0:2
   return result.comparison === null || result.partial === true || result.attempted === 0 ||
     result.finalistValidation?.status === 'insufficient-validation' || result.encoding?.status === 'not-qualified' ? 2 : 0
 }

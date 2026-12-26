@@ -2,10 +2,11 @@ import { jointAuditContinuationScope, sampleProjectionCutoff, sourceContainerMat
 import { candidateDeviceKey, candidateFamilyKey, candidateEncodingKey, optimStreamMeasurementKey, optimStreamMeasurementScope, optimStreamCommandFingerprint, optimStreamObservationMatches, hashOptimStreamSourceIdentity, resolveOptimStreamSourceIdentity, optimStreamSourceKey, sameOptimStreamSourceStat } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
 import { summarizeSoftwareDecodeChecks, auditAcquisitionProgress, controlContrastAuditProgress, comparableQualityDiscoveryProbe, hasPositiveCompletedSavings, acquisitionCoordinateToken, searchDecisionProgress, continuationEconomicsProgress, preflightOptimStreamOutputDelivery, traceDispatchedTuningForecast, settleDispatchedTuningForecast } from './optimization-measure-synthetic.mjs'
 import { auditRankedFinalists, independentComparisonPlan, independentValidationPlan, finalistValidationReserveMs, finalistPanelMayStart, createOptimizationTimeBudget, estimateFinalistPanelMs, planActionableFinalistReserve, evaluateFinalistMeasurement, validateSelectionBindings, createIndependentFinalistPanel, selectIndependentPanelFinalist } from '../src/main/services/OptimizationFinalistValidation.mjs'
-import { usesOrdinaryPacketAccounting, optimStreamReportBinding, isTemporalContextPacketStudy, projectedVideoRateCeiling, projectRetainedPacketBudget, retainedStreamAccounting, retainedAttachmentSignature, resolveTargetMuxPacketBudget, estimateIncrementalMuxOverhead, ordinaryStagingSizeAuthorityBlock, selectedOutputSizeRejection, matchedOutputQualityRejection, assessmentArtifactReceipt } from './optimization-measure-synthetic.mjs'
+import { usesOrdinaryPacketAccounting, optimStreamReportBinding, isTemporalContextPacketStudy, projectedVideoRateCeiling, projectRetainedPacketBudget, retainedStreamAccounting, retainedAttachmentSignature, resolveTargetMuxPacketBudget, estimateIncrementalMuxOverhead, ordinaryStagingSizeAuthorityBlock, completedNoQualificationEvidence, selectedOutputSizeRejection, matchedOutputQualityRejection, assessmentArtifactReceipt } from './optimization-measure-synthetic.mjs'
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { StreamByteAccumulator } from '../src/main/services/transcoding/StreamByteAccounting.ts'
+import { evaluateJointActionEconomics, jointSearchCompletion } from '../src/main/services/OptimStreamRecommendationSet.mjs'
 import { requestErrorEnvelope, productionRequest } from '../src/shared/optimstream-protocol.mjs'
 import { nativeOptimStreamCacheDirectory, resolveOptimStreamStorage } from '../src/main/services/transcoding/OptimStreamDataDirectory.mjs'
 import { closeSync, openSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, rmdirSync, writeFileSync, statSync, symlinkSync } from 'node:fs'
@@ -1999,9 +2000,77 @@ test('uncalibrated output is blocked irrespective of an old winner', async () =>
   const { optimizationResultExitCode } = await import('./optimization-replay.mjs')
   const block = localEncodeEvidenceBlocker({ metricBasis: { qualityContract: 'uncalibrated' }, selected: { quality: 20 } })
   assert.equal(block.reason, 'missing-independent-native-finalist')
-  assert.equal(optimizationResultExitCode({ decision: 'observed-no-qualification', partial: true }), 0)
+  assert.equal(optimizationResultExitCode({ decision: 'observed-no-qualification', partial: true }), 2)
   assert.equal(optimizationResultExitCode({ decision: 'no-comparable-model-observations' }), 2)
   assert.equal(optimizationResultExitCode({ decision: 'observed-no-qualification', encoding: { status: 'not-qualified' } }), 2)
+})
+
+test('terminal no-qualification requires exact exhausted action domain and complete actual nominee block evidence', async()=>{
+  await withPolicy(policy=>{
+    const metricBasis={model:'vmaf_v1.0.16_3d0h',domain:'sdr',vmafMaximum:100,qualityContract:'uncalibrated',
+      colorEvidence:'embedded',rangeEvidence:'embedded'}
+    const row={encoder:'x265',preset:'medium',quality:24,metricBasis,
+      outputBytes:50,sampledDurationSeconds:1,encodingDurationMs:100,
+      vmafMean:91,vmafP5:85,cambiMean:0,incompleteMeasurement:false}
+    const domains=['probe','fidelity','qualification','concurrent','model-refinement'].map(kind=>({kind,complete:true,pending:0,priced:0}))
+    const economics=evaluateJointActionEconomics({remainingUtility:0,domains})
+    const completion=jointSearchCompletion({economics,catalogueExhausted:true,interrupted:false,economicStop:false})
+    assert.equal(completion.status,'catalogue-exhausted')
+    const projection={sourceBytes:1000,durationSeconds:10,retainedBytesPerSecond:0}
+    const auditPlan={independent:true,windows:[{startSeconds:3,durationSeconds:1},{startSeconds:7,durationSeconds:1}]}
+    const input={completion,economics,total:1,resolved:1,partial:false,qualityProfile:'balanced',maximumVideoRate:100,
+      spaceSaverProjection:projection,auditPlan,metricBasis}
+    const classify=(rows,fields={})=>completedNoQualificationEvidence(policy,{...input,measured:rows,nominationCandidates:rows,
+      nominationAdmission:candidate=>policy.optimStreamRecommendationTier(candidate,'balanced',100,projection)!==undefined,...fields})
+    const noQuality=classify([row])
+    assert.deepEqual(noQuality,{status:'not-started-no-observed-qualifier',reason:'no-observed-quality-gate-pass'})
+    const oversize={...row,vmafMean:97,vmafP5:95,outputBytes:110}
+    assert.deepEqual(classify([oversize]),{status:'not-started-no-observed-qualifier',reason:'observed-size-or-space-saver-margin-unmet'})
+    const lowerNotEnoughSavings={...row,vmafMean:94,vmafP5:90,outputBytes:95}
+    assert.equal(classify([lowerNotEnoughSavings])?.reason,'observed-size-or-space-saver-margin-unmet')
+    const eligible={...row,vmafMean:97,vmafP5:95}
+    assert.equal(classify([eligible]),undefined)
+    // A complete independent panel measured both exact blocks and rejected
+    // the pooled result; an early observed prefix or missing physical block is not complete.
+    const badAudit={...eligible,vmafMean:91,vmafP5:85}
+    const {metricBasis:_,...coordinate}=eligible
+    const observations=auditPlan.windows.map((window,block)=>({candidate:coordinate,block,status:'observed',
+      measurement:{...badAudit,sampleResponseFingerprint:'a'.repeat(64),qualityWindows:[{...window,frames:30}]}}))
+    const panel={status:'panel-observed',prefixes:[{blocks:2}],recommendations:[],observations,replacementPool:{keys:[candidateEncodingKey(eligible)]}}
+    assert.deepEqual(classify([eligible],{panel}),{status:'no-audited-qualifier',reason:'completed-independent-panel-no-qualifier'})
+    for(const incomplete of [
+      {panel:{...panel,prefixes:[{blocks:1}]}},
+      {panel:{...panel,observations:observations.slice(0,1)}},
+      {panel:{...panel,observations:[observations[0],observations[0]]}},
+      {panel:{...panel,observations:[observations[0],{...observations[0],block:1}]}},
+      {panel:{...panel,observations:[observations[0],{...observations[1],measurement:{...observations[1].measurement,
+        qualityWindows:[{...auditPlan.windows[1],frames:0}]}}]}},
+      {panel:{...panel,observations:[observations[0],{...observations[1],measurement:{...observations[1].measurement,
+        sampleResponseFingerprint:'invalid'}}]}},
+      {panel,auditPlan:{...auditPlan,windows:[auditPlan.windows[0],auditPlan.windows[0]]}},
+      {panel:{...panel,observations:[observations[0],{...observations[1],status:'insufficient'}]}},
+      {panel:{...panel,status:'panel-prefix-observed'}},
+      {panel:{...panel,replacementEvents:[{nominated:['missing-replacement']}]}},
+      {panel:{...panel,replacementPool:{keys:['unrelated-coordinate']}}},
+      {panel,auditPlan:{...auditPlan,independent:false}},
+    ])assert.equal(classify([eligible],incomplete),undefined)
+    for(const incomplete of [{partial:true},{resolved:0},{completion:jointSearchCompletion({economics,catalogueExhausted:true,interrupted:true})},
+      {economics:{...economics,adequate:false}},{maximumVideoRate:undefined},{spaceSaverProjection:undefined}])
+      assert.equal(classify([row],incomplete),undefined)
+    assert.equal(classify([]),undefined)
+    const otherMetric={...row,metricBasis:{...metricBasis,qualityContract:'calibrated'}}
+    assert.equal(classify([row,otherMetric]),undefined)
+    assert.equal(classify([row],{nominationCandidates:[row,otherMetric]}),undefined)
+    assert.equal(classify([eligible],{nominationAdmission:candidate=>
+      policy.optimStreamRecommendationTier(candidate,'balanced',100,projection,row)!==undefined}),undefined)
+    const report={decision:'observed-no-qualification',searchCompleteness:completion.status,partial:false,jointSearchCompletion:completion,
+      acquisitionEconomics:economics,catalogueCoverage:{total:1,resolved:1},scoringEvidence:metricBasis,measurements:[row],
+      recommendations:[],recommendationUnavailableReason:noQuality.reason,maximumOutputBytesPerSecond:100,finalistValidation:noQuality}
+    assert.equal(optimizationResultExitCode(report),0)
+    assert.equal(optimizationResultExitCode({...report,partial:true}),2)
+    assert.equal(optimizationResultExitCode({...report,measurements:[{}]}),2)
+    assert.equal(optimizationResultExitCode({...report,encoding:{status:'no-verified-output'}}),2)
+  })
 })
 
 test('OptimStream retains measurements across catalogue edits, not measurement edits', () => {

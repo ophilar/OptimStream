@@ -218,6 +218,37 @@ test('anchored discovery validates bounded recommendations, projection, source a
     recommendationQualification:'calibrated-qualification-pending'}
   assert.equal(validateAnchoredDiscoveryReport(empty),empty)
   assert.throws(()=>validateAnchoredDiscoveryReport({...empty,recommendationUnavailableReason:undefined}),/availability/)
+  const noQualifierReason='no-observed-quality-gate-pass'
+  const exhausted={...empty,decision:'observed-no-qualification',searchCompleteness:'catalogue-exhausted',partial:false,
+    jointSearchCompletion:{status:'catalogue-exhausted',reason:'declared-action-domain-exhausted',coordinateStatus:'exhausted',optimalityCertified:false},
+    acquisitionEconomics:{complete:true,adequate:true,reason:'declared-action-domain-exhausted'},
+    catalogueCoverage:{total:1,resolved:1,stop:'configured-catalogue-exhausted'},
+    maximumOutputBytesPerSecond:100,measurements:[candidate],
+    recommendationUnavailableReason:noQualifierReason,recommendationRoles:anchoredRecommendationRoles(undefined,noQualifierReason),
+    finalistValidation:{status:'not-started-no-observed-qualifier',reason:noQualifierReason}}
+  const failedQuality={...candidate,vmafMean:91,vmafP5:85}
+  exhausted.measurements=[failedQuality]
+  assert.equal(validateAnchoredDiscoveryReport(exhausted),exhausted)
+  assert.throws(()=>validateAnchoredDiscoveryReport({...exhausted,partial:true,searchCompleteness:'incomplete'}),/completed no-qualification evidence/)
+  assert.throws(()=>validateAnchoredDiscoveryReport({...exhausted,catalogueCoverage:{total:2,resolved:1}}),/completed no-qualification evidence/)
+  assert.throws(()=>validateAnchoredDiscoveryReport({...exhausted,measurements:[]}),/completed no-qualification evidence/)
+  assert.throws(()=>validateAnchoredDiscoveryReport({...exhausted,measurements:[failedQuality,
+    {...failedQuality,metricBasis:{...metricBasis,qualityContract:'calibrated'}}]}),/completed no-qualification evidence/)
+  const auditReason='completed-independent-panel-no-qualifier'
+  const auditPlan={independent:true,windows:[{startSeconds:3,durationSeconds:1},{startSeconds:7,durationSeconds:1}]}
+  const recommendationPanel={status:'panel-observed',prefixes:[{blocks:2}],recommendations:[],
+    replacementPool:{keys:[candidate.candidateKey]},observations:auditPlan.windows.map((_,block)=>({
+      candidate:{encoder:candidate.encoder,preset:candidate.preset,quality:candidate.quality},block,status:'observed',
+      measurement:{...failedQuality,sampleResponseFingerprint:h,qualityWindows:[{...auditPlan.windows[block],frames:30}]}}))}
+  const audited={...exhausted,recommendationUnavailableReason:auditReason,recommendationRoles:anchoredRecommendationRoles(undefined,auditReason),
+    recommendationPanel,finalistValidation:{status:'no-audited-qualifier',reason:auditReason,completedBlocks:2,plannedBlocks:2,plan:auditPlan}}
+  assert.equal(validateAnchoredDiscoveryReport(audited),audited)
+  assert.throws(()=>validateAnchoredDiscoveryReport({...audited,recommendationPanel:{
+    ...recommendationPanel,observations:recommendationPanel.observations.slice(0,1)}}),/completed no-qualification evidence/)
+  const firstBlock=recommendationPanel.observations[0]
+  assert.throws(()=>validateAnchoredDiscoveryReport({...audited,recommendationPanel:{
+    ...recommendationPanel,observations:[firstBlock,{...firstBlock,block:1}]}}),/completed no-qualification evidence/)
+  assert.throws(()=>validateAnchoredDiscoveryReport({...audited,finalistValidation:{...audited.finalistValidation,completedBlocks:1}}),/completed no-qualification evidence/)
   const unsupported={...empty,decision:'unsupported-scoring-domain',scoringEligibility:{code:'unsupported-hlg',message:'HLG requires a separate domain'}}
   assert.equal(validateAnchoredDiscoveryReport(unsupported),unsupported)
 })

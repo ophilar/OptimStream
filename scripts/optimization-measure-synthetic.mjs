@@ -5,7 +5,7 @@ import { randomInt, randomUUID } from 'node:crypto'
 import { createOptimStreamScratch, createOptimStreamOutputStage, pruneOptimStreamScratch, cleanOptimStreamScratch } from '../src/main/services/transcoding/OptimStreamScratch.mjs'
 import path from 'node:path'
 import { admitCompletedReviewCheckpoint } from './optimstream-review-resume.mjs'
-import { protocolVersion, qualifiedPanelSealedEvidence, anchoredRecommendationRoles } from '../src/shared/optimstream-protocol.mjs'
+import { protocolVersion, qualifiedPanelSealedEvidence, anchoredRecommendationRoles, anchoredSearchExhausted, completedObservedNoQualification, completeObservedAuditPanelKeys, comparableRowsInMetricContract } from '../src/shared/optimstream-protocol.mjs'
 import { hashOptimStreamSourceIdentity, resolveOptimStreamSourceIdentity, optimStreamSourceKey, sameOptimStreamSourceStat, optimStreamMeasurementKey, optimStreamMeasurementScope, optimStreamCommandFingerprint, candidateEncodingKey, validMeasuredRateControl } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
 import { createOptimizationOutcomeResolution, describeQualityOutcomeTopology } from '../src/main/services/OptimizationOutcomeResolution.mjs'
 import { optimizationQualityReviewPolicyFor } from '../src/main/config/OptimizationQualityReviewPolicy.mjs'
@@ -226,6 +226,37 @@ export function estimateIncrementalMuxOverhead(pairs,durationSeconds,onInvalid,e
   if(!Number.isSafeInteger(additionalMuxAllowanceBytes)||additionalMuxAllowanceBytes<0)return reject('invalid-projected-mux-allowance')
   return {additionalMuxAllowanceBytes,muxEvidence:'matched-target-mux-packet-sample',samplePairs:pairs.length,
     weightedSampleSeconds:weightedSeconds,videoOriginOffsets,statisticalCoverage:false}
+}
+
+/** A completed negative result is limited to observed, comparable evidence.
+ * Require every admitted nominee's actual planned audit blocks; a prefix
+ * marked panel-observed after early rejection is not a complete panel. */
+export function completedNoQualificationEvidence(policy,{completion,economics,total,resolved,partial,measured,
+  nominationCandidates,nominationAdmission,qualityProfile,maximumVideoRate,spaceSaverProjection,panel,auditPlan,metricBasis}){
+  if(!anchoredSearchExhausted(completion,economics,total,resolved,partial)||
+    !Number.isFinite(maximumVideoRate)||maximumVideoRate<=0||
+    qualityProfile!=='transparent'&&!spaceSaverProjection||!auditPlan||
+    !comparableRowsInMetricContract(measured,metricBasis))return undefined
+  const comparable=comparableRowsInMetricContract(nominationCandidates,metricBasis)
+  if(!comparable||comparable.some(row=>{
+    const rate=recommendationVideoRate(row)
+    return !(Number.isFinite(rate)&&rate>0)
+  }))return undefined
+  const admitted=new Set(comparable.filter(nominationAdmission).map(candidateEncodingKey))
+  if(!admitted.size){
+    // A candidate passing an individual tier but missing matched nomination
+    // authority is unresolved evidence, not proof of size or quality rejection.
+    if(comparable.some(row=>policy.optimStreamRecommendationTier(row,qualityProfile,maximumVideoRate,spaceSaverProjection)!==undefined))
+      return undefined
+    const highProfile=policy.optimStreamRecommendationQualityProfile(qualityProfile)
+    const anyQuality=comparable.some(row=>policy.meetsConfiguredQualityGate(row,highProfile)||
+      qualityProfile!=='transparent'&&policy.meetsConfiguredQualityGate(row,'maximum_savings'))
+    return {status:'not-started-no-observed-qualifier',reason:anyQuality?
+      'observed-size-or-space-saver-margin-unmet':'no-observed-quality-gate-pass'}
+  }
+  const observed=completeObservedAuditPanelKeys(panel,auditPlan,metricBasis)
+  if(!observed||[...admitted].some(key=>!observed.has(key)))return undefined
+  return {status:'no-audited-qualifier',reason:'completed-independent-panel-no-qualifier'}
 }
 
 /** Ordinary staging cannot nominate a size-saving finalist without a
@@ -6267,6 +6298,18 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         return {...projected,qualification:receipt.qualification,selectionReceipt:receipt}
       })
     }
+    const reportedRecommendationSet=provisionalSet?.set??recommendationPanel?.set
+    const reportedRecommendations=provisionalSet?.recommendations??recommendationPanel?.recommendations??[]
+    if(stagingDiscovery&&!selection&&!output&&!selected&&!reportedRecommendations.length&&!selectionReceipts.length&&
+      executionApproval?.status!=='validated'){
+      const negative=completedNoQualificationEvidence(policy,{completion:jointCompletion,economics:latestJointEconomics,
+        total:catalogue.length,resolved:resolvedCount,partial:partialSearch,measured,nominationCandidates,nominationAdmission,
+        qualityProfile,maximumVideoRate:maximumOutputBytesPerSecond,spaceSaverProjection,panel:recommendationPanel,auditPlan,metricBasis})
+      if(negative){
+        decision='observed-no-qualification'
+        validation={...validation,...negative}
+      }
+    }
     progress?.('result-assembly')
     trace?.('file-result', { decision, qualityAcceptanceEvaluated: !absoluteQualityUnestablished,
       finalistStatus: validation?.status, encodingStatus: encoding?.status, searchComplete: !partialSearch, stopping })
@@ -6309,8 +6352,6 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       : sourceSizeProjection?.status === 'observed-packet-budget'
         ? 'sample video-only container rate plus measured retained packet payload and declared mux allowance; actual bytes require verified output'
         : 'sample video rate plus retained stream metadata; final mux not measured; actual savings require verified output'
-    const reportedRecommendationSet=provisionalSet?.set??recommendationPanel?.set
-    const reportedRecommendations=provisionalSet?.recommendations??recommendationPanel?.recommendations??[]
     const recommendationUnavailableReason=reportedRecommendations.length?undefined:
       validation?.reason??(maximumOutputBytesPerSecond===undefined?'unknown-source-size-ceiling':'no-feasible-measured-recommendation')
     return {
@@ -6592,6 +6633,9 @@ export async function measureLocalFolder(policy, measurement, modules, directory
     execution: { mode: workerCount > 1 ? 'parallel-devices' : 'serial', throughputCapture: Boolean(modules.options.throughputCapture),
       workerCount, verifiedGpuIds, scoreCapacity: batchModules.deviceScheduler?.scoreCapacity ?? 1, wallMs, measuredCandidates, reusedCandidates, liveCandidatesPerSecond: (measuredCandidates - reusedCandidates) / Math.max(wallMs / 1000, Number.EPSILON) },
     hardwareCapabilityQueries: modules.capabilityQueries(), partial: results.some(entry => entry.status === 'failed' || entry.status === 'insufficient-evidence' ||
-    (entry.result?.decision !== 'observed-no-qualification' && entry.result?.partial) || entry.result?.finalistValidation?.status === 'insufficient-validation' || entry.reason === 'folder job limit reached') ||
+    entry.status==='unsupported-scoring-domain'||(entry.result?.decision==='observed-no-qualification'
+      ? !completedObservedNoQualification(entry.result)
+      : entry.result?.partial||entry.result?.finalistValidation?.status==='insufficient-validation')||
+    entry.reason === 'folder job limit reached') ||
     (attempted > 0 && !results.some(entry => entry.status === 'measured')) }
 }

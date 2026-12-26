@@ -1,7 +1,7 @@
 import path from 'node:path'
 import { z } from 'zod'
 import { candidateEncodingKey, optimStreamCommandFingerprint } from '../main/services/transcoding/OptimStreamSourceIdentity.mjs'
-import { isOptimizationMetricBasis, sameOptimizationMetricContract } from '../main/services/OptimizationMetricContract.mjs'
+import { isOptimizationMetricBasis, sameOptimizationMetricContract, isComparableOptimStreamObservation } from '../main/services/OptimizationMetricContract.mjs'
 
 /** Authoritative public executable request contract. Keep runtime validation here. */
 export const codec = z.enum(['hevc', 'av1'])
@@ -228,6 +228,79 @@ export function anchoredRecommendationRoles(set,unavailableReason){
   }
 }
 
+/** Exhaustion of the configured physical catalogue and all declared priced
+ * action domains is a finite-search fact, not source efficiency or optimality. */
+export function anchoredSearchExhausted(completion,economics,total,resolved,partial){
+  return partial===false&&Number.isSafeInteger(total)&&total>0&&resolved===total&&
+    completion?.status==='catalogue-exhausted'&&completion.reason==='declared-action-domain-exhausted'&&
+    completion.coordinateStatus==='exhausted'&&completion.optimalityCertified===false&&
+    economics?.complete===true&&economics.adequate===true&&economics.reason===completion.reason
+}
+
+/** Consume the same completed-negative receipt at validation, folder and CLI
+ * boundaries. Incomplete evidence or any output rejection stays nonzero. */
+export function comparableRowsInMetricContract(rows,metricBasis){
+  if(!Array.isArray(rows))return undefined
+  const comparable=rows.filter(row=>row&&isComparableOptimStreamObservation(row))
+  return comparable.length&&comparable.every(row=>sameOptimizationMetricContract(metricBasis,row.metricBasis))?
+    comparable:undefined
+}
+
+export function completeObservedAuditPanelKeys(panel,plan,metricBasis){
+  const windows=plan?.windows
+  const count=windows?.length
+  if(plan?.independent!==true||!Array.isArray(windows)||!count||
+    windows.some((window,i)=>!Number.isFinite(window?.startSeconds)||window.startSeconds<0||
+      !Number.isFinite(window.durationSeconds)||window.durationSeconds<=0||!Number.isFinite(window.startSeconds+window.durationSeconds)||
+      windows.slice(0,i).some(prior=>window.startSeconds<prior.startSeconds+prior.durationSeconds&&prior.startSeconds<window.startSeconds+window.durationSeconds))||
+    panel?.status!=='panel-observed'||
+    panel.prefixes?.at(-1)?.blocks!==count||panel.recommendations?.length!==0||
+    !Array.isArray(panel.replacementPool?.keys)||!panel.replacementPool.keys.length||
+    !Array.isArray(panel.observations))return undefined
+  const keys=new Set(panel.replacementPool.keys)
+  for(const event of panel.replacementEvents??[])for(const key of event.nominated??[])keys.add(key)
+  const blocksByKey=new Map([...keys].map(key=>[key,new Set()]))
+  for(const row of panel.observations){
+    if(!row?.candidate||!row.measurement||row.status!=='observed'||!isComparableOptimStreamObservation(row.measurement)||
+      candidateEncodingKey(row.candidate)!==candidateEncodingKey(row.measurement)||
+      !sameOptimizationMetricContract(metricBasis,row.measurement.metricBasis)||
+      !Number.isSafeInteger(row.block)||row.block<0||row.block>=count)return undefined
+    // Stored independent audit blocks already bind the approved scope.
+    // The report's compact coordinate lacks metric metadata; its actual
+    // one-window observation must bind the ordinal to the planned geometry.
+    const actual=row.measurement.qualityWindows
+    const expected=windows[row.block]
+    if(!/^[a-f0-9]{64}$/.test(row.measurement.sampleResponseFingerprint??'')||
+      !Array.isArray(actual)||actual.length!==1||actual[0]?.startSeconds!==expected.startSeconds||
+      actual[0]?.durationSeconds!==expected.durationSeconds||!Number.isSafeInteger(actual[0]?.frames)||actual[0].frames<=0)return undefined
+    const blocks=blocksByKey.get(candidateEncodingKey(row.candidate))
+    if(!blocks||blocks.has(row.block))return undefined
+    blocks.add(row.block)
+  }
+  return [...blocksByKey.values()].every(blocks=>blocks.size===count)?keys:undefined
+}
+
+export function completedObservedNoQualification(report){
+  const validation=report?.finalistValidation
+  const reason=report?.recommendationUnavailableReason
+  const expectedStatus=reason==='completed-independent-panel-no-qualifier'?'no-audited-qualifier':
+    ['no-observed-quality-gate-pass','observed-size-or-space-saver-margin-unmet'].includes(reason)?
+      'not-started-no-observed-qualifier':undefined
+  return report?.decision==='observed-no-qualification'&&report.searchCompleteness==='catalogue-exhausted'&&
+    anchoredSearchExhausted(report.jointSearchCompletion,report.acquisitionEconomics,
+      report.catalogueCoverage?.total,report.catalogueCoverage?.resolved,report.partial)&&
+    comparableRowsInMetricContract(report.measurements,report.scoringEvidence)!==undefined&&
+    Array.isArray(report.recommendations)&&report.recommendations.length===0&&
+    Array.isArray(report.selectionReceipts??[])&&(report.selectionReceipts??[]).length===0&&
+    report.selected===undefined&&report.encoding===undefined&&
+    Number.isFinite(report.maximumOutputBytesPerSecond)&&report.maximumOutputBytesPerSecond>0&&
+    expectedStatus!==undefined&&validation?.status===expectedStatus&&validation.reason===reason&&
+    (expectedStatus!=='no-audited-qualifier'||
+      Number.isSafeInteger(validation.plannedBlocks)&&validation.plannedBlocks>0&&
+      validation.completedBlocks===validation.plannedBlocks&&validation.plan?.windows?.length===validation.plannedBlocks&&
+      completeObservedAuditPanelKeys(report.recommendationPanel,validation.plan,report.scoringEvidence)!==undefined)
+}
+
 /** Stable anchored discovery result. Validate public fields and cross-field
  * evidence bindings without parsing large diagnostic arrays or duplicating
  * the existing producer-issued selection receipt schema. */
@@ -261,6 +334,8 @@ export function validateAnchoredDiscoveryReport(report,expectedSourceKey){
     !Number.isSafeInteger(report.searchVersion)||report.searchVersion<=0||!isOptimizationMetricBasis(report.scoringEvidence))
     fail('search or measurement scope')
   if(!nonempty(report.stopReason)&&!nonempty(report.catalogueCoverage?.stop))fail('stop reason')
+  if(report.decision==='observed-no-qualification'&&!completedObservedNoQualification(report))
+    fail('completed no-qualification evidence')
   const keys=new Set(),qualified=[]
   const allowed=['relative-sample-recommendation','research-prefix-relative-recommendation',
     'adaptively-audited-relative-recommendation','independently-measured-relative-recommendation','calibrated-full-file-recommendation','audited-staging-recommendation']
