@@ -301,7 +301,7 @@ describe('OptimStreamObservationStore', () => {
       unchanged=false
       await expect(after.record(receipt,command)).rejects.toThrow('Source changed before recording')
       unchanged=true
-      expect(await reopened.recordTuningWindow(identity,{...receipt,elapsedMs:100},'isolated',command)).toMatchObject({elapsedMs:42})
+      expect(await reopened.recordTuningWindow(identity,{...receipt,elapsedMs:100},'isolated',command)).toMatchObject({elapsedMs:42,newlyRecorded:false})
       expect(await reopened.readTuningWindow(identity,binding,sample,candidate.metricBasis,'isolated',command)).toMatchObject({binding,sample:{vmafScores:[94,100]}})
       expect(await reopened.readTuningWindow(identity,binding,sample,candidate.metricBasis,'parallel-devices',command)).toBeUndefined()
       expect(await reopened.readTuningWindow(identity,binding,sample,candidate.metricBasis,'isolated',['other'])).toBeUndefined()
@@ -334,11 +334,70 @@ describe('OptimStreamObservationStore', () => {
       const secondSaved=await after.record({...receipt,binding:secondBinding,sample:{...fresh,sampleIndex:0}},command)
       expect(secondSaved.binding).toEqual(secondBinding)
       const restartStore=createOptimStreamObservationStore(directory)
+      expect((await restartStore.readExact(scopeForWindows([{startSeconds:4,durationSeconds:1},window],'tuning'),[sample],candidate.metricBasis,'isolated',undefined,()=>command)).measurements).toEqual([])
+      // Forecast is committed before either new physical slot exists.
+      const aggregateScope=scopeForWindows([{startSeconds:4,durationSeconds:1},window],'forecast-tuning')
+      const diagnosticScope=optimStreamMeasurementKey(['fixture-ordinary-forecast'])
+      const {candidateEncodingKey}=await import('@main/services/MeasuredOptimizationPolicy')
+      const {optimStreamCommandFingerprint}=await import('@main/services/transcoding/OptimStreamSourceIdentity.mjs')
+      const {summarizeFrameScores}=await import('@main/services/transcoding/SamplePanelResponse')
+      const point={...sample,quality:sample.quality+2},forecastCommand=[...command,'-cq','20']
+      const forecast={version:1 as const,id:1,phase:'tuning' as const,coordinate:candidateEncodingKey(point),
+        scope:aggregateScope,commandFingerprint:optimStreamCommandFingerprint(forecastCommand),windows:[{startSeconds:4,durationSeconds:1},window],
+        metricBasis:candidate.metricBasis,maximumVideoRate:200,timingMode:'isolated' as const,solverKind:'anchored-replacement-experimental',
+        searchVersion:OPTIMIZATION_SEARCH_VERSION,status:'available',qualityBasis:'primary-reference',
+        vector:{logRate:-.5,mean:.95,p5:.91,logEncodeEffort:.005}}
+      const slots=[{scope:scopeForWindows([{startSeconds:4,durationSeconds:1}],'tuning-window-v1'),binding:secondBinding},{scope:identity,binding}]
+      const dispatchInput={sourceKey:binding.sourceKey,runIdentity:'e'.repeat(64),forecast,sourceDurationSeconds:20,
+        plannedSlots:slots.map(s=>({scope:s.scope,slot:s.binding.slot}))}
+      const dispatchIdentity=await restartStore.recordTuningForecastDispatch(diagnosticScope,dispatchInput)
+      expect(await restartStore.readTuningWindow(slots[0].scope,secondBinding,point,candidate.metricBasis,'isolated',forecastCommand)).toBeUndefined()
+      const newFirst=await restartStore.recordTuningWindow(slots[0].scope,{...receipt,binding:secondBinding,sample:{...fresh,quality:point.quality,sampleIndex:0}},'isolated',forecastCommand)
+      const newSecond=await restartStore.recordTuningWindow(identity,{...receipt,sample:point},'isolated',forecastCommand)
+      expect([newFirst.newlyRecorded,newSecond.newlyRecorded]).toEqual([true,true])
+      const ordered=[reindexMeasuredWindowSample(newFirst.sample,0),reindexMeasuredWindowSample(newSecond.sample,1)]
+      const responseFingerprint=samplePanelResponseFingerprint(ordered,candidate.metricBasis.model)
+      const settlement={sourceKey:binding.sourceKey,dispatchIdentity,status:'matched-fresh-tuning',elapsedMs:75,responseFingerprint,slots}
+      await expect(restartStore.recordTuningForecastSettlement(diagnosticScope,settlement)).rejects.toThrow(/aggregate/)
+      const primary=summarizeFrameScores(ordered.flatMap(s=>s.vmafScores),ordered.flatMap(s=>s.cambiScores))
+      const aggregate={...candidate,quality:point.quality,...primary,outputBytes:ordered.reduce((n,s)=>n+s.outputBytes,0),
+        sampledDurationSeconds:2,encodingDurationMs:ordered.reduce((n,s)=>n+s.encodingDurationMs,0),
+        pooledStructuralVmaf:poolMeasuredStructuralVmaf(ordered,[2,2]),sampleResponseFingerprint:responseFingerprint}
+      const write=(row:typeof aggregate)=>restartStore.upsertMeasured(aggregateScope,row,{probeWallMs:75,timingMode:'isolated'},()=>forecastCommand)
+      const wrong='d'.repeat(64)
+      await write({...aggregate,sampleResponseFingerprint:wrong})
+      await expect(restartStore.recordTuningForecastSettlement(diagnosticScope,{...settlement,responseFingerprint:wrong})).rejects.toThrow(/raw slot/)
+      await write({...aggregate,vmafMean:aggregate.vmafMean-1})
+      await expect(restartStore.recordTuningForecastSettlement(diagnosticScope,settlement)).rejects.toThrow(/raw slot/)
+      await write(aggregate)
+      await expect(restartStore.recordTuningForecastSettlement(diagnosticScope,{...settlement,slots:[...slots].reverse()})).rejects.toThrow(/geometry/)
+      await restartStore.recordTuningForecastSettlement(diagnosticScope,settlement)
+      await restartStore.recordTuningForecastSettlement(diagnosticScope,settlement)
+      const reusedIdentity=await restartStore.recordTuningForecastDispatch(diagnosticScope,{...dispatchInput,forecast:{...forecast,id:2}})
+      await expect(restartStore.recordTuningForecastSettlement(diagnosticScope,{...settlement,dispatchIdentity:reusedIdentity})).rejects.toThrow(/matched forecast geometry/)
+      await restartStore.recordTuningForecastSettlement(diagnosticScope,{sourceKey:binding.sourceKey,dispatchIdentity:reusedIdentity,status:'reused-samples',elapsedMs:10})
+      const diagnostic=await createOptimStreamObservationStore(directory).readTuningForecastReceipts(diagnosticScope,'f'.repeat(64))
+      expect(diagnostic).toHaveLength(4)
+      const noForecastIdentity=await restartStore.recordTuningForecastDispatch(diagnosticScope,{...dispatchInput,forecast:{...forecast,id:3,status:'no-dispatch-forecast',vector:{}}})
+      await restartStore.recordTuningForecastSettlement(diagnosticScope,{sourceKey:binding.sourceKey,dispatchIdentity:noForecastIdentity,status:'incomplete-tuning-samples',elapsedMs:10})
+      expect(await createOptimStreamObservationStore(directory).readTuningForecastReceipts(diagnosticScope,'f'.repeat(64))).toContainEqual(expect.objectContaining({kind:'tuning-forecast-settlement',dispatchIdentity:noForecastIdentity,status:'incomplete-tuning-samples'}))
+      await expect(restartStore.recordTuningForecastSettlement(diagnosticScope,{...settlement,dispatchIdentity:noForecastIdentity})).rejects.toThrow(/Conflicting/)
+      expect(diagnostic).toContainEqual(expect.objectContaining({kind:'tuning-forecast-dispatch',identity:dispatchIdentity,forecast,preexistingSlots:0}))
+      expect(diagnostic).toContainEqual(expect.objectContaining({kind:'tuning-forecast-dispatch',identity:reusedIdentity,preexistingSlots:2}))
+      expect(diagnostic).toContainEqual(expect.objectContaining({kind:'tuning-forecast-settlement',dispatchIdentity,responseFingerprint,slots}))
+      // Folder scheduler timing modes have their own exact compatible receipts.
+      for(const [index,timingMode] of (['parallel-stages-v1','parallel-stages-score2-v1'] as const).entries()){
+        const folderScope=optimStreamMeasurementKey(['fixture-folder-forecast',timingMode])
+        const folderId=await restartStore.recordTuningForecastDispatch(folderScope,{...dispatchInput,forecast:{...forecast,id:4+index,timingMode}})
+        await restartStore.recordTuningForecastSettlement(folderScope,{sourceKey:binding.sourceKey,dispatchIdentity:folderId,status:'unmeasured',elapsedMs:10})
+        expect(await restartStore.readTuningForecastReceipts(folderScope,'f'.repeat(64))).toContainEqual(expect.objectContaining({kind:'tuning-forecast-dispatch',preexistingSlots:0}))
+      }
+      expect(await restartStore.readTuningProbeReveals(optimStreamMeasurementKey(['fixture-experimental']),binding.sourceKey)).toEqual([])
       expect(await restartStore.readTuningWindow(identity,binding,sample,candidate.metricBasis,'isolated',command)).toBeDefined()
       expect(await restartStore.readTuningWindow(scopeForWindows([{startSeconds:4,durationSeconds:1}],'tuning-window-v1'),secondBinding,fresh,candidate.metricBasis,'isolated',command)).toBeDefined()
       expect((await restartStore.readExact(scopeForWindows([{startSeconds:4,durationSeconds:1},window],'tuning'),[sample],candidate.metricBasis,'isolated',undefined,()=>command)).measurements).toEqual([])
       // Pair the actual stored physical receipts; no new native probe or cost is invented.
-      const {candidateEncodingKey,candidateFamilyKey,isComparableOptimStreamObservation}=await import('@main/services/MeasuredOptimizationPolicy')
+      const {candidateFamilyKey,isComparableOptimStreamObservation}=await import('@main/services/MeasuredOptimizationPolicy')
       const {sameTuningWindowBinding}=await import('@main/services/transcoding/SamplePanelResponse')
       const {finitePanelBounds,isFinitePanelBounds}=await import('@main/services/transcoding/MeasuredSamplePlan')
       const {createNestedFidelityProgression,selectRecommendationAction,summarizeMeasuredActionDomain}=await import('@main/services/OptimStreamRecommendationSet.mjs')

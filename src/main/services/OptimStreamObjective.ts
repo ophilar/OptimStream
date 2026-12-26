@@ -264,6 +264,7 @@ export type OptimStreamProbePrediction = {
   selectionMode?: 'conservative' | 'feasibility-discovery'
   materialImprovementProbability?: number
   jointCenter?: OptimStreamAdaptiveForecast['jointCenter']
+  fittedMarginals?: OptimStreamAdaptiveForecast['jointMarginals']
   firstAdmissionForecast?: { axes: readonly string[]; fittedChannels: readonly Gaussian[]; pricedChannels: readonly Gaussian[];
     globalCoverageResidual?: OptimStreamForecastResiduals }
   materialGainBasis?: 'quality-topology-frechet-lower-bound' | 'joint-hypervolume-frechet-lower-bound'
@@ -1190,7 +1191,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
     // No unmeasured fidelity-error inflation is assigned to the additional admission axes.
     const primaryChannels=primaryMean&&primaryP5?[primaryMean,primaryP5]:undefined
     const z = 1.6448536269514722
-    const jointCenter = policy.recommendationAcquisition && (policy.onForecast || policy.traceDispatchedForecasts)
+    const jointCenter = policy.recommendationAcquisition && policy.onForecast
       ? { logRate: rate.mean, mean: mean?.mean, p5: q?.mean, logEncodeEffort: encode?.mean } : undefined
     const jointMarginals = policy.collectForecastMarginals && policy.onForecast && jointCenter ? {
       logRate: { ...rate }, ...(mean ? { mean: { ...mean } } : {}), ...(q ? { p5: { ...q } } : {}),
@@ -1417,7 +1418,12 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
         support: measuredCoordinates.some(row => squaredDistance(row, x) -
           (row.numeric - x.numeric) ** 2 < Number.EPSILON) ? 'observed-categories' : 'unobserved-categories',
         calibration: 'unvalidated', sizeFeasibility: Math.exp(logP),
-        ...(policy.traceDispatchedForecasts && jointCenter ? { jointCenter } : {}),
+        ...(policy.traceDispatchedForecasts && policy.recommendationAcquisition ? {
+          jointCenter:{logRate:rate.mean,mean:mean?.mean,p5:q?.mean,logEncodeEffort:encode?.mean},
+          fittedMarginals:{logRate:{...rate},...(mean?{mean:{...mean}}:{}),...(q?{p5:{...q}}:{}),
+            ...(primaryMean?{primaryMean:{...primaryMean}}:{}),...(primaryP5?{primaryP5:{...primaryP5}}:{}),
+            ...(encode?{logEncodeEffort:{...encode}}:{}),...(cost?{logProbeEffort:{...cost}}:{})}
+        } : {}),
         ...(policy.traceDispatchedForecasts&&firstAdmissionChannels&&mean&&q?{firstAdmissionForecast:{
           axes:jointMarginalAxes,fittedChannels:[mean,q,rate,...(primaryChannels??[])],
           pricedChannels:[...firstAdmissionChannels,...(primaryChannels??[])],

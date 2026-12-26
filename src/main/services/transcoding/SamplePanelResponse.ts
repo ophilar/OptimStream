@@ -70,3 +70,28 @@ export function sameTuningWindowBinding(a: TuningWindowBinding, b: TuningWindowB
 export function reindexMeasuredWindowSample(sample: MeasuredCandidateSample, sampleIndex: number): MeasuredCandidateSample {
   return { ...sample, sampleIndex, ...(sample.grainDiagnostic ? { grainDiagnostic: { ...sample.grainDiagnostic, sampleIndex } } : {}) }
 }
+
+/** Exact pooled structural order statistic; frame vectors are ephemeral. */
+export function summarizePooledStructuralScores(scores: readonly number[]) {
+  if(!scores.length||scores.some(v=>!Number.isFinite(v)||v<0||v>VMAF_SCORE_MAXIMUM))return undefined
+  const vmafMean=scores.reduce((sum,v)=>sum+v,0)/scores.length
+  const sorted=[...scores].sort((a,b)=>a-b)
+  return {frames:scores.length,vmafMean,vmafP5:sorted[Math.floor(scores.length*VMAF_LOW_PERCENTILE)]}
+}
+
+/** Pool actual structural frame scores, not per-window percentiles.
+ * Older partial sample receipts without these scores remain usable for their
+ * original diagnostics, but cannot establish pooled structural evidence. */
+export function poolMeasuredStructuralVmaf(samples: readonly MeasuredCandidateSample[], expectedFrames: readonly number[]) {
+  if (!expectedFrames.length || samples.length !== expectedFrames.length) return undefined
+  const scores: number[] = []
+  for (const [index, sample] of samples.entries()) {
+    const values = sample.structuralVmafScores
+    if (sample.sampleIndex !== index || sample.screeningOnly || !values ||
+        !Number.isSafeInteger(expectedFrames[index]) || expectedFrames[index] <= 0 ||
+        values.length !== expectedFrames[index] ||
+        values.some(value => !Number.isFinite(value) || value < 0 || value > VMAF_SCORE_MAXIMUM)) return undefined
+    for (const value of values) scores.push(value)
+  }
+  return summarizePooledStructuralScores(scores)
+}

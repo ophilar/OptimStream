@@ -19,8 +19,8 @@ export { resolveOptimizationMetricBasis, type OptimizationMetricBasis } from './
 import { fullRangePlanar420Filter, nativeOptimizationBitDepth, normalizeFfmpegPixelEvidence } from './utils/ffprobeMetadata'
 export { nativeOptimizationBitDepth } from './utils/ffprobeMetadata'
 
-import { samplePanelResponseFingerprint, summarizeFrameScores, sameTuningWindowBinding, reindexMeasuredWindowSample, type TuningWindowBinding, type TuningWindowReceipt } from './transcoding/SamplePanelResponse'
-export { summarizeFrameScores, sameTuningWindowBinding, samplePanelResponseFingerprint, reindexMeasuredWindowSample, sameFrozenPanelBase } from './transcoding/SamplePanelResponse'
+import { samplePanelResponseFingerprint, summarizeFrameScores, summarizePooledStructuralScores, poolMeasuredStructuralVmaf, sameTuningWindowBinding, reindexMeasuredWindowSample, type TuningWindowBinding, type TuningWindowReceipt } from './transcoding/SamplePanelResponse'
+export { summarizeFrameScores, poolMeasuredStructuralVmaf, sameTuningWindowBinding, samplePanelResponseFingerprint, reindexMeasuredWindowSample, sameFrozenPanelBase } from './transcoding/SamplePanelResponse'
 import { CandidateMeasurementError } from './transcoding/CandidateMeasurementError'
 import { ENCODER_PROBES } from './TranscodingCapabilities'
 import { buildMeasuredCandidateArgs, FfmpegMeasuredSampleEncoder, type MeasuredSampleEncoder } from './transcoding/MeasuredSampleEncoder'
@@ -280,14 +280,6 @@ export interface OutputQualityVerificationRequest {
   onProgress?: (phase: string) => Promise<void> | void
 }
 
-/** Exact pooled structural order statistic; frame vectors are ephemeral. */
-function summarizePooledStructuralScores(scores: readonly number[]) {
-  if(!scores.length||scores.some(v=>!Number.isFinite(v)||v<0||v>VMAF_MAXIMUM))return undefined
-  const vmafMean=scores.reduce((sum,v)=>sum+v,0)/scores.length
-  const sorted=[...scores].sort((a,b)=>a-b)
-  return {frames:scores.length,vmafMean,vmafP5:sorted[Math.floor(scores.length*VMAF_LOW_PERCENTILE)]}
-}
-
 /** Match pooled denoised quality on the approved reference frame count.
  * Missing or differently aligned evidence is not a measured regression. */
 export function comparePooledStructuralOutput(approved: NonNullable<MeasuredCandidate['pooledStructuralVmaf']>,
@@ -296,23 +288,6 @@ export function comparePooledStructuralOutput(approved: NonNullable<MeasuredCand
     [row.vmafMean,row.vmafP5].every(v=>Number.isFinite(v)&&v>=0&&v<=VMAF_MAXIMUM)
   if(!valid(approved)||!valid(matched)||matched!.frames!==approved.frames)return 'unavailable'
   return matched!.vmafMean === approved.vmafMean && matched!.vmafP5 === approved.vmafP5 ? 'matched' : 'review'
-}
-
-/** Pool actual structural frame scores, not per-window percentiles.
- * Older partial sample receipts without these scores remain usable for their
- * original diagnostics, but cannot establish pooled structural evidence. */
-export function poolMeasuredStructuralVmaf(samples: readonly MeasuredCandidateSample[], expectedFrames: readonly number[]) {
-  if (!expectedFrames.length || samples.length !== expectedFrames.length) return undefined
-  const scores: number[] = []
-  for (const [index, sample] of samples.entries()) {
-    const values = sample.structuralVmafScores
-    if (sample.sampleIndex !== index || sample.screeningOnly || !values ||
-        !Number.isSafeInteger(expectedFrames[index]) || expectedFrames[index] <= 0 ||
-        values.length !== expectedFrames[index] ||
-        values.some(value => !Number.isFinite(value) || value < 0 || value > VMAF_MAXIMUM)) return undefined
-    for (const value of values) scores.push(value)
-  }
-  return summarizePooledStructuralScores(scores)
 }
 
 /** Pool completed single-window audit receipts with the existing frame scorer.

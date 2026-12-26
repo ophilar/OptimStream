@@ -3341,6 +3341,10 @@ test('accepted native-engine dispatch links its frozen forecast to complete fres
             assert.equal(frozen.status, 'available')
             assert.deepEqual(frozen.coordinate, candidateEncodingKey(next))
             assert.deepEqual(Object.keys(frozen.vector), ['logRate', 'mean', 'p5', 'logEncodeEffort'])
+            for(const [axis,value] of Object.entries(frozen.vector)){
+              assert.equal(frozen.fittedMarginals[axis].mean,value)
+              assert.ok(Number.isFinite(frozen.fittedMarginals[axis].sd)&&frozen.fittedMarginals[axis].sd>=0)
+            }
             trace.push({ event: 'probe-forecast', ...frozen })
             const samples = windows.map((window, sampleIndex) => ({ ...window, sampleIndex, frames: 24,
               coordinate: candidateEncodingKey(point), metricBasis: basis }))

@@ -275,6 +275,7 @@ export function traceDispatchedTuningForecast({ id, point, decision, scope, wind
     provenance: prediction?.jointCenter ? 'anchored-posterior-marginal-centers-at-dispatch' : undefined,
     axisUnits: ['ln(video byte rate / video rate ceiling)', 'VMAF mean / 100', 'VMAF P5 / 100', 'ln(1 + encode seconds / sample second)'],
     stage: decision?.acquisitionScope?.stage, vector,
+    ...(prediction?.fittedMarginals?{fittedMarginals:prediction.fittedMarginals}:{}),
     ...(prediction?.firstAdmissionForecast?{firstAdmissionForecast:prediction.firstAdmissionForecast}:{}) }
 }
 
@@ -1296,7 +1297,7 @@ export function createTuningWindowReceiptAuthority({sourceKey,windows,slots,scop
       const identity=scope(receipt.binding)
       if(!await sourceUnchanged())throw new Error('Source changed before recording strict tuning window')
       const saved=await observationStore.recordTuningWindow(identity,receipt,timingMode,command)
-      observed.set(receipt.binding.slot,{binding:saved.binding,reused:false,elapsedMs:saved.elapsedMs})
+      observed.set(receipt.binding.slot,{binding:saved.binding,reused:!saved.newlyRecorded,elapsedMs:saved.elapsedMs})
       return saved
     },
     wasReused(localIndex){return observed.get(slots[localIndex])?.reused===true},
@@ -3077,6 +3078,10 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     const probeWallMsByCandidate = new Map()
     const costWindowSlots=samplingPlanKey?contentSampling.strata.map(row=>row.selected):searchWindows.map((_,index)=>index)
     const strictWindowCosts=strictTuningWindowEligible()&&!reviewDirectory&&!capture&&!qualification&&!session&&!modules.options.jointPanelCapture&&searchBudgetMs!==undefined
+    // Ordinary diagnostic history deliberately has no readership in acquisition.
+    const tuningForecastScope=strictWindowCosts&&sizeRejectionSource&&metricBasis&&maximumOutputBytesPerSecond>0&&measurement.isBuiltinVmafxFrameMetricScorer(configuredFrameMetricScorer)&&
+      !referenceRun&&!experimentalMeasurement&&!modules.options.captureContextEvidence&&!modules.options.compareSolvers
+      ?optimStreamMeasurementKey(['ordinary-tuning-forecast-diagnostic-v1',sizeRejectionSource.compatibility,policy.MEASUREMENT_VERSION,measurementFingerprint,timingMode]):undefined
     const windowCosts=new Map()
     let costCatalogueIndex, costWindowDurations
     const rememberWindowTiming=(point,row)=>{
@@ -3624,6 +3629,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     const refinementRevealHistory=refinementRevealScope?refinementContinuationHistory(historicalFidelityHistory,
       await modules.observationStore.readAuditRevealTransitions(refinementRevealScope,sourceKey)):[]
     const continuationRunIdentity=fidelityHistoryScope?optimStreamMeasurementKey(['ordinary-continuation-run-v1',randomUUID()]):undefined
+    const tuningForecastRunIdentity=tuningForecastScope?(continuationRunIdentity??optimStreamMeasurementKey(['ordinary-continuation-run-v1',randomUUID()])):undefined
     const jointAuditRevealScope=admitOutputFeedback&&concurrentProbes&&grainPolicy==='preserve'&&!selection&&
       sourceIdentity.kind==='filesystem-v1'&&!modules.options.captureContextEvidence&&!modules.options.compareSolvers&&
       modules.options.solverKind==='anchored-replacement-experimental'&&progressiveBlocks.length>1&&batchCostScope
@@ -5187,7 +5193,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         : { activateStopping: false, history: transferHistory, metricModel: metricBasis?.model, sourceContent, marginalUtilityHistory,
           ...(strictWindowCosts?{tuningWindowCosts,...(stagingDiscovery?{boundaryCoverageBrackets:rows=>fidelityProgress.adjacentMeasuredBoundaryBrackets(rows,
             {...initialRecommendationOptions,sameMetricContract:policy.sameOptimizationMetricContract,resolution:outcomeResolution},policy.candidateFamilyKey)}:{})}:{}),
-          traceDispatchedForecasts: Boolean(trace),
+          traceDispatchedForecasts: Boolean(trace||tuningForecastScope),
           fidelityDiscrepancies,auditDiscrepancies,completedOutputDiscrepancies:outputFeedback,matchedOutputErrors,recommendationRefinement,
           recommendationEvidence:rows=>fidelityProgress.project(rows),
           recommendationAdmission:highAdmission,
@@ -5278,14 +5284,31 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       },
       async measure(point, dispatchStartedAt, dispatchDecision) {
         const rows = [point]
-        const forecast = trace && traceDispatchedTuningForecast({ id: ++nextProbeTraceId, point, decision: dispatchDecision,
+        const forecast = (trace||tuningForecastScope) && traceDispatchedTuningForecast({ id: ++nextProbeTraceId, point, decision: dispatchDecision,
           scope: measurementScope, windows: searchWindows, commandFingerprint: optimStreamCommandFingerprint(commandFor(point)),
           metricBasis, maximumVideoRate: maximumOutputBytesPerSecond, timingMode,
           solverKind: search.solverKind, searchVersion: policy.OPTIMIZATION_SEARCH_VERSION,
           reusedSamples: reviewDirectory && resumedPartialSamples.get(policy.candidateEncodingKey(point))?.length })
         const scored = []
         let forecastSettled = false
-        if (forecast) trace('probe-forecast', forecast)
+        if (forecast) trace?.('probe-forecast', forecast)
+        if(forecast&&tuningForecastScope&&!await sourceUnchanged())throw new Error('Source changed before tuning forecast dispatch')
+        const durableDispatch=forecast&&tuningForecastScope?await modules.observationStore.recordTuningForecastDispatch(tuningForecastScope,{
+          runIdentity:tuningForecastRunIdentity,sourceKey,forecast,sourceDurationSeconds:analysis.durationMs/1000,
+          ...(samplingPlanKey?{samplingPlanKey}:{}),plannedSlots:searchWindows.map((window,index)=>({
+            scope:scopeForWindows([window],'tuning-window-v1'),slot:costWindowSlots[index]}))}):undefined
+        let durableSettlementStarted=false
+        const settleDurable=async(status,elapsedMs,result)=>{
+          if(!durableDispatch||durableSettlementStarted)return
+          durableSettlementStarted=true
+          const matched=status==='matched-fresh-tuning'
+          const slots=matched?result.tuningWindowEvidence?.bindings.map(binding=>({
+            scope:scopeForWindows([{startSeconds:binding.startSeconds,durationSeconds:binding.durationSeconds}],'tuning-window-v1'),binding})):undefined
+          await modules.observationStore.recordTuningForecastSettlement(tuningForecastScope,{
+            sourceKey,dispatchIdentity:durableDispatch,status,elapsedMs,
+            ...(matched?{responseFingerprint:result.candidates[0].sampleResponseFingerprint,slots}:{}),
+          })
+        }
         const acquisition=dispatchDecision?.prediction?.recommendationAcquisition
         const qualityAcquisition=dispatchDecision?.prediction?.qualityDiscoveryAcquisition
         const jointPayoff=acquisition?.jointPayoffShadow ?? qualityAcquisition?.jointPayoffShadow
@@ -5295,7 +5318,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
           ? {checkpointId:forecast.id,scope:forecast.scope,batchId:activeJointBatchTraceId,
             candidateKey:forecast.coordinate,approximationExpectedGain,jointPayoff,
             shadowOnly:jointPayoff.replayInputs?.mode!=='acquisition'} : undefined
-        if(jointDispatch) trace('joint-payoff-shadow',jointDispatch)
+        if(jointDispatch) trace?.('joint-payoff-shadow',jointDispatch)
         shadowProbeCompletion(point)
         try {
           const preparationStarted = performance.now()
@@ -5332,7 +5355,8 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
             trace?.('partial-tuning',{point,windowEvidence:result.tuningWindowEvidence,dispatchWallMs})
             progress?.('partial-tuning',{coordinate:acquisitionCoordinateToken(policy.candidateEncodingKey(point)),recordedSlots:result.tuningWindowEvidence.recordedSlots,
               plannedSlots:result.tuningWindowEvidence.plannedSlots})
-            if(forecast)trace('probe-end',{point,forecastPair:{version:forecast.version,id:forecast.id,status:'incomplete-tuning-samples'}})
+            if(forecast)trace?.('probe-end',{point,forecastPair:{version:forecast.version,id:forecast.id,status:'incomplete-tuning-samples'}})
+            await settleDurable('incomplete-tuning-samples',dispatchWallMs,result)
             return {reusedWindowCount:result.tuningWindowEvidence.reusedSlots,partialTuning:true}
           }
           const resumedTuning=result.tuningWindowEvidence?.reusedSlots>0
@@ -5367,7 +5391,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
             const {mean,p5,logRate,logEncodeEffort}=forecastPair.observed
             const axes=jointPayoff.replayInputs?.axes
             const primary=axes?.includes('primary-mean')?recommendationQuality(result.candidates[0],'primary-reference'):undefined
-            trace('joint-payoff-observed',{...jointDispatch,observedOutcome:{mean,p5,logRate,
+            trace?.('joint-payoff-observed',{...jointDispatch,observedOutcome:{mean,p5,logRate,
               ...(primary?{primaryMean:primary.mean/100,primaryP5:primary.p5/100}:{}),
               ...((axes?axes.includes('log1p-effort'):jointPayoff.replayInputs?.channels?.length===4)?{log1pEffort:logEncodeEffort}:{})}})
           }
@@ -5391,6 +5415,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
               throw new Error('Could not persist OptimStream observations: ' + error.message, { cause: error })
             }
           }
+          if(forecastPair)await settleDurable(forecastPair.status,dispatchWallMs,result)
           if(!resumedTuning)await persistProbeReveal(point,result.candidates.find(row=>policy.candidateEncodingKey(row)===policy.candidateEncodingKey(point)),dispatchWallMs/1000)
           if (reviewDirectory) {
             if (!await sourceUnchanged()) throw new Error('Source changed before review candidate checkpoint')
@@ -5399,9 +5424,11 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
           return result.tuningWindowEvidence?{reusedWindowCount:result.tuningWindowEvidence.reusedSlots}:undefined
         } catch (error) {
           if (signal.aborted || !(error instanceof measurement.CandidateMeasurementError)) {
-            if (forecast && !forecastSettled) trace('probe-end', { point, forecastPair: { version: forecast.version, id: forecast.id, status: 'interrupted-or-failed' } })
+            if (forecast && !forecastSettled) trace?.('probe-end', { point, forecastPair: { version: forecast.version, id: forecast.id, status: 'interrupted-or-failed' } })
+            await settleDurable('interrupted-or-failed',performance.now()-dispatchStartedAt)
             throw error
           }
+          await settleDurable('unmeasured',performance.now()-dispatchStartedAt)
           if(!resumedTuningKeys.has(policy.candidateEncodingKey(point)))await persistProbeReveal(point,undefined,(performance.now()-dispatchStartedAt)/1000)
           const state=windowCosts.get(policy.candidateEncodingKey(point))
           if(state)state.settled=true

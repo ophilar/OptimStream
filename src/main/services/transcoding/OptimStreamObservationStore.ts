@@ -11,11 +11,11 @@ import type { OptimizationStageTiming } from '../OptimizationEngine'
 import { recommendationQuality, recommendationVideoRate, recommendationEncodeEffort, type MarginalUtilityTrajectory } from '../OptimStreamRecommendationSet.mjs'
 import type { OptimStreamSizeLowerBound, OptimStreamTransferObservation } from '../OptimStreamObjective'
 import type { FileAnalysisResult } from '../MediaFileAnalyzer'
-import { samplePanelResponseFingerprint, summarizeFrameScores, isValidFrameScoreVector, validTuningWindowBinding, sameTuningWindowBinding, type TuningWindowBinding, type TuningWindowReceipt } from './SamplePanelResponse'
+import { samplePanelResponseFingerprint, summarizeFrameScores, reindexMeasuredWindowSample, poolMeasuredStructuralVmaf, isValidFrameScoreVector, validTuningWindowBinding, sameTuningWindowBinding, type TuningWindowBinding, type TuningWindowReceipt } from './SamplePanelResponse'
 import { validMeasuredRateControl, parseMeasuredEncoderControl } from './OptimizationEncoderPolicy'
 import { hasValidMeasuredCandidateMetrics, isOptimizationMetricBasis, sameOptimizationMetricContract, type OptimizationMetricBasis, VMAF_SCORE_MAXIMUM } from '../OptimizationMetricBasis'
 import { optimStreamCommandFingerprint, optimStreamMeasurementKey, optimStreamObservationMatches } from './OptimStreamSourceIdentity.mjs'
-import { isSourceContentDescriptor, isFinitePanelBounds, planMeasuredSampleWindows, type SourceContentDescriptor } from './MeasuredSamplePlan'
+import { isSourceContentDescriptor, isFinitePanelBounds, planMeasuredSampleWindows, summarizeStratifiedPanel, type SourceContentDescriptor } from './MeasuredSamplePlan'
 import { selectionReceipt } from '../../../shared/optimstream-protocol.mjs'
 import { selectionApprovalBinding, approvedAuditScope, approvedTuningScope, qualifiedObservationFingerprint, validateFrozenSamplingPlan } from '../OptimizationFinalistValidation.mjs'
 
@@ -688,7 +688,7 @@ export function createOptimStreamObservationStore(directory: string, options: Op
   }
   /** Immutable exact window publication in the existing observations table. */
   const recordTuningWindow = async (identity: string, receipt: TuningWindowReceipt,
-    timingMode: NonNullable<OptimStreamObservation['timingMode']>, command: readonly string[]): Promise<TuningWindowReceipt> => {
+    timingMode: NonNullable<OptimStreamObservation['timingMode']>, command: readonly string[]): Promise<TuningWindowReceipt&{newlyRecorded:boolean}> => {
     assertIdentity(identity)
     const { binding, sample, elapsedMs, decodeStatus, decodeWallMs, stageTimings } = receipt
     if (sample.sampleIndex !== binding.slot || !sample.grainDiagnostic || !sample.metricBasis)
@@ -706,7 +706,7 @@ export function createOptimStreamObservationStore(directory: string, options: Op
     if (!validateObservation(observation) || !trimToBounds(identity, [observation], 1, Math.min(maxBytes, MAX_OBSERVATION_BYTES)).length)
       throw new Error('Invalid or oversized tuning window receipt')
     const key = observationKey(observation)
-    await withDatabase(db => db.transaction(() => {
+    const newlyRecorded=await withDatabase(db => db.transaction(() => {
       const previous = db.prepare<[string, string], {payload: string}>('SELECT payload FROM observations WHERE identity=? AND candidate_key=?').get(identity, key)
       if (previous) {
         const existing: unknown = JSON.parse(previous.payload)
@@ -716,10 +716,11 @@ export function createOptimStreamObservationStore(directory: string, options: Op
             !isDeepStrictEqual(existing.candidate, JSON.parse(JSON.stringify(candidate))))
           throw new Error('Conflicting exact tuning window receipt')
       } else db.prepare('INSERT INTO observations (identity,candidate_key,payload) VALUES (?,?,?)').run(identity,key,JSON.stringify(observation))
+      return !previous
     }).immediate())
     const saved = await readTuningWindow(identity,binding,sample,sample.metricBasis,timingMode,command)
     if (!saved) throw new Error('Tuning window receipt was not durably published')
-    return saved
+    return {...saved,newlyRecorded}
   }
   /** Same-source parameters survive metric/version invalidation. Old scores
    * only rank suggestions; they never become current measurements. */
@@ -1161,14 +1162,20 @@ export function createOptimStreamObservationStore(directory: string, options: Op
   // timing/metric/geometry scope separate from exact sample observations.
   // One persistence path for all scope-bound transition evidence. Keep
   // each scope's schema and validation; do not copy exact measurements.
-  const recordTransitionReceipt=async(scope:string,row:{identity:string;sourceKey:string})=>{
+  const recordTransitionReceipt=async<T extends {identity:string;sourceKey:string}>(scope:string,row:T,verify?:(db:Database.Database)=>void,
+    prepare?:(db:Database.Database,retained:T|undefined)=>T)=>{
     for(const key of [scope,row.identity,row.sourceKey])assertIdentity(key)
-    const payload=JSON.stringify(row)
     await withDatabase(db=>db.transaction(()=>{
-      db.prepare('INSERT OR IGNORE INTO fidelity_transition_receipts VALUES (?,?,?,?)').run(scope,row.identity,row.sourceKey,payload)
-      const existing=db.prepare<[string,string],{payload:string}>(
-        'SELECT payload FROM fidelity_transition_receipts WHERE scope=? AND identity=?').get(scope,row.identity)
-      if(existing?.payload!==payload)throw new Error('Conflicting transition receipt')
+      const retained=db.prepare<[string,string],{payload:string}>('SELECT payload FROM fidelity_transition_receipts WHERE scope=? AND identity=?').get(scope,row.identity)
+      const payload=JSON.stringify(prepare?prepare(db,retained?JSON.parse(retained.payload):undefined):row)
+      if(retained){
+        if(retained.payload!==payload)throw new Error('Conflicting transition receipt')
+        return
+      }
+      verify?.(db)
+      db.prepare('INSERT INTO fidelity_transition_receipts VALUES (?,?,?,?)').run(scope,row.identity,row.sourceKey,payload)
+      const committed=db.prepare<[string,string],{payload:string}>('SELECT payload FROM fidelity_transition_receipts WHERE scope=? AND identity=?').get(scope,row.identity)
+      if(committed?.payload!==payload)throw new Error('Transition receipt was not retained')
     }).immediate())
   }
   const readTransitionReceipts=<T>(scope:string,sourceKey:string,validate?:(row:T)=>boolean):Promise<T[]>=>{
@@ -1181,6 +1188,109 @@ export function createOptimStreamObservationStore(directory: string, options: Op
       return row
     }))
   }
+  // Ordinary forecast capture shares the immutable evidence relation, not its
+  // experimental continuation scope or readers. No measured scores are copied.
+  type TuningForecast = {
+    version:1;id:number;phase:'tuning';coordinate:string;scope:string;commandFingerprint:string;
+    windows:readonly {startSeconds:number;durationSeconds:number}[];metricBasis:OptimizationMetricBasis;
+    maximumVideoRate:number;timingMode:NonNullable<OptimStreamObservation['timingMode']>;
+    solverKind:string;searchVersion:number;status:string;qualityBasis?:string;
+    vector:Record<string,number>;fittedMarginals?:Record<string,{mean:number;sd:number}>
+  }
+  type TuningForecastDispatch={identity:string;kind:'tuning-forecast-dispatch';sourceKey:string;runIdentity:string;forecast:TuningForecast;
+    plannedSlots:readonly {scope:string;slot:number}[];sourceDurationSeconds:number;samplingPlanKey?:string;preexistingSlots:number}
+  const forecastAxes=['logRate','mean','p5','logEncodeEffort']
+  const validTuningForecast=(f:TuningForecast)=>Boolean(f&&f.version===1&&Number.isSafeInteger(f.id)&&f.id>0&&f.phase==='tuning'&&
+    f.coordinate&&[f.scope,f.commandFingerprint].every(v=>SHA256.test(v))&&
+    f.windows.length&&f.windows.every(w=>isFiniteNonnegative(w.startSeconds)&&isFinitePositive(w.durationSeconds))&&
+    isOptimizationMetricBasis(f.metricBasis)&&isFinitePositive(f.maximumVideoRate)&&
+    ['isolated','parallel-source-adaptive-pipeline-v1','parallel-stages-v1','parallel-stages-score2-v1'].includes(f.timingMode)&&f.solverKind&&Number.isSafeInteger(f.searchVersion)&&
+    ['available','reused-samples','no-dispatch-forecast','incomplete-forecast'].includes(f.status)&&
+    Object.entries(f.vector).every(([key,x])=>forecastAxes.includes(key)&&Number.isFinite(x))&&
+    (f.status!=='available'||forecastAxes.every(key=>Object.hasOwn(f.vector,key))&&
+      ['primary-reference','symmetric-filtered'].includes(f.qualityBasis??''))&&
+    (f.fittedMarginals===undefined||Object.entries(f.fittedMarginals).every(([key,g])=>
+      [...forecastAxes,'primaryMean','primaryP5','logProbeEffort'].includes(key)&&Number.isFinite(g.mean)&&isFiniteNonnegative(g.sd))))
+  const recordTuningForecastDispatch=async(scope:string,input:Omit<TuningForecastDispatch,'identity'|'kind'|'preexistingSlots'>)=>{
+    const {sourceKey,runIdentity,forecast,plannedSlots,sourceDurationSeconds,samplingPlanKey}=input
+    assertIdentity(runIdentity)
+    if(!validTuningForecast(forecast)||!isFinitePositive(sourceDurationSeconds)||
+      forecast.windows.some(w=>w.startSeconds+w.durationSeconds>sourceDurationSeconds)||
+      plannedSlots.length!==forecast.windows.length||new Set(plannedSlots.map(s=>s.slot)).size!==plannedSlots.length||
+      new Set(plannedSlots.map(s=>s.scope)).size!==plannedSlots.length||
+      plannedSlots.some(s=>!SHA256.test(s.scope)||!Number.isSafeInteger(s.slot)||s.slot<0)||
+      samplingPlanKey!==undefined&&!SHA256.test(samplingPlanKey))throw new Error('Invalid tuning dispatch forecast')
+    const identity=optimStreamMeasurementKey(['ordinary-tuning-forecast-dispatch-v1',runIdentity,forecast.id,sourceKey,forecast.scope,forecast.coordinate,forecast.commandFingerprint])
+    const row:TuningForecastDispatch={...input,identity,kind:'tuning-forecast-dispatch',preexistingSlots:0}
+    const key=observationKey({candidate:forecast.coordinate,commandFingerprint:forecast.commandFingerprint,timingMode:forecast.timingMode})
+    await recordTransitionReceipt(scope,row,undefined,(db,retained)=>({...row,preexistingSlots:retained?.preexistingSlots??
+      plannedSlots.filter(s=>db.prepare('SELECT 1 FROM observations WHERE identity=? AND candidate_key=?').get(s.scope,key)).length}))
+    return identity
+  }
+  const recordTuningForecastSettlement=async(scope:string,input:{sourceKey:string;dispatchIdentity:string;status:string;elapsedMs:number;
+    responseFingerprint?:string;slots?:readonly {scope:string;binding:TuningWindowBinding}[]})=>{
+    const {sourceKey,dispatchIdentity,status,elapsedMs,responseFingerprint,slots}=input
+    assertIdentity(dispatchIdentity)
+    const matched=status==='matched-fresh-tuning'
+    if(!isFinitePositive(elapsedMs)||!['matched-fresh-tuning','incomplete-tuning-samples','interrupted-or-failed','unmeasured',
+      'reused-samples','no-dispatch-forecast','incomplete-forecast','scope-mismatch','size-censored','source-changed','coordinate-mismatch',
+      'metric-mismatch','incomplete-window-evidence','incomparable-measurement','incomplete-observation'].includes(status)||
+      (matched? !responseFingerprint||!SHA256.test(responseFingerprint)||!slots?.length : responseFingerprint!==undefined||slots!==undefined))
+      throw new Error('Invalid tuning forecast settlement')
+    const identity=optimStreamMeasurementKey(['ordinary-tuning-forecast-settlement-v1',dispatchIdentity])
+    await recordTransitionReceipt(scope,{...input,identity,kind:'tuning-forecast-settlement'},db=>{
+      const raw=db.prepare<[string,string],{payload:string}>('SELECT payload FROM fidelity_transition_receipts WHERE scope=? AND identity=?').get(scope,dispatchIdentity)
+      const dispatch:TuningForecastDispatch|undefined=raw&&JSON.parse(raw.payload)
+      if(!dispatch||dispatch.kind!=='tuning-forecast-dispatch'||dispatch.sourceKey!==sourceKey||!validTuningForecast(dispatch.forecast))
+        throw new Error('Missing exact forecast dispatch')
+      if(!matched)return
+      const f=dispatch.forecast
+      if(f.status!=='available'||dispatch.preexistingSlots!==0||!slots||slots.length!==f.windows.length||new Set(slots.map(s=>s.binding.slot)).size!==slots.length)
+        throw new Error('Incomplete strict matched forecast geometry')
+      const key=observationKey({candidate:f.coordinate,commandFingerprint:f.commandFingerprint,timingMode:f.timingMode})
+      const observation=(identity:string)=>db.prepare<[string,string],{payload:string}>('SELECT payload FROM observations WHERE identity=? AND candidate_key=?').get(identity,key)
+      const parent=observation(f.scope)
+      const aggregate:unknown=parent&&JSON.parse(parent.payload)
+      if(!validateObservation(aggregate)||aggregate.tuningWindow||aggregate.candidate.sampleResponseFingerprint!==responseFingerprint||
+        !sameOptimizationMetricContract(aggregate.candidate.metricBasis,f.metricBasis))throw new Error('Missing exact aggregate forecast observation')
+      // Reconstruct the exact observation in the original panel order using
+      // immutable already-scored slots. No alternate scores or copies are stored.
+      const samples=slots.map(({scope,binding},i)=>{
+        assertIdentity(scope)
+        if(!validTuningWindowBinding(binding)||binding.sourceKey!==sourceKey||binding.startSeconds!==f.windows[i].startSeconds||
+          binding.durationSeconds!==f.windows[i].durationSeconds||scope!==dispatch.plannedSlots[i].scope||
+          binding.slot!==dispatch.plannedSlots[i].slot)throw new Error('Forecast slot differs from its planned geometry')
+        const saved=observation(scope)
+        const stored:unknown=saved&&JSON.parse(saved.payload)
+        if(!validateObservation(stored))throw new Error('Missing immutable forecast slot receipt')
+        return reindexMeasuredWindowSample(restoreTuningWindow(stored,binding,f.metricBasis).sample,i)
+      })
+      const candidate=aggregate.candidate
+      const primary=summarizeFrameScores(samples.flatMap(s=>s.vmafScores),samples.flatMap(s=>s.cambiScores))
+      const pooled=poolMeasuredStructuralVmaf(samples,slots.map(s=>s.binding.referenceFrames))
+      if(samplePanelResponseFingerprint(samples,f.metricBasis.model)!==responseFingerprint||
+        primary.vmafMean!==candidate.vmafMean||primary.vmafP5!==candidate.vmafP5||primary.cambiMean!==candidate.cambiMean||
+        !isDeepStrictEqual(pooled,candidate.pooledStructuralVmaf)||
+        samples.reduce((n,s)=>n+s.outputBytes,0)!==candidate.outputBytes||
+        samples.reduce((n,s)=>n+s.sampledDurationSeconds,0)!==candidate.sampledDurationSeconds||
+        samples.reduce((n,s)=>n+s.encodingDurationMs,0)!==candidate.encodingDurationMs)
+        throw new Error('Forecast aggregate differs from its immutable raw slot responses')
+      if(dispatch.samplingPlanKey){
+        const frozen=db.prepare<[string],{payload:string}>('SELECT payload FROM sampling_plans WHERE identity=?').get(dispatch.samplingPlanKey)
+        if(!frozen)throw new Error('Missing immutable forecast sampling plan')
+        const raw=JSON.parse(frozen.payload)
+        const plan=validateFrozenSamplingPlan(raw,{version:raw.version,durationSeconds:dispatch.sourceDurationSeconds,count:f.windows.length,
+          poolCount:3*f.windows.length,auditCount:raw.auditPlan?.windows?.length,reservedOutputWindows:[]})
+        const selected=plan.contentSampling.strata.map((s:{selected:number})=>s.selected)
+        if(!isDeepStrictEqual(plan.windows,f.windows)||!isDeepStrictEqual(selected,dispatch.plannedSlots.map(s=>s.slot)))
+          throw new Error('Forecast geometry differs from its frozen sampling plan')
+        const weighted=summarizeStratifiedPanel(samples,plan.contentSampling.strata.map((s:{inclusionProbability:number})=>s.inclusionProbability),
+          {candidateWindows:plan.contentSampling.candidateWindows,selected,windows:f.windows,complete:true})
+        if(!weighted||!isDeepStrictEqual(weighted,candidate.stratifiedPanelEvidence))throw new Error('Forecast weighted aggregate differs from its immutable raw slot responses')
+      }else if(candidate.stratifiedPanelEvidence!==undefined)throw new Error('Missing frozen plan for weighted forecast aggregate')
+    })
+  }
+  const readTuningForecastReceipts=(scope:string,excludedSource:string)=>readTransitionReceipts<TuningForecastDispatch|{kind:'tuning-forecast-settlement';identity:string;sourceKey:string;dispatchIdentity:string;status:string}>(scope,excludedSource)
   type FidelityTransitionReceipt = {
     identity:string; sourceKey:string; candidateKey:string; geometry:string; pairIdentity?:string;
     lineage?: { anchorScope:string; anchorResponseFingerprint:string; baselineResponseFingerprint:string; refinedResponseFingerprint:string; commandFingerprint:string };
@@ -1700,5 +1810,5 @@ export function createOptimStreamObservationStore(directory: string, options: Op
     }).immediate())
   }
 
-  return { recordFidelityTransition, readFidelityTransitions, recordAuditRevealTransition, readAuditRevealTransitions, recordJointAuditReveal, readJointAuditReveals, recordTuningProbeReveal, readTuningProbeReveals, readVerifiedOutputFeedback, recordVerifiedOutputFeedback, readRejectedOutputFeedback, recordRejectedOutputFeedback, registerFullFileCalibrationPlan, readFullFileCalibrationPlan, recordFullFileCalibrationTrajectory, rejectFullFileCalibrationPlan, readActiveFullFileCalibration, readActiveFullFileCalibrationByFingerprint, readActiveOutputQualityCalibration, activateFullFileCalibration, readFullFileReferenceCoordinate, readContextPairByNomination, readMatchedContextShadowCorpus, recordFullFileReferenceCoordinate, readConcurrentBatchCosts, recordConcurrentBatchCost, trainingPriorFingerprint, readMuxProjection, recordMuxProjection, readSourcePacketMetrics, recordSourcePacketMetrics, readSamplingPlan, recordSamplingPlan, recordSelectionApprovals, readSelectionApproval, hasSelectionApproval, readLinkedOutputObservations, read, readExact, readProgressiveAuditBlock, readProgressiveAuditBlocks, readTuningWindow, readTuningWindows, recordTuningWindow, upsert, upsertMany, upsertMeasured, readWarmStarts, readSameSourceWarmStarts, readTransferObservations, upsertSizeRejection, readSizeRejections, archivedObservationCount, upsertMarginalUtilityTrajectory, readMarginalUtilityHistory }
+  return { recordFidelityTransition, readFidelityTransitions, recordAuditRevealTransition, readAuditRevealTransitions, recordJointAuditReveal, readJointAuditReveals, recordTuningProbeReveal, readTuningProbeReveals, recordTuningForecastDispatch, recordTuningForecastSettlement, readTuningForecastReceipts, readVerifiedOutputFeedback, recordVerifiedOutputFeedback, readRejectedOutputFeedback, recordRejectedOutputFeedback, registerFullFileCalibrationPlan, readFullFileCalibrationPlan, recordFullFileCalibrationTrajectory, rejectFullFileCalibrationPlan, readActiveFullFileCalibration, readActiveFullFileCalibrationByFingerprint, readActiveOutputQualityCalibration, activateFullFileCalibration, readFullFileReferenceCoordinate, readContextPairByNomination, readMatchedContextShadowCorpus, recordFullFileReferenceCoordinate, readConcurrentBatchCosts, recordConcurrentBatchCost, trainingPriorFingerprint, readMuxProjection, recordMuxProjection, readSourcePacketMetrics, recordSourcePacketMetrics, readSamplingPlan, recordSamplingPlan, recordSelectionApprovals, readSelectionApproval, hasSelectionApproval, readLinkedOutputObservations, read, readExact, readProgressiveAuditBlock, readProgressiveAuditBlocks, readTuningWindow, readTuningWindows, recordTuningWindow, upsert, upsertMany, upsertMeasured, readWarmStarts, readSameSourceWarmStarts, readTransferObservations, upsertSizeRejection, readSizeRejections, archivedObservationCount, upsertMarginalUtilityTrajectory, readMarginalUtilityHistory }
 }
