@@ -2775,11 +2775,10 @@ function boundaryFidelityBrackets(rows, options, candidateFamilyKey) {
 
 /** Select only comparable positive-value discretionary actions. Initial
  * solver/coverage probes are unresolved observations, not a substitute for
- * a priced action that clears the opportunity rate. */
-export function selectRecommendationAction({probe, refinements=[], qualification=[], modelRefinement=[], cold=[], remainingSeconds=Infinity, opportunityRate, allowColdLearning=true}) {
+ * a priced action. Historical opportunity rates remain diagnostic only. */
+export function selectRecommendationAction({probe, refinements=[], qualification=[], modelRefinement=[], cold=[], remainingSeconds=Infinity, allowColdLearning=true}) {
   const fits=a=>a&&Number.isFinite(a.costSeconds)&&a.costSeconds>0&&a.costSeconds<=remainingSeconds
-  const priced=a=>fits(a)&&Number.isFinite(a.gainPerSecond)&&a.gainPerSecond>0&&
-    (!Number.isFinite(opportunityRate)||a.gainPerSecond>opportunityRate)
+  const priced=a=>fits(a)&&Number.isFinite(a.gainPerSecond)&&a.gainPerSecond>0
   const best=[probe,...refinements,...qualification,...modelRefinement].filter(priced)
     .sort((a,b)=>b.gainPerSecond-a.gainPerSecond)[0]
   if(best)return best
@@ -2793,7 +2792,6 @@ export function selectRecommendationAction({probe, refinements=[], qualification
   // Keep the actual initial solver nomination when its value has not yet
   // been identified; cost-only incomplete coverage cannot override it.
   if(probe?.kind==='probe'&&!Number.isFinite(probe.gainPerSecond)&&
-    (!Number.isFinite(opportunityRate)||opportunityRate<=0)&&
     (fits(probe)||probe.costSeconds===undefined))return probe
   const coverage=cold.filter(a=>a.kind==='coverage-probe'&&fits(a)&&!Number.isFinite(a.gainPerSecond))
     .sort((a,b)=>a.costSeconds-b.costSeconds)

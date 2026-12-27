@@ -1,6 +1,6 @@
 import { dispatchBudgetBlock as optimStreamDispatchBudgetBlock, paretoEnvelope as sharedParetoEnvelope, paretoCoverGap, normalizedParetoGap, normalCdf, logNormalCdf, conditionalGaussian, boundedExpectedImprovement, softWithinGroupSlope, createCovarianceFactor, fitCensoredGaussianSteps, logCostAwareImprovement, prefersAcquisition, type CovarianceFactor, uncoveredParetoBoxes, prepareParetoGain, bayesianProbeValue, twoStepNetUpperBound, positiveGainUpperBound, preparePositiveParetoPayoffBound, twoStepParetoValuesSteps, twoStepParetoRefinementSteps, type ParetoRefinementOptions, type ParetoRefinementResult, type GaussianUtilityAxis, covarianceToCorrelation, estimateConditionalJointOutcomeCovariance, type ConditionalJointOutcomeCovariance } from '@fluxcommon/optimization'
 export { logNormalCdf, lowerBoundGaussianUpdate } from '@fluxcommon/optimization'
-import { selectRecommendationAction, prepareAnchoredReplacementGain, selectAnchoredRecommendationSet, prepareJointQualityDiscovery, prepareJointPosteriorHypervolumePayoff, estimateTitleMarginalUtilityRate, estimatedEconomicBound, widenWithPairedDiscrepancy, expectedGainWithMatchedOutputErrors, type MatchedOutputErrorModel, meetsPrimaryQualityGate, recommendationQuality, recommendationVideoRate, recommendationEncodeEffort, collapseEquivalentRecommendationPoints, type PairedDiscrepancy, type RecommendationRefinementReceipt, type RecommendationQualityBasis, type PrimaryQualityGate, type MarginalUtilityReceipt, type MarginalUtilityTrajectory } from './OptimStreamRecommendationSet.mjs'
+import { selectRecommendationAction, prepareAnchoredReplacementGain, selectAnchoredRecommendationSet, prepareJointQualityDiscovery, prepareJointPosteriorHypervolumePayoff, estimateTitleMarginalUtilityRate, widenWithPairedDiscrepancy, expectedGainWithMatchedOutputErrors, type MatchedOutputErrorModel, meetsPrimaryQualityGate, recommendationQuality, recommendationVideoRate, recommendationEncodeEffort, collapseEquivalentRecommendationPoints, type PairedDiscrepancy, type RecommendationRefinementReceipt, type RecommendationQualityBasis, type PrimaryQualityGate, type MarginalUtilityReceipt, type MarginalUtilityTrajectory } from './OptimStreamRecommendationSet.mjs'
 import { vmafIncludesCambi, isComparableOptimStreamObservation } from './OptimizationMetricContract.mjs'
 import { minimumMeaningfulSavingsBytes, minimumMeaningfulEncodeSeconds, type OptimizationOutcomeResolution } from './OptimizationOutcomeResolution.mjs'
 import { isSourceContentDescriptor, type SourceContentDescriptor } from './transcoding/MeasuredSamplePlan.ts'
@@ -2023,19 +2023,13 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
       const ordinary=priced??(firstAdmissibleDiscovery&&chosen&&Number.isFinite(chosen.expectedProbeMs)&&chosen.expectedProbeMs!>0
         ?{kind:'probe' as const,costSeconds:chosen.expectedProbeMs!/1000}:undefined)
       const selected=selectRecommendationAction<ColdAction>({probe:ordinary,cold:[...nondominated,...(coverage?[coverage]:[])],
-        remainingSeconds:Math.max(0,(decisionDeadline-performance.now())/1000),opportunityRate:valuation?.rate})
+        remainingSeconds:Math.max(0,(decisionDeadline-performance.now())/1000)})
       if(selected?.kind==='boundary-probe'){
         const {kind,proposal,...quote}=selected
         selectedBoundary=quote
         chosen=proposal
       }else if(coverage&&selected===coverage)chosen=pendingChoice
     }
-    // Upper bound the utility of ANY future set within this frozen reference.
-    // The first probe alone must cost more than the entire remaining volume.
-    // A lower acquisition gain cannot support economic stopping. Require
-    // resolved trajectory, nominal joint-quality coverage, full priced domain
-    // and no operational budget/restricted nomination. No calibration inherited.
-    const scale = scope && modelEconomics ? scope.sourceRate * modelEconomics.sourceDurationSeconds : undefined
     const fullProbeDomain = candidateKeys.size === forecastPoints.length &&
       forecastPoints.every(p => candidateKeys.has(candidateEncodingKey(p)))
     // A caller wall budget is not missing evidence. A completed unrestricted
@@ -2044,19 +2038,9 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
     // their own separate checks.
     const remainingUtility = covered && replacement && scope && fullProbeDomain && (!budget || policy.jointActionAcquisition)
       ? Math.max(0, (1 - replacement.baseline) * cap / scope.sourceRate) : undefined
-    const bound = covered && replacement && scope && valuation && scale !== undefined && Number.isFinite(scale) && scale > 0
-      ? estimatedEconomicBound({
-        baseline: replacement.baseline * cap / scope.sourceRate, maximumUtility: cap / scope.sourceRate,
-        minimumProbeSeconds: minimumRecommendationProbeSeconds, valuation: valuation.rate,
-        complete: pricedRecommendationForecasts === forecastPoints.length && !budget && fullProbeDomain,
-      }) : undefined
-    const stop = bound?.stop === true && scale !== undefined && bound.remainingUtility * scale < bound.minimumCost * scale &&
-      Number.isFinite(bound.minimumCost * scale)
-    // Only the dispatched observation can resolve the shadow prediction.
-    // Evaluate it once, after ranking, unless joint payoff actually drives acquisition.
-    const stopping = policy.activateStopping === true && stop && bound && scale !== undefined &&
-      !policy.jointActionAcquisition && !policy.concurrentAcquisition
-    if (!stopping && !useJointPayoff && chosen?.prediction) {
+    // Marginal valuation is an observed receipt diagnostic only. It is not an
+    // action-eligibility threshold or an economic stopping proof.
+    if (!useJointPayoff && chosen?.prediction) {
       const started = performance.now()
       if (chosen === bestQuality && chosen.prediction.qualityDiscoveryAcquisition) {
         const receipt = qualityShadow?.()
@@ -2100,11 +2084,8 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
         unattributedMs: Math.max(0, wallMs - fittingMs - predictionMs - measuredUtilityMs),
         candidatesVisited, freshPredictions, cachedPredictions, freshChannels, cachedChannels, freshFits, cachedFits,
         ...(deferredForecasts ? { deferredForecasts } : {}) },
-      ...(bound ? { economicBound: { ...bound, stop, pricedForecasts: pricedRecommendationForecasts,
-        minimumProbeSeconds: minimumRecommendationProbeSeconds } } : {}),
       ...(valuation ? { marginalValuation: { ...valuation, effortReference: valuationReference, phase: valuationPhase } } : {}),
-      phase: stop && !policy.jointActionAcquisition && !policy.concurrentAcquisition ? 'estimated-economic-stop' :
-        recommendationPhaseActive ? 'recommendation-search' : anchoredDomain ? 'quality-discovery' : 'fallback',
+      phase: recommendationPhaseActive ? 'recommendation-search' : anchoredDomain ? 'quality-discovery' : 'fallback',
       ...(remainingUtility === undefined ? {} : { remainingUtility }),
       coverage: !jointQuality ? 'unavailable' : !full ? 'incomplete' : covered ? 'model-covered' : 'model-uncovered',
       qualityCompletion,
@@ -2117,13 +2098,6 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
       optimalityCertified: false,
       recommendationStability: stability,
     })
-    if (stopping && bound && scale !== undefined) {
-      // Existing stopping adapter's byte-equivalent fields represent scaled
-      // utility and scaled opportunity cost, not physical bytes saved.
-      policy.onEconomicStop?.({ optimisticAdditionalBytes: bound.remainingUtility * scale,
-        minimumEstimatedProbeCostBytes: bound.minimumCost * scale })
-      return undefined
-    }
     const rates=recommendationPhaseActive?replacementMaterialRates:qualityMaterialRates
     const exploration=rates.priced?{
       candidatesEvaluated:candidatesVisited,positiveGainFraction:rates.positive/rates.priced,

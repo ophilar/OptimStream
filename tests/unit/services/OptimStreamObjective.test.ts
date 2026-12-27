@@ -124,6 +124,33 @@ describe('objective-driven OptimStream proposals', () => {
     expect(stop).not.toHaveBeenCalled()
   })
 
+  it('keeps warm marginal receipts diagnostic in the anchored recommendation objective', () => {
+    const a=point('p5',20), b=point('p5',25), c=point('p5',30)
+    const rows=[measured(a,{outputBytes:40,vmafMean:97,vmafP5:94}),measured(b,{outputBytes:60,vmafMean:96,vmafP5:92})]
+    const rates=[.10025719774810815/8.665918800000014,.007069806118083236]
+    const run = (rate: number, historical: boolean) => {
+      let phase:import('@main/services/OptimStreamObjective').OptimStreamRecommendationPhase|undefined
+      const receipts=[{phase:'quality-discovery' as const,before:.5674095646467406,
+        after:.5674095646467406+rate*8.665918800000014,costSeconds:8.665918800000014,gain:rate*8.665918800000014,gainPerSecond:rate}]
+      const result=solveOptimStreamProbe([a,b,c],[c],rows,rows.map(point=>({point,probeMs:1000})),100,
+        {remainingMs:567000,enforceDispatchFit:true},false,createOptimStreamPosteriorCache(),[],{
+          history:[],metricModel:'vmaf_v1.0.16_3d0h',recommendationQualityBasis:'primary-reference',
+          recommendationAcquisition:true,recommendationSource:{sourceRate:100,retainedRate:0},
+          economics:{sourceDurationSeconds:10},activateStopping:true,
+          ...(historical?{marginalUtilityHistory:[{sourceKey:'a'.repeat(64),complete:false,receipts}]}:{marginalUtilityReceipts:receipts}),
+          onRecommendationPhase:value=>{phase=value},
+          onEconomicStop:()=>{throw new Error('empirical receipts must not stop the anchored objective')},
+        })
+      expect(result?.point).toEqual(c)
+      expect(result!.gainPerSecond).toBeGreaterThan(0)
+      expect(phase?.marginalValuation?.rate).toBeCloseTo(rate,12)
+      return result
+    }
+    const warm=run(rates[0],true), local=run(rates[1],false)
+    expect(warm?.point).toEqual(local?.point)
+    expect(warm?.gainPerSecond).toEqual(local?.gainPerSecond)
+  })
+
   it('permits bounded economic stopping on the whole remaining utility cost bound', () => {
     const a = point('a', 20), b = point('a', 22), c = point('a', 24)
     const catalogue = [a, b, c]

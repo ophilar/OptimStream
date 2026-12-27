@@ -1422,10 +1422,10 @@ test('compares priced probe and refinement actions without imputed cold gain',()
  assert.equal(choose({refinements:[]}),probe)
  assert.equal(choose({remainingSeconds:1,probe:undefined}),undefined)
  assert.equal(choose({remainingSeconds:1,probe:undefined,cold:[]}),undefined)
- // A known opportunity rate does not establish the value of a still
- // unpriced cold action. The whole-domain stopping gate owns abstention.
- assert.equal(choose({opportunityRate:.4}),undefined)
- assert.equal(choose({opportunityRate:.4,cold:[]}),undefined)
+ // Historical opportunity rates are diagnostic only; they cannot veto an
+ // affordable, positive comparable action.
+ assert.equal(choose({opportunityRate:.4}),refine)
+ assert.equal(choose({opportunityRate:.4,cold:[]}),refine)
  assert.equal(choose({probe:undefined,refinements:[],opportunityRate:0}),undefined)
  assert.equal(choose({probe:undefined,refinements:[],opportunityRate:0,cold:[]}),undefined)
  assert.equal(choose({probe:{kind:'probe'},refinements:[]}).kind,'probe')
@@ -1437,7 +1437,7 @@ test('unpriced optional actions never displace a priced probe or bypass opportun
    const unknown={kind,costSeconds}
    for(const allowColdLearning of [true,false]){
      assert.equal(selectRecommendationAction({probe,refinements:[unknown],cold:[unknown],allowColdLearning,remainingSeconds:60}),probe)
-     assert.equal(selectRecommendationAction({probe,cold:[unknown],allowColdLearning,remainingSeconds:60,opportunityRate:.03}),undefined)
+     assert.equal(selectRecommendationAction({probe,cold:[unknown],allowColdLearning,remainingSeconds:60,opportunityRate:.03}),probe)
      assert.equal(selectRecommendationAction({cold:[unknown],allowColdLearning,remainingSeconds:60}),undefined)
    }
  }
@@ -1673,7 +1673,7 @@ test('cold quality discovery accounts for resolved zero-gain probes and the firs
    opportunityRate:estimateTitleMarginalUtilityRate([startup],historical,'quality-discovery')?.rate,allowColdLearning:false}),probe)
  assert.equal(selectRecommendationAction({probe,remainingSeconds:2,allowColdLearning:false}),undefined)
  assert.equal(selectRecommendationAction({probe,remainingSeconds:174.4188828,
-   opportunityRate:startup.gainPerSecond,allowColdLearning:false}),undefined)
+   opportunityRate:startup.gainPerSecond,allowColdLearning:false}),probe)
  const continuation={phase:'quality-discovery',before:startup.after,after:.9251593294187935,
    costSeconds:4,gain:.02,gainPerSecond:.005}
  assert.deepEqual(estimateMarginalUtilityRate([startup,continuation],'quality-discovery'),{samples:1,rate:.005})
@@ -2069,22 +2069,26 @@ test('concurrent action coverage prices all device pairs and capacities without 
   assert.ok(unavailable.unresolved.every(row=>row.reason==='missing-compatible-joint-posterior'))
 })
 
-test('known opportunity cost does not authorize unpriced optional learning',()=>{
+test('historical opportunity cost does not veto comparable selection or cold coverage',()=>{
   const probe={kind:'probe',costSeconds:4,gainPerSecond:.1}
   const cold={kind:'qualify',costSeconds:2}
   const args={probe,cold:[cold],opportunityRate:.2}
-  assert.equal(selectRecommendationAction(args),undefined)
+  assert.equal(selectRecommendationAction(args),probe)
   assert.equal(selectRecommendationAction({...args,probe:undefined}),undefined)
   assert.equal(selectRecommendationAction({...args,remainingSeconds:1}),undefined)
   const good={kind:'refine',costSeconds:3,gainPerSecond:.3}
   assert.equal(selectRecommendationAction({...args,refinements:[good]}),good)
   const unknown={kind:'probe'}
-  assert.equal(selectRecommendationAction({...args,probe:unknown}),undefined)
-  assert.equal(selectRecommendationAction({...args,cold:[]}),undefined)
+  assert.equal(selectRecommendationAction({...args,probe:unknown}),unknown)
+  assert.equal(selectRecommendationAction({...args,cold:[]}),probe)
   assert.equal(selectRecommendationAction({...args,probe:unknown,allowColdLearning:false}),undefined)
   assert.equal(selectRecommendationAction({...args,probe:{...probe,gainPerSecond:0},allowColdLearning:false}),undefined)
   assert.equal(selectRecommendationAction({...args,refinements:[good],allowColdLearning:false}),good)
-  assert.equal(selectRecommendationAction({...args,refinements:[good],opportunityRate:good.gainPerSecond,allowColdLearning:false}),undefined)
+  assert.equal(selectRecommendationAction({...args,refinements:[good],opportunityRate:good.gainPerSecond,allowColdLearning:false}),good)
+
+  const warm={kind:'refine',costSeconds:8.69,gainPerSecond:.0070698}
+  assert.equal(selectRecommendationAction({refinements:[warm],opportunityRate:.0115691}),warm)
+  assert.equal(selectRecommendationAction({refinements:[warm],opportunityRate:.0115691,remainingSeconds:8.689}),undefined)
 })
 
 test('prices oversized but scored refinement targets without admitting them as measured incumbents',()=>{
@@ -3878,7 +3882,7 @@ test('an unpriced optional audit cannot substitute for a declined quality probe'
  const probe={kind:'probe',costSeconds:5,gainPerSecond:.2}
  const options={probe,cold:[audit]}
  assert.equal(selectRecommendationAction({...options,remainingSeconds:3}),undefined)
- assert.equal(selectRecommendationAction({...options,opportunityRate:.3}),undefined)
+ assert.equal(selectRecommendationAction({...options,opportunityRate:.3}),probe)
  assert.equal(selectRecommendationAction({...options,opportunityRate:.1}),probe)
  assert.equal(selectRecommendationAction({...options,remainingSeconds:1}),undefined)
 })

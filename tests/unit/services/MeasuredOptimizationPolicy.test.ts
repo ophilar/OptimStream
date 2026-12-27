@@ -213,6 +213,17 @@ describe('OptimStream search catalogue', () => {
     expect(search.deferredToFinalists).toBe(true)
     expect(search.economicStop).toBeUndefined()
     expect(search.stoppingEvidence(1, 0, false).reason).not.toBe('catalogue-exhausted')
+    const unresolved=createOptimizationEngine(Infinity,'anchored-replacement-experimental')
+    const unresolvedAttempted=new Set<string>()
+    await unresolved.run({catalogue:[point],measurements:[],attempted:unresolvedAttempted,admission,profile:'balanced',nativeBitDepth:8,
+      ordered:false,enforceBudget:true,probeWallMs:new Map(),
+      refineBeforeProbe:async()=> 'unresolved-action-selection',
+      async measure(){throw new Error('A declined action cannot be dispatched')},
+    })
+    expect(unresolvedAttempted.size).toBe(0)
+    expect(unresolved.deferredToFinalists).toBe(false)
+    expect(unresolved.economicStop).toBeUndefined()
+    expect(unresolved.stoppingEvidence(1,0,false).reason).not.toBe('catalogue-exhausted')
   })
 
   it('resumes only the admitted partial coordinate at the cap and reassembles a committed prefix without price', async () => {

@@ -2096,14 +2096,15 @@ export function acquisitionCoordinateToken(coordinateKey) {
 }
 
 /** Completed selector disposition also governs dispatch and compact progress.
- * An unpriced or below-opportunity nomination must not be dispatched after
- * the selector declined it. Initial solver admission is handled upstream. */
-export function recommendationDispatchDisposition(choice, probe, completed) {
-  if(completed===false&&choice&&choice.kind!=='probe')return 'defer-to-finalists'
-  return choice?.kind ?? (probe ? 'defer-to-finalists' : 'none')
+ * A declined nomination must not be dispatched. Only an actual pending or
+ * sealed finalist authorizes a handoff; otherwise the search is incomplete. */
+export function recommendationDispatchDisposition(choice, probe, completed, finalistAvailable) {
+  if(completed===false&&choice&&choice.kind!=='probe'||!choice&&probe)
+    return finalistAvailable?'defer-to-finalists':'unresolved-action-selection'
+  return choice?.kind ?? 'none'
 }
 
-export function auditAcquisitionProgress({ qualificationDomain, eligible, unpricedReasons = {}, opportunityRate, probe, qualification = [], choice, economicStop = false }) {
+export function auditAcquisitionProgress({ qualificationDomain, eligible, unpricedReasons = {}, opportunityRate, probe, qualification = [], choice, finalistAvailable, economicStop = false }) {
   const value = action => ({
     costSeconds: Number.isFinite(action?.costSeconds) ? action.costSeconds : null,
     gainPerSecond: Number.isFinite(action?.gainPerSecond) ? action.gainPerSecond : null,
@@ -2120,7 +2121,7 @@ export function auditAcquisitionProgress({ qualificationDomain, eligible, unpric
     probe: value(probe),
     bestPricedAudit: value(bestPricedAudit),
     selected: {
-      kind: economicStop ? 'economic-stop' : recommendationDispatchDisposition(choice, probe),
+      kind: economicStop ? 'economic-stop' : recommendationDispatchDisposition(choice, probe, undefined, finalistAvailable),
       ...(choice?.actionKind ? { actionKind: choice.actionKind } : {}),
       ...value(choice),
     },
@@ -4014,6 +4015,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       effortReference:frozenEffortReference,
       ...(outcomeResolution?{outcomeResolution}:{})}
     let reentryState, reentryProbeSelected=false, reentryStoppedForValue=false
+    const finalistAvailable=()=>Boolean(committedAuditPanel?.pendingWork||protectedAuditPanel?.pendingWork||hasSealedFinalistPanel(reentryState))
     const learnFidelity = async (decision,probeNomination) => {
       continuationProjection=undefined
       latestJointEconomics=undefined
@@ -4362,7 +4364,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
           minimumCostSeconds:modelPriced[0]?.costSeconds},
       ]
       latestJointEconomics=controlContrast||qualityProbe?undefined:evaluateJointActionEconomics({
-        remainingUtility,valuation:opportunityRate,domains:actionDomains,
+        remainingUtility,domains:actionDomains,
       })
       if (latestJointEconomics) {
         latestJointEconomics.measuredActionDomains={fidelity:fidelityDomain,qualification:qualificationDomain}
@@ -4387,7 +4389,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       }))
       const concurrentMeasured=[]
       if(!controlContrast&&concurrentProbes&&projectionMatches&&comparablePhase){
-        const bestRate=Math.max(0,opportunityRate??0,proposedAcquisition?.gainPerSecond??0,
+        const bestRate=Math.max(0,proposedAcquisition?.gainPerSecond??0,
           ...estimates.map(a=>a.gainPerSecond),...qualificationEstimates.map(a=>a.gainPerSecond))
         const pricePair=(kind,actions,modelRows,describe)=>{
           const pair=nominateConcurrentRefinement(actions,{candidateKey:policy.candidateEncodingKey,history:measuredBatchHistory[kind],
@@ -4424,9 +4426,9 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       const choice=selectRecommendationAction({probe:proposedAcquisition,refinements:[...estimates,...concurrentMeasured],
         qualification:qualificationEstimates,modelRefinement:modelPriced,
         cold:coldActions,
-        remainingSeconds:searchBudgetMs===undefined?Infinity:Math.max(0,(budget.tuningDeadline-performance.now())/1000),opportunityRate,
+        remainingSeconds:searchBudgetMs===undefined?Infinity:Math.max(0,(budget.tuningDeadline-performance.now())/1000),
         allowColdLearning:!hasSealedFinalistPanel(reentryState)})
-      const dispatch=recommendationDispatchDisposition(choice,proposedAcquisition)
+      const dispatch=recommendationDispatchDisposition(choice,proposedAcquisition,undefined,finalistAvailable())
       reentryProbeSelected=dispatch==='probe'
       shadowConcurrentQualificationEpoch(probeNomination,qualificationCandidates,
         concurrentMeasured.find(row=>row.actionKind==='qualify'),set,phase,pricing?.total)
@@ -4435,9 +4437,9 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       // whole-domain economic stop; proceed to independent finalists.
       contextGate('selected-'+dispatch)
       if(progress)logAcquisitionDecision(auditAcquisitionProgress({
-        qualificationDomain, eligible: qualificationCandidates.length, unpricedReasons: unpricedAuditReasons, opportunityRate, probe: proposedAcquisition, qualification:qualificationEstimates, choice,
+        qualificationDomain, eligible: qualificationCandidates.length, unpricedReasons: unpricedAuditReasons, opportunityRate, probe: proposedAcquisition, qualification:qualificationEstimates, choice, finalistAvailable:finalistAvailable(),
       }))
-      if(dispatch==='defer-to-finalists')return dispatch
+      if(dispatch==='defer-to-finalists'||dispatch==='unresolved-action-selection')return dispatch
       if(choice?.kind==='model-refinement'){
         const started=performance.now()
         subsetState??=createMeasuredSubsetRefinement(points,{effortReference:set.effortReference})
@@ -4685,7 +4687,8 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         // A selected refinement which became unaffordable must not dispatch
         // the losing original probe after the decision.
         if(completed)return true
-        return recommendationDispatchDisposition(choice,proposedAcquisition,false)==='defer-to-finalists'?'defer-to-finalists':false
+        const disposition=recommendationDispatchDisposition(choice,proposedAcquisition,false,finalistAvailable())
+        return disposition==='probe'||disposition==='none'?false:disposition
       }
       const beforeFidelity=fidelityHistory.length,beforeQualification=qualificationHistory.length
       const jointReveal=choice.actions.every(action=>action.kind==='qualify')
@@ -4716,7 +4719,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       if(usable)await observeActionUtility(mixedPanel,actualMixedPanel(),actionCostSeconds())
       measuredActionBatches.push(receipt);trace?.('concurrent-measured-action-batch',receipt)
       const completed=results.some(Boolean)
-      return completed||recommendationDispatchDisposition(choice,proposedAcquisition,false)
+      return completed||recommendationDispatchDisposition(choice,proposedAcquisition,false,finalistAvailable())
     }
     const recommendationOptions = { ...initialRecommendationOptions, recommendationTier, effortReference:frozenEffortReference,
       retainedBytesPerSecond,maximumVideoRate:maximumOutputBytesPerSecond,
@@ -5091,7 +5094,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     }
     let lastFinalistReserve
     let committedAuditPanel, pendingAuditExpansion, protectedAuditPanel
-    let initialPanelHandoff=false, retainedCompletedPanel=false, prospectiveAuditDeferralReason
+    let initialPanelHandoff=false, retainedCompletedPanel=false, prospectiveAuditDeferralReason, unresolvedActionSelection=false
     let acquisitionWallMs = 0
     let completedProbeWallMs = 0
     // Freeze the refinement coordinates with the actual projected rows.
@@ -5469,6 +5472,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       refineBeforeProbe: modules.options.jointPanelCapture ? undefined : async (decision,probeNomination) => {
         reentryProbeSelected=false
         prospectiveAuditDeferralReason=undefined
+        unresolvedActionSelection=false
         if(initialIndependentPanelHandoff({stagingDiscovery,evidenceDrivenReserve,reenteringAfterPanel:Boolean(reentryState),
           panel:committedAuditPanel,auditPlan,remainingMs:Math.max(0,budget.totalDeadline-performance.now()),
           validationAborted:budget.validationSignal.aborted})){
@@ -5484,6 +5488,10 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         const learned = await learnFidelity(decision,probeNomination)
         if (learned === true) await reconcileFinalistReserve('measured-fidelity-or-qualification')
         const action=finalistReentryAction(reentryState,learned,reentryProbeSelected,{decision,nomination:probeNomination})
+        if(action==='unresolved-action-selection'){
+          unresolvedActionSelection=true
+          return action
+        }
         if (action==='return-audited-finalists') {
           reentryStoppedForValue=true
           trace?.('finalist-reserve-reentry-end',{reason:'no-worthwhile-comparable-action'})
@@ -5784,7 +5792,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     if(stagingDiscovery&&evidenceDrivenReserve&&budget.reserveMs)trace?.('finalist-audit-handoff',{
       tuningElapsedMs,reserveMs:budget.reserveMs,attempted:attempted.size,measured:measured.length,
       reason:initialPanelHandoff?'initial-independent-panel':searchTimedOut||search.noProbeFits||reachedTuningDeadline?'measurement-deadline':
-        search.deferredToFinalists?(prospectiveAuditDeferralReason??'priced-probe-below-opportunity-rate'):'tuning-ended'})
+        search.deferredToFinalists?(prospectiveAuditDeferralReason??'deferred-to-finalists'):'tuning-ended'})
     // Once the total operational deadline has expired, do not start a new
     // finalist panel. The run is already incomplete; beginning more audit
     // work here only delays the explicit incomplete report.
@@ -5974,7 +5982,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       reachedTuningDeadline
     // Coordinate exhaustion cannot qualify a missing size prerequisite.
     // This is a source preflight boundary, not a solver or budget stop.
-    const completionBoundary=sizeAuthorityBlock??(qualifiedPanelHandoff?'qualified-panel-handoff':search.deferredToFinalists?prospectiveAuditDeferralReason:undefined)
+    const completionBoundary=sizeAuthorityBlock??(qualifiedPanelHandoff?'qualified-panel-handoff':unresolvedActionSelection?'unresolved-action-selection':search.deferredToFinalists?prospectiveAuditDeferralReason:undefined)
     if(stagingDiscovery&&!selection&&!output&&!completionBoundary&&!retainedCompletedPanel&&!searchTimedOut&&
       !search.noProbeFits&&!searchSignal.aborted&&!budget.validationSignal.aborted&&resolvedCount===catalogue.length){
       let terminalEconomics
@@ -6003,7 +6011,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     if (!partialSearch) await checkpointMarginalUtility(true)
     const searchStop = completionBoundary??(retainedCompletedPanel?'optional-panel-incomplete-retained-completed-panel':stopping.reason === 'operational-budget' ? 'measurement-deadline'
       : reentryStoppedForValue ? 'recycled-reserve-no-comparable-continuation'
-      : search.deferredToFinalists ? (initialPanelHandoff&&!reentryState?'initial-independent-panel':'priced-probe-below-opportunity-rate')
+      : search.deferredToFinalists ? (initialPanelHandoff&&!reentryState?'initial-independent-panel':'deferred-to-finalists')
       : stopping.reason === 'catalogue-exhausted' ? 'configured-catalogue-exhausted' : stopping.reason)
     progress?.('search-stop: ' + searchStop)
     trace?.('search-stop', { reason: searchStop, searchElapsedMs: tuningElapsedMs, finalistValidationReserveMs: budget.reserveMs, attempted: attempted.size, resolved: resolvedCount,

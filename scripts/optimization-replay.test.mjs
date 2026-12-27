@@ -1250,25 +1250,29 @@ test('audit acquisition progress reports only compact pricing and selection evid
   assert.deepEqual(stop.selected, { kind: 'economic-stop', costSeconds: null, gainPerSecond: null })
 })
 
-test('completed selector decline defers rather than redispatching an unpriced probe before any finalist seal',async()=>{
+test('completed selector preserves an affordable nomination before any finalist seal',async()=>{
   const {selectRecommendationAction}=await import('../src/main/services/OptimStreamRecommendationSet.mjs')
   const {finalistReentryAction}=await import('../src/main/services/OptimizationFinalistValidation.mjs')
   const qualificationDomain={pending:1,priced:0}
   const probe={kind:'probe',costSeconds:10}
   const unknownRefinement={kind:'refine',costSeconds:4}
-  const rejected=selectRecommendationAction({probe,refinements:[unknownRefinement],opportunityRate:.1})
-  const disposition=recommendationDispatchDisposition(rejected,probe)
-  assert.equal(disposition,'defer-to-finalists')
-  assert.equal(finalistReentryAction(undefined,disposition,false),'defer-to-finalists')
-  assert.equal(auditAcquisitionProgress({qualificationDomain,eligible:0,probe,choice:rejected,opportunityRate:.1}).selected.kind,disposition)
+  const selectedProbe=selectRecommendationAction({probe,refinements:[unknownRefinement]})
+  const disposition=recommendationDispatchDisposition(selectedProbe,probe)
+  assert.equal(disposition,'probe')
+  assert.equal(finalistReentryAction(undefined,disposition,false),'probe')
+  assert.equal(auditAcquisitionProgress({qualificationDomain,eligible:0,probe,choice:selectedProbe}).selected.kind,disposition)
   const initial=selectRecommendationAction({probe})
   assert.equal(recommendationDispatchDisposition(initial,probe),'probe')
   const positive={...probe,gainPerSecond:.2}
-  const selected=selectRecommendationAction({probe:positive,opportunityRate:.1})
+  const selected=selectRecommendationAction({probe:positive})
   assert.equal(recommendationDispatchDisposition(selected,positive),'probe')
   assert.equal(recommendationDispatchDisposition(undefined,undefined),'none')
-  assert.equal(recommendationDispatchDisposition({kind:'refine'},positive,false),'defer-to-finalists')
-  assert.equal(recommendationDispatchDisposition({kind:'measured-pair'},positive,false),'defer-to-finalists')
+  assert.equal(recommendationDispatchDisposition({kind:'refine'},positive,false,false),'unresolved-action-selection')
+  assert.equal(recommendationDispatchDisposition({kind:'measured-pair'},positive,false,false),'unresolved-action-selection')
+  assert.equal(recommendationDispatchDisposition(undefined,positive,undefined,false),'unresolved-action-selection')
+  assert.equal(recommendationDispatchDisposition(undefined,positive,undefined,true),'defer-to-finalists')
+  assert.equal(recommendationDispatchDisposition({kind:'refine'},positive,false,true),'defer-to-finalists')
+  assert.equal(auditAcquisitionProgress({qualificationDomain,eligible:0,probe:positive,finalistAvailable:false}).selected.kind,'unresolved-action-selection')
   assert.equal(recommendationDispatchDisposition(selected,positive,false),'probe')
 })
 
@@ -3526,6 +3530,15 @@ test('warm committed finalist panel takes priority over control contrast without
   assert.equal(retained.tuningRecommendationSet,completed.tuningRecommendationSet)
   assert.equal(retainCompletedFinalistPanel(partial,partial,3),partial)
   assert.equal(retainCompletedFinalistPanel(completed,completed,3),completed)
+})
+
+test('historical title rate does not suppress an affordable positive probe',async()=>{
+  const {selectRecommendationAction}=await import('../src/main/services/OptimStreamRecommendationSet.mjs')
+  const probe={kind:'probe',costSeconds:8.69,gainPerSecond:.0070698}
+  const historicalTitleRate=.0115691
+  const selected=selectRecommendationAction({probe,remainingSeconds:567,allowColdLearning:false})
+  assert.equal(selected,probe)
+  assert.ok(historicalTitleRate>probe.gainPerSecond)
 })
 
 test('qualified independent staged panel finalizes before optional reserve reentry',async()=>{
