@@ -830,6 +830,10 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
   const recommendationEvidence = anchoredDomain && policy.recommendationEvidence
     ? policy.recommendationEvidence(baseRecommendationRows) : baseRecommendationRows
   const resolution = policy.outcomeResolution
+  const minimumMeaningfulSavings=resolution?minimumMeaningfulSavingsBytes(resolution.sourceBytes,resolution):undefined
+  // Incomplete resource materiality is diagnostic, not an acquisition policy.
+  const payoffResolution = resolution && minimumMeaningfulSavings!==undefined &&
+    minimumMeaningfulEncodeSeconds(resolution.sourceDurationSeconds,resolution)!==undefined ? resolution : undefined
   // Quality discovery describes the comparable measured frontier, not the
   // subset of points currently eligible for a replacement recommendation.
   const projectedEvidence = anchoredDomain
@@ -848,7 +852,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
       }) : []
   const qualityDiscoveryPoints = projectedEvidence.map(entry => entry.projection)
   const terminalContract = Boolean(anchoredDomain && policy.recommendationTier !== undefined &&
-    !policy.jointPayoffIntegration && !resolution)
+    !policy.jointPayoffIntegration && !payoffResolution)
   const admittedEvidence=(policy.recommendationAdmission?projectedEvidence.filter(entry=>policy.recommendationAdmission!(entry.row)):projectedEvidence)
     .filter(entry=>!terminalContract || policy.recommendationTier!(entry.row)!==undefined)
   const recommendationPoints=admittedEvidence.map(entry=>entry.projection)
@@ -867,10 +871,10 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
   // and the coordinator's recommendation points are relative to the source.
   const savingsScale=scope&&fullCeiling?cap/scope.sourceRate:undefined
   const resolveEquivalentPoints=(points:typeof recommendationPoints)=>{
-    if(!resolution||savingsScale===undefined||!points.length)return points
+    if(!payoffResolution||savingsScale===undefined||!points.length)return points
     const byKey=new Map(points.map(point=>[point.key,point]))
     return collapseEquivalentRecommendationPoints(points.map(point=>({...point,savings:point.savings*savingsScale})),{
-      sourceBytes:resolution.sourceBytes,durationSeconds:resolution.sourceDurationSeconds,outcomeResolution:resolution,
+      sourceBytes:payoffResolution.sourceBytes,durationSeconds:payoffResolution.sourceDurationSeconds,outcomeResolution:payoffResolution,
     }).map(point=>byKey.get(point.key)!)
   }
   const resolvedRecommendationPoints=resolveEquivalentPoints(recommendationPoints)
@@ -894,14 +898,13 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
     ? Math.max(...measuredFeasible.map(row => recommendationQuality(row.point, recommendationBasis)?.p5 ?? -Infinity)) : undefined
   const incumbentRateRatio = measuredFeasible.length
     ? Math.min(...measuredFeasible.map(row => recommendationVideoRate(row.point) / cap)) : undefined
-  const minimumMeaningfulSavings=resolution?minimumMeaningfulSavingsBytes(resolution.sourceBytes,resolution):undefined
   const incumbentEffort=Math.min(...measuredFeasible.flatMap(row=>{
     const effort=measuredEncodeEffort(row.point)
     return effort===undefined?[]:[effort]
   }))
   const minimumMeaningfulEffort=resolution&&Number.isFinite(incumbentEffort)
     ?minimumMeaningfulEncodeSeconds(incumbentEffort*resolution.sourceDurationSeconds,resolution):undefined
-  const rawReference=scope?.effortReference ?? (resolution&&decisionResolvedPoints.length!==decisionRecommendationPoints.length
+  const rawReference=scope?.effortReference ?? (payoffResolution&&decisionResolvedPoints.length!==decisionRecommendationPoints.length
     ?selectAnchoredRecommendationSet(decisionRecommendationPoints).effortReference:undefined)
   const terminalSelection=terminalContract?selectAnchoredRecommendationSet(
     decisionResolvedPoints.map(point=>({...point,savings:point.savings*cap/scope!.sourceRate})),
@@ -975,7 +978,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
       rateScale: cap / scope.sourceRate,
       rateProjection: 'container-savings-v2' as const,
       objective,
-      ...(terminalContract?{payoffBasis:'raw' as const}:{}),
+      ...(terminalContract||resolution&&!payoffResolution?{payoffBasis:'raw' as const}:{}),
       costSeconds: probeSeconds,
       ...(firstAdmissibleDiscovery&&objective==='quality-discovery'?{mode:'acquisition' as const,integrationMethod:'gauss-hermite' as const}:{}),
       ...(policy.jointPayoffIntegration ? {
@@ -990,9 +993,9 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
     if(!preparedPayoffs.has(preparationKey)){
       preparedPayoffs.set(preparationKey,prepareJointPosteriorHypervolumePayoff({
         ...replayInputs,channelCount:predictiveChannels.length,
-        sourceBytes: policy.recommendationSource?.sourceBytes ?? resolution?.sourceBytes,
-        sourceDurationSeconds: resolution?.sourceDurationSeconds,
-        outcomeResolution: resolution,
+        sourceBytes: policy.recommendationSource?.sourceBytes ?? payoffResolution?.sourceBytes,
+        sourceDurationSeconds: payoffResolution?.sourceDurationSeconds,
+        outcomeResolution: payoffResolution,
       }))
     }
     const payoff = preparedPayoffs.get(preparationKey)?.({
@@ -1528,7 +1531,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
         const jointGain = jointPayoffShadow
           // No feasible incumbent means first-discovery payoff, not a
           // comparison against an invented materiality reference.
-          ? (resolution && jointPayoffShadow.replayInputs.baselinePoints.length ? jointPayoffShadow.expectedMeaningfulGain : jointPayoffShadow.expectedRawGain)
+          ? (payoffResolution && jointPayoffShadow.replayInputs.baselinePoints.length ? jointPayoffShadow.expectedMeaningfulGain : jointPayoffShadow.expectedRawGain)
           : undefined
         const gain = jointGain ?? (firstAdmissibleDiscovery||gatedAcquisition?undefined:expectedGainWithMatchedOutputErrors(matchedOutputError,
           signedDiscoveryChannels,
@@ -1598,7 +1601,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
         const jointPayoffShadow = useJointReplacementPayoff
           ? buildJointPayoffShadow(encodingKey, acquisitionChannels, probeSeconds, 'anchored-replacement', terminalReference,primaryChannels) : undefined
         const jointGain = jointPayoffShadow
-          ? (terminalContract || !resolution ? jointPayoffShadow.expectedRawGain : jointPayoffShadow.expectedMeaningfulGain)
+          ? (terminalContract || !payoffResolution ? jointPayoffShadow.expectedRawGain : jointPayoffShadow.expectedMeaningfulGain)
           : undefined
         const marginalGain = jointGain===undefined&&!(terminalContract || useJointReplacementPayoff&&policy.primaryQualityGate) && replacement
           ? expectedGainWithMatchedOutputErrors(matchedOutputError, signedAcquisitionChannels, axes => replacement.expectedGain(axes)) : undefined
@@ -2003,9 +2006,9 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
     // A projected Pareto coverage preference is not a material economic
     // improvement. Use declared quality/size margins when available; no
     // acquisition-cost materiality is inferred from output encode effort.
-    const rateMargin=minimumMeaningfulSavings===undefined||!resolution?0:
-      minimumMeaningfulSavings/resolution.sourceDurationSeconds
-    const margins=[resolution?.qualityMean??0,resolution?.qualityP5??0,rateMargin]
+    const rateMargin=minimumMeaningfulSavings===undefined||!payoffResolution?0:
+      minimumMeaningfulSavings/payoffResolution.sourceDurationSeconds
+    const margins=[payoffResolution?.qualityMean??0,payoffResolution?.qualityP5??0,rateMargin]
     const nondominated=boundaryActions.filter(action=>!boundaryActions.some(other=>other!==action&&
       other.vector.every((value,i)=>value<=action.vector[i])&&other.vector.slice(0,3).some((value,i)=>
         value<action.vector[i]&&action.vector[i]-value>=margins[i])))
