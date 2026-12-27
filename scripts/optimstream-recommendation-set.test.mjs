@@ -1,11 +1,15 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
+import { mkdtemp, rm, writeFile, copyFile } from 'node:fs/promises'
+import os from 'node:os'
+import path from 'node:path'
+import { withPolicy } from './optimization-replay.mjs'
 import { approvedAuditScope, coldAuditBlockSeconds, planProgressiveReserve, prospectiveFinalistReserveAdmission, progressiveAuditHasPendingWork, validateFrozenSamplingPlan, resolveFrozenSamplingPlanIdentity, weightedTuningMeasurementScope, freezeSamplingRevealOrder, chooseProgressiveAuditBatch, createIndependentFinalistPanel, auditProgressiveRecommendationSet, captureMatchedCataloguePanels, createProgressiveAuditReceiptCache, orderIndependentAuditPlan, selectionApprovalBinding, qualifiedObservationBinding } from '../src/main/services/OptimizationFinalistValidation.mjs'
-import { candidateEncodingKey, candidateFamilyKey, optimStreamMeasurementKey } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
+import { candidateEncodingKey, candidateFamilyKey, optimStreamMeasurementKey, hashOptimStreamSourceIdentity, resolveOptimStreamSourceIdentity } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
 import { test } from 'node:test'
 import { matchedQualityFidelityContext, controlContrastAuditProgress } from './optimization-measure-synthetic.mjs'
 import { evaluateJointGaussianPayoff } from '@fluxcommon/optimization'
-import { planColdTemporalContextPilot, parseTemporalContextFrameHashes, sameTemporalContextFrames, pairTemporalContextTrial, summarizeMatchedContextEvidence, observeMatchedContextCorpus, fullFileCalibrationPolicyScope, boundFullFileQualificationScope, installFullFileCalibration, assignFullFileCalibrationCohort, registerFullFileCalibrationPlan, collectFullFileCalibrationTrajectory, calibratedPanelEconomicHeadroom, calibratedFullFileEconomicHeadroom, evaluateFullFileApproval, evaluateAuditedStagingApproval, resolveCalibratedCardinality, applyCalibratedCardinality, captureFullFileReference, createFullFileReferenceObserver, assembleFullFileCalibration, resolveFullFileCalibration, canonicalPriorSourceKeys, assertReferenceTrainingContext, evaluateResearchAuditStop, assembleJointReferenceCalibration, usesIsolatedJointEvidence, createJointReferenceObserver, evaluateLiveJointEpoch, evaluateJointDecisionEnvelope, calibrateJointDecisionResolution, replayJointDecision, replayJointCatalogueTrajectory } from './optimstream-adaptive-calibration.mjs'
+import { planColdTemporalContextPilot, parseTemporalContextFrameHashes, sameTemporalContextFrames, pairTemporalContextTrial, summarizeMatchedContextEvidence, observeMatchedContextCorpus, fullFileCalibrationPolicyScope, boundFullFileQualificationScope, installFullFileCalibration, assignFullFileCalibrationCohort, registerFullFileCalibrationPlan, collectFullFileCalibrationTrajectory, calibratedPanelEconomicHeadroom, calibratedFullFileEconomicHeadroom, evaluateFullFileApproval, evaluateAuditedStagingApproval, resolveCalibratedCardinality, applyCalibratedCardinality, captureFullFileReference, createFullFileReferenceObserver, assembleFullFileCalibration, resolveFullFileCalibration, resolveSelectedOutputQuality, calibratedOutputQualityBinding, canonicalPriorSourceKeys, assertReferenceTrainingContext, evaluateResearchAuditStop, assembleJointReferenceCalibration, usesIsolatedJointEvidence, createJointReferenceObserver, evaluateLiveJointEpoch, evaluateJointDecisionEnvelope, calibrateJointDecisionResolution, replayJointDecision, replayJointCatalogueTrajectory } from './optimstream-adaptive-calibration.mjs'
 import { evaluateOutputContinuation, shadowQualificationChoice, linkedFidelityOutputEvidence, priceAuditCompletion, priceProbeAuditCompletion, priceRefinementAuditCompletion, refinementContinuationHistory, priceJointAuditReveal, priceJointAcquisitionCompletion, priceAdaptiveAuditReveal, outputRevealUtility, estimateOutputOpportunityRate, stagedOutputScenarios, priceStagedOutputAction, fidelityTransferGeometry, fidelityPairSupport, historicalFidelityPairs, modelMatchedOutputErrors, expectedGainWithMatchedOutputErrors, matchedOutputContextPairs, provisionalRecommendationSet, isFeasibleAnchoredRecommendation, summarizeRecommendationProjection, summarizeMeasuredActionDomain, createMeasuredSubsetRefinement, compatibleRefinedKeys, createNestedFidelityProgression, chooseConcurrentScoreCapacity, summarizeConcurrentActionDomain, accumulatePairedDiscrepancy, completedOutputDiscrepancies, widenWithPairedDiscrepancy, evaluateJointActionEconomics, jointEconomicStopReceipt, jointSearchCompletion, preferredProbeAcquisition, measuredAuditPair, estimateConcurrentBatchCost, selectRecommendationAction, nominateAuditReplacementPool, nominateBoundaryFidelityBootstrap, measureBatchMarginalUtility, matchedRecommendationPanelEvidence, boundJointRecommendationGap, estimateFidelityAction, estimateJointFidelityAction, nominateConcurrentRefinement, buildMixedMeasuredActionPanel, summarizeMixedConcurrentDomain, summarizeProbeMeasuredConcurrentDomain, combineConcurrentActionDomains, matchedFidelityFrameEvidence, measuredFidelityPair, recommendationQuality, recommendationVideoRate, recommendationEncodeEffort, measuredRecommendationPoints, selectAnchoredRecommendationSet, measuredRecommendationSet, prepareAnchoredReplacementGain, prepareJointQualityDiscovery, measureMarginalUtility, estimateMarginalUtilityRate, estimateTitleMarginalUtilityRate, estimatedEconomicBound } from '../src/main/services/OptimStreamRecommendationSet.mjs'
 import { estimateJointOutcomeCorrelation, estimateJointOutcomeCovariance, evaluateJointPosteriorHypervolumePayoff, prepareJointPosteriorHypervolumePayoff, compareJointPosteriorPayoffReplay } from '../src/main/services/OptimStreamRecommendationSet.mjs'
 
@@ -2590,7 +2594,7 @@ test('stage-pipelined acquisition counts same-device and mixed CPU/GPU pairs wit
 })
 
 
-test('whole-file assembly preserves explicit title splits and rejects panel-only trajectories',()=>{
+test('whole-file assembly preserves explicit title splits and rejects panel-only trajectories',async()=>{
   const scope='a'.repeat(64),axes=['mean','p5','savings']
   const title=i=>{
     const key=i.toString(16).padStart(64,'0')
@@ -2611,6 +2615,7 @@ test('whole-file assembly preserves explicit title splits and rejects panel-only
   assert.equal(receipt.qualificationStatus,'available')
   const unseenKey='e'.repeat(64)
   assert.equal(resolveFullFileCalibration(receipt,{scope,sourceKey:unseenKey,contentSha256:input.training[0].jointReferenceTrajectory.titles[0].fullFileEvidence.contentSha256}).reason,'source-content-used-for-calibration')
+  assert.equal(resolveFullFileCalibration(receipt,{scope,sourceKey:unseenKey}).reason,'independent-content-identity-unavailable')
   assert.equal(resolveFullFileCalibration(receipt,{scope,sourceKey:unseenKey,contentSha256:'d'.repeat(64)}).status,'available')
   assert.equal(receipt.calibration.scope,scope)
   assert.equal(receipt.seedPolicy,'cold')
@@ -2621,6 +2626,64 @@ test('whole-file assembly preserves explicit title splits and rejects panel-only
   assert.throws(()=>assembleFullFileCalibration({...input,validation:[panel]}),/whole-file trajectory/)
   const miss=title(8);miss.jointReferenceTrajectory.titles[0].residuals=[[.5,.5,.5]]
   assert.equal(assembleFullFileCalibration({...input,validation:[miss]}).qualificationStatus,'insufficient-calibration')
+  // Verify selected consumption against the real isolated SQLite registry;
+  // numerical trajectory fixtures above test the contract, not empirical coverage.
+  const directory=await mkdtemp(path.join(os.tmpdir(),'os-calibration-admission-'))
+  const old=[process.env.OPTIMSTREAM_DATA_DIR,process.env.TOTALITY_OPTIMSTREAM_DATA_DIR]
+  process.env.OPTIMSTREAM_DATA_DIR=process.env.TOTALITY_OPTIMSTREAM_DATA_DIR=directory
+  try{
+    await withPolicy(async store=>{
+      const source=path.join(directory,'source.bin'),copy=path.join(directory,'copy.bin')
+      await writeFile(source,'exact content');await copyFile(source,copy)
+      const digest=(await hashOptimStreamSourceIdentity(source)).sha256
+      const originalIdentity=await resolveOptimStreamSourceIdentity(source),copyIdentity=await resolveOptimStreamSourceIdentity(copy)
+      assert.notEqual(originalIdentity.key,copyIdentity.key)
+      const selection={sourceKey:copyIdentity.key,qualificationScope:scope,qualification:'audited-staging-recommendation'}
+      const metricBasis={model:'test-contract',domain:'sdr',qualityContract:'uncalibrated'}
+      const binding=calibratedOutputQualityBinding(selection,metricBasis)
+      let hashes=0
+      const hashCopy=async()=>{hashes++;return (await hashOptimStreamSourceIdentity(copy)).sha256}
+      assert.equal(await resolveSelectedOutputQuality(selection,copyIdentity.key,store,metricBasis,hashCopy),undefined)
+      assert.equal(hashes,0)
+      const prior=await store.trainingPriorFingerprint([])
+      const groups={training:[title(1),title(2)],calibration:[title(3),title(4),title(5),title(6)],validation:Array.from({length:11},(_,i)=>title(i+8))}
+      for(const report of Object.values(groups).flat()){
+        report.referencePriorEvidence.fingerprint=prior
+        Object.assign(report.jointReferenceTrajectory.titles[0],{outputQualityBinding:binding,outputQualityOverstatement:[1,1,1,1]})
+      }
+      const original=groups.training[0]
+      original.sourceIdentity=originalIdentity
+      original.jointReferenceTrajectory.sourceSha256=original.jointReferenceTrajectory.titles[0].sourceSha256=originalIdentity.key
+      original.jointReferenceTrajectory.titles[0].fullFileEvidence.contentSha256=digest
+      const active=assembleFullFileCalibration({...groups,axes,alpha:.25,numericalError:.001,outputQualityPolicy:{contract:'calibrated-output-quality-v1',binding,floors:[90,85,90,85]}})
+      assert.equal(active.qualificationStatus,'available')
+      await store.activateFullFileCalibration(scope,active.calibrationFingerprint,active)
+      const certified={...selection,qualification:'calibrated-full-file-recommendation',calibrationFingerprint:active.calibrationFingerprint}
+      for(const request of [selection,certified]){
+        await assert.rejects(()=>resolveSelectedOutputQuality(request,copyIdentity.key,store,metricBasis),/evidence is incompatible/)
+        await assert.rejects(()=>resolveSelectedOutputQuality(request,copyIdentity.key,store,metricBasis,hashCopy),/evidence is incompatible/)
+      }
+      assert.equal(hashes,2)
+      const novel=path.join(directory,'novel.bin')
+      await writeFile(novel,'different content')
+      const hashNovel=async()=> (await hashOptimStreamSourceIdentity(novel)).sha256
+      const novelIdentity=await resolveOptimStreamSourceIdentity(novel)
+      for(const request of [selection,certified])
+        assert.deepEqual((await resolveSelectedOutputQuality({...request,sourceKey:novelIdentity.key},novelIdentity.key,store,metricBasis,hashNovel)).widths,[1,1,1,1])
+      const priorKey='f'.repeat(64),priorFingerprint=await store.trainingPriorFingerprint([priorKey])
+      for(const report of Object.values(groups).flat()){
+        report.referencePriorEvidence={contract:'training-prior-corpus-v1',sourceKeys:[priorKey],fingerprint:priorFingerprint}
+        report.referenceSeedPolicy='cache'
+      }
+      const withPrior=assembleFullFileCalibration({...groups,axes,alpha:.25,numericalError:.001})
+      assert.equal(resolveFullFileCalibration(withPrior,{scope,sourceKey:unseenKey,contentSha256:await hashNovel()}).reason,'prior-content-independence-unavailable')
+    },false,null,false,true)
+  }finally{
+    for(const [i,name] of ['OPTIMSTREAM_DATA_DIR','TOTALITY_OPTIMSTREAM_DATA_DIR'].entries()){
+      if(old[i]===undefined)delete process.env[name];else process.env[name]=old[i]
+    }
+    await rm(directory,{recursive:true,force:true})
+  }
 })
 
 

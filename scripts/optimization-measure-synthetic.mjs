@@ -6150,7 +6150,8 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
             if(selection?.recommendationTier==='space-saver'&&(spaceSaverLimit===undefined||selection.minimumSavingsFraction!==policy.SPACE_SAVER_MINIMUM_SAVINGS_FRACTION))
               throw new Error('Selected space-saver margin differs from installed policy')
             const outputCalibration=anchoredSelection?
-              await resolveSelectedOutputQuality(selection,sourceKey,modules.observationStore,metricBasis):undefined
+              await resolveSelectedOutputQuality(selection,sourceKey,modules.observationStore,metricBasis,
+                async()=>contentSha256??(await hashOptimStreamSourceIdentity(sourcePath,input,signal)).sha256):undefined
             const options = optionsFor(selected)
             const template = modules.command.TranscodeCommandFactory.buildMeasuredCandidateTemplate(options, analysis, outputExtension)
             await spend('encoding', () => exportStage('encoding', async () => {

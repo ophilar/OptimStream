@@ -52,7 +52,7 @@ export function prepareCalibratedOutputQuality(training, calibration, validation
   return {status:'available',contract:policy.contract,axes:outputQualityAxes,floors:[...policy.floors],widths,alpha,lower95}
 }
 
-export async function resolveSelectedOutputQuality(selection, sourceKey, store, metricBasis){
+export async function resolveSelectedOutputQuality(selection, sourceKey, store, metricBasis, contentSha256Provider){
   const certified=selection?.qualification==='calibrated-full-file-recommendation'
   if(!certified&&selection?.qualification!=='audited-staging-recommendation')return undefined
   if(selection.sourceKey!==sourceKey||!validHash(selection.qualificationScope)||
@@ -67,7 +67,9 @@ export async function resolveSelectedOutputQuality(selection, sourceKey, store, 
   }
   if(await store.trainingPriorFingerprint(receipt.priorEvidence?.sourceKeys??[])!==receipt.priorEvidence?.fingerprint)
     throw new Error('The selection’s frozen calibration prior is no longer compatible')
-  const resolved=prepareFullFileQualification(receipt,{scope:certified?selection.qualificationScope:receipt.calibration?.scope,sourceKey})
+  const contentSha256=await contentSha256Provider?.()
+  const resolved=resolveFullFileCalibration(receipt,{
+    scope:certified?selection.qualificationScope:receipt.calibration?.scope,sourceKey,contentSha256})
   if(resolved.status!=='available'||certified&&resolved.fingerprint!==selection.calibrationFingerprint||
     receipt.outputQualityPolicy!==undefined&&receipt.outputQualityPolicy.binding!==binding)
     throw new Error('The selected full-file calibration evidence is incompatible')
@@ -1303,11 +1305,11 @@ export function resolveFullFileCalibration(receipt,{scope,sourceKey,contentSha25
   if([...receipt.calibration.training,...receipt.calibration.calibration,...(receipt.validation??[])].some(row=>row.sourceSha256===sourceKey))
     return {status:'insufficient-calibration',reason:'source-used-for-calibration'}
   const qualification=prepareFullFileQualification(receipt,{scope,sourceKey})
-  if(contentSha256!==undefined){
-    if(!validHash(contentSha256))throw new Error('Invalid live content identity')
-    if([...receipt.calibration.training,...receipt.calibration.calibration,...receipt.validation].some(row=>row.fullFileEvidence.contentSha256===contentSha256))
-      return {status:'insufficient-calibration',reason:'source-content-used-for-calibration'}
-  }
+  if(contentSha256===undefined)return {status:'insufficient-calibration',reason:'independent-content-identity-unavailable'}
+  if(!validHash(contentSha256))throw new Error('Invalid live content identity')
+  if([...receipt.calibration.training,...receipt.calibration.calibration,...receipt.validation].some(row=>row.fullFileEvidence.contentSha256===contentSha256))
+    return {status:'insufficient-calibration',reason:'source-content-used-for-calibration'}
+  if(receipt.priorEvidence.sourceKeys.length)return {status:'insufficient-calibration',reason:'prior-content-independence-unavailable'}
   return qualification
 }
 
