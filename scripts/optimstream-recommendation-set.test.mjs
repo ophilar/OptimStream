@@ -912,6 +912,13 @@ test('paired structural fidelity applies primary admission to every actual scena
   const after=row('target',94,91,99,98),a=paired('a',after),b=paired('b',after)
   assert.deepEqual([a.deltaMean,a.deltaP5,a.primaryDeltaMean,a.primaryDeltaP5],[9,13,-2,-2])
   const opts={...options,qualityDiscoveryProjection:projection([target,peer])}
+  const decision={reason:'objective-improvement',point:{},recommendationPhase:{phase:'quality-discovery'},prediction:{qualityDiscoveryAcquisition:{
+    qualityBasis:options.qualityBasis,frontierKey:opts.qualityDiscoveryProjection.frontierKey,costSeconds:1,gainPerSecond:.01}}}
+  assert.deepEqual(matchedQualityFidelityContext(decision,[target,peer,after],options)?.valuation.qualityDiscoveryProjection,opts.qualityDiscoveryProjection)
+  assert.equal(matchedQualityFidelityContext(decision,[target,peer,after],{...options,recommendationTier:undefined}),undefined)
+  const unpriced=[]
+  assert.equal(estimateJointFidelityAction([target,peer],[],{...options,newProbe:{key:'new',costSeconds:1,channels:[]},onUnpriced:r=>unpriced.push(r)}),undefined)
+  assert.deepEqual(unpriced,['probe-admission-recourse-unmodeled'])
   const loss=estimateFidelityAction([target,peer],target,[a,b],opts)
   assert.equal(loss.gain,0); assert.ok(loss.signedGain<0)
   const missing={...a,key:'missing',primaryDeltaMean:undefined,primaryDeltaP5:undefined}

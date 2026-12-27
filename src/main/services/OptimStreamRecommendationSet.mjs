@@ -1420,6 +1420,8 @@ export function estimateFidelityAction(measurements,target,pairs,options){
 export function estimateJointFidelityAction(measurements,actions,options){
   const reject=(reason,details)=>{ options.onUnpriced?.(reason,details); return undefined }
   const probe=options.newProbe
+  // Projected Gaussian coordinates have no complete measured admission evidence.
+  if(probe&&typeof options.recommendationTier==='function')return reject("probe-admission-recourse-unmodeled")
   if(!Array.isArray(actions)||!actions.length&&!probe||actions.length+(probe?1:0)>2)return reject("invalid-action-set")
   const basis=options.qualityBasis??'primary-reference',canContinue=options.canContinue??(()=>true)
   const base=measuredRecommendationPoints(measurements,{...options,includeInfeasible:false,

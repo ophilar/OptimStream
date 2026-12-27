@@ -3901,7 +3901,8 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         sourceBytes: Number(input.size), sourceDurationSeconds: analysis.durationMs / 1000,
       })
       : undefined
-    const fidelityOptions={...initialRecommendationOptions,effortReference:frozenEffortReference,
+    const fidelityOptions={...initialRecommendationOptions,recommendationTier:row=>highAdmission(row)?'high':undefined,
+      effortReference:frozenEffortReference,
       ...(outcomeResolution?{outcomeResolution}:{})}
     let reentryState, reentryProbeSelected=false, reentryStoppedForValue=false
     const learnFidelity = async (decision,probeNomination) => {
@@ -3994,7 +3995,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       const alternativeKeys=new Set(alternatives.map(policy.candidateEncodingKey))
       const candidates=fidelityActions.filter(({state,status})=>status==='pending'&&
         alternativeKeys.has(policy.candidateEncodingKey(state.origin)))
-      const fidelityModelRows=qualityContext?.modelRows??decisionRows
+      const fidelityModelRows=qualityContext?.modelRows??qualityRows
       const lane = row => policy.candidateDeviceKey(row)
       const primaryAdmission=typeof options.recommendationTier==='function'
       const pairSupport=pairs=>fidelityPairSupport(pairs,{qualityBasis,primaryAdmission})
