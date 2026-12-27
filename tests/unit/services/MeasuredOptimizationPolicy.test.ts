@@ -4,6 +4,7 @@ import { buildTranscodingCapabilities } from '@main/services/TranscodingCapabili
 import { CandidateMeasurementError } from '@main/services/transcoding/CandidateMeasurementError'
 import { applyMeasuredEncoderControl, isPresetCoverageSeed, verifiedOptimizationDevices, declaredCqDomain, hasDeclaredCqDomains } from '@main/services/transcoding/OptimizationEncoderPolicy'
 import { optimStreamGrainRankingBasis, rankAlternativeMeasuredFinalists, summarizeMeasuredOptimizationQualityChoices, matchesCurrentMeasurementCacheScope, MEASUREMENT_VERSION, OPTIMIZATION_SEARCH_VERSION } from '@main/services/MeasuredOptimizationPolicy'
+import { isComparableOptimStreamObservation } from '@main/services/OptimizationMetricBasis'
 import { createOptimizationEngine, recordCompatibleConcurrentProbeTiming } from '@main/services/OptimizationEngine'
 import { createOptimizationSolver, optimizationSolverKinds, LexicographicOptimizationSolver, CurrentAdaptiveOptimizationSolver, ConstrainedParetoOptimizationSolver, HierarchicalFamilyOptimizationSolver } from '@main/services/OptimizationSolver'
 import { activeOptimStreamSearchCatalogue, indexActiveOptimStreamSearchCatalogue, buildOptimStreamControlCatalogue, createOptimStreamControlVerification, bestInBudgetOptimStreamObservation, inBudgetOptimStreamTradeoffs, inBudgetOptimStreamChoices, buildMeasuredSearchCatalogue, nextOptimStreamProbeAsync, buildJointComparisonLadder, eligibleCalibrationSeeds, buildAvailableCandidateLadder, buildCandidateLadder, isCompleteCalibrationObservation, calibrationInventoryKey, candidateDeviceKey, candidateFamilyKey, candidateEncodingKey, buildValidatedCalibrationEntries, summarizeCalibrationCoverage, findLongestContinuousLowVmafRun, getImpossibleQualityReason, getNonDominatedMeasuredCandidates, isMeasuredCandidateValidForCalibration, meetsConfiguredQualityGate, isEligibleOptimStreamRecommendation, createOptimStreamRecommendationAdmission, optimStreamRecommendationTier, spaceSaverOutputLimit, SPACE_SAVER_MINIMUM_SAVINGS_FRACTION, isValidOptimizationCalibrationEntry, nextCandidateSearch, scopedCalibrationEntries, selectCalibrationRepresentatives, selectMeasuredCandidate, type CalibrationCandidateEvidence, type CandidateEncodingParameters, type MeasuredCandidate, type OptimizationCalibrationEntry } from '@main/services/MeasuredOptimizationPolicy'
@@ -1542,4 +1543,39 @@ it('uses only explicit positive NVENC VBR CQ declarations in the ordinary joint 
   const fingerprint = (value: typeof base) => EncoderCapabilityService.prototype.getCapabilitySnapshotFingerprint(value)
   expect(fingerprint(base)).not.toBe(fingerprint({...base, declaredCqDomains:{...snapshot.declaredCqDomains, nvenc_h265:[0.5,50]}}))
   expect(fingerprint(base)).not.toBe(fingerprint({...base, declaredCqDomains:undefined}))
+})
+
+it('prices ordinary terminal receipts from exact container points and protects the high tier', async () => {
+  const { measuredRecommendationPoints, measureMarginalUtility } = await import('@main/services/OptimStreamRecommendationSet.mjs')
+  const basis = { model: 'vmaf_v1.0.16_3d0h', domain: 'sdr', vmafMaximum: 100,
+    qualityContract: 'uncalibrated', colorEvidence: 'embedded', rangeEvidence: 'embedded' } as const
+  const row = (quality: number, mean: number, p5: number, structuralMean: number, rate: number): MeasuredCandidate => ({
+    encoder: 'nvenc_h265', gpuId: 'gpu', preset: 'p5', quality, metricBasis: basis,
+    sampledDurationSeconds: 1, outputBytes: rate, vmafMean: mean, vmafP5: p5, cambiMean: 0,
+    encodingDurationMs: 200, incompleteMeasurement: false,
+    pooledStructuralVmaf: { frames: 30, vmafMean: structuralMean, vmafP5: structuralMean - 1 },
+  })
+  const high = row(20, 97, 94, 96, 75), saver = row(25, 93.5, 89, 99, 60.05), next = row(27, 94, 90, 98, 50.05)
+  const projection = { sourceBytes: 1000, durationSeconds: 10, retainedBytesPerSecond: 20 }
+  const cap = 80, tier = (point: MeasuredCandidate) => optimStreamRecommendationTier(point,'balanced',cap,projection)
+  expect([high,saver,next].map(tier)).toEqual(['high','space-saver','space-saver'])
+  const measurements = [high,saver], attempted = new Set(measurements.map(candidateEncodingKey))
+  const engine = createOptimizationEngine(Infinity,'anchored-replacement-experimental')
+  const admission = createOptimStreamControlVerification(async () => { throw new Error('unexpected encoder control') }, [], undefined, () => undefined)
+  await engine.run({catalogue:[high,saver,next],measurements,attempted,admission,profile:'balanced',ordered:false,
+    enforceBudget:true,maximumOutputBytesPerSecond:cap,probeWallMs:new Map([[candidateEncodingKey(high),1000],[candidateEncodingKey(saver),1000]]),
+    feasibilityPolicy:{history:[],metricModel:basis.model,recommendationQualityBasis:'symmetric-filtered',recommendationAcquisition:true,
+      recommendationAdmission:createOptimStreamRecommendationAdmission('balanced',cap,projection),recommendationTier:tier,
+      primaryQualityGate:{vmafMean:95,vmafP5:92},spaceSaverAdmission:{qualityGate:{vmafMean:93,vmafP5:88},maximumOutputBytes:900},
+      recommendationSource:{sourceBytes:1000,sourceRate:100,retainedRate:20},economics:{sourceDurationSeconds:10}},
+    async measure(point){ expect(candidateEncodingKey(point)).toBe(candidateEncodingKey(next)); measurements.push(next) }})
+  const receipt = engine.recommendationMarginalUtility.find(row=>row.phase==='recommendation-search')
+  expect(receipt).toBeDefined()
+  const points = (rows: MeasuredCandidate[]) => measuredRecommendationPoints(rows,{...projection,maximumVideoRate:cap,
+    candidateKey:candidateEncodingKey,comparable:isComparableOptimStreamObservation,qualityBasis:'symmetric-filtered',recommendationTier:tier})!
+  const before = points([high,saver]), after = points([high,saver,next])
+  expect(before[1].spaceSaverOnly).toBe(true)
+  expect(before[1].savings).toBeCloseTo(.1995,12)
+  const expected = measureMarginalUtility(before,after,{phase:'recommendation-search',effortReference:receipt!.effortReference,costSeconds:receipt!.costSeconds})
+  expect(receipt).toEqual(expected)
 })

@@ -57,6 +57,16 @@ type RecommendationProjection = { stratifiedPanelEvidence?: StratifiedPanelProje
 export function recommendationVideoRate(row: RecommendationProjection & {outputBytes: number; sampledDurationSeconds: number}): number
 export function recommendationEncodeEffort(row: RecommendationProjection & {encodingDurationMs?: number; sampledDurationSeconds: number}): number
 export function recommendationQuality(row: RecommendationProjection & { vmafMean: number; vmafP5: number; pooledStructuralVmaf?: { frames: number; vmafMean: number; vmafP5: number } }, basis?: RecommendationQualityBasis): { mean: number; p5: number } | undefined
+export function measuredRecommendationPoints<T extends RecommendationProjection & {
+  outputBytes:number; sampledDurationSeconds:number; encodingDurationMs?:number;
+  vmafMean:number; vmafP5:number; metricBasis?:{model:string};
+  pooledStructuralVmaf?:{frames:number;vmafMean:number;vmafP5:number}
+}>(measurements: readonly T[], options: {
+  sourceBytes:number; durationSeconds:number; retainedBytesPerSecond:number; maximumVideoRate:number;
+  candidateKey:(row:T)=>string; comparable:(row:T)=>boolean; effortReference?:number;
+  includeEffort?:boolean; qualityBasis?:RecommendationQualityBasis; includeInfeasible?:boolean;
+  recommendationTier?:(row:T)=>'high'|'space-saver'|undefined
+}): RecommendationPoint[] | undefined
 export function summarizeRecommendationProjection<T extends RecommendationProjection & {
   outputBytes: number; sampledDurationSeconds: number; encodingDurationMs?: number;
   vmafMean: number; vmafP5: number; pooledStructuralVmaf?: {frames:number; vmafMean:number; vmafP5:number}

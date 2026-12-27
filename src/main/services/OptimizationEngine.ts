@@ -1,5 +1,5 @@
 import { activeOptimStreamSearchCatalogue, indexActiveOptimStreamSearchCatalogue, candidateEncodingKey, resolvedOptimizationCoordinateKeys, isComparableOptimStreamObservation, type CandidateEncodingParameters, type MeasuredCandidate, type OptimStreamProbeOptions, type createOptimStreamControlVerification } from './MeasuredOptimizationPolicy'
-import { measureMarginalUtility, measureBatchMarginalUtility, estimateConcurrentRecommendationPair, planConcurrentQuadratureRefinement, chooseConcurrentScoreCapacity, summarizeConcurrentActionDomain, recommendationQuality, recommendationVideoRate, recommendationEncodeEffort, type MarginalUtilityReceipt, type RecommendationPoint } from './OptimStreamRecommendationSet.mjs'
+import { measureMarginalUtility, measureBatchMarginalUtility, estimateConcurrentRecommendationPair, planConcurrentQuadratureRefinement, chooseConcurrentScoreCapacity, summarizeConcurrentActionDomain, measuredRecommendationPoints, recommendationQuality, recommendationVideoRate, recommendationEncodeEffort, type MarginalUtilityReceipt, type RecommendationPoint } from './OptimStreamRecommendationSet.mjs'
 import { createOptimStreamPosteriorCache, type OptimStreamSizeLowerBound, type OptimStreamForecastResiduals } from './OptimStreamObjective'
 import { runMeasuredSearchRounds, isSampledSavingsImpossible, OptimStreamTerminationError } from './MeasuredOptimizationService'
 import { createOptimizationSolver, type OptimizationSolverContext, type OptimizationSolverKind } from './OptimizationSolver'
@@ -417,13 +417,23 @@ export function createOptimizationEngine(deadline: number | (() => number), solv
         if(!scope||!Number.isFinite(scope.sourceRate)||scope.sourceRate<=0||scope.retainedRate===undefined||
           cap===undefined||cap<=0||scope.sourceRate-scope.retainedRate!==cap)return []
         const evidenceRows=feasibilityPolicy?.recommendationEvidence?.(rows)??rows
+        if (phase !== 'quality-discovery' && feasibilityPolicy?.recommendationTier) {
+          const durationSeconds = feasibilityPolicy.economics?.sourceDurationSeconds
+          if (scope.sourceBytes === undefined || durationSeconds === undefined) return []
+          return measuredRecommendationPoints(evidenceRows, { sourceBytes: scope.sourceBytes,
+            durationSeconds, retainedBytesPerSecond: scope.retainedRate, maximumVideoRate: cap,
+            candidateKey: candidateEncodingKey, comparable: isComparableOptimStreamObservation,
+            qualityBasis: basis, recommendationTier: feasibilityPolicy.recommendationTier }) ?? []
+        }
         const decisionRows=phase!=='quality-discovery'&&feasibilityPolicy?.recommendationAdmission
           ? evidenceRows.filter(feasibilityPolicy.recommendationAdmission) : evidenceRows
         return decisionRows.flatMap(row=>{
           const rate=recommendationVideoRate(row), quality=recommendationQuality(row,basis)
           const effort=recommendationEncodeEffort(row)
+          const tier=feasibilityPolicy?.recommendationTier?.(row)
           return quality&&isComparableOptimStreamObservation(row)&&rate>0&&rate<cap?
             [{key:candidateEncodingKey(row),mean:quality.mean/100,p5:quality.p5/100,savings:(cap-rate)/scope.sourceRate,
+              ...(tier==='space-saver'?{spaceSaverOnly:true}:{}),
               effort:Number.isFinite(effort)&&effort>0?effort:undefined}]:[]
         })
       }
