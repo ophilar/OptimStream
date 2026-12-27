@@ -801,7 +801,7 @@ describe('automatic decoded VMAF basis', () => {
 
   it('does not silently score unsupported/ambiguous material as SDR or HDR10', () => {
     expect(resolveOptimizationMetricBasis({ ...sdr, height: 720 })).toMatchObject({ domain: 'sdr', colorEvidence: 'embedded', qualityContract: 'uncalibrated' })
-    expect(() => resolveOptimizationMetricBasis({ ...sdr, colorRange: undefined })).toThrow('verified geometry')
+    expect(resolveOptimizationMetricBasis({ ...sdr, colorRange: undefined })).toMatchObject({ domain: 'sdr', colorEvidence: 'embedded', rangeEvidence: 'unknown' })
     expect(() => resolveOptimizationMetricBasis({ ...hdr, pixelFormat: 'yuv420p' })).toThrow('outside the SDR')
     expect(() => resolveOptimizationMetricBasis({ ...hdr, colorTransfer: 'arib-std-b67' })).toThrow()
     expect(() => resolveOptimizationMetricBasis({ ...hdr, unsupportedHdrMetadata: true })).toThrow('Dolby Vision')
@@ -812,6 +812,19 @@ describe('automatic decoded VMAF basis', () => {
       colorPrimaries: undefined, colorSpace: undefined, colorRange: undefined }
     expect(resolveOptimizationMetricBasis(metadataFree10Bit)).toMatchObject({
       domain: 'sdr', colorEvidence: 'inferred', rangeEvidence: 'unknown' })
+  })
+
+  it('accepts partial BT.709 metadata without changing decoded evidence', () => {
+    const reference = { frames: 2, timestamps: [0, .5], timestampPrecisionSeconds: .001,
+      width: 1920, height: 1080, pixelFormat: 'yuv420p', colorTransfer: 'bt709', colorSpace: 'bt709', colorRange: 'tv' }
+    const basis = resolveOptimizationMetricBasis(reference)
+    expect(basis.colorEvidence).toBe('inferred')
+    expect(() => verifyReferenceBoundScoredOutput(reference, { ...reference, colorPrimaries: 'unspecified' }, basis)).not.toThrow()
+    expect(() => verifyReferenceBoundScoredOutput(reference, { ...reference, colorPrimaries: 'bt709' }, basis)).toThrow(/colorPrimaries/)
+    const unknownRange = { ...reference, colorRange: undefined }
+    expect(resolveOptimizationMetricBasis(unknownRange).rangeEvidence).toBe('unknown')
+    expect(() => verifyReferenceBoundScoredOutput(unknownRange, reference, resolveOptimizationMetricBasis(unknownRange))).not.toThrow()
+    expect(() => verifyReferenceBoundScoredOutput(unknownRange, { ...reference, colorRange:'pc' }, resolveOptimizationMetricBasis(unknownRange))).toThrow(/colorRange/)
   })
 })
 

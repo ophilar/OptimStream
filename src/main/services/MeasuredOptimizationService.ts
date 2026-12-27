@@ -16,7 +16,7 @@ import { isNativeVmafModel, isSdrVmafV1Model, normalizeScoringSar, scoringViewin
 import { LEGACY_VMAF_AUDIT, LEGACY_VMAF_MODEL, SDR_VMAF_V1_MODEL, HDR_VMAF_V1_MODEL, SDR_VMAF_V1_4K_MODEL, HDR_VMAF_V1_4K_MODEL, VMAF_SCORE_MAXIMUM, resolveOptimizationMetricBasis, assessOptimizationMetricBasis, OptimizationMetricEligibilityError, sameOptimizationMetricContract, type OptimizationMetricBasis } from './OptimizationMetricBasis'
 export { resolveOptimizationMetricBasis, type OptimizationMetricBasis } from './OptimizationMetricBasis'
 
-import { fullRangePlanar420Filter, nativeOptimizationBitDepth, normalizeFfmpegPixelEvidence } from './utils/ffprobeMetadata'
+import { fullRangePlanar420Filter, nativeOptimizationBitDepth, normalizeFfmpegPixelEvidence, normalizeFfmpegColorTag } from './utils/ffprobeMetadata'
 export { nativeOptimizationBitDepth } from './utils/ffprobeMetadata'
 
 import { samplePanelResponseFingerprint, summarizeFrameScores, summarizePooledStructuralScores, poolMeasuredStructuralVmaf, poolProgressiveAuditCandidate, poolSourceControlMetrics, sameTuningWindowBinding, reindexMeasuredWindowSample, type TuningWindowBinding, type TuningWindowReceipt } from './transcoding/SamplePanelResponse'
@@ -406,7 +406,7 @@ export function createShowinfoInspection(filePath: string, grainDiagnostic = fal
       if (!frameTags) { firstFrame = line; frameTags = current }
     }
     if (/color_range:/.test(line)) {
-      const current = tags(line, colorFields)
+      const current = tags(line, colorFields).map(normalizeFfmpegColorTag)
       if (colorTags && current.some((value, index) => value !== colorTags![index]))
         throw new Error('Sample decoded colorimetry changes within one measurement window: ' + filePath)
       if (!colorTags) { firstColor = line; colorTags = current }
@@ -674,8 +674,10 @@ export function verifySampleFrameAlignment(source: SampleTimingEvidence, output:
   const sourceLayout = { ...source, ...normalizeFfmpegPixelEvidence(source.pixelFormat, source.colorRange) }
   const outputLayout = { ...output, ...normalizeFfmpegPixelEvidence(output.pixelFormat, output.colorRange) }
   for (const property of ['width', 'height', 'pixelFormat', 'colorRange', 'colorSpace', 'colorTransfer', 'colorPrimaries'] as const) {
-    const expected = property === 'pixelFormat' ? normalizeSamplePixelFormat(sourceLayout[property]) : sourceLayout[property]
-    const actual = property === 'pixelFormat' ? normalizeSamplePixelFormat(outputLayout[property]) : outputLayout[property]
+    const expected = property === 'pixelFormat' ? normalizeSamplePixelFormat(sourceLayout[property]) :
+      property === 'width' || property === 'height' ? sourceLayout[property] : normalizeFfmpegColorTag(sourceLayout[property])
+    const actual = property === 'pixelFormat' ? normalizeSamplePixelFormat(outputLayout[property]) :
+      property === 'width' || property === 'height' ? outputLayout[property] : normalizeFfmpegColorTag(outputLayout[property])
     const approved420DepthChange = property === 'pixelFormat' && allowBitDepthChange &&
       [expected, actual].every(format => format === 'yuv420p8' || format === 'yuv420p10')
     const requireEquality = expected !== undefined || requireExactColorTags && property.startsWith('color')
@@ -692,20 +694,20 @@ export function verifyReferenceBoundScoredOutput(reference: SampleTimingEvidence
   const legacyAudit = basis.qualityContract === 'legacy-audit'
   // FFmpeg interprets unspecified ordinary yuv420p as limited range in the
   // SDR scoring conversion. An encoder may explicitly signal that default.
-  // Restrict this equivalence to the existing inferred SDR source domain;
+  // Restrict this equivalence to the admitted native SDR source domain;
   // never replace an explicit range or rewrite the source evidence.
   const implicitLimitedRange = !legacyAudit && basis.domain === 'sdr' &&
-    basis.colorEvidence === 'inferred' && basis.rangeEvidence === 'unknown' &&
+    basis.rangeEvidence === 'unknown' &&
     (reference.pixelFormat === 'yuv420p' || reference.pixelFormat === 'yuv420p10le') &&
-    (reference.colorRange === undefined || reference.colorRange === 'unknown' || reference.colorRange === 'unspecified') &&
+    normalizeFfmpegColorTag(reference.colorRange) === undefined &&
     output.colorRange === 'tv'
   const alignmentReference = implicitLimitedRange ? { ...reference, colorRange: 'tv' } : reference
   verifySampleFrameAlignment(alignmentReference, output, allowSdrBitDepthChange, !legacyAudit)
   const unknownRangeBitDepthChange = allowSdrBitDepthChange && basis.domain === 'sdr' &&
     basis.rangeEvidence === 'unknown' && reference.pixelFormat === 'yuv420p' &&
     output.pixelFormat === 'yuv420p10le' &&
-    (reference.colorRange === undefined || reference.colorRange === 'unknown' || reference.colorRange === 'unspecified') &&
-    (output.colorRange === undefined || output.colorRange === 'unknown' || output.colorRange === 'unspecified')
+    normalizeFfmpegColorTag(reference.colorRange) === undefined &&
+    normalizeFfmpegColorTag(output.colorRange) === undefined
   if (unknownRangeBitDepthChange) throw new Error('Reference-bound 8-to-10-bit conversion requires measured or explicit color range evidence')
   if (legacyAudit) {
     assertLegacySdrQualityBasis(output)
@@ -717,13 +719,6 @@ export function verifyReferenceBoundScoredOutput(reference: SampleTimingEvidence
       throw new Error('Encoded sample differs from its reference scoring contract')
     return
   }
-  // Alignment established equivalent decoded color tags, geometry and depth.
-  // Keep the original inferred source metric basis, including unknown range.
-  if (allowSdrBitDepthChange && eligibility.reason.code === 'unverified-colorimetry' &&
-      basis.domain === 'sdr' && basis.colorEvidence === 'inferred' &&
-      (basis.rangeEvidence === 'embedded' || implicitLimitedRange) &&
-      reference.pixelFormat === 'yuv420p' && output.pixelFormat === 'yuv420p10le' &&
-      (alignmentReference.colorRange === 'tv' || alignmentReference.colorRange === 'pc')) return
   throw new OptimizationMetricEligibilityError(eligibility.reason)
 }
 

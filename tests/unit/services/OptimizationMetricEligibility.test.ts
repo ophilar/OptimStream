@@ -39,8 +39,7 @@ describe('optimization metric eligibility', () => {
     [{ ...hdr, colorRange: undefined }, 'hdr10', 'unsupported-hdr10-domain', 'outside the SDR'],
     [{ ...hdr, pixelFormat: 'yuv420p' }, 'hdr10', 'unsupported-hdr10-domain', 'outside the SDR'],
     [{ ...hdr, colorTransfer: 'arib-std-b67' }, 'hlg', 'unsupported-hlg', 'outside the SDR'],
-    [{ ...sdr, colorTransfer: undefined, colorPrimaries: undefined }, 'unknown', 'unverified-colorimetry', 'coherent BT.709'],
-    [{ ...sdr, colorPrimaries: 'unknown' }, 'sdr', 'unverified-colorimetry', 'coherent BT.709'],
+    [{ ...sdr, colorTransfer: 'smpte170m' }, 'sdr', 'unverified-colorimetry', 'coherent BT.709'],
   ] as const)('distinguishes refusals without selecting a substitute model: %o', (frame, domain, code, message) => {
     const assessed = assessOptimizationMetricBasis(frame)
     expect(assessed).toEqual({ status: 'unsupported', reason: { domain, code, message: expect.stringContaining(message) } })
@@ -54,6 +53,24 @@ describe('optimization metric eligibility', () => {
         expect(error.message).toEqual(assessed.reason.message)
       }
     }
+  })
+})
+
+it.each([
+  { ...sdr, colorTransfer: undefined },
+  { ...sdr, colorPrimaries: undefined },
+  { ...sdr, colorSpace: undefined },
+  { ...sdr, colorPrimaries: 'unknown' },
+  { ...sdr, colorSpace: 'unspecified' },
+])('accepts coherent partial BT.709 metadata as inferred SDR evidence', frame => {
+  expect(resolveOptimizationMetricBasis(frame)).toMatchObject({
+    domain: 'sdr', colorEvidence: 'inferred', rangeEvidence: 'embedded', qualityContract: 'uncalibrated',
+  })
+})
+
+it('preserves known conflicting color metadata as unsupported', () => {
+  expect(assessOptimizationMetricBasis({ ...sdr, colorPrimaries: 'bt2020' })).toMatchObject({
+    status: 'unsupported', reason: { code: 'unverified-colorimetry' },
   })
 })
 

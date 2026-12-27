@@ -4161,8 +4161,9 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       // Let the shared selector consider comparable unpriced audit learning
       // only if no viable priced action wins; do not invent its expected gain.
       const coldActions=[...cold,...qualificationCold,...modelCold]
-      const bootstrap=qualityContext?nominateBoundaryFidelityBootstrap(cold,qualityContext.modelRows,options,
-        policy.candidateFamilyKey,Math.max(0,(budget.tuningDeadline-performance.now())/1000)):[]
+      const bootstrap=nominateBoundaryFidelityBootstrap(cold,qualityRows,{
+        ...options,selectedKeys:set.keys,protectedPanel:hasSealedFinalistPanel(reentryState)
+      },policy.candidateFamilyKey,Math.max(0,(budget.tuningDeadline-performance.now())/1000))
       const pricing=decision?.recommendationPhase?.probePricing
       // The shadow calibration epoch can precede a fidelity or audit reveal.
       // Economic stopping uses only the current frozen projection.
@@ -5920,6 +5921,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         return {...settled,settledAudits,blockedByReserve:!retainedCompletedPanel&&reserveBoundary()}
       })
       ;({panel:recommendationPanel,panelApproval,sealedReceipts}=last)
+      if(last.operationalTimeout){searchTimedOut=true;reachedTuningDeadline=true}
     }
     parentSignal?.throwIfAborted()
     const qualifiedPanelHandoff=!selection&&hasSealedFinalistPanel({panel:recommendationPanel,stagingApproval:panelApproval.stagingApproval,sealedReceipts})

@@ -44,6 +44,19 @@ it('persists paired primary fidelity evidence atomically and rejects incomplete 
   }finally{await rm(directory,{recursive:true,force:true})}
 })
 
+it('returns an incomplete prior panel on the exact local tuning timeout, not a failed request',async()=>{
+  const budget=createOptimizationTimeBudget(1000,{evidenceDrivenReserve:true})
+  budget.reserveForFinalists(100)
+  const state={panel:{status:'panel-observed'},settledAudits:3,blockedByReserve:true}
+  const result=await recycleProgressiveAuditReserve(budget,state,async()=>{
+    budget.reconcileFinalistReserve(999)
+    await new Promise(resolve=>setTimeout(resolve,10))
+    budget.tuningTimeout.throwIfAborted()
+  })
+  expect(result).toEqual({...state,operationalTimeout:true})
+  expect(budget.validationSignal.aborted).toBe(false)
+})
+
 it('retains actual SQLite selection approvals when optional continuation is cancelled',async()=>{
   const directory=await mkdtemp(path.join(os.tmpdir(),'optimstream-sealed-approval-'))
   try{

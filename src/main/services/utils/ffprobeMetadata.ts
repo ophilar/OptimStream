@@ -11,6 +11,11 @@ export interface FFprobeMetadata {
   side_data_list?: Array<{ side_data_type: string }>
 }
 
+/** FFmpeg's absent color-tag spellings describe the same lack of evidence. */
+export function normalizeFfmpegColorTag(tag?: string): string | undefined {
+  return tag && tag !== 'unknown' && tag !== 'unspecified' ? tag : undefined
+}
+
 // FFmpeg's deprecated AV_PIX_FMT_YUVJ420P is the same sample layout as
 // AV_PIX_FMT_YUV420P, with JPEG (full) range. This maps metadata, not pixels.
 // https://ffmpeg.org/doxygen/trunk/pixfmt_8h.html

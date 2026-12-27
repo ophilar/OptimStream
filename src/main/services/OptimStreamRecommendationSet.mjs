@@ -2804,9 +2804,11 @@ function boundaryFidelityBrackets(rows, options, candidateFamilyKey) {
 
 export function nominateBoundaryFidelityBootstrap(cold, rows, options, candidateFamilyKey, remainingSeconds) {
   const bracketKeys=new Set(boundaryFidelityBrackets(rows,options,candidateFamilyKey).flatMap(({below,above})=>[...below,...above].map(options.candidateKey)))
+  const selectedKeys=new Set(options.selectedKeys??[])
+  const selectedFamilies=new Set(rows.filter(row=>selectedKeys.has(options.candidateKey(row))).map(candidateFamilyKey))
   const plans=new Map()
   for(const action of cold){
-    if(!bracketKeys.has(options.candidateKey(action.row))||!action.pairGeometry||
+    if((!bracketKeys.has(options.candidateKey(action.row))&&!selectedFamilies.has(candidateFamilyKey(action.row)))||!action.pairGeometry||
       !Number.isSafeInteger(action.pairSupport)||action.pairSupport<0||action.pairSupport>=2||
       !(Number.isFinite(action.costSeconds)&&action.costSeconds>0&&action.costSeconds<=remainingSeconds))continue
     const key=JSON.stringify([candidateFamilyKey(action.row),action.pairGeometry]),bucket=plans.get(key)??[]
@@ -2823,7 +2825,7 @@ export function nominateBoundaryFidelityBootstrap(cold, rows, options, candidate
     // Do not start a pair set that cannot fit even its measured-cost estimate
     // in the tuning allocation left after the independent audit reserve.
     if(ordered.length<missing||ordered.slice(0,missing).reduce((sum,a)=>sum+a.costSeconds,0)>remainingSeconds)return []
-    return ordered.map(action=>({...action,evidence:'bounded-boundary-pair-bootstrap'}))
+    return ordered.map(action=>({...action,evidence:options.protectedPanel&&selectedFamilies.has(candidateFamilyKey(action.row))?'bounded-qualified-panel-pair-bootstrap':'bounded-boundary-pair-bootstrap'}))
   })
 }
 
@@ -2839,11 +2841,16 @@ export function selectRecommendationAction({probe, refinements=[], qualification
     // Explicit conservative exploration cost rule, not a comparison of
     // unknown expected value with positive EI. Finish existing pair support
     // before opening another bracket; never displace a priced refinement.
-    const learn=allowColdLearning&&best.kind==='probe'&&bootstrap.filter(action=>action.kind!=='frozen-slot-pair'&&action.kind!=='boundary-probe'&&fits(action)&&action.costSeconds<=best.costSeconds)
+    const learn=best.kind==='probe'&&bootstrap.filter(action=>action.kind!=='frozen-slot-pair'&&action.kind!=='boundary-probe'&&fits(action)&&
+      (action.evidence==='bounded-qualified-panel-pair-bootstrap'||allowColdLearning&&action.costSeconds<=best.costSeconds))
       .sort((a,b)=>(b.pairSupport??0)-(a.pairSupport??0)||a.costSeconds-b.costSeconds)[0]
     return learn||best
   }
-  if(!allowColdLearning)return undefined
+  // A sealed panel permits the bounded matched-pair prerequisite, not
+  // unrestricted unpriced exploration. The pair group was admitted against
+  // the remaining physical budget before reaching this selector.
+  if(!allowColdLearning)return bootstrap.filter(action=>action.evidence==='bounded-qualified-panel-pair-bootstrap'&&fits(action))
+    .sort((a,b)=>(b.pairSupport??0)-(a.pairSupport??0)||a.costSeconds-b.costSeconds)[0]
   // An observed opportunity rate prices continuation; it does not price
   // a missing discrepancy model. The coordinator checks the whole-domain
   // stop first. If no priced action clears the rate, allow a bounded cold

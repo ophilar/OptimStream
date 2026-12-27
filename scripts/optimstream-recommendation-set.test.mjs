@@ -767,6 +767,20 @@ test('cold control contrast admits size-boundary refinement on the actual feasib
   assert.deepEqual(bootstrap([first,{...second,costSeconds:undefined}]),[])
   assert.equal(selectRecommendationAction({probe:context.probe,bootstrap:bootstrap([cold(boundary,11),cold(feasible,12)],30),remainingSeconds:30}).kind,'probe')
   assert.deepEqual(nominateBoundaryFidelityBootstrap([first,second],[feasible,{...boundary,preset:'p6'}],options,candidateFamilyKey,20),[])
+  // Ordinary approved-panel continuation uses the same support/cost rule,
+  // even when all observed coordinates fit and there is no size bracket.
+  const fitOther=row('fit-other',95.2,92.5,120000)
+  const panelOptions={...options,selectedKeys:[feasible.key],protectedPanel:true}
+  const postPanel=nominateBoundaryFidelityBootstrap([cold(feasible,11),cold(fitOther,12)],
+    [feasible,fitOther],panelOptions,candidateFamilyKey,30)
+  assert.equal(postPanel.length,2)
+  assert.equal(selectRecommendationAction({probe:context.probe,bootstrap:postPanel,remainingSeconds:30,allowColdLearning:false}).evidence,
+    'bounded-qualified-panel-pair-bootstrap')
+  assert.equal(selectRecommendationAction({bootstrap:postPanel,remainingSeconds:30,allowColdLearning:false}).evidence,
+    'bounded-qualified-panel-pair-bootstrap')
+  assert.equal(selectRecommendationAction({bootstrap:proposed,cold:proposed,remainingSeconds:30,allowColdLearning:false}),undefined)
+  assert.deepEqual(nominateBoundaryFidelityBootstrap([cold(feasible,11),cold(fitOther,12)],
+    [feasible,fitOther],panelOptions,candidateFamilyKey,22),[])
   const pair=(key,ratio)=>({key,qualityBasis:options.qualityBasis,deltaMean:0,deltaP5:0,
     logRateRatio:Math.log(ratio),baselineWallMs:10000,refinedWallMs:10000})
   // These are hypothetical paired outcomes, not measured Freedom evidence.

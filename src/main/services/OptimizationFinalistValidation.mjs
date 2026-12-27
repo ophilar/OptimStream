@@ -139,7 +139,17 @@ export async function recycleProgressiveAuditReserve(budget,state,runCycle){
     // completion/approval checks and strictly new audit evidence guard apply
     // equally when no physical reserve was needed.
     if(!budget.resumeTuningAfterAudit(true))break
-    const next=await runCycle(state,{releasedReserveMs,remainingMs:Math.max(0,budget.tuningDeadline-performance.now())})
+    let next
+    try {
+      next=await runCycle(state,{releasedReserveMs,remainingMs:Math.max(0,budget.tuningDeadline-performance.now())})
+    } catch (error) {
+      const internalTimeout=budget.tuningTimeout?.aborted&&error===budget.tuningTimeout.reason
+      if(!internalTimeout)throw error
+      // The local tuning deadline is an operational boundary, not a failed
+      // request. Keep the last durable panel and expose the incomplete state
+      // so the caller can report a timeout without discarding approval.
+      return {...state,operationalTimeout:true}
+    }
     const newAuditEvidence=next.settledAudits>state.settledAudits
     state=next
     if(!newAuditEvidence)break
