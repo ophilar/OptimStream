@@ -1,5 +1,5 @@
-import { jointAuditContinuationScope, sampleProjectionCutoff, sourceContainerMatchesTarget, readEbmlDocType, selectStandalonePrimaryVideo, buildLocalSearchCatalogue, resolveBenchmarkCapturePoints, packReplayCatalogue, unpackReplayCatalogue, summarizeSolverDomains, summarizeCatalogueFamilies, withComparisonCheckpoint, compactComparisonReport, matchedMuxArms, canPersistComparisonTuning, usesMeasurementObservationScope, assertLocalMeasurementMode, readFrozenComparisonEvidence, freezeComparisonEvidence, outputQualityPassesConfiguredGate, requireConfiguredOutputQuality } from './optimization-measure-synthetic.mjs'
-import { candidateDeviceKey, candidateFamilyKey, candidateEncodingKey, optimStreamMeasurementKey, optimStreamMeasurementScope, optimStreamCommandFingerprint, optimStreamObservationMatches, hashOptimStreamSourceIdentity, resolveOptimStreamSourceIdentity, optimStreamSourceKey, sameOptimStreamSourceStat } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
+import { jointAuditContinuationScope, sampleProjectionCutoff, sourceContainerMatchesTarget, readEbmlDocType, selectStandalonePrimaryVideo, buildLocalSearchCatalogue, resolveBenchmarkCapturePoints, packReplayCatalogue, unpackReplayCatalogue, summarizeSolverDomains, summarizeCatalogueFamilies, withComparisonCheckpoint, compactComparisonReport, matchedMuxArms, canPersistComparisonTuning, usesMeasurementObservationScope, marginalUtilityHistoryScope, assertLocalMeasurementMode, readFrozenComparisonEvidence, freezeComparisonEvidence, outputQualityPassesConfiguredGate, requireConfiguredOutputQuality } from './optimization-measure-synthetic.mjs'
+import { candidateDeviceKey, candidateFamilyKey, candidateEncodingKey, optimStreamMeasurementKey, optimStreamMeasurementScope, grainRemovalIdentity, optimStreamCommandFingerprint, optimStreamObservationMatches, hashOptimStreamSourceIdentity, resolveOptimStreamSourceIdentity, optimStreamSourceKey, sameOptimStreamSourceStat } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
 import { summarizeSoftwareDecodeChecks, auditAcquisitionProgress, recommendationDispatchDisposition, controlContrastAuditProgress, comparableQualityDiscoveryProbe, hasPositiveCompletedSavings, acquisitionCoordinateToken, searchDecisionProgress, continuationEconomicsProgress, preflightOptimStreamOutputDelivery, traceDispatchedTuningForecast, settleDispatchedTuningForecast } from './optimization-measure-synthetic.mjs'
 import { auditRankedFinalists, independentComparisonPlan, independentValidationPlan, createProgressiveAuditReceiptCache, finalistValidationReserveMs, finalistPanelMayStart, createOptimizationTimeBudget, estimateFinalistPanelMs, planActionableFinalistReserve, evaluateFinalistMeasurement, validateSelectionBindings, createIndependentFinalistPanel, selectIndependentPanelFinalist } from '../src/main/services/OptimizationFinalistValidation.mjs'
 import { usesOrdinaryPacketAccounting, optimStreamReportBinding, isTemporalContextPacketStudy, projectedVideoRateCeiling, projectRetainedPacketBudget, retainedStreamAccounting, retainedAttachmentSignature, resolveTargetMuxPacketBudget, estimateIncrementalMuxOverhead, ordinaryStagingSizeAuthorityBlock, ordinaryTerminalActionEconomics, completedNoQualificationEvidence, selectedOutputSizeRejection, matchedOutputQualityRejection, assessmentArtifactReceipt } from './optimization-measure-synthetic.mjs'
@@ -77,6 +77,45 @@ test('capability and output verification loaders isolate unrelated resources whi
     },true,{software:true})
   }finally{restore();rmSync(dir,{recursive:true,force:true})}
 })
+test('ordinary economic history learns from distinct titles with exact transform compatibility', async () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'optimstream-grain-economics-'))
+  const names = ['OPTIMSTREAM_DATA_DIR','TOTALITY_OPTIMSTREAM_DATA_DIR']
+  const prior = Object.fromEntries(names.map(name => [name,process.env[name]]))
+  try {
+    process.env.OPTIMSTREAM_DATA_DIR = dir
+    delete process.env.TOTALITY_OPTIMSTREAM_DATA_DIR
+    await withPolicy(async (policy,_measurement,_encoders,modules) => {
+      const video = {index:0,codec:'h264',width:1920,height:1080,frameRate:24,bitDepth:10}
+      const transform = {backend:'vulkan-nlmeans',gpuId:'device',strength:1,patchSize:7,researchSize:15,parallelism:8,
+        deviceName:'device',deviceUuid:'uuid',vendorId:'vendor',deviceId:'id',driverVersion:'driver',pixelFormat:'yuv420p10le',ffmpegFingerprint:'f'.repeat(64)}
+      const warm = (id,removal) => modules.optimStreamWarmSource(id.repeat(64),video,
+        [policy.MEASUREMENT_VERSION,'capabilities','scorer','metric','.mkv',...(removal?['remove',grainRemovalIdentity(removal)]:[])],500)
+      const donor=warm('a',transform), current=warm('b',transform), preserve=warm('c'), changed=warm('d',{...transform,strength:2})
+      const input = warmSource => ({warmSource,solverKind:'anchored-replacement-experimental',
+        sourceIdentity:{kind:'filesystem-v1',key:warmSource.sourceSha256},sourceKey:warmSource.sourceSha256,
+        searchVersion:policy.OPTIMIZATION_SEARCH_VERSION,timingMode:'parallel-source-adaptive-pipeline-v1',
+        samplePositions:[0.1,0.5,0.9],sampleDurationSeconds:1,catalogueDigest:'e'.repeat(64)})
+      const scope = source => marginalUtilityHistoryScope(input(source))
+      assert.match(scope(donor),/^[a-f0-9]{64}$/)
+      assert.equal(scope(donor),scope(current))
+      assert.notEqual(scope(donor),scope(preserve))
+      assert.notEqual(scope(donor),scope(changed))
+      const receipt={phase:'recommendation-search',before:0.25,after:0.5,costSeconds:2,gain:0.25,gainPerSecond:0.125}
+      const trajectory = source => ({sourceKey:source.sourceSha256,complete:false,receipts:[receipt]})
+      for (const source of [donor,current,preserve,changed])
+        await modules.observationStore.upsertMarginalUtilityTrajectory(scope(source),trajectory(source))
+      assert.deepEqual(await modules.observationStore.readMarginalUtilityHistory(scope(current),current.sourceSha256),[trajectory(donor)])
+      assert.deepEqual(await modules.observationStore.readMarginalUtilityHistory(scope(preserve),preserve.sourceSha256),[])
+      assert.deepEqual(await modules.observationStore.readMarginalUtilityHistory(scope(changed),changed.sourceSha256),[])
+      for (const exclusion of [{session:true},{capture:true},{reviewDirectory:dir},{isolatedJointEvidence:true},{solverKind:'baseline'},{warmSource:undefined}])
+        assert.equal(marginalUtilityHistoryScope({...input(current),...exclusion}),undefined)
+    },true,{software:true})
+  } finally {
+    for (const name of names) if(prior[name]===undefined) delete process.env[name]; else process.env[name]=prior[name]
+    rmSync(dir,{recursive:true,force:true})
+  }
+})
+
 test('explicit context research enables measured packet costing with filesystem identity, excluding historical SHA and ordinary paths',()=>{
   const digest='a'.repeat(64)
   const identity=Object.freeze({sha256:digest,bytes:'1000'})

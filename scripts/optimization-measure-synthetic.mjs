@@ -1824,6 +1824,19 @@ export function usesMeasurementObservationScope(capture, experimentalMeasurement
   return !capture && (!experimentalMeasurement || nativeComparison)
 }
 
+/** Ordinary economic history is scoped by measurement compatibility, not a
+ * special grain-policy branch. Isolated comparisons never share trajectories. */
+export function marginalUtilityHistoryScope({ warmSource, session, capture, reviewDirectory, isolatedJointEvidence,
+  solverKind, sourceIdentity, sourceKey, searchVersion, timingMode, samplingPlanKey, sampling,
+  samplePositions, sampleDurationSeconds, catalogueDigest }) {
+  if (!warmSource || session || capture || reviewDirectory || isolatedJointEvidence ||
+      solverKind !== 'anchored-replacement-experimental') return undefined
+  const identityContract = sourceIdentity.sha256 === sourceKey ? 'content-title' : 'local-filesystem-source'
+  return optimStreamMeasurementKey(['marginal-utility-title-prefix-v10-measured-actions', identityContract, warmSource.compatibility,
+    searchVersion, timingMode, samplingPlanKey ? 'frozen-stratified-content-panel-v1' : sampling ?? 'native',
+    samplePositions, sampleDurationSeconds, catalogueDigest])
+}
+
 /** A fixed, isolated grouped capture is measurement-only and binds its
  * actual scorer fingerprint before probing. Legacy capture, experiments and
  * publication retain their existing restrictions. */
@@ -3741,17 +3754,12 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       controlPreflight.push(row)
       trace?.('control-preflight', row)
     })
-    // Do not contaminate matched comparisons with historical economic learning.
-    if (grainPolicy === 'preserve' && warmSource && !session && !capture && !reviewDirectory && !isolatedJointEvidence &&
-        modules.options.solverKind==='anchored-replacement-experimental') {
-      // Production metadata keys and research content digests never share
-      // title trajectories. A stat identity is not a content identity.
-      const identityContract=sourceIdentity.sha256===sourceKey?'content-title':'local-filesystem-source'
-      marginalUtilityScope = optimStreamMeasurementKey(['marginal-utility-title-prefix-v10-measured-actions',identityContract,warmSource.compatibility,
-        policy.OPTIMIZATION_SEARCH_VERSION, timingMode, samplingPlanKey?'frozen-stratified-content-panel-v1':modules.options.experiment?.sampling ?? 'native',
-        samplePositions,sampleDurationSeconds,adaptiveCatalogueDigest(catalogue)])
+    marginalUtilityScope = marginalUtilityHistoryScope({ warmSource, session, capture, reviewDirectory, isolatedJointEvidence,
+      solverKind: modules.options.solverKind, sourceIdentity, sourceKey, searchVersion: policy.OPTIMIZATION_SEARCH_VERSION,
+      timingMode, samplingPlanKey, sampling: modules.options.experiment?.sampling,
+      samplePositions, sampleDurationSeconds, catalogueDigest })
+    if (marginalUtilityScope)
       marginalUtilityHistory = await modules.observationStore.readMarginalUtilityHistory(marginalUtilityScope,sourceKey,trainingSources)
-    }
     const referenceSeedPolicy=referenceRun?declaredReferenceSeedPolicy:
       measured.length||sampledSavingsRejections.length||warmStarts.length||initialBatchCosts.length?'cache':'cold'
     const referenceInitialEvidenceFingerprint=optimStreamMeasurementKey(['initial-reference-evidence-v2',measured,
