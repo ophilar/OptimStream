@@ -3,7 +3,7 @@ import { gaussianAxisIntegral } from '@fluxcommon/optimization'
 import * as recommendations from '@main/services/OptimStreamRecommendationSet.mjs'
 import { nextOptimStreamProbeAsync, candidateEncodingKey, candidateFamilyKey, isComparableOptimStreamObservation, sameOptimizationMetricContract, countResolvedOptimizationCoordinates, createOptimStreamRecommendationAdmission } from '@main/services/MeasuredOptimizationPolicy'
 import { logBoundedExpectedImprovement } from '@fluxcommon/optimization'
-import { optimStreamObjectiveSteps, solveOptimStreamProbe, boundedQualityImprovement, createOptimStreamPosteriorCache, softCompressionSlope, logNormalCdf, lowerBoundGaussianUpdate, calibratedAdaptiveParetoGap, titleLaneQualityPrior } from '@main/services/OptimStreamObjective'
+import { optimStreamObjectiveSteps, solveOptimStreamProbe, boundedQualityImprovement, createOptimStreamPosteriorCache, softCompressionSlope, logNormalCdf, lowerBoundGaussianUpdate, calibratedAdaptiveParetoGap, titleLaneQualityPrior, strictLogRateFeasibilityProbability } from '@main/services/OptimStreamObjective'
 import { createOptimizationSolver } from '@main/services/OptimizationSolver'
 import type { CandidateEncodingParameters, MeasuredCandidate, MeasuredCandidateSample } from '@main/services/MeasuredOptimizationPolicy'
 import { sameTuningWindowBinding, sameFrozenPanelBase } from '@main/services/transcoding/SamplePanelResponse'
@@ -739,6 +739,20 @@ describe('objective-driven probe deadlines', () => {
     expect(pick?.point).toBe(neighbor)
     expect(pick?.expectedProbeMs).toBeCloseTo(10_000, -1)
     expect(pick?.completionProbability).toBeGreaterThan(0.99)
+  })
+
+  it('keeps ordinary probe cost metadata identical without or with a generous deadline', () => {
+    const a = point('p', 20), neighbor = point('p', 20.00001)
+    const catalogue = [a, neighbor, point('p', 50)]
+    const observations = [{ point: measured(a, { vmafP5: 97 }), probeMs: 10_000 }]
+    const run = (budget?: { remainingMs: number }) => solveOptimStreamProbe(catalogue, [neighbor], [a], observations, 100,
+      budget, false, createOptimStreamPosteriorCache(), [], { history: [] })
+    const unrestricted = run()
+    const bounded = run({ remainingMs: 20_000 })
+    expect(Number.isFinite(unrestricted?.expectedProbeMs)).toBe(true)
+    expect(unrestricted?.expectedProbeMs).toBeGreaterThan(0)
+    expect(bounded?.expectedProbeMs).toBe(unrestricted?.expectedProbeMs)
+    expect(unrestricted?.completionProbability).toBeUndefined()
   })
 
   it('does not rule out an unseen encoder based on one slow observation elsewhere', () => {
@@ -2088,4 +2102,16 @@ it('prices only missing strict windows after Freedom cold-lane timing and keeps 
   expect(pending?.point).toEqual(cold)
   expect(pending?.expectedProbeMs).toBeGreaterThan(coldSlotMs)
   expect(affordable?.expectedProbeMs).toBeLessThan(pending!.expectedProbeMs!)
+})
+
+describe('strict ordinary feasibility probability', () => {
+  it.each([
+    [-1, 0, 1], [0, 0, 0], [1, 0, 0],
+  ])('handles zero variance strictly for mean=%s', (mean, sd, expected) => {
+    expect(Math.exp(strictLogRateFeasibilityProbability(mean, sd))).toBe(expected)
+  })
+
+  it('uses the continuous CDF at zero mean for positive tiny variance', () => {
+    expect(Math.exp(strictLogRateFeasibilityProbability(0, Number.EPSILON / 2))).toBeCloseTo(0.5, 8)
+  })
 })

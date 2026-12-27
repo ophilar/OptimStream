@@ -523,6 +523,11 @@ export function transferPredictiveLogScore(prediction: Gaussian, value: number, 
   return Number.isFinite(score) ? score : undefined
 }
 
+/** Log probability of the strict ordinary feasibility event R < C. */
+export function strictLogRateFeasibilityProbability(mean: number, sd: number): number {
+  return sd === 0 ? mean < 0 ? 0 : -Infinity : logNormalCdf(-mean / sd)
+}
+
 /** Score an entire simultaneously revealed pair against the same frozen
  * predictive distribution. For a mixed exact/censored pair use the exact
  * marginal density and conditional survival probability. Two correlated
@@ -1379,7 +1384,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
     if (!candidateKeys.has(encodingKey)) continue
     const available = availableOptimStreamProbeMs(candidate, budget)
     if (!(available > 0) || !Number.isFinite(rate.mean) || !Number.isFinite(rate.sd)) continue
-    const logP = rate.sd < Number.EPSILON ? rate.mean <= 0 ? 0 : -Infinity : logNormalCdf(-rate.mean / rate.sd)
+    const logP = strictLogRateFeasibilityProbability(rate.mean, rate.sd)
     const upperLogRate = rate.mean + 1.6448536269514722 * rate.sd
     const logSeconds = cost && sampleSeconds ? cost.mean + cost.sd ** 2 / 2 + Math.log(sampleSeconds) : undefined
     const seconds = logSeconds === undefined ? Infinity : Math.exp(logSeconds)
@@ -1402,7 +1407,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
       pendingCoverage = { point: candidate, expectedProbeMs: seconds * 1000,
         completionProbability: Math.exp(logFinish), coverageBootstrap: true }
     }
-    const tier = upperLogRate <= 0 ? 1 : 0
+    const tier = upperLogRate < 0 || upperLogRate === 0 && rate.sd > 0 ? 1 : 0
     const estimatedRate = Math.exp(rate.mean)
     let firstAdmissionChannels: readonly Gaussian[] | undefined
     const proposal = (): HierarchicalPrediction => {
@@ -1439,7 +1444,8 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
         selectionMode: tier === 1 && hasIncumbent ? 'conservative' : 'feasibility-discovery',
       } : undefined,
 
-      ...(budget && Number.isFinite(seconds) ? { completionProbability: Math.exp(logFinish), expectedProbeMs: seconds * 1000 } : {}) }
+      ...(seconds > 0 && Number.isFinite(seconds * 1000) ? { expectedProbeMs: seconds * 1000 } : {}),
+      ...(budget && Number.isFinite(seconds) ? { completionProbability: Math.exp(logFinish) } : {}) }
     }
     if (jointQuality && validJointForecast && q && mean) {
       const probeSeconds = Number.isFinite(seconds) && seconds > 0 ? seconds : undefined
@@ -1600,7 +1606,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
     if (net !== undefined) continue
     // Screen predicted oversize; an uncertain mean-feasible proposal is
     // explicitly discovery rather than a certified safe coordinate.
-    if (rate.mean > 0) {
+    if (rate.mean > 0 || rate.sd === 0 && rate.mean === 0) {
       // A prediction is not a feasibility proof. In ordinary economic search
       // retain the most promising screened coordinate as a discovery fallback.
       // Admission and prefix-size evidence still protect actual execution.
