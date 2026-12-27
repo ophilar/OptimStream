@@ -1,5 +1,5 @@
 import { activeOptimStreamSearchCatalogue, indexActiveOptimStreamSearchCatalogue, candidateEncodingKey, resolvedOptimizationCoordinateKeys, isComparableOptimStreamObservation, type CandidateEncodingParameters, type MeasuredCandidate, type OptimStreamProbeOptions, type createOptimStreamControlVerification } from './MeasuredOptimizationPolicy'
-import { measureMarginalUtility, measureBatchMarginalUtility, estimateConcurrentRecommendationPair, planConcurrentQuadratureRefinement, chooseConcurrentScoreCapacity, summarizeConcurrentActionDomain, measuredRecommendationPoints, recommendationQuality, recommendationVideoRate, recommendationEncodeEffort, type MarginalUtilityReceipt, type RecommendationPoint } from './OptimStreamRecommendationSet.mjs'
+import { measureMarginalUtility, measureBatchMarginalUtility, summarizeConcurrentActionDomain, measuredRecommendationPoints, recommendationQuality, recommendationVideoRate, recommendationEncodeEffort, type MarginalUtilityReceipt, type RecommendationPoint } from './OptimStreamRecommendationSet.mjs'
 import { createOptimStreamPosteriorCache, type OptimStreamSizeLowerBound, type OptimStreamForecastResiduals } from './OptimStreamObjective'
 import { runMeasuredSearchRounds, isSampledSavingsImpossible, OptimStreamTerminationError } from './MeasuredOptimizationService'
 import { createOptimizationSolver, type OptimizationSolverContext, type OptimizationSolverKind } from './OptimizationSolver'
@@ -237,10 +237,6 @@ export interface OptimizationEngineRun {
   /** Observe the actual dispatched probe batch, with its pre-reveal state. */
   onConcurrentBatchStart?: (points: readonly CandidateEncodingParameters[], scoreCapacity: number) => void
   onConcurrentBatch?: (receipt: { keys: string[]; completedKeys: string[]; reusedKeys: string[]; compatibleTiming: boolean; deviceIds: (string | null)[]; individualPredictedMs: (number | undefined)[]; elapsedMs: number; predictedMaxMs?: number; scoreCapacity: number; utility?: MarginalUtilityReceipt }) => unknown
-  onConcurrentChoice?: (receipt: { keys: string[]; selected: boolean; estimatedBatchSeconds: number; costEvidence: string;
-    costSamples: number; scoreCapacity: number; capacityTrial: boolean; firstGain: number; secondGain: number; pairGain: number; scenarios: number;
-    inferenceMs?: number; quadratureOrder?: number; evaluations?: number; numericalChange?: number;
-    precision?: ReturnType<typeof planConcurrentQuadratureRefinement> }) => void
   afterMeasurement?: () => Promise<void>
   onExhausted?: () => Promise<void>
 }
@@ -481,96 +477,21 @@ export function createOptimizationEngine(deadline: number | (() => number), solv
               sizeLowerBounds: options.sizeLowerBounds, feasibilityPolicy, onDecision: decision => {
                 latestDecision = { ...decision, concurrentPricing: summarizeConcurrentActionDomain(
                   decision.recommendationPhase?.probePricing?.devices, batchCosts,
-                  options.deviceScheduler?.maxScoreCapacity ?? 1, concurrent,pipelinedPairs) }
+                  options.deviceScheduler?.maxScoreCapacity ?? 1, concurrent,false,pipelinedPairs) }
                 options.onDecision?.(latestDecision)
               },
             },
           })
           batchDecisions.clear()
           nextScoreCapacity=1
-          // Price the compatible pair before choosing another action, so a
-          // singleton cannot hide a higher-valued concurrent acquisition.
-          const nominateConcurrent = async () => {
-            const first = proposed[0]
-            if (!first) return proposed
-            const firstKey = candidateEncodingKey(first)
-            batchDecisions.set(firstKey, { decision: latestDecision, estimateMs: dispatchEstimateMs, selectionMs: previousSelectionMs })
-            const firstAcquisition=latestDecision?.prediction?.recommendationAcquisition
-            if (!concurrent || admission.firstProbe || (!pipelinedPairs&&first.gpuId === undefined) ||
-                latestDecision?.recommendationPhase?.phase!=='recommendation-search' || !firstAcquisition?.channels) return proposed
-            const allowed = new Set<string>()
-            for (const point of catalogue) {
-              if (!(pipelinedPairs ? point.gpuId !== undefined || first.gpuId !== undefined : point.gpuId !== undefined && point.gpuId !== first.gpuId)) continue
-              const key = candidateEncodingKey(point)
-              if (key !== firstKey && (slotLimitReached?pendingKeys.has(key):!attempted.has(key)||pendingKeys.has(key))) allowed.add(key)
-            }
-            if (!allowed.size) return proposed
-            // Nominate a second lane from the same revealed observations.
-            // Restricted nomination is never evidence for global stopping.
-            const saved = { noProbeFits, noSafeProbe, economicStop, calibratedOptimalityGapUpperBound,
-              optimalityGapTolerance, dispatchEstimateMs, lastPrediction, lastRecommendationPhase, previousSelectionMs }
-            let secondDecision: Decision | undefined
-            const second = await engine.nextRound(signal, { catalogue, measurements,
-              attempted: new Set(attempted).add(firstKey), profile, maximumOutputBytesPerSecond,
-              probeOptions: { candidateKeys: allowed, firstProbe: false, probeWallMs, warmStarts,
-                stratifiedExploration: options.stratifiedExploration,
-                sizeLowerBounds: options.sizeLowerBounds, feasibilityPolicy,
-                onDecision: decision => {
-                  secondDecision = { ...decision, restrictedNomination: true }
-                  options.onDecision?.(secondDecision)
-                } } })
-            const extra = second[0]
-            const extraEstimate = dispatchEstimateMs, extraSelection = previousSelectionMs
-            ;({ noProbeFits, noSafeProbe, economicStop, calibratedOptimalityGapUpperBound,
-              optimalityGapTolerance, dispatchEstimateMs, lastPrediction, lastRecommendationPhase, previousSelectionMs } = saved)
-            if (!extra || !allowed.has(candidateEncodingKey(extra))) return proposed
-            const secondAcquisition=secondDecision?.prediction?.recommendationAcquisition
-            const scope=options.feasibilityPolicy?.recommendationSource,cap=maximumOutputBytesPerSecond
-            if(!secondAcquisition?.channels||secondDecision?.recommendationPhase?.phase!=='recommendation-search'||
-              firstAcquisition.effortReference!==secondAcquisition.effortReference||
-              JSON.stringify(firstAcquisition.axes)!==JSON.stringify(secondAcquisition.axes)||
-              JSON.stringify(firstAcquisition.incumbentKeys)!==JSON.stringify(secondAcquisition.incumbentKeys)||
-              !scope||cap===undefined||saved.dispatchEstimateMs===undefined||extraEstimate===undefined)return proposed
-            const firstSeconds=saved.dispatchEstimateMs/1000,secondSeconds=extraEstimate/1000
-            const points=recommendationPoints(measurements)
-            const firstAction={key:firstKey,channels:firstAcquisition.channels}
-            const secondAction={key:candidateEncodingKey(extra),channels:secondAcquisition.channels}
-            const pairOptions={effortReference:firstAcquisition.effortReference,savingsScale:cap/scope.sourceRate}
-            const pairStarted=performance.now()
-            const coarse=estimateConcurrentRecommendationPair(points,firstAction,secondAction,pairOptions)
-            const valuation=latestDecision?.recommendationPhase?.marginalValuation
-            const precision=planConcurrentQuadratureRefinement(coarse,firstAction,secondAction,{
-              elapsedSeconds:(performance.now()-pairStarted)/1000,
-              opportunityRate:valuation?.phase==='recommendation-search'&&valuation.effortReference===pairOptions.effortReference?valuation.rate:undefined,
-              remainingSeconds:(currentDeadline()-performance.now())/1000})
-            const value=precision?.admitted?
-              estimateConcurrentRecommendationPair(points,firstAction,secondAction,{...pairOptions,quadratureOrder:precision.quadratureOrder})??coarse:coarse
-            const inferenceMs=performance.now()-pairStarted
-            const history=batchCosts.get(devicePair([first,extra]))??[]
-            const cost=chooseConcurrentScoreCapacity(firstSeconds,secondSeconds,history,options.deviceScheduler!.maxScoreCapacity)
-            if(!value||!cost)return proposed
-            // CPU encode is deliberately exclusive; on a cold mixed pair
-            // price the sum, not hypothetical independent GPU throughput.
-            if(!history.length&&(first.gpuId===undefined||extra.gpuId===undefined)){
-              cost.costSeconds=firstSeconds+secondSeconds
-              cost.evidence='exclusive-cpu-cold-pair'
-            }
-            const batchSeconds=cost.costSeconds+((extraSelection??0)+inferenceMs)/1000
-            const selected=batchSeconds<=(currentDeadline()-performance.now())/1000&&value.pairGain>0&&
-              value.pairGain/batchSeconds>Math.max(0,value.firstGain/firstSeconds,value.secondGain/secondSeconds)
-            options.onConcurrentChoice?.({keys:[first,extra].map(candidateEncodingKey),selected,
-              estimatedBatchSeconds:batchSeconds,costEvidence:cost.evidence,costSamples:cost.samples,
-              scoreCapacity:cost.scoreCapacity,capacityTrial:cost.trial,inferenceMs,precision,
-              ...(coarse&&value.quadratureOrder!==coarse.quadratureOrder?{numericalChange:Math.abs(value.pairGain-coarse.pairGain)}:{}),...value})
-            if(!selected)return proposed
-            nextScoreCapacity=cost.scoreCapacity
-            if(latestDecision) latestDecision={...latestDecision,concurrentProposal:{
-              costSeconds:batchSeconds,gainPerSecond:value.pairGain/batchSeconds}}
-            batchDecisions.set(candidateEncodingKey(extra), { decision: secondDecision, estimateMs: extraEstimate,
-              selectionMs: (extraSelection??0)+inferenceMs })
-            return [first, extra]
-          }
-          const dispatchPoints = await nominateConcurrent()
+          // The current posterior does not supply a qualified cross-candidate
+          // joint outcome. Keep the one priced proposal; actual paired
+          // fidelity/audit and mixed-action receipts have their own authority.
+          const dispatchPoints = proposed
+          const first = dispatchPoints[0]
+          if (first) batchDecisions.set(candidateEncodingKey(first), {
+            decision: latestDecision, estimateMs: dispatchEstimateMs, selectionMs: previousSelectionMs,
+          })
           const alternative=solver.kind==='anchored-replacement-experimental'&&options.refineBeforeProbe?
             await options.refineBeforeProbe(latestDecision,{points:dispatchPoints,scoreCapacity:nextScoreCapacity,
               dispatchEstimates:dispatchPoints.map(point=>batchDecisions.get(candidateEncodingKey(point))?.estimateMs)}):false

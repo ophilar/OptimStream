@@ -6,11 +6,9 @@ import { protocolVersion, productionRequest, requestErrorEnvelope, qualifiedPane
 
 const minimal = { protocolVersion, sourcePath: path.resolve('input.mkv') }
 
-test('ordinary protocol-2 discovery defaults to anchored without changing explicit research or output requests', () => {
+test('production discovery always uses the canonical anchored solver', () => {
   assert.equal(resolveProductionDiscoverySolver(productionRequest.parse(minimal)), 'anchored-replacement-experimental')
-  assert.equal(resolveProductionDiscoverySolver(productionRequest.parse({ ...minimal, solverKind: 'current-adaptive' })), 'current-adaptive')
-  assert.equal(resolveProductionDiscoverySolver(productionRequest.parse({ ...minimal, outputPath: path.resolve('output.mkv') })), undefined)
-  assert.equal(resolveProductionDiscoverySolver({ ...minimal, reviewDirectory: path.resolve('review') }), undefined)
+  assert.equal(resolveProductionDiscoverySolver(productionRequest.parse({ ...minimal, reviewDirectory: path.resolve('review'), expectedSourceKey: 'a'.repeat(64) })), 'anchored-replacement-experimental')
   assert.equal(resolveProductionDiscoverySolver({ ...minimal, operation: 'encode-selection' }), undefined)
 })
 
@@ -34,25 +32,24 @@ test('explicit media tools are paired and hardware selection is deliberate', () 
   assert.equal(productionRequest.safeParse({ ...minimal, encoderPolicy: 'hardware', gpuId: 'gpu-1' }).success, true)
 })
 
-test('output and retained review contracts preserve existing boundaries', () => {
+test('production discovery retains supported Totality constraint inputs', () => {
+  const request = { ...minimal, expectedSourceKey: 'a'.repeat(64), targetCodec: 'hevc',
+    outputContainer: 'mkv', encoderPolicy: 'automatic', qualityProfile: 'balanced', grainPolicy: 'preserve' }
+  assert.deepEqual(productionRequest.parse(request), request)
+})
+
+test('discovery rejects direct output and accepts review without user codec or rate constraints', () => {
   const outputPath = path.resolve('output.mkv')
-  assert.equal(productionRequest.safeParse({ ...minimal, outputPath }).success, true)
-  assert.equal(productionRequest.safeParse({ ...minimal, outputPath, outputContainer: 'mp4' }).success, false)
-  assert.equal(productionRequest.safeParse({ ...minimal, outputPath, videoRateCeiling: 1000 }).success, false)
-  const review = { reviewDirectory: path.resolve('review'), targetCodec: 'hevc',
-    expectedSourceKey: 'a'.repeat(64), videoRateCeiling: 1000 }
+  assert.equal(productionRequest.safeParse({ ...minimal, outputPath }).success, false)
+  const review = { reviewDirectory: path.resolve('review'), expectedSourceKey: 'a'.repeat(64) }
   assert.equal(productionRequest.safeParse({ ...minimal, ...review }).success, true)
-  assert.equal(productionRequest.safeParse({ ...minimal, ...review, outputPath }).success, false)
   assert.equal(productionRequest.safeParse({ ...minimal, reviewDirectory: review.reviewDirectory }).success, false)
 })
 
-test('direct output admits the same explicit stage allowances as selected output', () => {
-  const outputPath = path.resolve('output.mkv')
-  const timed = { ...minimal, outputPath, encodeTimeoutSeconds: 2400, verificationTimeoutSeconds: 3600 }
-  assert.deepEqual(productionRequest.parse(timed), timed)
+test('discovery rejects direct encode budgets', () => {
   for (const field of ['encodeTimeoutSeconds', 'verificationTimeoutSeconds']) {
     for (const invalid of [0, 1.5, 86401, '600'])
-      assert.equal(productionRequest.safeParse({ ...timed, [field]: invalid }).success, false)
+      assert.equal(productionRequest.safeParse({ ...minimal, [field]: invalid }).success, false)
     assert.equal(productionRequest.safeParse({ ...minimal, [field]: 2400 }).success, false)
   }
 })
@@ -70,17 +67,10 @@ test('identity-only operation accepts only source binding inputs', () => {
 })
 
 
-test('explicit solver discovery preserves the production identity and publication boundaries', () => {
-  for (const solverKind of ['current-adaptive','hybrid-adaptive-lexicographic','anchored-replacement-experimental']) {
-    const request={...minimal,solverKind,expectedSourceKey:'a'.repeat(64)}
-    assert.deepEqual(productionRequest.parse(request),request)
-  }
-  const anchored={...minimal,solverKind:'anchored-replacement-experimental'}
-  assert.equal(productionRequest.safeParse({...anchored,outputPath:path.resolve('output.mkv')}).success,false)
-  assert.equal(productionRequest.safeParse({...anchored,reviewDirectory:path.resolve('review'),targetCodec:'hevc',
-    expectedSourceKey:'a'.repeat(64),videoRateCeiling:1000}).success,false)
+test('legacy explicit production solver choices are rejected', () => {
+  for (const solverKind of ['current-adaptive','hybrid-adaptive-lexicographic','anchored-replacement-experimental'])
+    assert.equal(productionRequest.safeParse({...minimal,solverKind}).success,false)
   assert.equal(productionRequest.safeParse({...minimal,solverKind:'unknown'}).success,false)
-  assert.equal(productionRequest.safeParse({...minimal,solverKind:'hybrid-adaptive-lexicographic',outputPath:path.resolve('output.mkv')}).success,true)
 })
 
 
@@ -93,11 +83,11 @@ test('selected execution has a strict producer receipt and rejects incompatible 
     qualification:'independently-measured-relative-recommendation'}
   const request={...minimal,operation:'encode-selection',expectedSourceKey:h,outputPath:path.resolve('output.mkv'),selection}
   const timed={...request,encodeTimeoutSeconds:900,verificationTimeoutSeconds:1200}
-  assert.deepEqual(productionRequest.parse(timed),timed)
+  assert.equal(productionRequest.safeParse(timed).success, false)
   for(const field of ['encodeTimeoutSeconds','verificationTimeoutSeconds'])
     for(const invalid of [0,1.5,86401,'600'])
       assert.equal(productionRequest.safeParse({...timed,[field]:invalid}).success,false)
-  assert.deepEqual(productionRequest.parse(request),request)
+  assert.equal(productionRequest.safeParse(request).success, false)
   const calibrated={...selection,qualification:'calibrated-full-file-recommendation',qualificationScope:h,
     calibrationFingerprint:h,qualificationObservationFingerprint:h,samplingPlanKey:h,qualificationTimingMode:'parallel-source-adaptive-pipeline-v1'}
   assert.deepEqual(productionRequest.parse({...request,selection:calibrated}).selection,calibrated)
@@ -106,6 +96,9 @@ test('selected execution has a strict producer receipt and rejects incompatible 
   assert.deepEqual(productionRequest.parse({...request,selection:staged}).selection,staged)
   const sealed={qualification:'audited-staging-recommendation',selectionReceipts:[staged],
     optimalityCertified:false,publicationQualified:false}
+  const reviewReceipt={...staged,qualificationTimingMode:'desktop-review'}
+  const reviewSeal=qualifiedPanelSealedEvidence.parse({...sealed,selectionReceipts:[reviewReceipt]})
+  assert.deepEqual(productionRequest.parse({...request,selection:reviewSeal.selectionReceipts[0]}).selection,reviewReceipt)
   const emitted=qualifiedPanelSealedEvidence.parse(sealed)
   assert.deepEqual(productionRequest.parse({...request,selection:emitted.selectionReceipts[0]}).selection,staged)
   for(const invalid of [{...sealed,publicationQualified:true},{...sealed,optimalityCertified:true},

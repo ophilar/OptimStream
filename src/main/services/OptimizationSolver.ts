@@ -518,5 +518,6 @@ export function createOptimizationSolver(kind: OptimizationSolverKind): Optimiza
     case 'size-bracket-quadratic': return new SizeBracketOptimizationSolver('quadratic')
     case 'hybrid-adaptive-lexicographic': return new HybridAdaptiveLexicographicSolver()
     case 'anchored-replacement-experimental': return new AnchoredReplacementOptimizationSolver()
+    default: throw new Error(`Unsupported optimization solver kind: ${String(kind)}`)
   }
 }

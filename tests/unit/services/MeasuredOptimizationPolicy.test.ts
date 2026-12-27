@@ -1579,3 +1579,21 @@ it('prices ordinary terminal receipts from exact container points and protects t
   const expected = measureMarginalUtility(before,after,{phase:'recommendation-search',effortReference:receipt!.effortReference,costSeconds:receipt!.costSeconds})
   expect(receipt).toEqual(expected)
 })
+
+it('admits actual built-in CUDA feedback only in its ordinary exact scope', async () => {
+  const { admitOrdinaryOutputFeedback } = await import('../../../scripts/optimization-measure-synthetic.mjs')
+  const { ChildProcessMeasurementRunner, isBuiltinVmafxFrameMetricScorer } = await import('@main/services/MeasuredOptimizationService')
+  const { VmafxFrameMetricScorer, FfmpegFrameMetricScorer } = await import('@main/services/transcoding/FrameMetricScorer')
+  const runner = new ChildProcessMeasurementRunner()
+  const builtin = new VmafxFrameMetricScorer(runner, 'cuda')
+  const external = new FfmpegFrameMetricScorer(runner, 'vmafx', 'cuda')
+  const scope = {outputFeedbackScope:'exact-scope',referenceRun:false,session:false,isolatedJointEvidence:false,
+    configuredFullFileCalibration:false,experimentalMeasurement:false,reviewDirectory:false,capture:false,
+    configuredFrameMetricScorer:builtin,isBuiltinVmafxFrameMetricScorer}
+  expect(admitOrdinaryOutputFeedback(scope)).toBe(true)
+  expect(admitOrdinaryOutputFeedback({...scope,configuredFrameMetricScorer:external})).toBe(false)
+  expect(admitOrdinaryOutputFeedback({...scope,configuredFrameMetricScorer:undefined})).toBe(true)
+  expect(admitOrdinaryOutputFeedback({...scope,outputFeedbackScope:undefined})).toBeFalsy()
+  for(const flag of ['referenceRun','session','isolatedJointEvidence','configuredFullFileCalibration','experimentalMeasurement','reviewDirectory','capture'])
+    expect(admitOrdinaryOutputFeedback({...scope,[flag]:true})).toBe(false)
+})

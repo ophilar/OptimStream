@@ -12,9 +12,6 @@ export const optimizeRequest = z.strictObject({
   protocolVersion: z.literal(protocolVersion),
   sourcePath: absoluteLocalPath,
   expectedSourceKey: z.string().regex(/^[a-f0-9]{64}$/).optional(),
-  outputPath: absoluteLocalPath.optional(),
-  encodeTimeoutSeconds: exportBudgetSeconds,
-  verificationTimeoutSeconds: exportBudgetSeconds,
   reviewDirectory: absoluteLocalPath.optional(),
   reviewResume: z.strictObject({
     scope: z.string().regex(/^[a-f0-9]{64}$/),
@@ -39,31 +36,20 @@ export const optimizeRequest = z.strictObject({
   encoderPolicy: z.enum(['automatic', 'hardware', 'software']).optional(),
   gpuId: z.string().min(1).optional(),
   qualityProfile: z.enum(['transparent', 'balanced', 'maximum_savings']).optional(),
-  /** Explicit opt-in to the cardinality-aware discovery strategy. */
-  solverKind: z.enum(['current-adaptive', 'hybrid-adaptive-lexicographic', 'anchored-replacement-experimental']).optional(),
   grainPolicy: z.enum(['preserve', 'remove']).optional(),
   outputContainer: z.enum(['mkv', 'mp4']).optional(),
-  videoRateCeiling: z.number().finite().positive().optional(),
   ffmpegPath: z.union([absoluteLocalPath, z.literal('ffmpeg')]).optional(),
   ffprobePath: z.union([absoluteLocalPath, z.literal('ffprobe')]).optional(),
   timeoutSeconds: z.number().int().min(1).max(86400).optional(),
 }).superRefine((request, ctx) => {
-  if (request.solverKind === 'anchored-replacement-experimental' && (request.outputPath || request.reviewDirectory))
-    ctx.addIssue({ code: 'custom', message: 'Anchored discovery is available; selected output execution requires qualified evidence' })
-  if (request.reviewDirectory && (request.outputPath || !request.targetCodec || !request.expectedSourceKey || request.videoRateCeiling === undefined))
-    ctx.addIssue({ code: 'custom', message: 'Review samples require a source filesystem identity key, target codec and video-rate ceiling, without output publication' })
+  if (request.reviewDirectory && !request.expectedSourceKey)
+    ctx.addIssue({ code: 'custom', message: 'Review samples require a source filesystem identity key' })
   if (request.reviewResume && !request.reviewDirectory)
     ctx.addIssue({ code: 'custom', message: 'Resume evidence requires a review workspace' })
   if (request.gpuId && request.encoderPolicy !== 'hardware')
     ctx.addIssue({ code: 'custom', message: 'A GPU ID requires hardware encoder policy' })
   if (Boolean(request.ffmpegPath) !== Boolean(request.ffprobePath))
     ctx.addIssue({ code: 'custom', message: 'FFmpeg and FFprobe paths must be supplied together' })
-  if (!request.outputPath && (request.encodeTimeoutSeconds !== undefined || request.verificationTimeoutSeconds !== undefined))
-    ctx.addIssue({ code: 'custom', message: 'Export timeouts require an output path' })
-  if (request.outputPath && request.videoRateCeiling !== undefined)
-    ctx.addIssue({ code: 'custom', message: 'A video-rate ceiling is a measurement-only constraint' })
-  if (request.outputPath && request.outputContainer && path.extname(request.outputPath).toLowerCase() !== '.' + request.outputContainer)
-    ctx.addIssue({ code: 'custom', message: 'Output container differs from output path extension' })
 })
 export const verifyOutputRequest = z.strictObject({
   protocolVersion: z.literal(protocolVersion),
@@ -134,7 +120,7 @@ export const selectionReceipt = z.strictObject({
   qualification: z.enum(['independently-measured-relative-recommendation','calibrated-full-file-recommendation','audited-staging-recommendation']),
   qualificationScope: digest.optional(), calibrationFingerprint: digest.optional(), qualificationObservationFingerprint:digest.optional(),
   samplingPlanKey: digest.optional(),
-  qualificationTimingMode: z.enum(['parallel-source-adaptive-score-v2','parallel-source-adaptive-pipeline-v1','parallel-stages-v1','parallel-stages-score2-v1']).optional(),
+  qualificationTimingMode: z.enum(['parallel-source-adaptive-score-v2','parallel-source-adaptive-pipeline-v1','parallel-stages-v1','parallel-stages-score2-v1','desktop-review']).optional(),
 }).superRefine((receipt,ctx)=>{
   const calibrated=receipt.qualification==='calibrated-full-file-recommendation'
   const staged=receipt.qualification==='audited-staging-recommendation'
@@ -169,6 +155,8 @@ export const encodeSelectionRequest = z.strictObject({
   ffmpegPath: z.union([absoluteLocalPath,z.literal('ffmpeg')]).optional(),
   ffprobePath: z.union([absoluteLocalPath,z.literal('ffprobe')]).optional(),
 }).superRefine((request,ctx)=>{
+  if(request.selection.qualification==='independently-measured-relative-recommendation')
+    ctx.addIssue({code:'custom',message:'Selected production execution requires an audited staging or calibrated full-file receipt'})
   if(request.expectedSourceKey!==request.selection.sourceKey)
     ctx.addIssue({code:'custom',message:'Selection source identity mismatch'})
   if(path.extname(request.outputPath).toLowerCase()!=='.'+request.selection.outputContainer)
@@ -190,11 +178,10 @@ export const capabilitiesRequest = z.strictObject({
 })
 export const productionRequest = z.union([optimizeRequest, verifyOutputRequest, identifySourceRequest, encodeSelectionRequest, capabilitiesRequest])
 
-/** Ordinary discovery uses the anchored engine. Explicit comparison, retained
- * review and direct-output requests keep their declared contract during cutover. */
+/** All production discovery, including ordinary review, uses the canonical anchored engine. */
 export function resolveProductionDiscoverySolver(request) {
-  if (request.operation !== undefined || request.outputPath || request.reviewDirectory) return request.solverKind
-  return request.solverKind ?? 'anchored-replacement-experimental'
+  if (request.operation !== undefined) return undefined
+  return 'anchored-replacement-experimental'
 }
 
 

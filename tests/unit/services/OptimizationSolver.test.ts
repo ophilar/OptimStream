@@ -394,3 +394,7 @@ it('Hybrid logs nomination origins and prices only future optimizer work', async
   expect(decisions[0].economicAssessment?.lookahead?.candidates).toBeLessThanOrEqual(allocation!.candidateCapacity!)
   expect(decisions[0].economicAssessment?.stopEvidence?.previousSelectionMs).toBe(250)
 })
+
+it('rejects unsupported solver kinds rather than selecting another strategy', () => {
+  expect(() => createOptimizationSolver('unrecognized' as never)).toThrow(/Unsupported optimization solver kind/)
+})

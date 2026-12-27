@@ -279,23 +279,12 @@ export function jointSearchCompletion(options: {
   coordinateStatus: 'exhausted' | 'not-exhausted'; optimalityCertified: false }
 export function jointEconomicStopReceipt(economics: ReturnType<typeof evaluateJointActionEconomics> | undefined,
   sourceBytes: number): { optimisticAdditionalBytes: number; minimumEstimatedProbeCostBytes: number } | undefined
-export function estimateConcurrentRecommendationPair(points: readonly RecommendationPoint[], first: {
-  key: string; channels: readonly { mean: number; sd: number }[]
-}, second: { key: string; channels: readonly { mean: number; sd: number }[] }, options: {
-  effortReference?: number; savingsScale: number; quadratureOrder?: 2 | 3
-}): { firstGain: number; secondGain: number; pairGain: number; scenarios: number; evaluations: number; quadratureOrder: 2 | 3;
-  remainingUtility: number; evidence: string; optimalityCertified: false } | undefined
-export function planConcurrentQuadratureRefinement(coarse: ReturnType<typeof estimateConcurrentRecommendationPair>,
-  first: { channels: readonly { mean: number; sd: number }[] }, second: { channels: readonly { mean: number; sd: number }[] },
-  options: { elapsedSeconds: number; opportunityRate?: number; remainingSeconds?: number }):
-  { admitted: boolean; quadratureOrder: 3; maximumEvaluations: number; estimatedSeconds: number; opportunityCost: number;
-    evidence: string; optimalityCertified: false } | undefined
 export function chooseConcurrentScoreCapacity(firstSeconds: number, secondSeconds: number, history: readonly {
   elapsedMs: number; predictedMaxMs: number; scoreCapacity: number
 }[], maxCapacity?: number): { costSeconds: number; samples: number; scoreCapacity: number; evidence: string; trial: boolean } | undefined
 export function summarizeConcurrentActionDomain(devices: readonly { gpuId: string | null; pending: number; priced: number; minimumCostSeconds?: number }[] | undefined,
   history: ReadonlyMap<string, readonly { elapsedMs: number; predictedMaxMs: number; scoreCapacity: number }[]>,
-  maxCapacity: number, enabled: boolean, pipelinedPairs?: boolean): { kind: string; complete: boolean; pending: number; priced: number; minimumCostSeconds?: number }
+  maxCapacity: number, enabled: boolean, pairPayoffAvailable: boolean, pipelinedPairs?: boolean): { kind: string; complete: boolean; pending: number; priced: number; minimumCostSeconds?: number; unresolved?: readonly { reason: string }[] }
 export function estimateConcurrentBatchCost(firstSeconds: number, secondSeconds: number, history: readonly {
   elapsedMs: number; predictedMaxMs: number
 }[]): { costSeconds: number; samples: number; evidence: string } | undefined

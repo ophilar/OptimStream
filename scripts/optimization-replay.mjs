@@ -700,20 +700,8 @@ async function main() {
         }
         if(!selection&&options.solverKind==='anchored-replacement-experimental')
           validateAnchoredDiscoveryReport(report,options.expectedSourceKey)
-        if (acknowledgements) {
-          // Detailed tuning receipts have already been acknowledged. Keep
-          // the terminal IPC payload bounded to the final decision and binding.
-          const { sourceIdentity, measurementScope, measurementVersion, searchVersion, measurementFingerprint,
-            hardwareSnapshotFingerprint, maximumOutputBytesPerSecond, reviewArtifacts, partial, catalogueCoverage,
-            grainRankingBasis, decision, finalistValidation, validatedWinner, probeFailures, qualityChoices } = report
-          console.log(JSON.stringify({ protocolVersion: version, operation: 'review', report: {
-            sourceIdentity, measurementScope, measurementVersion, searchVersion, measurementFingerprint,
-            hardwareSnapshotFingerprint, maximumOutputBytesPerSecond, reviewArtifacts, partial, catalogueCoverage,
-            grainRankingBasis, decision, finalistValidation: finalistValidation && {
-              plan: finalistValidation.plan, status: finalistValidation.status,
-            }, validatedWinner, qualityChoices: boundedConsumerQualityChoices(qualityChoices), probeFailureCount: probeFailures?.length ?? 0,
-          } }))
-        } else console.log(JSON.stringify({ protocolVersion: version, ...(selection?{operation:'encode-selection'}:{}), report }))
+        console.log(JSON.stringify({ protocolVersion: version,
+          ...(request.reviewDirectory?{operation:'review'}:selection?{operation:'encode-selection'}:{}), report }))
         process.exitCode = optimizationResultExitCode(report)
       } finally {
         reviewAcknowledgements?.close()
@@ -754,7 +742,7 @@ async function researchMain(args) {
     return
   }
   if (args.length === 1 && args[0] === '--help') {
-    console.log('Usage: node scripts/optimization-research.mjs --verify-affinity | --fixture | --fixture-input | --measure-synthetic | --measure-mixed | --benchmark-prefix | --calibrate-vmaf|--calibrate-vmaf-hdr <reference> <encoded> [start-seconds] | --assess-grain <reference> <encoded> [start-seconds|auto] | --assess-hdr-grain-removal <reference> <encoded> [start-seconds] | --assess-output <reference> <encoded> [preserve|remove] | --measure-file <absolute-path> [--expected-source-key HEX] [--outcome-topology-policy <policy.json>] [--timeout-seconds N] [--trace-search] [--replay-seed-only] [--experiment <manifest.json> | --full-file-reference-capture | --full-file-reference <report.json> [--reference-prior-sources <keys.json>] [--reference-seed-policy cold|cache] | [--parallel-scoring] [--joint-payoff-integration gauss-hermite|monte-carlo [--joint-payoff-mode shadow|acquisition] [--joint-payoff-samples N] [--joint-payoff-replicates N]] [--capture-context-evidence [--resume-context-continuous] | --joint-panel-capture | --joint-reference <report.json> | --joint-calibration-shadow <receipt.json> | --joint-audit-stop <receipt.json> | --parallel-search]] [--compare-solvers [--matched-mux-order adaptive-first|anchored-first --comparison-seed cold|cache] [--comparison-checkpoint <new-absolute-jsonl>]] [--noise-diagnostics] [--libaom-noise-model <absolute-executable>] [--grain-policy preserve|remove] [--diagnose-qsv <manifest.json> | --benchmark-capture <plan.json> | --encode-to <new-absolute-output> [--encode-timeout-seconds N] [--verification-timeout-seconds N]] | --measure-folder <absolute-path> [--outcome-topology-policy <policy.json>] [--timeout-seconds N] [--trace-search] [--noise-diagnostics] [--libaom-noise-model <absolute-executable>] [--parallel-devices [--parallel-scoring]] [--file-limit N] [--throughput-capture <plan.json>] | --capabilities [--refresh-capabilities] | --benchmark-os-replay <json-file|-> | --replay-capture <report.json> <trace.jsonl> <budget.json> | --compare-external-outputs <manifest.json> | --replay-search <trace.jsonl> [--lookahead-refinement <options.json>] | --compare-search <trace.jsonl> <options.json> | --replay-stopping <report.json> <trace.jsonl> | --replay-joint-trajectory <json-file|-> | --replay-joint-payoff <json-file|-> | --assemble-joint-calibration <json-file|-> | --assemble-full-file-calibration <json-file|-> | --install-full-file-calibration <manifest.json|-> | --register-full-file-calibration-plan <manifest.json|-> | --replay-joint-decision <json-file|-> | --evidence <json-file|->')
+    console.log('Usage: node scripts/optimization-research.mjs --verify-affinity | --fixture | --fixture-input | --measure-synthetic | --measure-mixed | --benchmark-prefix | --calibrate-vmaf|--calibrate-vmaf-hdr <reference> <encoded> [start-seconds] | --assess-grain <reference> <encoded> [start-seconds|auto] | --assess-hdr-grain-removal <reference> <encoded> [start-seconds] | --assess-output <reference> <encoded> [preserve|remove] | --measure-file <absolute-path> [--expected-source-key HEX] [--outcome-topology-policy <policy.json>] [--timeout-seconds N] [--trace-search] [--replay-seed-only] [--experiment <manifest.json> | --full-file-reference-capture | --full-file-reference <report.json> [--reference-prior-sources <keys.json>] [--reference-seed-policy cold|cache] | [--parallel-scoring] [--joint-payoff-integration gauss-hermite|monte-carlo [--joint-payoff-mode shadow|acquisition] [--joint-payoff-samples N] [--joint-payoff-replicates N]] [--capture-context-evidence [--resume-context-continuous] | --joint-panel-capture | --joint-reference <report.json> | --joint-calibration-shadow <receipt.json> | --joint-audit-stop <receipt.json> | --parallel-search]] [--compare-solvers [--matched-mux-order adaptive-first|anchored-first --comparison-seed cold|cache] [--comparison-checkpoint <new-absolute-jsonl>]] [--noise-diagnostics] [--libaom-noise-model <absolute-executable>] [--grain-policy preserve|remove] [--diagnose-qsv <manifest.json> | --benchmark-capture <plan.json>] | --measure-folder <absolute-path> [--outcome-topology-policy <policy.json>] [--timeout-seconds N] [--trace-search] [--noise-diagnostics] [--libaom-noise-model <absolute-executable>] [--parallel-devices [--parallel-scoring]] [--file-limit N] [--throughput-capture <plan.json>] | --capabilities [--refresh-capabilities] | --benchmark-os-replay <json-file|-> | --replay-capture <report.json> <trace.jsonl> <budget.json> | --compare-external-outputs <manifest.json> | --replay-search <trace.jsonl> [--lookahead-refinement <options.json>] | --compare-search <trace.jsonl> <options.json> | --replay-stopping <report.json> <trace.jsonl> | --replay-joint-trajectory <json-file|-> | --replay-joint-payoff <json-file|-> | --assemble-joint-calibration <json-file|-> | --assemble-full-file-calibration <json-file|-> | --install-full-file-calibration <manifest.json|-> | --register-full-file-calibration-plan <manifest.json|-> | --replay-joint-decision <json-file|-> | --evidence <json-file|->')
     return
   }
   if (args.length === 1 && args[0] === '--fixture-input') {
@@ -887,14 +875,14 @@ async function researchMain(args) {
         process.stderr.write(JSON.stringify({ trace: 'optimstream', ...event }) + '\n')
       }
       else if (args[index] === '--sdr-v1-diagnostics') throw new Error('SDR VMAF v1 is now the standard scoring route; omit --sdr-v1-diagnostics')
-      else if (['--timeout-seconds', '--encode-timeout-seconds', '--verification-timeout-seconds'].includes(args[index])) {
-        const flag = args[index]
-        const key = flag === '--timeout-seconds' ? 'timeoutSeconds' : flag === '--encode-timeout-seconds' ? 'encodeTimeoutSeconds' : 'verificationTimeoutSeconds'
+      else if (args[index] === '--timeout-seconds') {
         const value = args[++index]
-        if (options[key] !== undefined) throw new Error('Repeated ' + flag)
-        if (!/^\d+$/.test(value ?? '') || Number(value) < 1 || Number(value) > 86_400) throw new Error(flag + ' requires an integer between 1 and 86400')
-        options[key] = Number(value)
+        if (options.timeoutSeconds !== undefined) throw new Error('Repeated --timeout-seconds')
+        if (!/^\d+$/.test(value ?? '') || Number(value) < 1 || Number(value) > 86_400) throw new Error('--timeout-seconds requires an integer between 1 and 86400')
+        options.timeoutSeconds = Number(value)
       }
+      else if (['--encode-timeout-seconds','--verification-timeout-seconds'].includes(args[index]))
+        throw new Error('Export budgets require a qualified encode-selection request')
       else if (((args[0] === '--measure-file' && args[index] === '--benchmark-capture') || (args[0] === '--measure-folder' && args[index] === '--throughput-capture')) && args[index + 1]) {
         const point = z.strictObject({ encoder: z.string().min(1), preset: z.string().min(1), quality: z.number().finite(),
           gpuId: z.string().min(1).optional(), measuredRateControlMode: z.enum(['nvenc-hevc-constqp','libaom-constrained-quality']).optional(), measuredTargetRateKbps: z.number().int().positive().optional(), measuredBitDepth: z.union([z.literal(8), z.literal(10)]).optional(),
@@ -910,7 +898,7 @@ async function researchMain(args) {
           durationSeconds: z.number().min(1).max(30) }),
         ]).parse(await readEvidence(args[++index]))
       }
-      else if (args[0] === '--measure-file' && args[index] === '--encode-to' && !options.encodeTo && args[index + 1]) options.encodeTo = args[++index]
+      else if (args[0] === '--measure-file' && args[index] === '--encode-to') throw new Error('--encode-to is retired; use a qualified encode-selection request')
       else throw new Error('Unknown or repeated measurement option; use --help for usage')
     }
     // Former explicit anchored research operations retain their nonpublishing isolation
@@ -924,13 +912,13 @@ async function researchMain(args) {
       throw new Error('Reference prior and seed options require a full-file reference operation')
     if((options.fullFileReferenceCapture||options.fullFileReference)&&(options.fullFileReferenceCapture&&options.fullFileReference||options.anchoredSearch||options.jointReference||options.jointCalibrationShadow||
       options.jointPanelCapture||options.parallelSearch||options.capture||options.experiment||options.compareSolvers||
-      options.encodeTo||options.timeoutSeconds!==undefined||options.replaySeedOnly||options.qsvDiagnostic||
+      options.timeoutSeconds!==undefined||options.replaySeedOnly||options.qsvDiagnostic||
       options.grainPolicy==='remove'||process.env.TOTALITY_OPTIMSTREAM_ADAPTIVE_QUALIFICATION==='1'||process.env.TOTALITY_OPTIMSTREAM_ADAPTIVE_CALIBRATION))
       throw new Error('Full-file reference operations require the ordinary anchored filesystem policy with preserved grain and no output publication')
     if(options.captureContextEvidence&&(options.parallelSearch||options.jointPanelCapture||
       options.fullFileReference||options.jointReference||options.jointCalibrationShadow||options.grainPolicy==='remove'))
       throw new Error('--capture-context-evidence requires an isolated nonpublishing context study with preserved grain')
-    if(options.resumeContextContinuous&&(!options.captureContextEvidence||options.encodeTo||options.compareSolvers||options.capture||
+    if(options.resumeContextContinuous&&(!options.captureContextEvidence||options.compareSolvers||options.capture||
       options.experiment||options.qsvDiagnostic||options.replaySeedOnly||options.fullFileReferenceCapture))
       throw new Error('--resume-context-continuous requires isolated context evidence capture without other execution modes')
     if(options.captureContextEvidence&&!Number.isSafeInteger(options.timeoutSeconds))
@@ -957,30 +945,29 @@ async function researchMain(args) {
     if (options.jointPanelCapture && options.grainPolicy === 'remove')
       throw new Error('--joint-panel-capture requires preserved grain')
     if (options.anchoredSearch && (options.experiment || options.compareSolvers || options.capture ||
-        options.encodeTo || options.replaySeedOnly || options.qsvDiagnostic || options.expectedSourceKey ||
+        options.replaySeedOnly || options.qsvDiagnostic || options.expectedSourceKey ||
         process.env.TOTALITY_OPTIMSTREAM_ADAPTIVE_QUALIFICATION === '1' || process.env.TOTALITY_OPTIMSTREAM_ADAPTIVE_CALIBRATION))
       throw new Error('Explicit anchored studies require isolated nonpublishing measurement without comparison, capture plans, direct output or legacy calibration')
-    if (options.qsvDiagnostic && (options.capture || options.encodeTo || options.compareSolvers ||
+    if (options.qsvDiagnostic && (options.capture || options.compareSolvers ||
         options.experiment || options.replaySeedOnly || options.grainPolicy === 'remove' ||
         options.timeoutSeconds === undefined || process.env.TOTALITY_OPTIMSTREAM_ADAPTIVE_QUALIFICATION === '1' || process.env.TOTALITY_OPTIMSTREAM_ADAPTIVE_CALIBRATION))
       throw new Error('--diagnose-qsv requires a bounded isolated preserve-grain run without search, capture or publication options')
-    if (!options.encodeTo && (options.encodeTimeoutSeconds !== undefined || options.verificationTimeoutSeconds !== undefined)) throw new Error('Export timeouts require --encode-to')
     if ((options.matchedMuxOrder || options.comparisonSeedPolicy) &&
         (!options.compareSolvers || !options.matchedMuxOrder || !options.comparisonSeedPolicy))
       throw new Error('Matched mux comparison requires --compare-solvers, --matched-mux-order and --comparison-seed')
     if (options.comparisonCheckpoint && !options.compareSolvers)
       throw new Error('--comparison-checkpoint requires --compare-solvers')
     if (options.compareSolvers && (options.timeoutSeconds === undefined || options.experiment || options.grainPolicy === 'remove' ||
-        options.capture || options.encodeTo || options.replaySeedOnly ||
+        options.capture || options.replaySeedOnly ||
         process.env.TOTALITY_OPTIMSTREAM_ADAPTIVE_QUALIFICATION === '1' || process.env.TOTALITY_OPTIMSTREAM_ADAPTIVE_CALIBRATION))
       throw new Error('--compare-solvers requires bounded measurement-only search with preserved grain and no capture, publication or experiment')
     if (options.experiment) {
-      if (options.capture || options.encodeTo || options.replaySeedOnly || options.timeoutSeconds === undefined ||
+      if (options.capture || options.replaySeedOnly || options.timeoutSeconds === undefined ||
           process.env.TOTALITY_OPTIMSTREAM_ADAPTIVE_QUALIFICATION === '1' || process.env.TOTALITY_OPTIMSTREAM_ADAPTIVE_CALIBRATION)
         throw new Error('--experiment requires bounded measurement-only search without capture, publication, explicit first probe, replay seed or adaptive qualification/calibration')
     }
     if (options.replaySeedOnly) {
-      if (options.capture || options.encodeTo || options.timeoutSeconds !== undefined)
+      if (options.capture || options.timeoutSeconds !== undefined)
         throw new Error('--replay-seed-only requires ordinary unbounded measurement mode')
       options.trace ??= event => process.stderr.write(JSON.stringify({ trace: 'optimstream', ...event }) + '\n')
     }
@@ -998,8 +985,7 @@ async function researchMain(args) {
     }
     if (options.throughputCapture && options.capture.metric !== 'v1') throw new Error('Throughput capture requires v1 measurement')
     if (options.libaomNoiseModel) options.noiseDiagnostics = true
-    if (options.capture && options.encodeTo) throw new Error('Benchmark capture is measurement-only and cannot use --encode-to')
-    if (!options.encodeTo && !options.capture && !options.compareSolvers && !options.experiment &&
+    if (!options.capture && !options.compareSolvers && !options.experiment &&
         !options.replaySeedOnly && !options.qsvDiagnostic && !options.fullFileReferenceCapture &&
         !options.fullFileReference && !options.anchoredSearch && !options.outcomeTopologyPolicy &&
         !process.env.TOTALITY_OPTIMSTREAM_ADAPTIVE_QUALIFICATION && !process.env.TOTALITY_OPTIMSTREAM_ADAPTIVE_CALIBRATION)
@@ -1137,12 +1123,6 @@ async function researchMain(args) {
 }
 
 /** A complete keep-original verdict is successful; incomplete evidence is not. */
-/** Supervised callers have already acknowledged detailed candidate receipts.
- * Return each stable choice without duplicating its potentially large frontier. */
-export function boundedConsumerQualityChoices(choices) {
-  return Array.isArray(choices)?choices.map(({alternatives,...choice})=>choice):undefined
-}
-
 export function optimizationResultExitCode(result) {
   if(result.evidenceKind==='sample-to-full-quality-shadow-v1')return result.status==='shadow-evaluated'?0:2
   if(result.evidenceKind==='bounded-context-study')return result.partial?2:0

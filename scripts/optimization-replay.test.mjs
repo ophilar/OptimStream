@@ -15,7 +15,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { withPolicy, replayOptimizationEvidence, replayOptimizationFixture, replayOptimStreamBenchmark, replayOptimStreamCapture, replaySingleFamilyBenchmark, replayOptimStreamStopping, replayOptimStreamSeed, compareOptimStreamSeedPolicies, boundedConsumerQualityChoices, optimizationResultExitCode, verifyOutputTerminal, encodingCapabilityScope } from './optimization-replay.mjs'
+import { withPolicy, replayOptimizationEvidence, replayOptimizationFixture, replayOptimStreamBenchmark, replayOptimStreamCapture, replaySingleFamilyBenchmark, replayOptimStreamStopping, replayOptimStreamSeed, compareOptimStreamSeedPolicies, optimizationResultExitCode, verifyOutputTerminal, encodingCapabilityScope } from './optimization-replay.mjs'
 
 test('built-in CUDA scorer preserves ordinary packet accounting and observation scope, explicit sampling experiments do not', async () => {
   const previous = process.env.OPTIMSTREAM_VMAFX_BACKEND
@@ -1275,22 +1275,20 @@ test('supervised request cancels when its caller closes stdin', () => {
   } finally { rmSync(directory, { recursive: true, force: true }) }
 })
 
-test('retained review requests require source-bound explicit review constraints and prohibit publication', () => {
+test('retained review requests require source identity and prohibit publication', () => {
   const directory = mkdtempSync(path.join(os.tmpdir(), 'optimstream-review-contract-'))
   try {
     const sourcePath = path.join(directory, 'source.mkv')
     const request = { protocolVersion: 2, sourcePath, reviewDirectory: directory, targetCodec: 'av1',
-      expectedSourceKey: '0'.repeat(64), videoRateCeiling: 1000 }
+      expectedSourceKey: '0'.repeat(64) }
     for (const bad of [
       { ...request, expectedSourceKey: undefined },
-      { ...request, targetCodec: undefined },
-      { ...request, videoRateCeiling: undefined },
+      { ...request, videoRateCeiling: 1000 },
       { ...request, outputPath: path.join(directory, 'output.mkv') },
     ]) {
       const result = runStandalone(['--request', '-'], { input: JSON.stringify(bad) })
       assert.equal(result.status, 1, result.stderr)
       assert.equal(requestErrorEnvelope.parse(JSON.parse(result.stdout)).error.kind, 'invalid-request')
-      assert.match(JSON.parse(result.stdout).error.message, /Review samples require/)
     }
     // A valid-shaped request still has to match its local source identity before it
     // creates any retained artifacts or starts media probing.
@@ -1353,7 +1351,7 @@ test('experiment manifests reject unknown components, unbounded search and outpu
     const publish = runResearch(['--measure-file', input, '--experiment', manifest, '--timeout-seconds', '10',
       '--encode-to', path.join(temp, 'output.mkv')])
     assert.equal(publish.status, 1)
-    assert.match(publish.stderr, /requires bounded measurement-only search/)
+    assert.match(publish.stderr, /qualified encode-selection request/)
     assert.equal(existsSync(path.join(temp, 'output.mkv')), false)
     writeFileSync(manifest, JSON.stringify({ sampling: 'native', solverKind: 'lexicographic' }))
     const conflict = runResearch(['--measure-file', input, '--experiment', manifest, '--timeout-seconds', '10'])
@@ -1404,7 +1402,7 @@ test('standalone --encode-to does not overwrite an existing path even before pro
     const result = runResearch(['--measure-file', input, '--encode-to', output])
     assert.equal(result.status, 1)
     assert.equal(result.stdout, '')
-    assert.match(result.stderr, /refusing to overwrite/)
+    assert.match(result.stderr, /qualified encode-selection request/)
     assert.equal(readFileSync(output, 'utf8'), 'keep this output intact')
     assert.deepEqual(readdirSync(temp).sort(), ['existing.mkv', 'input.mkv'])
   } finally {
@@ -1701,12 +1699,14 @@ test('public file CLI scans and samples its explicit input without writing media
       env, timeout: 120_000, input: JSON.stringify({
         protocolVersion: 2, sourcePath: fixture, expectedSourceKey: expected.key,
         reviewDirectory: nested, targetCodec: 'hevc', encoderPolicy: 'software',
-        videoRateCeiling: original.length / 2, timeoutSeconds: 30,
+        timeoutSeconds: 30,
       }),
     })
-    retainSyntheticReceipt('legacy-review',review)
+    retainSyntheticReceipt('canonical-review',review)
     assert.ok([0, 2].includes(review.status), review.stderr)
     const retained = JSON.parse(review.stdout).report
+    assert.equal(retained.solverKind,'anchored-replacement-experimental')
+    assert.doesNotThrow(()=>validateAnchoredDiscoveryReport(retained,expected.key))
     assert.equal(retained.measurementCache.reused, 0)
     assert.equal(retained.sampledSavingsPruning, false)
     const events = review.stderr.split(/\r?\n/).filter(line => line.startsWith('{"protocolVersion":2,"event":"review-')).map(line => JSON.parse(line))
@@ -2754,10 +2754,10 @@ test('standalone export timeout options require output and positive bounded inte
   for (const flag of ['--encode-timeout-seconds', '--verification-timeout-seconds']) {
     const noOutput = runResearch(['--measure-file', path.resolve('fixture.mkv'), flag, '600'])
     assert.notEqual(noOutput.status, 0)
-    assert.match(noOutput.stderr, /Export timeouts require --encode-to/)
+    assert.match(noOutput.stderr, /Export budgets require a qualified encode-selection request/)
     const invalid = runResearch(['--measure-file', path.resolve('fixture.mkv'), '--encode-to', path.resolve('output.mkv'), flag, '0'])
     assert.notEqual(invalid.status, 0)
-    assert.match(invalid.stderr, /requires an integer between 1 and 86400/)
+    assert.match(invalid.stderr, /qualified encode-selection request/)
   }
 })
 
@@ -2770,7 +2770,7 @@ test('solver comparison requires a bounded isolated measurement-only operation',
   ]) {
     const result = runResearch(['--measure-file', source, ...args])
     assert.notEqual(result.status, 0)
-    assert.match(result.stderr, /--compare-solvers requires bounded measurement-only search/)
+    assert.match(result.stderr, /--compare-solvers requires bounded measurement-only search|qualified encode-selection request/)
   }
 })
 
@@ -2898,7 +2898,7 @@ test('explicit context study retains isolation and refuses output or ordinary so
   ]){
     const result=runResearch(['--measure-file',input,'--capture-context-evidence','--timeout-seconds','10',...conflict])
     assert.notEqual(result.status,0)
-    assert.match(result.stderr,/Explicit anchored studies require isolated nonpublishing measurement/)
+    assert.match(result.stderr,/Explicit anchored studies require isolated nonpublishing measurement|qualified encode-selection request/)
   }
 })
 
@@ -2979,16 +2979,6 @@ test('exact prior completed output rejection blocks only identical staged execut
     assert.equal(exactRejectedOutput(policy,candidate,current,plan,[{approval,feedback:{...feedback,outputObservation:undefined}}]),undefined)
   })
 })
-
-test('supervised choice summaries retain selected evidence without duplicating alternatives',()=>{
-  const choices=[{profile:'balanced',status:'available',candidate:{quality:25},selectionReceipt:{version:1},alternatives:[{quality:24}]},
-    {profile:'transparent',status:'measurement_incomplete',reason:'insufficient-profile-measurements'}]
-  assert.deepEqual(boundedConsumerQualityChoices(choices),[
-    {profile:'balanced',status:'available',candidate:{quality:25},selectionReceipt:{version:1}},choices[1]])
-  assert.equal(choices[0].alternatives.length,1)
-  assert.equal(boundedConsumerQualityChoices(undefined),undefined)
-})
-
 
 test('native cache paths use the platform conventions and absolute XDG roots', () => {
   assert.equal(nativeOptimStreamCacheDirectory('win32', { LOCALAPPDATA: 'C:\\local' }, 'C:\\home'), 'C:\\local\\OptimStream\\Cache')

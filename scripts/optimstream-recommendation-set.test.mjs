@@ -6,7 +6,7 @@ import { test } from 'node:test'
 import { matchedQualityFidelityContext, controlContrastAuditProgress } from './optimization-measure-synthetic.mjs'
 import { evaluateJointGaussianPayoff } from '@fluxcommon/optimization'
 import { planColdTemporalContextPilot, parseTemporalContextFrameHashes, sameTemporalContextFrames, pairTemporalContextTrial, summarizeMatchedContextEvidence, observeMatchedContextCorpus, fullFileCalibrationPolicyScope, boundFullFileQualificationScope, installFullFileCalibration, assignFullFileCalibrationCohort, registerFullFileCalibrationPlan, collectFullFileCalibrationTrajectory, calibratedPanelEconomicHeadroom, calibratedFullFileEconomicHeadroom, evaluateFullFileApproval, evaluateAuditedStagingApproval, resolveCalibratedCardinality, applyCalibratedCardinality, captureFullFileReference, createFullFileReferenceObserver, assembleFullFileCalibration, resolveFullFileCalibration, canonicalPriorSourceKeys, assertReferenceTrainingContext, evaluateResearchAuditStop, assembleJointReferenceCalibration, usesIsolatedJointEvidence, createJointReferenceObserver, evaluateLiveJointEpoch, evaluateJointDecisionEnvelope, calibrateJointDecisionResolution, replayJointDecision, replayJointCatalogueTrajectory } from './optimstream-adaptive-calibration.mjs'
-import { evaluateOutputContinuation, shadowQualificationChoice, linkedFidelityOutputEvidence, priceAuditCompletion, priceProbeAuditCompletion, priceRefinementAuditCompletion, refinementContinuationHistory, priceJointAuditReveal, priceJointAcquisitionCompletion, priceAdaptiveAuditReveal, outputRevealUtility, estimateOutputOpportunityRate, stagedOutputScenarios, priceStagedOutputAction, fidelityTransferGeometry, fidelityPairSupport, historicalFidelityPairs, modelMatchedOutputErrors, expectedGainWithMatchedOutputErrors, matchedOutputContextPairs, provisionalRecommendationSet, isFeasibleAnchoredRecommendation, summarizeRecommendationProjection, summarizeMeasuredActionDomain, createMeasuredSubsetRefinement, compatibleRefinedKeys, createNestedFidelityProgression, chooseConcurrentScoreCapacity, summarizeConcurrentActionDomain, accumulatePairedDiscrepancy, completedOutputDiscrepancies, widenWithPairedDiscrepancy, evaluateJointActionEconomics, jointEconomicStopReceipt, jointSearchCompletion, preferredProbeAcquisition, measuredAuditPair, estimateConcurrentRecommendationPair, planConcurrentQuadratureRefinement, estimateConcurrentBatchCost, selectRecommendationAction, nominateAuditReplacementPool, nominateBoundaryFidelityBootstrap, measureBatchMarginalUtility, matchedRecommendationPanelEvidence, boundJointRecommendationGap, estimateFidelityAction, estimateJointFidelityAction, nominateConcurrentRefinement, buildMixedMeasuredActionPanel, summarizeMixedConcurrentDomain, summarizeProbeMeasuredConcurrentDomain, combineConcurrentActionDomains, matchedFidelityFrameEvidence, measuredFidelityPair, recommendationQuality, recommendationVideoRate, recommendationEncodeEffort, measuredRecommendationPoints, selectAnchoredRecommendationSet, measuredRecommendationSet, prepareAnchoredReplacementGain, prepareJointQualityDiscovery, measureMarginalUtility, estimateMarginalUtilityRate, estimateTitleMarginalUtilityRate, estimatedEconomicBound } from '../src/main/services/OptimStreamRecommendationSet.mjs'
+import { evaluateOutputContinuation, shadowQualificationChoice, linkedFidelityOutputEvidence, priceAuditCompletion, priceProbeAuditCompletion, priceRefinementAuditCompletion, refinementContinuationHistory, priceJointAuditReveal, priceJointAcquisitionCompletion, priceAdaptiveAuditReveal, outputRevealUtility, estimateOutputOpportunityRate, stagedOutputScenarios, priceStagedOutputAction, fidelityTransferGeometry, fidelityPairSupport, historicalFidelityPairs, modelMatchedOutputErrors, expectedGainWithMatchedOutputErrors, matchedOutputContextPairs, provisionalRecommendationSet, isFeasibleAnchoredRecommendation, summarizeRecommendationProjection, summarizeMeasuredActionDomain, createMeasuredSubsetRefinement, compatibleRefinedKeys, createNestedFidelityProgression, chooseConcurrentScoreCapacity, summarizeConcurrentActionDomain, accumulatePairedDiscrepancy, completedOutputDiscrepancies, widenWithPairedDiscrepancy, evaluateJointActionEconomics, jointEconomicStopReceipt, jointSearchCompletion, preferredProbeAcquisition, measuredAuditPair, estimateConcurrentBatchCost, selectRecommendationAction, nominateAuditReplacementPool, nominateBoundaryFidelityBootstrap, measureBatchMarginalUtility, matchedRecommendationPanelEvidence, boundJointRecommendationGap, estimateFidelityAction, estimateJointFidelityAction, nominateConcurrentRefinement, buildMixedMeasuredActionPanel, summarizeMixedConcurrentDomain, summarizeProbeMeasuredConcurrentDomain, combineConcurrentActionDomains, matchedFidelityFrameEvidence, measuredFidelityPair, recommendationQuality, recommendationVideoRate, recommendationEncodeEffort, measuredRecommendationPoints, selectAnchoredRecommendationSet, measuredRecommendationSet, prepareAnchoredReplacementGain, prepareJointQualityDiscovery, measureMarginalUtility, estimateMarginalUtilityRate, estimateTitleMarginalUtilityRate, estimatedEconomicBound } from '../src/main/services/OptimStreamRecommendationSet.mjs'
 import { estimateJointOutcomeCorrelation, estimateJointOutcomeCovariance, evaluateJointPosteriorHypervolumePayoff, prepareJointPosteriorHypervolumePayoff, compareJointPosteriorPayoffReplay } from '../src/main/services/OptimStreamRecommendationSet.mjs'
 
 const p = (key, mean, p5, savings, effort) => ({ key, mean, p5, savings, effort })
@@ -1529,20 +1529,7 @@ test('final quality admission reselects all pooled passing alternatives and catc
  for(const row of failed)progress.set(candidateEncodingKey(row),{complete:false,rejected:true})
  assert.equal(progressiveAuditHasPendingWork(reserveArgs),false)
 })
-test('joint pair value removes redundant utility and learns batch cost',()=>{
- const points=[{key:'base',mean:.9,p5:.9,savings:.1}]
- const action=(key,mean,p5,rate,sd=0)=>({key,channels:[{mean,sd},{mean:p5,sd},{mean:Math.log(rate),sd}]})
- const a=action('a',.8,.8,.4),b=action('b',.8,.8,.4)
- const same=estimateConcurrentRecommendationPair(points,a,b,{savingsScale:1})
- assert.ok(same.firstGain>0)
- assert.ok(Math.abs(same.pairGain-same.firstGain)<1e-12)
- const c=action('c',.7,.7,.1)
- const complement=estimateConcurrentRecommendationPair(points,a,c,{savingsScale:1})
- assert.ok(complement.pairGain>Math.max(complement.firstGain,complement.secondGain))
- assert.equal(complement.scenarios,64)
- assert.equal(complement.optimalityCertified,false)
- assert.equal(estimateConcurrentRecommendationPair(points,a,a,{savingsScale:1}),undefined)
- assert.equal(estimateConcurrentRecommendationPair(points,a,c,{savingsScale:1,effortReference:2}),undefined)
+test('measured batch cost remains empirical',()=>{
  assert.equal(estimateConcurrentBatchCost(2,3,[]).costSeconds,3)
  assert.equal(estimateConcurrentBatchCost(2,3,[]).evidence,'hypothetical-full-overlap')
  const learned=estimateConcurrentBatchCost(2,3,[{elapsedMs:4000,predictedMaxMs:2000},{elapsedMs:6000,predictedMaxMs:3000}])
@@ -2072,21 +2059,27 @@ test('concurrent action coverage prices all device pairs and capacities without 
   const history=new Map([[key('a','b'),[receipt(1,1000),receipt(2,500)]],
     [key('a','c'),[receipt(1,1000),receipt(2,1000)]],
     [key('b','c'),[receipt(1,1000),receipt(2,1000)]]])
-  const complete=summarizeConcurrentActionDomain(devices,history,2,true)
+  const complete=summarizeConcurrentActionDomain(devices,history,2,true,true)
   assert.equal(complete.complete,true)
   assert.equal(complete.pending,220000)
   assert.equal(complete.priced,220000)
   assert.equal(complete.minimumCostSeconds,2)
   const cold=new Map(history);cold.delete(key('a','b'))
-  const partial=summarizeConcurrentActionDomain(devices,cold,2,true)
+  const partial=summarizeConcurrentActionDomain(devices,cold,2,true,true)
   assert.equal(partial.complete,false)
   assert.equal(partial.priced,180000)
   assert.equal(partial.unresolved.length,2)
-  assert.equal(summarizeConcurrentActionDomain([{...devices[0],priced:99},...devices.slice(1)],history,2,true).complete,false)
-  assert.equal(summarizeConcurrentActionDomain([devices[0]],history,2,true).pending,0)
-  assert.equal(summarizeConcurrentActionDomain([devices[0]],history,2,true).complete,true)
-  assert.equal(summarizeConcurrentActionDomain(undefined,history,2,true).complete,false)
-  assert.equal(summarizeConcurrentActionDomain(undefined,history,2,false).complete,true)
+  assert.equal(summarizeConcurrentActionDomain([{...devices[0],priced:99},...devices.slice(1)],history,2,true,true).complete,false)
+  assert.equal(summarizeConcurrentActionDomain([devices[0]],history,2,true,true).pending,0)
+  assert.equal(summarizeConcurrentActionDomain([devices[0]],history,2,true,true).complete,true)
+  assert.equal(summarizeConcurrentActionDomain(undefined,history,2,true,true).complete,false)
+  assert.equal(summarizeConcurrentActionDomain(undefined,history,2,false,true).complete,true)
+  const unavailable=summarizeConcurrentActionDomain(devices,history,2,true,false)
+  assert.equal(unavailable.pending,220000)
+  assert.equal(unavailable.priced,0)
+  assert.equal(summarizeConcurrentActionDomain([],history,2,true,false).complete,true)
+  assert.equal(unavailable.complete,false)
+  assert.ok(unavailable.unresolved.every(row=>row.reason==='missing-compatible-joint-posterior'))
 })
 
 test('known opportunity cost still permits necessary cold action learning below the priced continuation rate',()=>{
@@ -2208,32 +2201,6 @@ test('only explicitly activated compatible audited-panel adequacy tightens econo
   assert.equal(calibratedPanelEconomicHeadroom({...evaluation,statisticallyAdequate:false},true),undefined)
   assert.equal(calibratedPanelEconomicHeadroom({...evaluation,gapWithNumericalError:NaN},true),undefined)
   assert.equal(calibratedPanelEconomicHeadroom({...evaluation,gapWithNumericalError:1.1},true),undefined)
-})
-
-test('posterior pair precision is cost-adaptive and degenerate outcomes are combined exactly',()=>{
-  const points=[{key:'base',mean:.9,p5:.9,savings:.1}]
-  const action=(key,sd)=>({key,channels:[{mean:.85,sd},{mean:.84,sd},{mean:Math.log(.5),sd}]})
-  const a=action('a',0),b=action('b',0)
-  const coarse=estimateConcurrentRecommendationPair(points,a,b,{savingsScale:1})
-  const fine=estimateConcurrentRecommendationPair(points,a,b,{savingsScale:1,quadratureOrder:3})
-  assert.equal(coarse.evaluations,3)
-  assert.equal(fine.evaluations,3)
-  assert.equal(coarse.pairGain,fine.pairGain)
-  assert.equal(planConcurrentQuadratureRefinement(coarse,a,b,{elapsedSeconds:.01,opportunityRate:.1}),undefined)
-  const c=action('c',.03),d=action('d',.04)
-  const estimate=estimateConcurrentRecommendationPair(points,c,d,{savingsScale:1})
-  const refinement=planConcurrentQuadratureRefinement(estimate,c,d,{elapsedSeconds:.001,opportunityRate:.01})
-  assert.equal(refinement.admitted,true)
-  assert.equal(refinement.quadratureOrder,3)
-  assert.equal(refinement.maximumEvaluations,783)
-  assert.equal(planConcurrentQuadratureRefinement(estimate,c,d,{elapsedSeconds:1,opportunityRate:1}).admitted,false)
-  assert.equal(planConcurrentQuadratureRefinement(estimate,c,d,{elapsedSeconds:.001,opportunityRate:.01,remainingSeconds:.00001}).admitted,false)
-  assert.equal(planConcurrentQuadratureRefinement(estimate,c,d,{elapsedSeconds:.001}),undefined)
-  const refined=estimateConcurrentRecommendationPair(points,c,d,{savingsScale:1,quadratureOrder:3})
-  assert.equal(refined.quadratureOrder,3)
-  assert.ok(Number.isFinite(refined.pairGain))
-  assert.equal(refined.optimalityCertified,false)
-  assert.equal(estimateConcurrentRecommendationPair(points,c,d,{savingsScale:1,quadratureOrder:4}),undefined)
 })
 
 test('weighted tuning projection drives quality, savings and effort while raw audit receipts stay physical',()=>{
@@ -2613,13 +2580,13 @@ test('stage-pipelined acquisition counts same-device and mixed CPU/GPU pairs wit
   const devices=[{gpuId:'g',pending:3,priced:3,minimumCostSeconds:2},{gpuId:null,pending:2,priced:2,minimumCostSeconds:4}]
   const history=new Map([['["g","g"]',[{elapsedMs:3000,predictedMaxMs:2000,scoreCapacity:1}]],
     ['["g",null]',[{elapsedMs:6000,predictedMaxMs:4000,scoreCapacity:1}]]])
-  const complete=summarizeConcurrentActionDomain(devices,history,1,true,true)
+  const complete=summarizeConcurrentActionDomain(devices,history,1,true,true,true)
   assert.equal(complete.pending,9)
   assert.equal(complete.priced,9)
   assert.equal(complete.minimumCostSeconds,3)
   assert.equal(complete.complete,true)
-  assert.equal(summarizeConcurrentActionDomain(devices,new Map(),1,true,true).complete,false)
-  assert.equal(summarizeConcurrentActionDomain([{...devices[1]}],new Map(),1,true,true).pending,0)
+  assert.equal(summarizeConcurrentActionDomain(devices,new Map(),1,true,true,true).complete,false)
+  assert.equal(summarizeConcurrentActionDomain([{...devices[1]}],new Map(),1,true,true,true).pending,0)
 })
 
 
@@ -2839,13 +2806,17 @@ test('mixed probe and measured action use weighted joint outcomes without pre-ob
  const history=new Map([['["g","g"]',[{elapsedMs:1500,predictedMaxMs:1000,scoreCapacity:1}]]])
  const probes=[{gpuId:'g',pending:10,priced:10,minimumCostSeconds:1}]
  const measured=[{key:'a',gpuId:'g',costSeconds:2},{key:'b',gpuId:'g',costSeconds:3}]
- const domain=summarizeProbeMeasuredConcurrentDomain(probes,measured,history,1,true,true)
+ const domain=summarizeProbeMeasuredConcurrentDomain(probes,measured,history,1,true,true,true)
+ const unpriced=summarizeProbeMeasuredConcurrentDomain(probes,measured,history,1,true,false,true)
+ assert.equal(unpriced.pending,domain.pending)
+ assert.equal(unpriced.priced,0)
+ assert.equal(unpriced.complete,false)
  assert.equal(domain.pending,20)
  assert.equal(domain.priced,20)
  assert.equal(domain.minimumCostSeconds,3)
  assert.equal(domain.complete,true)
- assert.equal(summarizeProbeMeasuredConcurrentDomain(probes,measured,new Map(),1,true,true).complete,false)
- assert.equal(summarizeProbeMeasuredConcurrentDomain(probes,measured,history,1,true,false).pending,0)
+ assert.equal(summarizeProbeMeasuredConcurrentDomain(probes,measured,new Map(),1,true,true,true).complete,false)
+ assert.equal(summarizeProbeMeasuredConcurrentDomain(probes,measured,history,1,true,true,false).pending,0)
 })
 
 
