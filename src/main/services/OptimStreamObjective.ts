@@ -854,7 +854,8 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
   const resolvedRecommendationPoints=resolveEquivalentPoints(recommendationPoints)
   const jointReplacementPoints=jointAdmittedPoints.length===recommendationPoints.length?resolvedRecommendationPoints:resolveEquivalentPoints(jointAdmittedPoints)
   const jointPayoffAcquisition=policy.jointPayoffIntegration?.mode==='acquisition'
-  const gatedAcquisition=jointPayoffAcquisition&&!!policy.primaryQualityGate
+  const gatedAcquisition=!!policy.primaryQualityGate&&(jointPayoffAcquisition||(!policy.jointPayoffIntegration&&policy.recommendationAcquisition===true))
+  const useJointPayoff=jointPayoffAcquisition||gatedAcquisition
   // Before the first high-tier observation, the conditional lower-tier
   // admission has no eligible savings reference. Use the existing actual gate,
   // not a raw structural frontier whose improvements cannot qualify.
@@ -1485,7 +1486,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
         const omit=firstAdmissibleDiscovery&&upperRate!==undefined&&Number.isFinite(bestQualityRate)&&bestQualityRate>0&&
           gamma!==undefined&&gamma>=0&&upperRate*(1+gamma)<bestQualityRate*(1-gamma)
         if(omit)firstAdmissionPricing.boundedNumericalOmissions++
-        const jointPayoffShadow = !omit&&(jointPayoffAcquisition||firstAdmissibleDiscovery)
+        const jointPayoffShadow = !omit&&(useJointPayoff||firstAdmissibleDiscovery)
           ? buildJointPayoffShadow(encodingKey, discoveryChannels, probeSeconds, 'quality-discovery',undefined,primaryChannels) : undefined
         if(firstAdmissibleDiscovery&&!omit){
           if(jointPayoffShadow)firstAdmissionPricing.evaluated++
@@ -1496,7 +1497,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
           // comparison against an invented materiality reference.
           ? (resolution && jointPayoffShadow.replayInputs.baselinePoints.length ? jointPayoffShadow.expectedMeaningfulGain : jointPayoffShadow.expectedRawGain)
           : undefined
-        const gain = jointGain ?? (firstAdmissibleDiscovery||jointPayoffAcquisition&&policy.primaryQualityGate?undefined:expectedGainWithMatchedOutputErrors(matchedOutputError,
+        const gain = jointGain ?? (firstAdmissibleDiscovery||gatedAcquisition?undefined:expectedGainWithMatchedOutputErrors(matchedOutputError,
           discoveryChannels,
           axes => jointQuality.expectedGain(axes[0], axes[1], axes[2])))
         discoveryUtilityMs += performance.now() - discoveryStartedAt
@@ -1506,7 +1507,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
           if (perSecond > bestQualityRate) {
             bestQualityRate = perSecond
             const candidateProposal = proposal()
-            if (!jointPayoffAcquisition&&!firstAdmissibleDiscovery) qualityShadow = () => buildJointPayoffShadow(encodingKey, discoveryChannels, probeSeconds, 'quality-discovery',undefined,primaryChannels)
+            if (!useJointPayoff&&!firstAdmissibleDiscovery) qualityShadow = () => buildJointPayoffShadow(encodingKey, discoveryChannels, probeSeconds, 'quality-discovery',undefined,primaryChannels)
             bestQuality = { ...candidateProposal, gainPerSecond: perSecond,
               ...(candidateProposal.prediction && qualityFrontierKey && recommendationBasis ? {
                 prediction: { ...candidateProposal.prediction, qualityDiscoveryAcquisition: {
@@ -1550,23 +1551,25 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
           widen(rate, residual?.logRate, 'survival'),
           ...(replacement.effortReference === undefined ? [] : [widen(encode!, residual?.logEncodeEffort, 'survival')]),
         ]
-        // Joint posterior payoff is shadow-only by default. Explicit
-        // acquisition mode uses this same payoff for ranking; stopping remains
-        // governed by the existing shadow-only stopping policy.
+        // Primary-gated replacement acquisition must use the exact joint
+        // payoff for ordinary ranking as well as explicit acquisition mode.
+        // Missing joint evidence remains unpriced below; it must not fall
+        // through to a different marginal objective.
         const replacementStartedAt = performance.now()
-        const jointPayoffShadow = jointPayoffAcquisition
+        const useJointReplacementPayoff = useJointPayoff
+        const jointPayoffShadow = useJointReplacementPayoff
           ? buildJointPayoffShadow(encodingKey, acquisitionChannels, probeSeconds, 'anchored-replacement', replacement.effortReference,primaryChannels) : undefined
         const jointGain = jointPayoffShadow
           ? (resolution ? jointPayoffShadow.expectedMeaningfulGain : jointPayoffShadow.expectedRawGain)
           : undefined
-        const gain = jointGain ?? (jointPayoffAcquisition&&policy.primaryQualityGate?undefined:(expectedGainWithMatchedOutputErrors(matchedOutputError, acquisitionChannels,
+        const gain = jointGain ?? (useJointReplacementPayoff&&policy.primaryQualityGate?undefined:(expectedGainWithMatchedOutputErrors(matchedOutputError, acquisitionChannels,
           axes => replacement.expectedGain(axes)) ?? replacement.expectedGain(acquisitionChannels)) * cap / scope.sourceRate)
         replacementUtilityMs += performance.now() - replacementStartedAt
         const perSecond = gain===undefined?undefined:gain * (jointGain === undefined ? materialPayoffFactor : 1) * Math.exp(logFinish) / probeSeconds
         if(materialImprovementProbability!==undefined&&perSecond!==undefined)observeMaterialRate(replacementMaterialRates,perSecond)
         if (gain!==undefined&&perSecond!==undefined&&perSecond > bestReplacementRate) {
           const choice = proposal()
-          if (!jointPayoffAcquisition) replacementShadow = () => buildJointPayoffShadow(encodingKey, acquisitionChannels, probeSeconds, 'anchored-replacement', replacement.effortReference,primaryChannels)
+          if (!useJointReplacementPayoff) replacementShadow = () => buildJointPayoffShadow(encodingKey, acquisitionChannels, probeSeconds, 'anchored-replacement', replacement.effortReference,primaryChannels)
           bestReplacementRate = perSecond
           bestReplacement = { ...choice, gainPerSecond: perSecond, prediction: choice.prediction && {
             ...choice.prediction, recommendationAcquisition: { axes: replacement.axes, effortReference: replacement.effortReference,
@@ -2005,7 +2008,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
     // Evaluate it once, after ranking, unless joint payoff actually drives acquisition.
     const stopping = policy.activateStopping === true && stop && bound && scale !== undefined &&
       !policy.jointActionAcquisition && !policy.concurrentAcquisition
-    if (!stopping && !jointPayoffAcquisition && chosen?.prediction) {
+    if (!stopping && !useJointPayoff && chosen?.prediction) {
       const started = performance.now()
       if (chosen === bestQuality && chosen.prediction.qualityDiscoveryAcquisition) {
         const receipt = qualityShadow?.()

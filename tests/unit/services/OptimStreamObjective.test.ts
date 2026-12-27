@@ -1826,6 +1826,40 @@ it('binds the live joint-payoff baseline to whole-file savings with retained str
   expect(replay?.baselinePoints.find(row=>row.key===candidateEncodingKey(b))?.savings).toBeCloseTo(.2)
 })
 
+it('uses exact joint payoff for ordinary symmetric-filtered primary-gated discovery', () => {
+  const a = point('p5', 20), d = point('p5', 22), e = point('p5', 23), f = point('p5', 24), b = point('p5', 25), c = point('p5', 27), candidate = point('p5', 30)
+  const rows = [
+    measured(a, { outputBytes: 40, vmafMean: 97, vmafP5: 94,
+      pooledStructuralVmaf: { frames: 24, vmafMean: 99, vmafP5: 98 }, encodingDurationMs: 3000 }),
+    measured(d, { outputBytes: 50, vmafMean: 96, vmafP5: 93,
+      pooledStructuralVmaf: { frames: 24, vmafMean: 98, vmafP5: 97 }, encodingDurationMs: 2800 }),
+    measured(e, { outputBytes: 55, vmafMean: 95.5, vmafP5: 92.5,
+      pooledStructuralVmaf: { frames: 24, vmafMean: 98.5, vmafP5: 96.5 }, encodingDurationMs: 2700 }),
+    measured(f, { outputBytes: 58, vmafMean: 95.2, vmafP5: 92.2,
+      pooledStructuralVmaf: { frames: 24, vmafMean: 98.2, vmafP5: 96.2 }, encodingDurationMs: 2600 }),
+    measured(b, { outputBytes: 60, vmafMean: 94, vmafP5: 91,
+      pooledStructuralVmaf: { frames: 24, vmafMean: 100, vmafP5: 100 }, encodingDurationMs: 3000 }),
+    measured(c, { outputBytes: 45, vmafMean: 93, vmafP5: 89,
+      pooledStructuralVmaf: { frames: 24, vmafMean: 97, vmafP5: 95 }, encodingDurationMs: 2500 }),
+  ]
+  const result = solveOptimStreamProbe([a, d, e, f, b, c, candidate], [candidate], rows,
+    rows.map(point => ({ point, probeMs: 1000 })), 80, undefined, false,
+    createOptimStreamPosteriorCache(), [], {
+      history: [], metricModel: 'vmaf_v1.0.16_3d0h',
+      recommendationQualityBasis: 'symmetric-filtered', recommendationAcquisition: true,
+      primaryQualityGate: { vmafMean: 95, vmafP5: 92 },
+      recommendationSource: { sourceRate: 100, retainedRate: 20 },
+      economics: { sourceDurationSeconds: 10 },
+    })
+  const receipt = result?.prediction?.qualityDiscoveryAcquisition?.jointPayoffShadow
+  expect(result?.prediction?.recommendationAcquisition).toBeUndefined()
+  expect(receipt?.replayInputs?.primaryQualityGate).toEqual({ vmafMean: 95, vmafP5: 92 })
+  expect(receipt?.replayInputs?.baselinePoints.map(row => row.key)).not.toContain(candidateEncodingKey(b))
+  expect(receipt?.replayInputs?.baselinePoints.map(row => row.key)).not.toContain(candidateEncodingKey(c))
+  expect(receipt?.replayInputs?.costSeconds).toBeGreaterThan(0)
+  expect(result?.prediction?.qualityDiscoveryAcquisition?.expectedGain).toBe(receipt?.expectedMeaningfulGain ?? receipt?.expectedRawGain)
+})
+
 it('evaluates joint-payoff shadow only for the dispatched forecast, without changing its ranking', () => {
   const a = point('p5', 20), b = point('p5', 25)
   const alternatives = [22, 27, 30, 34].map(quality => point('p5', quality))
