@@ -1001,17 +1001,34 @@ export function createOptimStreamObservationStore(directory: string, options: Op
       isFinitePositive(r.costSeconds) && [r.before,r.after].every(v => Number.isFinite(v) && v >= 0 && v <= 1) &&
       Number.isFinite(r.gain) && Number.isFinite(r.gainPerSecond) &&
       r.gain === r.after - r.before && r.gainPerSecond === r.gain / r.costSeconds)
-  const upsertMarginalUtilityTrajectory = async (scope: string, row: MarginalUtilityTrajectory) => {
+  type MarginalUtilityTrajectoryDisposition = 'inserted' | 'extended' | 'finalized' | 'unchanged' | 'incompatible'
+  const sameMarginalUtilityReceipt = (a: MarginalUtilityTrajectory['receipts'][number], b: MarginalUtilityTrajectory['receipts'][number]) =>
+    a.phase === b.phase && a.effortReference === b.effortReference && a.before === b.before && a.after === b.after &&
+    a.costSeconds === b.costSeconds && a.gain === b.gain && a.gainPerSecond === b.gainPerSecond
+  const upsertMarginalUtilityTrajectory = async (scope: string, row: MarginalUtilityTrajectory): Promise<{ disposition: MarginalUtilityTrajectoryDisposition }> => {
     if (!SHA256.test(scope) || !validTrajectory(row)) throw new Error('Invalid marginal utility trajectory')
-    await withDatabase(db => {
-      db.prepare(`INSERT INTO marginal_utility_trajectories VALUES (?,?,?,?,?)
-        ON CONFLICT(scope,source_key) DO UPDATE SET complete=excluded.complete,
-        receipt_count=excluded.receipt_count,payload=excluded.payload
-        WHERE excluded.complete > marginal_utility_trajectories.complete OR
-        (excluded.complete = marginal_utility_trajectories.complete AND
-         excluded.receipt_count > marginal_utility_trajectories.receipt_count)`)
-        .run(scope,row.sourceKey,Number(row.complete),row.receipts.length,JSON.stringify(row))
-    })
+    return withDatabase(db => db.transaction((): { disposition: MarginalUtilityTrajectoryDisposition } => {
+      const stored = db.prepare<[string, string], { payload: string }>(
+        'SELECT payload FROM marginal_utility_trajectories WHERE scope=? AND source_key=?').get(scope, row.sourceKey)
+      if (!stored) {
+        db.prepare('INSERT INTO marginal_utility_trajectories VALUES (?,?,?,?,?)')
+          .run(scope, row.sourceKey, Number(row.complete), row.receipts.length, JSON.stringify(row))
+        return { disposition: 'inserted' }
+      }
+      const existing: MarginalUtilityTrajectory = JSON.parse(stored.payload)
+      if (!validTrajectory(existing) || existing.sourceKey !== row.sourceKey) throw new Error('Invalid stored marginal utility trajectory')
+      const commonLength = Math.min(existing.receipts.length, row.receipts.length)
+      const compatible = existing.receipts.slice(0, commonLength).every((receipt, index) => sameMarginalUtilityReceipt(receipt, row.receipts[index]))
+      if (!compatible) return { disposition: 'incompatible' }
+      // Finalized trajectories are immutable; only exact replays are idempotent.
+      if (existing.complete) return { disposition: 'unchanged' }
+      if (row.receipts.length < existing.receipts.length)
+        return { disposition: 'unchanged' }
+      if (row.receipts.length === existing.receipts.length && row.complete === existing.complete) return { disposition: 'unchanged' }
+      db.prepare(`UPDATE marginal_utility_trajectories SET complete=?,receipt_count=?,payload=? WHERE scope=? AND source_key=?`)
+        .run(Number(row.complete), row.receipts.length, JSON.stringify(row), scope, row.sourceKey)
+      return { disposition: row.complete ? 'finalized' : 'extended' }
+    })())
   }
   const readMarginalUtilityHistory = (scope: string, sourceKey: string, trainingSources?: readonly string[]): Promise<MarginalUtilityTrajectory[]> => {
     trainingSources?.forEach(assertIdentity)

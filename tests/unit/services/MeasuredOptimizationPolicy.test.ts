@@ -1562,22 +1562,45 @@ it('prices ordinary terminal receipts from exact container points and protects t
   const measurements = [high,saver], attempted = new Set(measurements.map(candidateEncodingKey))
   const engine = createOptimizationEngine(Infinity,'anchored-replacement-experimental')
   const admission = createOptimStreamControlVerification(async () => { throw new Error('unexpected encoder control') }, [], undefined, () => undefined)
-  await engine.run({catalogue:[high,saver,next],measurements,attempted,admission,profile:'balanced',ordered:false,
-    enforceBudget:true,maximumOutputBytesPerSecond:cap,probeWallMs:new Map([[candidateEncodingKey(high),1000],[candidateEncodingKey(saver),1000]]),
-    feasibilityPolicy:{history:[],metricModel:basis.model,recommendationQualityBasis:'symmetric-filtered',recommendationAcquisition:true,
-      recommendationAdmission:createOptimStreamRecommendationAdmission('balanced',cap,projection),recommendationTier:tier,
-      primaryQualityGate:{vmafMean:95,vmafP5:92},spaceSaverAdmission:{qualityGate:{vmafMean:93,vmafP5:88},maximumOutputBytes:900},
-      recommendationSource:{sourceBytes:1000,sourceRate:100,retainedRate:20},economics:{sourceDurationSeconds:10}},
-    async measure(point){ expect(candidateEncodingKey(point)).toBe(candidateEncodingKey(next)); measurements.push(next) }})
-  const receipt = engine.recommendationMarginalUtility.find(row=>row.phase==='recommendation-search')
-  expect(receipt).toBeDefined()
-  const points = (rows: MeasuredCandidate[]) => measuredRecommendationPoints(rows,{...projection,maximumVideoRate:cap,
-    candidateKey:candidateEncodingKey,comparable:isComparableOptimStreamObservation,qualityBasis:'symmetric-filtered',recommendationTier:tier})!
-  const before = points([high,saver]), after = points([high,saver,next])
-  expect(before[1].spaceSaverOnly).toBe(true)
-  expect(before[1].savings).toBeCloseTo(.1995,12)
-  const expected = measureMarginalUtility(before,after,{phase:'recommendation-search',effortReference:receipt!.effortReference,costSeconds:receipt!.costSeconds})
-  expect(receipt).toEqual(expected)
+  const { createOptimStreamObservationStore } = await import('@main/services/transcoding/OptimStreamObservationStore')
+  const { mkdtemp,rm } = await import('node:fs/promises')
+  const { tmpdir } = await import('node:os')
+  const { join } = await import('node:path')
+  const directory=await mkdtemp(join(tmpdir(),'optimstream-engine-checkpoint-'))
+  const store=createOptimStreamObservationStore(directory), scope='d'.repeat(64), sourceKey='b'.repeat(64), other='a'.repeat(64)
+  const controller=new AbortController(), cancellation=new Error("test interruption after durable receipt")
+  let checkpointObserved=false
+  try {
+    await expect(engine.run({catalogue:[high,saver,next],measurements,attempted,admission,profile:'balanced',ordered:false,
+      signal:controller.signal,
+      async onMarginalUtilityReceipt() {
+        await store.upsertMarginalUtilityTrajectory(scope,{sourceKey,complete:false,receipts:engine.recommendationMarginalUtility})
+      },
+      async afterMeasurement() {
+        const rows=await store.readMarginalUtilityHistory(scope,other)
+        expect(rows).toEqual([{sourceKey,complete:false,receipts:engine.recommendationMarginalUtility}])
+        checkpointObserved=true
+        controller.abort(cancellation)
+      },
+      enforceBudget:true,maximumOutputBytesPerSecond:cap,probeWallMs:new Map([[candidateEncodingKey(high),1000],[candidateEncodingKey(saver),1000]]),
+      feasibilityPolicy:{history:[],metricModel:basis.model,recommendationQualityBasis:'symmetric-filtered',recommendationAcquisition:true,
+        recommendationAdmission:createOptimStreamRecommendationAdmission('balanced',cap,projection),recommendationTier:tier,
+        primaryQualityGate:{vmafMean:95,vmafP5:92},spaceSaverAdmission:{qualityGate:{vmafMean:93,vmafP5:88},maximumOutputBytes:900},
+        recommendationSource:{sourceBytes:1000,sourceRate:100,retainedRate:20},economics:{sourceDurationSeconds:10}},
+      async measure(point){ expect(candidateEncodingKey(point)).toBe(candidateEncodingKey(next)); measurements.push(next) }})).rejects.toBe(cancellation)
+    const receipt = engine.recommendationMarginalUtility.find(row=>row.phase==='recommendation-search')
+    expect(receipt).toBeDefined()
+    const points = (rows: MeasuredCandidate[]) => measuredRecommendationPoints(rows,{...projection,maximumVideoRate:cap,
+      candidateKey:candidateEncodingKey,comparable:isComparableOptimStreamObservation,qualityBasis:'symmetric-filtered',recommendationTier:tier})!
+    const before = points([high,saver]), after = points([high,saver,next])
+    expect(before[1].spaceSaverOnly).toBe(true)
+    expect(before[1].savings).toBeCloseTo(.1995,12)
+    const expected = measureMarginalUtility(before,after,{phase:'recommendation-search',effortReference:receipt!.effortReference,costSeconds:receipt!.costSeconds})
+    expect(receipt).toEqual(expected)
+    expect(checkpointObserved).toBe(true)
+    expect(controller.signal.aborted).toBe(true)
+    expect(await store.readMarginalUtilityHistory(scope,other)).toEqual([{sourceKey,complete:false,receipts:engine.recommendationMarginalUtility}])
+  } finally {await rm(directory,{recursive:true,force:true})}
 })
 
 it('admits actual built-in CUDA feedback only in its ordinary exact scope', async () => {

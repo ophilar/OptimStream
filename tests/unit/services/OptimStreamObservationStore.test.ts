@@ -1073,12 +1073,31 @@ it('stores one compatible marginal utility trajectory per title without replacin
     const store=createOptimStreamObservationStore(directory),scope='d'.repeat(64),sourceKey='b'.repeat(64)
     const receipt={phase:'recommendation-search' as const,before:.25,after:.5,costSeconds:2,gain:.25,gainPerSecond:.125}
     const complete={sourceKey,complete:true,receipts:[receipt]}
-    await store.upsertMarginalUtilityTrajectory(scope,complete)
-    await store.upsertMarginalUtilityTrajectory(scope,{...complete,complete:false,receipts:[receipt,receipt]})
+    expect(await store.upsertMarginalUtilityTrajectory(scope,complete)).toEqual({disposition:'inserted'})
+    expect(await store.upsertMarginalUtilityTrajectory(scope,{...complete,complete:false,receipts:[receipt,receipt]})).toEqual({disposition:'unchanged'})
     expect(await store.readMarginalUtilityHistory(scope,'a'.repeat(64))).toEqual([complete])
     expect(await store.readMarginalUtilityHistory(scope,sourceKey)).toEqual([])
     expect(await store.readMarginalUtilityHistory('e'.repeat(64),'a'.repeat(64))).toEqual([])
     await expect(store.upsertMarginalUtilityTrajectory(scope,{...complete,receipts:[{...receipt,gain:1}]})).rejects.toThrow('Invalid')
+  } finally { await rm(directory,{recursive:true,force:true}) }
+})
+
+it('accepts only exact immutable trajectory prefixes and preserves distinct sources', async () => {
+  const directory=await mkdtemp(path.join(os.tmpdir(),'optimstream-marginal-prefix-'))
+  try {
+    const store=createOptimStreamObservationStore(directory), scope='d'.repeat(64), sourceKey='b'.repeat(64), other='c'.repeat(64)
+    const first={phase:'quality-discovery' as const,before:0,after:.5,costSeconds:1,gain:.5,gainPerSecond:.5}
+    const second={...first, before:.5, after:1}
+    const partial={sourceKey,complete:false,receipts:[first]}
+    expect(await store.upsertMarginalUtilityTrajectory(scope,partial)).toEqual({disposition:'inserted'})
+    expect(await store.upsertMarginalUtilityTrajectory(scope,partial)).toEqual({disposition:'unchanged'})
+    expect(await store.upsertMarginalUtilityTrajectory(scope,{...partial,receipts:[first,second]})).toEqual({disposition:'extended'})
+    expect(await store.upsertMarginalUtilityTrajectory(scope,{...partial,complete:true,receipts:[first,second]})).toEqual({disposition:'finalized'})
+    expect(await store.upsertMarginalUtilityTrajectory(scope,{...partial,complete:true,receipts:[first,second,first]})).toEqual({disposition:'unchanged'})
+    expect(await store.upsertMarginalUtilityTrajectory(scope,{...partial,complete:false,receipts:[first]})).toEqual({disposition:'unchanged'})
+    expect(await store.upsertMarginalUtilityTrajectory(scope,{...partial,receipts:[{...first,after:1,gain:1,gainPerSecond:1}]})).toEqual({disposition:'incompatible'})
+    await store.upsertMarginalUtilityTrajectory(scope,{sourceKey:other,complete:false,receipts:[first]})
+    expect((await store.readMarginalUtilityHistory(scope,'a'.repeat(64))).map(row=>row.sourceKey)).toEqual([sourceKey,other])
   } finally { await rm(directory,{recursive:true,force:true}) }
 })
 

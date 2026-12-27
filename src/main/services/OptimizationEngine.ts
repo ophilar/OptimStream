@@ -227,6 +227,8 @@ export interface OptimizationEngineRun {
   onDispatchBlocked?: (point: CandidateEncodingParameters, reason: 'deadline' | 'predicted-no-fit', remainingMs: number, estimateMs: number | undefined) => void
   onProbeStart?: (point: CandidateEncodingParameters, remainingMs: number) => void
   onAdmissionRejected?: (point: CandidateEncodingParameters, status: 'unsupported' | 'unverified') => void
+  /** Called for each newly completed, non-reused marginal-utility action. */
+  onMarginalUtilityReceipt?: (receipt: MarginalUtilityReceipt) => void | Promise<void>
   measure: (point: CandidateEncodingParameters, dispatchStartedAt: number, dispatchDecision?: Parameters<NonNullable<OptimStreamProbeOptions['onDecision']>>[0]) => Promise<void | { reusedWindowCount: number; partialTuning?: true }>
   /** One alternative measurement action, or an explicit end to tuning without a whole-domain stopping claim. */
   refineBeforeProbe?: (decision: Parameters<NonNullable<OptimStreamProbeOptions['onDecision']>>[0] | undefined,
@@ -255,6 +257,11 @@ export function createOptimizationEngine(deadline: number | (() => number), solv
   let optimalityGapTolerance: number | undefined
   let dispatchEstimateMs: number | undefined
   const marginalUtilityReceipts: MarginalUtilityReceipt[] = []
+  let marginalUtilityReceiptCallback: OptimizationEngineRun['onMarginalUtilityReceipt']
+  async function recordMarginalUtilityReceipt(receipt: MarginalUtilityReceipt) {
+    marginalUtilityReceipts.push(receipt)
+    await marginalUtilityReceiptCallback?.(receipt)
+  }
   const liveObservationOrder = new Map<string, number>()
   let revealEpoch = 0
   let lastRecommendationPhase: Parameters<NonNullable<OptimStreamProbeOptions['onDecision']>>[0]['recommendationPhase']
@@ -281,10 +288,10 @@ export function createOptimizationEngine(deadline: number | (() => number), solv
     /** The adaptive coordinator supplies completed, non-overlapping measured
      * actions on their frozen decision projection. Unresolved or reused
      * actions never become invented zero-gain measurements. */
-    recordMeasuredMarginalUtility(before: readonly RecommendationPoint[], after: readonly RecommendationPoint[],
+    async recordMeasuredMarginalUtility(before: readonly RecommendationPoint[], after: readonly RecommendationPoint[],
       options: Parameters<typeof measureMarginalUtility>[2]) {
       const receipt=measureMarginalUtility(before,after,options)
-      if(receipt)marginalUtilityReceipts.push(receipt)
+      if(receipt) await recordMarginalUtilityReceipt(receipt)
       return receipt
     },
     get calibratedStoppingBound() { return { calibratedOptimalityGapUpperBound, optimalityGapTolerance } },
@@ -375,6 +382,7 @@ export function createOptimizationEngine(deadline: number | (() => number), solv
       return reason
     },
     async run(options: OptimizationEngineRun) {
+      marginalUtilityReceiptCallback = options.onMarginalUtilityReceipt
       if (options.resumeAfterFinalistAudit) {
         // These are conclusions about the earlier time allocation, not
         // evidence about a coordinate. Keep attempts and posterior state.
@@ -612,7 +620,7 @@ export function createOptimizationEngine(deadline: number | (() => number), solv
                 phase, effortReference: prediction?.recommendationAcquisition?.effortReference,
                 costSeconds: (performance.now() - dispatchStartedAt + (previousSelectionMs ?? 0)) / 1000,
               })
-              if (receipt) marginalUtilityReceipts.push(receipt)
+              if (receipt) await recordMarginalUtilityReceipt(receipt)
             }
           }
           if (options.feasibilityPolicy?.economics && prediction && (prediction.qualityBasis === 'primary-reference' ||
@@ -679,7 +687,7 @@ export function createOptimizationEngine(deadline: number | (() => number), solv
                   selectionMs: receipt?.selectionMs }
               })
               utility = measureBatchMarginalUtility(recommendationPoints(beforeBatch,actions[0]?.phase), recommendationPoints(measurements,actions[0]?.phase), actions, elapsedMs)
-              if (utility) marginalUtilityReceipts.push(utility)
+              if (utility) await recordMarginalUtilityReceipt(utility)
             }
             const estimates=points.map(point=>batchDecisions.get(candidateEncodingKey(point))?.estimateMs)
             const predictedMaxMs=estimates.every(ms=>ms!==undefined&&Number.isFinite(ms)&&ms>0)?Math.max(...estimates as number[]):undefined

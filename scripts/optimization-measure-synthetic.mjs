@@ -1828,12 +1828,12 @@ export function usesMeasurementObservationScope(capture, experimentalMeasurement
  * special grain-policy branch. Isolated comparisons never share trajectories. */
 export function marginalUtilityHistoryScope({ warmSource, session, capture, reviewDirectory, isolatedJointEvidence,
   solverKind, sourceIdentity, sourceKey, searchVersion, timingMode, samplingPlanKey, sampling,
-  samplePositions, sampleDurationSeconds, catalogueDigest }) {
+  samplePositions, sampleDurationSeconds, catalogueDigest, qualityProfile }) {
   if (!warmSource || session || capture || reviewDirectory || isolatedJointEvidence ||
       solverKind !== 'anchored-replacement-experimental') return undefined
   const identityContract = sourceIdentity.sha256 === sourceKey ? 'content-title' : 'local-filesystem-source'
   return optimStreamMeasurementKey(['marginal-utility-title-prefix-v10-measured-actions', identityContract, warmSource.compatibility,
-    searchVersion, timingMode, samplingPlanKey ? 'frozen-stratified-content-panel-v1' : sampling ?? 'native',
+    searchVersion, timingMode, qualityProfile, samplingPlanKey ? 'frozen-stratified-content-panel-v1' : sampling ?? 'native',
     samplePositions, sampleDurationSeconds, catalogueDigest])
 }
 
@@ -3757,9 +3757,10 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     marginalUtilityScope = marginalUtilityHistoryScope({ warmSource, session, capture, reviewDirectory, isolatedJointEvidence,
       solverKind: modules.options.solverKind, sourceIdentity, sourceKey, searchVersion: policy.OPTIMIZATION_SEARCH_VERSION,
       timingMode, samplingPlanKey, sampling: modules.options.experiment?.sampling,
-      samplePositions, sampleDurationSeconds, catalogueDigest })
+      samplePositions, sampleDurationSeconds, catalogueDigest, qualityProfile })
     if (marginalUtilityScope)
       marginalUtilityHistory = await modules.observationStore.readMarginalUtilityHistory(marginalUtilityScope,sourceKey,trainingSources)
+    progress?.('marginal-utility-history', { scope: marginalUtilityScope, loadedTitles: marginalUtilityHistory.length })
     const referenceSeedPolicy=referenceRun?declaredReferenceSeedPolicy:
       measured.length||sampledSavingsRejections.length||warmStarts.length||initialBatchCosts.length?'cache':'cold'
     const referenceInitialEvidenceFingerprint=optimStreamMeasurementKey(['initial-reference-evidence-v2',measured,
@@ -4443,14 +4444,14 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         trace?.('model-refinement',{...receipt,signature:undefined})
         return true
       }
-      const observeActionUtility=(beforeRows,afterRows,costSeconds)=>{
+      const observeActionUtility=async (beforeRows,afterRows,costSeconds)=>{
         if(!utilityPhase||utilityPhase==='recommendation-search'&&!projectionMatches)return
         const before=measuredRecommendationPoints(beforeRows,options),after=measuredRecommendationPoints(afterRows,options)
         if(!before||!after)return
-        const utility=search.recordMeasuredMarginalUtility(before,after,{
+        const utility=await search.recordMeasuredMarginalUtility(before,after,{
           phase:utilityPhase,effortReference:utilityPhase==='recommendation-search'?projection.effortReference:undefined,
           costSeconds})
-        if(utility)trace?.('measured-action-marginal-utility',utility)
+        if(utility) trace?.('measured-action-marginal-utility',utility)
       }
       const actionCostSeconds=()=> (performance.now()-modelStarted+(decision?.optimizerWallMs??0))/1000
       const executeMeasuredAction=async(choice,executionContext='single-action')=>{
@@ -4481,10 +4482,11 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         const evidence={key,lane:lane(candidate),block,action,pair,fromTuning,status:pair?'paired':progress.rejected?'rejected':'unresolved',
           elapsedMs:receipt.elapsedMs,reused:receipt.reused,executionContext,adaptiveExposure:true}
         qualificationHistory.push(evidence)
+        if(receipt.reused) transferablePrefix = false
         if(pair&&!receipt.reused&&executionContext==='single-action'){
           const before=qualityProbe?decisionRows:qualificationModelRows
           const after=before.map(row=>policy.candidateEncodingKey(row)===key?audited:row)
-          observeActionUtility(before,after,actionCostSeconds())
+          await observeActionUtility(before,after,actionCostSeconds())
         }
         if(fromTuning)auditDiscrepancies.set(lane(candidate),accumulatePairedDiscrepancy(auditDiscrepancies.get(lane(candidate)),fromTuning))
         trace?.('qualification-action',evidence)
@@ -4541,8 +4543,9 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
             ...(after?{after}:{}),outcome:after?'completed':'unresolved',
             costSeconds:(receipt.refinedWallMs??(performance.now()-refinementStarted))/1000})
         }
+        if(receipt.reusedWindowCount || receipt.reused) transferablePrefix = false
         if(receipt.pair&&!receipt.reused&&executionContext==='single-action')
-          observeActionUtility(fidelityModelRows,fidelityProgress.project(measured),actionCostSeconds())
+          await observeActionUtility(fidelityModelRows,fidelityProgress.project(measured),actionCostSeconds())
         if(receipt.fromBaseline)fidelityDiscrepancies.set(lane(anchor),accumulatePairedDiscrepancy(fidelityDiscrepancies.get(lane(anchor)),receipt.fromBaseline))
         trace?.('fidelity-learning',fidelityLearning)
         return true
@@ -4662,7 +4665,8 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
                 rows.push(receipt);measuredBatchHistory[choice.actionKind].set(choice.key,rows)
                 await persistBatchCost(choice.actionKind,receipt)
               }
-              observeActionUtility(mixedPanel,actualMixedPanel(),elapsedMs/1000+(choice.planningCostSeconds??0))
+              if(!freshProbe || !compatibleTiming) transferablePrefix = false
+              await observeActionUtility(mixedPanel,actualMixedPanel(),elapsedMs/1000+(choice.planningCostSeconds??0))
             }
             measuredActionBatches.push(receipt);trace?.('concurrent-probe-measured-action-batch',receipt)
           }}
@@ -4699,7 +4703,8 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         rows.push(receipt);measuredBatchHistory[choice.actionKind].set(choice.key,rows)
         await persistBatchCost(choice.actionKind,receipt)
       }
-      if(usable)observeActionUtility(mixedPanel,actualMixedPanel(),actionCostSeconds())
+      if(!compatibleTiming) transferablePrefix = false
+      if(usable)await observeActionUtility(mixedPanel,actualMixedPanel(),actionCostSeconds())
       measuredActionBatches.push(receipt);trace?.('concurrent-measured-action-batch',receipt)
       const completed=results.some(Boolean)
       return completed||recommendationDispatchDisposition(choice,proposedAcquisition,false)
@@ -5362,6 +5367,18 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     }
 
     const concurrentBatches = []
+    let transferablePrefix = true
+    const checkpointMarginalUtility = async complete => {
+      if (!marginalUtilityScope || !transferablePrefix || resumedTuningKeys.size) return
+      const receipts = search.recommendationMarginalUtility
+      if (!receipts.length) return
+      if (!await sourceUnchanged()) throw new Error('Source changed before persisting marginal utility evidence')
+      const result = await modules.observationStore.upsertMarginalUtilityTrajectory(marginalUtilityScope, {
+        sourceKey, complete, receipts
+      })
+      if (result.disposition === 'incompatible') transferablePrefix = false
+      progress?.('marginal-utility-checkpoint', { disposition: result.disposition, count: receipts.length, complete })
+    }
     let dispatchedProbeBatch
     // The exact window receipt is the only pending-coordinate and timing authority.
     // The run-local view contains only catalogue references and original slot timings.
@@ -5375,6 +5392,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
           continuationProjection?.measuredCount===measured.length?continuationProjection:undefined,scoreCapacity)
       },
       onConcurrentBatch: async receipt => {
+        if(!receipt.compatibleTiming) transferablePrefix = false
         const capture=dispatchedProbeBatch
         dispatchedProbeBatch=undefined
         await settleJointAcquisition(capture,[],receipt.elapsedMs,true,new Set(receipt.completedKeys))
@@ -5382,6 +5400,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         activeJointBatchTraceId=undefined
         if(receipt.utility&&receipt.predictedMaxMs!==undefined)await persistBatchCost('probe',receipt)
       },
+      onMarginalUtilityReceipt: () => checkpointMarginalUtility(false),
       catalogue, measurements: measured, attempted, admission: probeAdmission,
       ...(costCatalogueIndex?{activeCatalogueIndex:costCatalogueIndex}:{}),
       profile: qualityProfile, maximumOutputBytesPerSecond, nativeBitDepth,
@@ -5968,16 +5987,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       ?jointSearchCompletion({economics:latestJointEconomics,catalogueExhausted:resolvedCount===catalogue.length,
         interrupted:retainedCompletedPanel||searchTimedOut||search.noProbeFits,economicStop:Boolean(search.economicStop),blockedReason:completionBoundary}):undefined
     const partialSearch = retainedCompletedPanel||Boolean(completionBoundary)||(jointCompletion?jointCompletion.status==='incomplete':!policy.isOptimizationSearchComplete(stopping))
-    if (marginalUtilityScope && search.recommendationMarginalUtility.length) {
-      // The trajectory has no per-coordinate provenance to remove resumed
-      // actions; keep actual current utility but do not transfer mixed costs.
-      if(resumedTuningKeys.size)trace?.('historical-cost-unavailable',{kind:'marginal-utility-trajectory',reason:'resumed-tuning-window-receipts'})
-      else {
-        if (!await sourceUnchanged()) throw new Error('Source changed before persisting marginal utility evidence')
-        await modules.observationStore.upsertMarginalUtilityTrajectory(marginalUtilityScope,{
-          sourceKey,complete:!partialSearch,receipts:search.recommendationMarginalUtility})
-      }
-    }
+    if (!partialSearch) await checkpointMarginalUtility(true)
     const searchStop = completionBoundary??(retainedCompletedPanel?'optional-panel-incomplete-retained-completed-panel':stopping.reason === 'operational-budget' ? 'measurement-deadline'
       : reentryStoppedForValue ? 'recycled-reserve-no-comparable-continuation'
       : search.deferredToFinalists ? (initialPanelHandoff&&!reentryState?'initial-independent-panel':'priced-probe-below-opportunity-rate')

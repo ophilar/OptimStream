@@ -94,12 +94,13 @@ test('ordinary economic history learns from distinct titles with exact transform
       const input = warmSource => ({warmSource,solverKind:'anchored-replacement-experimental',
         sourceIdentity:{kind:'filesystem-v1',key:warmSource.sourceSha256},sourceKey:warmSource.sourceSha256,
         searchVersion:policy.OPTIMIZATION_SEARCH_VERSION,timingMode:'parallel-source-adaptive-pipeline-v1',
-        samplePositions:[0.1,0.5,0.9],sampleDurationSeconds:1,catalogueDigest:'e'.repeat(64)})
+        samplePositions:[0.1,0.5,0.9],sampleDurationSeconds:1,catalogueDigest:'e'.repeat(64),qualityProfile:'balanced'})
       const scope = source => marginalUtilityHistoryScope(input(source))
       assert.match(scope(donor),/^[a-f0-9]{64}$/)
       assert.equal(scope(donor),scope(current))
       assert.notEqual(scope(donor),scope(preserve))
       assert.notEqual(scope(donor),scope(changed))
+      assert.notEqual(scope(donor),marginalUtilityHistoryScope({...input(current),qualityProfile:'transparent'}))
       const receipt={phase:'recommendation-search',before:0.25,after:0.5,costSeconds:2,gain:0.25,gainPerSecond:0.125}
       const trajectory = source => ({sourceKey:source.sourceSha256,complete:false,receipts:[receipt]})
       for (const source of [donor,current,preserve,changed])
