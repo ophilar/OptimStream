@@ -3532,6 +3532,22 @@ test('warm committed finalist panel takes priority over control contrast without
   assert.equal(retainCompletedFinalistPanel(completed,completed,3),completed)
 })
 
+test('coordinator passes missing costs to the cold selector as absent, not NaN',async()=>{
+  const {recommendationProbe}=await import('./optimization-measure-synthetic.mjs')
+  const {selectRecommendationAction}=await import('../src/main/services/OptimStreamRecommendationSet.mjs')
+  const decision={point:{encoder:'nvenc_h265',preset:'p2',quality:17}}
+  const probe=recommendationProbe(decision,undefined)
+  assert.equal(probe.costSeconds,undefined)
+  assert.equal(selectRecommendationAction({probe,remainingSeconds:329}),probe)
+  assert.equal(selectRecommendationAction({probe,remainingSeconds:329,allowColdLearning:false}),undefined)
+  const priced=recommendationProbe({...decision,expectedProbeMs:7000},.01)
+  assert.equal(priced.costSeconds,7)
+  assert.equal(selectRecommendationAction({probe:priced,remainingSeconds:329}),priced)
+  for(const malformed of [NaN,Infinity,null,'7000']){
+    assert.throws(()=>recommendationProbe({...decision,prediction:{probeWallMs:malformed}},undefined),/Invalid predicted probe cost/)
+  }
+})
+
 test('historical title rate does not suppress an affordable positive probe',async()=>{
   const {selectRecommendationAction}=await import('../src/main/services/OptimStreamRecommendationSet.mjs')
   const probe={kind:'probe',costSeconds:8.69,gainPerSecond:.0070698}

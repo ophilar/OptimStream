@@ -2052,6 +2052,15 @@ export function sampleProjectionCutoff(maximumRate, { solverKind, sharedAnchored
   return solverKind === 'anchored-replacement-experimental' || sharedAnchoredComparison ? undefined : maximumRate
 }
 
+/** The cold selector distinguishes unmeasured cost from malformed evidence. */
+export function recommendationProbe(decision, gainPerSecond) {
+  if (!decision?.point) return undefined
+  const predicted = decision.prediction?.probeWallMs
+  const costMs = predicted === undefined ? decision.expectedProbeMs : predicted
+  if (costMs !== undefined && !Number.isFinite(costMs)) throw new Error('Invalid predicted probe cost')
+  return { kind: 'probe', costSeconds: costMs === undefined ? undefined : costMs / 1000, gainPerSecond }
+}
+
 export function comparableQualityDiscoveryProbe(decision, points, qualityBasis) {
   const receipt = decision?.prediction?.qualityDiscoveryAcquisition
   if (decision?.recommendationPhase?.phase !== 'quality-discovery' || decision.reason !== 'objective-improvement' ||
@@ -4126,8 +4135,8 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       const utilityPhase=comparablePhase?'recommendation-search':phase==='quality-discovery'||coldQualityDiscovery?'quality-discovery':undefined
       const projection=prediction??(comparablePhase?{axes:set.axes,effortReference:set.effortReference}:undefined)
       const projectionMatches=projection&&JSON.stringify(projection.axes)===JSON.stringify(set.axes)&&projection.effortReference===set.effortReference
-      const probe=qualityProbe??(decision?.point?{kind:'probe',costSeconds:(decision.prediction?.probeWallMs??decision.expectedProbeMs)/1000,
-        gainPerSecond:comparablePhase&&projectionMatches&&prediction?prediction.gainPerSecond:undefined}:undefined)
+      const probe=qualityProbe??recommendationProbe(decision,
+        comparablePhase&&projectionMatches&&prediction?prediction.gainPerSecond:undefined)
       const proposedAcquisition=probe
       // Restricted probing must not imply evidence that the whole domain is
       // exhausted. It may compete with an already measured candidate's
