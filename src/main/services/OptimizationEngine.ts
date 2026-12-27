@@ -271,6 +271,11 @@ export function createOptimizationEngine(deadline: number | (() => number), solv
   let previousLookahead: { candidates: number; fantasies: number; wallMs: number } | undefined
   const observedResiduals: OptimStreamForecastResiduals = { logRate: 0, p5: 0, mean: 0, logCambi: 0 }
   const dispatchDeferred = new Set<string>()
+  // Partial tuning may re-enter the same coordinate. Keep only measured,
+  // non-overlapping action time until the candidate resolves; never price an
+  // unresolved prefix as zero or charge the same prefix twice.
+  const pendingMarginalCosts = new Map<string, number>()
+  const incompatibleMarginalCandidates = new Set<string>()
   const batchCosts = new Map<string, { elapsedMs: number; predictedMaxMs: number; scoreCapacity: number }[]>()
   const unsupportedKeys = new Set<string>()
   const unresolvedReasons = new Map<string, string>()
@@ -576,15 +581,26 @@ export function createOptimizationEngine(deadline: number | (() => number), solv
           }
           const before = measurements.length
           const evidence=await options.measure(point, dispatchStartedAt, receipt?.decision)
+          const key = candidateEncodingKey(point)
+          const actionCostMs = performance.now() - dispatchStartedAt + (receipt?.selectionMs ?? 0)
           if(evidence){
             if(!Number.isSafeInteger(evidence.reusedWindowCount)||evidence.reusedWindowCount<0)throw new Error('Invalid tuning window reuse evidence')
-            if(evidence.reusedWindowCount>0)reusedKeys.add(candidateEncodingKey(point))
+            if(evidence.reusedWindowCount>0) {
+              reusedKeys.add(key)
+              incompatibleMarginalCandidates.add(key)
+            }
             if(evidence.partialTuning) {
-              unresolvedReasons.set(candidateEncodingKey(point),'partial-tuning')
+              if(companion || points.length>1) incompatibleMarginalCandidates.add(key)
+              else pendingMarginalCosts.set(key, (pendingMarginalCosts.get(key) ?? 0) + actionCostMs)
+              unresolvedReasons.set(key,'partial-tuning')
               return
             }
           }
-          const resolvedKey=candidateEncodingKey(point)
+          const resolvedKey=key
+          const prefixCostMs = pendingMarginalCosts.get(key)
+          if(prefixCostMs!==undefined&&(companion||points.length>1)) incompatibleMarginalCandidates.add(key)
+          const marginalCostMs = (prefixCostMs ?? 0) + actionCostMs
+          pendingMarginalCosts.delete(key)
           if(measurements.slice(before).some(row=>candidateEncodingKey(row)===resolvedKey&&isComparableOptimStreamObservation(row))||
               maximumOutputBytesPerSecond!==undefined&&options.sizeLowerBounds?.some(row=>candidateEncodingKey(row)===resolvedKey&&
                 isSampledSavingsImpossible(row.prefixOutputBytes,row.plannedSampleDurationSeconds,maximumOutputBytesPerSecond)))
@@ -607,7 +623,6 @@ export function createOptimizationEngine(deadline: number | (() => number), solv
               scope && Number.isFinite(scope.sourceRate) && scope.sourceRate > 0 &&
               scope.retainedRate !== undefined && cap !== undefined && cap > 0 &&
               scope.sourceRate - scope.retainedRate === cap) {
-            const key = candidateEncodingKey(point)
             const qualityBasis = options.feasibilityPolicy?.recommendationQualityBasis ?? 'symmetric-filtered'
             const observed = measurements.slice(before).some(row => candidateEncodingKey(row) === key &&
               isComparableOptimStreamObservation(row) && recommendationQuality(row, qualityBasis))
@@ -615,10 +630,10 @@ export function createOptimizationEngine(deadline: number | (() => number), solv
               isSampledSavingsImpossible(row.prefixOutputBytes, row.plannedSampleDurationSeconds, cap))
             // A proven sample-size rejection is a zero-gain observation.
             // Unresolved actions are excluded rather than imputed as zero.
-            if (observed || rejected) {
+            if (!incompatibleMarginalCandidates.has(key) && (observed || rejected)) {
               const receipt = measureMarginalUtility(recommendationPoints(measurements.slice(0, before),phase), recommendationPoints(measurements,phase), {
                 phase, effortReference: prediction?.recommendationAcquisition?.effortReference,
-                costSeconds: (performance.now() - dispatchStartedAt + (previousSelectionMs ?? 0)) / 1000,
+                costSeconds: marginalCostMs / 1000,
               })
               if (receipt) await recordMarginalUtilityReceipt(receipt)
             }
@@ -681,7 +696,7 @@ export function createOptimizationEngine(deadline: number | (() => number), solv
                   isComparableOptimStreamObservation(row) && recommendationQuality(row, qualityBasis))
                 const rejected = options.sizeLowerBounds?.some(row => candidateEncodingKey(row) === key &&
                   isSampledSavingsImpossible(row.prefixOutputBytes, row.plannedSampleDurationSeconds, cap))
-                return { resolved: completedKeys.has(key) && Boolean(observed || rejected),
+                return { resolved: !incompatibleMarginalCandidates.has(key) && completedKeys.has(key) && Boolean(observed || rejected),
                   phase: receipt?.decision?.recommendationPhase?.phase,
                   effortReference: receipt?.decision?.prediction?.recommendationAcquisition?.effortReference,
                   selectionMs: receipt?.selectionMs }

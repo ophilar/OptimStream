@@ -332,19 +332,24 @@ describe('OptimStreamObservationStore', () => {
         metricBasis:candidate.metricBasis,windows,outputExtension:'.mkv',grainPolicy:'preserve',purpose})
       const identity=scopeForWindows([window],'tuning-window-v1')
       let unchanged=true
+      const newlyRecordedBindings=new Set<string>()
       const before=createTuningWindowReceiptAuthority({sourceKey:binding.sourceKey,windows:[window],slots:[2],scopeForWindows,
-        timingMode:'isolated',observationStore:store,sourceUnchanged:async()=>unchanged})
+        timingMode:'isolated',observationStore:store,sourceUnchanged:async()=>unchanged,newlyRecordedBindings})
       expect(await before.record(receipt,command)).toMatchObject({binding,elapsedMs:42,sample:{sampleIndex:2,samplePath:''}})
-      expect(before.summary()).toEqual({plannedSlots:1,recordedSlots:1,reusedSlots:0,recordedWindowElapsedMs:42,bindings:[binding],timingRows:[{slot:2,durationSeconds:1,elapsedMs:42,reused:false}]})
+      expect(before.summary()).toEqual({plannedSlots:1,recordedSlots:1,reusedSlots:0,externallyReusedSlots:0,recordedWindowElapsedMs:42,bindings:[binding],timingRows:[{slot:2,durationSeconds:1,elapsedMs:42,reused:false}]})
       const reopened=createOptimStreamObservationStore(directory)
       const after=createTuningWindowReceiptAuthority({sourceKey:binding.sourceKey,windows:[{startSeconds:4,durationSeconds:1},window],
         slots:[0,2],scopeForWindows,timingMode:'isolated',observationStore:reopened,sourceUnchanged:async()=>unchanged})
       expect(await after.read(binding,sample,candidate.metricBasis,command)).toMatchObject({binding,elapsedMs:42,sample:{sampleIndex:2,samplePath:''}})
       expect(after.wasReused(1)).toBe(true);expect(after.wasReused(0)).toBe(false)
+      const sameRun=createTuningWindowReceiptAuthority({sourceKey:binding.sourceKey,windows:[window],slots:[2],scopeForWindows,
+        timingMode:'isolated',observationStore:reopened,sourceUnchanged:async()=>unchanged,newlyRecordedBindings})
+      await sameRun.read(binding,sample,candidate.metricBasis,command)
+      expect(sameRun.summary()).toMatchObject({reusedSlots:1,externallyReusedSlots:0})
       expect(await after.hydrate(binding,candidate.metricBasis,()=>command)).toMatchObject([{binding,elapsedMs:42}])
       expect(Object.keys((await after.hydrate(binding,candidate.metricBasis,()=>command))[0]).sort()).toEqual(['binding','candidateKey','elapsedMs'])
       expect(await after.hydrate(binding,candidate.metricBasis,()=>['other'])).toEqual([])
-      expect(after.summary()).toEqual({plannedSlots:2,recordedSlots:1,reusedSlots:1,recordedWindowElapsedMs:42,bindings:[binding],timingRows:[{slot:2,durationSeconds:1,elapsedMs:42,reused:true}]})
+      expect(after.summary()).toEqual({plannedSlots:2,recordedSlots:1,reusedSlots:1,externallyReusedSlots:1,recordedWindowElapsedMs:42,bindings:[binding],timingRows:[{slot:2,durationSeconds:1,elapsedMs:42,reused:true}]})
       await expect(after.read({...binding,startSeconds:11},sample,candidate.metricBasis,command)).rejects.toThrow('source-bound plan')
       await expect(after.read({...binding,slot:1},sample,candidate.metricBasis,command)).rejects.toThrow('source-bound plan')
       unchanged=false

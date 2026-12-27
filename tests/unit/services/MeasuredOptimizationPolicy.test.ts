@@ -1545,7 +1545,7 @@ it('uses only explicit positive NVENC VBR CQ declarations in the ordinary joint 
   expect(fingerprint(base)).not.toBe(fingerprint({...base, declaredCqDomains:undefined}))
 })
 
-it('prices ordinary terminal receipts from exact container points and protects the high tier', async () => {
+it.each([false,true])('prices ordinary terminal receipts from exact container points (partial=%s) and protects the high tier', async (partial) => {
   const { measuredRecommendationPoints, measureMarginalUtility } = await import('@main/services/OptimStreamRecommendationSet.mjs')
   const basis = { model: 'vmaf_v1.0.16_3d0h', domain: 'sdr', vmafMaximum: 100,
     qualityContract: 'uncalibrated', colorEvidence: 'embedded', rangeEvidence: 'embedded' } as const
@@ -1569,7 +1569,7 @@ it('prices ordinary terminal receipts from exact container points and protects t
   const directory=await mkdtemp(join(tmpdir(),'optimstream-engine-checkpoint-'))
   const store=createOptimStreamObservationStore(directory), scope='d'.repeat(64), sourceKey='b'.repeat(64), other='a'.repeat(64)
   const controller=new AbortController(), cancellation=new Error("test interruption after durable receipt")
-  let checkpointObserved=false
+  let checkpointObserved=false, pending=false, firstDispatchMs=0, dispatches=0
   try {
     await expect(engine.run({catalogue:[high,saver,next],measurements,attempted,admission,profile:'balanced',ordered:false,
       signal:controller.signal,
@@ -1586,10 +1586,25 @@ it('prices ordinary terminal receipts from exact container points and protects t
       feasibilityPolicy:{history:[],metricModel:basis.model,recommendationQualityBasis:'symmetric-filtered',recommendationAcquisition:true,
         recommendationAdmission:createOptimStreamRecommendationAdmission('balanced',cap,projection),recommendationTier:tier,
         primaryQualityGate:{vmafMean:95,vmafP5:92},spaceSaverAdmission:{qualityGate:{vmafMean:93,vmafP5:88},maximumOutputBytes:900},
-        recommendationSource:{sourceBytes:1000,sourceRate:100,retainedRate:20},economics:{sourceDurationSeconds:10}},
-      async measure(point){ expect(candidateEncodingKey(point)).toBe(candidateEncodingKey(next)); measurements.push(next) }})).rejects.toBe(cancellation)
+        recommendationSource:{sourceBytes:1000,sourceRate:100,retainedRate:20},economics:{sourceDurationSeconds:10},
+        ...(partial?{tuningWindowCosts:{observations:()=>pending?[{point:next,elapsedMs:firstDispatchMs,durationSeconds:1}]:[],
+          remainingSeconds:key=>key===candidateEncodingKey(next)?pending?1:2:2,isPending:key=>pending&&key===candidateEncodingKey(next)}}:{})},
+      async measure(point,started){
+        expect(candidateEncodingKey(point)).toBe(candidateEncodingKey(next))
+        dispatches++
+        if(partial&&dispatches===1){
+          await new Promise(resolve=>setTimeout(resolve,25))
+          firstDispatchMs=performance.now()-started
+          pending=true
+          return {reusedWindowCount:0,partialTuning:true}
+        }
+        pending=false
+        measurements.push(next)
+      }})).rejects.toBe(cancellation)
     const receipt = engine.recommendationMarginalUtility.find(row=>row.phase==='recommendation-search')
     expect(receipt).toBeDefined()
+    expect(dispatches).toBe(partial?2:1)
+    if(partial)expect(receipt!.costSeconds*1000).toBeGreaterThanOrEqual(firstDispatchMs)
     const points = (rows: MeasuredCandidate[]) => measuredRecommendationPoints(rows,{...projection,maximumVideoRate:cap,
       candidateKey:candidateEncodingKey,comparable:isComparableOptimStreamObservation,qualityBasis:'symmetric-filtered',recommendationTier:tier})!
     const before = points([high,saver]), after = points([high,saver,next])
