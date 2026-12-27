@@ -1458,13 +1458,18 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
         // Keep genuinely measured fidelity/output discrepancies separate.
         const discoveryRateResidual=firstAdmissibleDiscovery
           ? widenWithPairedDiscrepancy(undefined,fidelityDiscrepancy,auditDiscrepancy,outputDiscrepancy):qualityResidual
-        const discoveryQualityResidual=firstAdmissibleDiscovery
-          ? matchedOutputError?widenWithPairedDiscrepancy(undefined,fidelityDiscrepancy,auditDiscrepancy):discoveryRateResidual
-          : acquisitionResidual
+        // Joint valuation does not replay signed matched-output scenarios.
+        // Retain the measured residual on the selected quality basis; the
+        // separate primary-admission forecasts are not structural evidence.
         const discoveryChannels = [
-          widen(mean, discoveryQualityResidual?.mean), widen(q, discoveryQualityResidual?.p5),
+          widen(mean, discoveryRateResidual?.mean), widen(q, discoveryRateResidual?.p5),
           widen(rate, discoveryRateResidual?.logRate),
         ]
+        // Only the marginal signed-scenario valuation replaces the completed
+        // quality term. Its rate channel still carries measured output error.
+        const signedDiscoveryChannels = matchedOutputError
+          ? [widen(mean, acquisitionResidual?.mean), widen(q, acquisitionResidual?.p5), discoveryChannels[2]]
+          : discoveryChannels
         if(firstAdmissibleDiscovery)firstAdmissionChannels=discoveryChannels
         const discoveryStartedAt = performance.now()
         // With the empty admission frontier, adding the primary mask can
@@ -1498,7 +1503,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
           ? (resolution && jointPayoffShadow.replayInputs.baselinePoints.length ? jointPayoffShadow.expectedMeaningfulGain : jointPayoffShadow.expectedRawGain)
           : undefined
         const gain = jointGain ?? (firstAdmissibleDiscovery||gatedAcquisition?undefined:expectedGainWithMatchedOutputErrors(matchedOutputError,
-          discoveryChannels,
+          signedDiscoveryChannels,
           axes => jointQuality.expectedGain(axes[0], axes[1], axes[2])))
         discoveryUtilityMs += performance.now() - discoveryStartedAt
         if (gain !== undefined) {
@@ -1543,14 +1548,16 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
     if (replacement && scope && q && mean && (replacement.effortReference === undefined || encode)) {
       const probeSeconds = Number.isFinite(seconds) && seconds > 0 ? seconds : undefined
       if (probeSeconds !== undefined && probeSeconds > 0) {
-        const residual = qualityResidual
         const widen = (g: Gaussian, miss: number | undefined, transform: GaussianUtilityAxis['transform']): GaussianUtilityAxis =>
           ({ mean: g.mean, sd: g.sd + (miss ?? 0) / z, transform })
         const acquisitionChannels = [
-          widen(mean, acquisitionResidual?.mean, 'identity'), widen(q, acquisitionResidual?.p5, 'identity'),
-          widen(rate, residual?.logRate, 'survival'),
-          ...(replacement.effortReference === undefined ? [] : [widen(encode!, residual?.logEncodeEffort, 'survival')]),
+          widen(mean, qualityResidual?.mean, 'identity'), widen(q, qualityResidual?.p5, 'identity'),
+          widen(rate, qualityResidual?.logRate, 'survival'),
+          ...(replacement.effortReference === undefined ? [] : [widen(encode!, qualityResidual?.logEncodeEffort, 'survival')]),
         ]
+        const signedAcquisitionChannels = matchedOutputError
+          ? [widen(mean, acquisitionResidual?.mean, 'identity'), widen(q, acquisitionResidual?.p5, 'identity'), ...acquisitionChannels.slice(2)]
+          : acquisitionChannels
         // Primary-gated replacement acquisition must use the exact joint
         // payoff for ordinary ranking as well as explicit acquisition mode.
         // Missing joint evidence remains unpriced below; it must not fall
@@ -1562,8 +1569,9 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
         const jointGain = jointPayoffShadow
           ? (resolution ? jointPayoffShadow.expectedMeaningfulGain : jointPayoffShadow.expectedRawGain)
           : undefined
-        const gain = jointGain ?? (useJointReplacementPayoff&&policy.primaryQualityGate?undefined:(expectedGainWithMatchedOutputErrors(matchedOutputError, acquisitionChannels,
-          axes => replacement.expectedGain(axes)) ?? replacement.expectedGain(acquisitionChannels)) * cap / scope.sourceRate)
+        const marginalGain = jointGain===undefined&&!(useJointReplacementPayoff&&policy.primaryQualityGate)
+          ? expectedGainWithMatchedOutputErrors(matchedOutputError, signedAcquisitionChannels, axes => replacement.expectedGain(axes)) : undefined
+        const gain = jointGain ?? (marginalGain===undefined ? undefined : marginalGain * cap / scope.sourceRate)
         replacementUtilityMs += performance.now() - replacementStartedAt
         const perSecond = gain===undefined?undefined:gain * (jointGain === undefined ? materialPayoffFactor : 1) * Math.exp(logFinish) / probeSeconds
         if(materialImprovementProbability!==undefined&&perSecond!==undefined)observeMaterialRate(replacementMaterialRates,perSecond)

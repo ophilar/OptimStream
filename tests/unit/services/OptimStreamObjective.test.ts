@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { gaussianAxisIntegral } from '@fluxcommon/optimization'
 import * as recommendations from '@main/services/OptimStreamRecommendationSet.mjs'
-import { nextOptimStreamProbeAsync, candidateEncodingKey, candidateFamilyKey, isComparableOptimStreamObservation, sameOptimizationMetricContract, countResolvedOptimizationCoordinates, createOptimStreamRecommendationAdmission } from '@main/services/MeasuredOptimizationPolicy'
+import { nextOptimStreamProbeAsync, candidateEncodingKey, candidateDeviceKey, candidateFamilyKey, isComparableOptimStreamObservation, sameOptimizationMetricContract, countResolvedOptimizationCoordinates, createOptimStreamRecommendationAdmission } from '@main/services/MeasuredOptimizationPolicy'
 import { logBoundedExpectedImprovement } from '@fluxcommon/optimization'
 import { optimStreamObjectiveSteps, solveOptimStreamProbe, boundedQualityImprovement, createOptimStreamPosteriorCache, softCompressionSlope, logNormalCdf, lowerBoundGaussianUpdate, calibratedAdaptiveParetoGap, titleLaneQualityPrior, strictLogRateFeasibilityProbability } from '@main/services/OptimStreamObjective'
 import { createOptimizationSolver } from '@main/services/OptimizationSolver'
@@ -1749,12 +1749,13 @@ it('preserves the marginal and labels rank-deficient paired effort as unidentifi
     outputBytes:100*Math.exp(-.5-.1*i),encodingDurationMs:1000*(3+i)}))
   rows.push(measured(point('p5',30),{vmafMean:95,vmafP5:91,outputBytes:120,encodingDurationMs:undefined}))
   const next=point('p5',24.5),onDecision=vi.fn()
-  await nextOptimStreamProbeAsync(undefined,[...rows,next],rows,new Set(rows.map(candidateEncodingKey)),{
+  const run = async (extra: Partial<import('@main/services/OptimStreamObjective').OptimStreamFeasibilityPolicy> = {}) => nextOptimStreamProbeAsync(undefined,[...rows,next],rows,new Set(rows.map(candidateEncodingKey)),{
     maximumOutputBytesPerSecond:100,onDecision,probeWallMs:new Map(rows.map(row=>[candidateEncodingKey(row),10000])),
     feasibilityPolicy:{history:[],metricModel:'vmaf_v1.0.16_3d0h',recommendationQualityBasis:'primary-reference',
       recommendationAcquisition:true,jointActionAcquisition:true,recommendationSource:{sourceRate:100,retainedRate:0},
-      economics:{sourceDurationSeconds:10},jointPayoffIntegration:{method:'monte-carlo',mode:'acquisition',sampleCount:128}},
+      economics:{sourceDurationSeconds:10},jointPayoffIntegration:{method:'monte-carlo',mode:'acquisition',sampleCount:128},...extra},
   })
+  await run()
   const decision=onDecision.mock.lastCall![0],model=decision.recommendationPhase.recommendationStability.jointOutcomeModel
   expect(model).toMatchObject({covarianceAxes:['mean','p5','log-rate'],observations:7,
     pairedEffortObservations:6,missingEffortObservations:1,covarianceAvailable:true,
@@ -1762,6 +1763,17 @@ it('preserves the marginal and labels rank-deficient paired effort as unidentifi
   expect(model.conditionalEvidence).toBeUndefined()
   expect(decision.prediction?.recommendationAcquisition?.jointPayoffFallbackReason).toBe('rank-deficient-paired-predictors')
   expect(decision.prediction?.recommendationAcquisition?.jointPayoffShadow).toBeUndefined()
+  const matched: recommendations.MatchedOutputErrorModel = { scenarios:[{mean:-.01,p5:-.02,weight:1}],
+    mean:[-.01,-.02],covariance:[[0,0],[0,0]],sources:2,evidence:'matched-audit-empirical-transfer',statisticalCoverage:false }
+  const matchedOutputErrors=new Map([[candidateEncodingKey(next),matched]])
+  await run({matchedOutputErrors})
+  const signed=onDecision.mock.lastCall![0].prediction?.recommendationAcquisition
+  await run({matchedOutputErrors,completedOutputDiscrepancies:new Map([[candidateDeviceKey(next),
+    {samples:2,mean:.02,p5:.03,logRate:0,logEncodeEffort:0}]])})
+  const signedWithResidual=onDecision.mock.lastCall![0].prediction?.recommendationAcquisition
+  expect(signed).toBeDefined()
+  expect(signedWithResidual?.jointPayoffShadow).toBeUndefined()
+  expect(signedWithResidual?.expectedGainLower).toBeCloseTo(signed.expectedGainLower,12)
 })
 
 it('estimates joint outcome dependence from complete scored above-cap rows without making them incumbents', async () => {
@@ -1842,15 +1854,16 @@ it('uses exact joint payoff for ordinary symmetric-filtered primary-gated discov
     measured(c, { outputBytes: 45, vmafMean: 93, vmafP5: 89,
       pooledStructuralVmaf: { frames: 24, vmafMean: 97, vmafP5: 95 }, encodingDurationMs: 2500 }),
   ]
-  const result = solveOptimStreamProbe([a, d, e, f, b, c, candidate], [candidate], rows,
+  const run = (extra: Partial<import('@main/services/OptimStreamObjective').OptimStreamFeasibilityPolicy> = {}) => solveOptimStreamProbe([a, d, e, f, b, c, candidate], [candidate], rows,
     rows.map(point => ({ point, probeMs: 1000 })), 80, undefined, false,
     createOptimStreamPosteriorCache(), [], {
       history: [], metricModel: 'vmaf_v1.0.16_3d0h',
       recommendationQualityBasis: 'symmetric-filtered', recommendationAcquisition: true,
       primaryQualityGate: { vmafMean: 95, vmafP5: 92 },
       recommendationSource: { sourceRate: 100, retainedRate: 20 },
-      economics: { sourceDurationSeconds: 10 },
+      economics: { sourceDurationSeconds: 10 }, ...extra,
     })
+  const result = run()
   const receipt = result?.prediction?.qualityDiscoveryAcquisition?.jointPayoffShadow
   expect(result?.prediction?.recommendationAcquisition).toBeUndefined()
   expect(receipt?.replayInputs?.primaryQualityGate).toEqual({ vmafMean: 95, vmafP5: 92 })
@@ -1858,6 +1871,22 @@ it('uses exact joint payoff for ordinary symmetric-filtered primary-gated discov
   expect(receipt?.replayInputs?.baselinePoints.map(row => row.key)).not.toContain(candidateEncodingKey(c))
   expect(receipt?.replayInputs?.costSeconds).toBeGreaterThan(0)
   expect(result?.prediction?.qualityDiscoveryAcquisition?.expectedGain).toBe(receipt?.expectedMeaningfulGain ?? receipt?.expectedRawGain)
+  // A separately observed structural discrepancy must survive matched-model
+  // presence on the ordinary joint path. This is deterministic math evidence,
+  // not an empirical transferable correction or an extra primary residual.
+  const completed = { samples: 2, mean: .02, p5: .03, logRate: .04, logEncodeEffort: .05 }
+  const matched: recommendations.MatchedOutputErrorModel = { scenarios: [{ mean: -.01, p5: -.02, weight: 1 }],
+    mean: [-.01,-.02], covariance: [[0,0],[0,0]], sources: 2,
+    evidence: 'matched-audit-empirical-transfer', statisticalCoverage: false }
+  const changed=run({ completedOutputDiscrepancies:new Map([[candidateDeviceKey(candidate),completed]]),
+    matchedOutputErrors:new Map([[candidateEncodingKey(candidate),matched]]) })
+  const before=receipt!.replayInputs!.channels
+  const after=changed?.prediction?.qualityDiscoveryAcquisition?.jointPayoffShadow?.replayInputs?.channels
+  expect(after).toBeDefined()
+  expect(after![0].sd-before[0].sd).toBeCloseTo(completed.mean/1.6448536269514722,12)
+  expect(after![1].sd-before[1].sd).toBeCloseTo(completed.p5/1.6448536269514722,12)
+  expect(after![2].sd-before[2].sd).toBeCloseTo(completed.logRate/1.6448536269514722,12)
+  expect(after!.slice(3)).toEqual(before.slice(3))
 })
 
 it('evaluates joint-payoff shadow only for the dispatched forecast, without changing its ranking', () => {
