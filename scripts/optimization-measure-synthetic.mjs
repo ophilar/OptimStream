@@ -40,10 +40,67 @@ export function selectStandalonePrimaryVideo(streams) {
   return primary[0]
 }
 
-/** Demuxer aliases do not identify the exact container variant; an ambiguous
- * source requires the existing measured target-mux allowance. */
-export function sourceContainerMatchesTarget(formatName,outputExtension) {
-  return outputExtension==='.mkv'?formatName==='matroska':outputExtension==='.mp4'&&formatName==='mp4'
+/** Demuxer aliases alone do not identify the exact container variant. */
+export function sourceContainerMatchesTarget(formatName,outputExtension,ebmlDocType) {
+  return outputExtension==='.mkv'?(formatName==='matroska'||formatName==='matroska,webm'&&ebmlDocType==='matroska'):
+    outputExtension==='.mp4'&&formatName==='mp4'
+}
+
+/** RFC 8794: EBML header elements use at most four ID octets and eight
+ * size octets. Read only their headers and the recognized DocType payload;
+ * skip other payloads within the declared header, never scan media data. */
+export async function readEbmlDocType(sourcePath,input,signal) {
+  const file=await open(sourcePath,'r')
+  try {
+    if(!sameOptimStreamSourceStat(input,await file.stat({bigint:true})))
+      throw new Error('Source changed before reading EBML header')
+    const length=Number(input.size)
+    if(!Number.isSafeInteger(length)||length<5)return undefined
+    const read=async(position,count)=>{
+      signal?.throwIfAborted()
+      const bytes=Buffer.alloc(count)
+      const {bytesRead}=await file.read(bytes,0,count,position)
+      return bytesRead===count?bytes:undefined
+    }
+    const vint=(bytes,offset,maxLength,keepMarker)=>{
+      const first=bytes[offset]
+      if(!first)return undefined
+      let marker=128,width=1
+      while(!(first&marker)){marker>>=1;width++}
+      if(width>maxLength||offset+width>bytes.length)return undefined
+      let value=BigInt(keepMarker?first:first&(marker-1))
+      for(let i=1;i<width;i++)value=(value<<8n)|BigInt(bytes[offset+i])
+      if(!keepMarker&&value===(1n<<BigInt(7*width))-1n)return undefined
+      return {value,width}
+    }
+    const element=async(position,boundary)=>{
+      const bytes=await read(position,Math.min(12,boundary-position))
+      if(!bytes)return undefined
+      const id=vint(bytes,0,4,true)
+      const size=id&&vint(bytes,id.width,8,false)
+      if(!size)return undefined
+      const start=position+id.width+size.width
+      if(size.value>BigInt(boundary-start))return undefined
+      return {id:id.value,start,end:start+Number(size.value)}
+    }
+    const header=await element(0,length)
+    if(header?.id!==0x1a45dfa3n)return undefined
+    let docType,seenDocType=false
+    for(let position=header.start;position<header.end;){
+      const child=await element(position,header.end)
+      if(!child)return undefined
+      position=child.end
+      if(child.id!==0x4282n)continue
+      if(seenDocType)return undefined
+      seenDocType=true
+      const size=child.end-child.start
+      if(size!==8&&size!==4)continue
+      const bytes=await read(child.start,size)
+      if(bytes?.equals(Buffer.from('matroska')))docType='matroska'
+      else if(bytes?.equals(Buffer.from('webm')))docType='webm'
+    }
+    return docType
+  }finally{await file.close()}
 }
 
 /** A complete packet scan measures copied payload even when container
@@ -2629,9 +2686,14 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         }
         if(comparisonMux) session.packet ??= freezeComparisonEvidence(comparisonKey, sourcePacketMetrics)
         if(contextPacketAccounting)contextPacketReceipt={key,fingerprint:freezeComparisonEvidence(key,sourcePacketMetrics).digest,reused}
+        const formatName=metadata.format?.format_name
+        const ebmlDocType=outputExtension==='.mkv'&&formatName==='matroska,webm'
+          ? await readEbmlDocType(sourcePath,input,signal) : undefined
+        if(ebmlDocType&&!await sourceUnchanged())throw new Error('Source changed during EBML header inspection')
         sourceSizeProjection=projectRetainedPacketBudget({sourceBytes:Number(input.size),durationMs:analysis.durationMs,
           videoIndex:video.index,retainedIndexes:retainedPacketIndexes,fixedRetainedBytes:retainedPlan.fixedBytes,
-          ...sourcePacketMetrics,sameContainer:sourceContainerMatchesTarget(metadata.format?.format_name,outputExtension)})
+          ...sourcePacketMetrics,sameContainer:sourceContainerMatchesTarget(formatName,outputExtension,ebmlDocType)})
+        if(ebmlDocType)sourceSizeProjection={...sourceSizeProjection,ebmlDocType}
         if(sourceSizeProjection.status==='observed-packet-budget'){
           retainedBytesPerSecond=sourceSizeProjection.effectiveRetainedBytesPerSecond
           retainedRateEvidence=sourceSizeProjection.retainedRateEvidence

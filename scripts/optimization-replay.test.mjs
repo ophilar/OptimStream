@@ -1,4 +1,4 @@
-import { jointAuditContinuationScope, sampleProjectionCutoff, sourceContainerMatchesTarget, selectStandalonePrimaryVideo, buildLocalSearchCatalogue, resolveBenchmarkCapturePoints, packReplayCatalogue, unpackReplayCatalogue, summarizeSolverDomains, summarizeCatalogueFamilies, withComparisonCheckpoint, compactComparisonReport, matchedMuxArms, canPersistComparisonTuning, usesMeasurementObservationScope, assertLocalMeasurementMode, readFrozenComparisonEvidence, freezeComparisonEvidence, outputQualityPassesConfiguredGate, requireConfiguredOutputQuality } from './optimization-measure-synthetic.mjs'
+import { jointAuditContinuationScope, sampleProjectionCutoff, sourceContainerMatchesTarget, readEbmlDocType, selectStandalonePrimaryVideo, buildLocalSearchCatalogue, resolveBenchmarkCapturePoints, packReplayCatalogue, unpackReplayCatalogue, summarizeSolverDomains, summarizeCatalogueFamilies, withComparisonCheckpoint, compactComparisonReport, matchedMuxArms, canPersistComparisonTuning, usesMeasurementObservationScope, assertLocalMeasurementMode, readFrozenComparisonEvidence, freezeComparisonEvidence, outputQualityPassesConfiguredGate, requireConfiguredOutputQuality } from './optimization-measure-synthetic.mjs'
 import { candidateDeviceKey, candidateFamilyKey, candidateEncodingKey, optimStreamMeasurementKey, optimStreamMeasurementScope, optimStreamCommandFingerprint, optimStreamObservationMatches, hashOptimStreamSourceIdentity, resolveOptimStreamSourceIdentity, optimStreamSourceKey, sameOptimStreamSourceStat } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
 import { summarizeSoftwareDecodeChecks, auditAcquisitionProgress, controlContrastAuditProgress, comparableQualityDiscoveryProbe, hasPositiveCompletedSavings, acquisitionCoordinateToken, searchDecisionProgress, continuationEconomicsProgress, preflightOptimStreamOutputDelivery, traceDispatchedTuningForecast, settleDispatchedTuningForecast } from './optimization-measure-synthetic.mjs'
 import { auditRankedFinalists, independentComparisonPlan, independentValidationPlan, createProgressiveAuditReceiptCache, finalistValidationReserveMs, finalistPanelMayStart, createOptimizationTimeBudget, estimateFinalistPanelMs, planActionableFinalistReserve, evaluateFinalistMeasurement, validateSelectionBindings, createIndependentFinalistPanel, selectIndependentPanelFinalist } from '../src/main/services/OptimizationFinalistValidation.mjs'
@@ -253,12 +253,41 @@ test('actual input metadata determines primary video and exact target container 
   assert.deepEqual(retainedStreamAccounting([artwork,video],'.mp4'),{timed:[],fixedBytes:0,artwork:[3]})
   assert.equal(sourceContainerMatchesTarget('avi','.mkv'),false)
   assert.equal(sourceContainerMatchesTarget('matroska,webm','.mkv'),false)
+  assert.equal(sourceContainerMatchesTarget('matroska,webm','.mkv','matroska'),true)
+  assert.equal(sourceContainerMatchesTarget('matroska,webm','.mkv','webm'),false)
+  assert.equal(sourceContainerMatchesTarget('matroska,webm','.mp4','matroska'),false)
+  assert.equal(sourceContainerMatchesTarget('webm','.mkv','matroska'),false)
   assert.equal(sourceContainerMatchesTarget('mov,mp4,m4a,3gp,3g2,mj2','.mp4'),false)
   assert.equal(sourceContainerMatchesTarget('matroska','.mkv'),true)
   assert.equal(sourceContainerMatchesTarget('mp4','.mp4'),true)
   assert.equal(sourceContainerMatchesTarget(undefined,'.mkv'),false)
 })
 
+test('bounded EBML DocType proof accepts exact header elements and rejects ambiguous bytes',async()=>{
+  const directory=mkdtempSync(path.join(os.tmpdir(),'optimstream-ebml-'))
+  const file=path.join(directory,'source.bin')
+  // Native Matroska header bytes, independent of filename and codec.
+  const matroska='1A45DFA3A34286810142F7810142F2810442F381084282886D6174726F736B614287810442858102'
+  const fixtures=[
+    [matroska,'matroska'],
+    ['1a45dfa3874282847765626d','webm'],
+    [matroska.slice(0,-2),undefined],
+    ['1a45dfa38b4282886d6174726f736b61','matroska'],
+    ['1a45dfa38b4282886d6174726f736b',undefined],
+    ['1a45dfa3964282886d6174726f736b614282886d6174726f736b61',undefined],
+    ['1a45dfa38bec896d6174726f736b6100',undefined],
+    ['1a45dfa38b4282886d6174726f736b62',undefined],
+    ['1a45dfa3ff4282886d6174726f736b61',undefined],
+    ['1a45dfa38b4282ff6d6174726f736b61',undefined],
+    ['1a45dfa3804282886d6174726f736b61',undefined],
+  ]
+  try{
+    for(const [hex,expected] of fixtures){
+      writeFileSync(file,Buffer.from(hex,'hex'))
+      assert.equal(await readEbmlDocType(file,statSync(file,{bigint:true})),expected,hex)
+    }
+  }finally{rmSync(directory,{recursive:true,force:true})}
+})
 test('explicit protocol software encoding skips hardware discovery and shared snapshot scope',()=>{
   const request=encoderPolicy=>productionRequest.parse({protocolVersion:2,sourcePath:path.resolve('source.mkv'),encoderPolicy})
   assert.deepEqual(encodingCapabilityScope(request('software')),{softwareOnly:true,persistHardwareSnapshot:false})
