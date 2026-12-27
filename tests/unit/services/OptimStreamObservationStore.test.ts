@@ -9,6 +9,7 @@ import { describe, expect, it, test, vi } from 'vitest'
 import { createOptimStreamObservationStore, optimStreamWarmSource, type OptimStreamObservation } from '@main/services/transcoding/OptimStreamObservationStore'
 import { SDR_VMAF_V1_MODEL, sameOptimizationMetricContract, type OptimizationMetricBasis } from '@main/services/OptimizationMetricBasis'
 import { sourcePacketMetricsCacheKey } from '@main/services/utils/ffprobePacketScanner'
+import { GRAIN_REMOVAL_FILTER } from '@main/services/transcoding/GrainPolicy'
 import { MEASUREMENT_VERSION, OPTIMIZATION_SEARCH_VERSION } from '@main/services/MeasuredOptimizationPolicy'
 import { qualifiedPanelSealedEvidence } from '../../../src/shared/optimstream-protocol.mjs'
 import { resolveOptimStreamSourceIdentity, optimStreamMeasurementKey, optimStreamMeasurementScope } from '@main/services/transcoding/OptimStreamSourceIdentity.mjs'
@@ -802,7 +803,7 @@ it('installs a versioned observation schema once and indexes same-source lookups
     await store.upsert(identity, { ...observation, warmSource: source })
     exec.mockClear()
     await store.read(identity)
-    await store.readSameSourceWarmStarts(source.sourceSha256, 500)
+    await store.readSameSourceWarmStarts(source, 500)
     await createOptimStreamObservationStore(directory).read(identity)
     expect(exec.mock.calls.filter(([sql]) => /CREATE TABLE|CREATE INDEX|ALTER TABLE/i.test(sql))).toHaveLength(0)
     const db = new Database(path.join(directory, 'optimstream-observations.sqlite3'))
@@ -822,20 +823,21 @@ it('installs a versioned observation schema once and indexes same-source lookups
   } finally { exec.mockRestore(); await rm(directory, { recursive: true, force: true }) }
 })
 
-it('reads same-title parameters across historical profiles without accepting obsolete scores as current evidence', async () => {
+it('reads same-title parameters across compatible historical profiles without accepting obsolete scores as current evidence', async () => {
   const old = await mkdtemp(path.join(os.tmpdir(), 'optimstream-old-profile-'))
   const current = await mkdtemp(path.join(os.tmpdir(), 'optimstream-current-profile-'))
   const source = { sourceSha256: 'b'.repeat(64), compatibility: 'f'.repeat(64), maximumVideoRate: 500 }
   const historic = createOptimStreamObservationStore(old)
   await historic.upsert(identity, { ...observation, warmSource: source, candidate: { ...candidate, quality: 31.5 } })
+  await historic.upsert('d'.repeat(64), { ...observation, warmSource: { ...source, compatibility: 'a'.repeat(64) }, candidate: { ...candidate, quality: 1 } })
   const store = createOptimStreamObservationStore(current, {}, old)
-  const suggestions = await store.readSameSourceWarmStarts(source.sourceSha256, 500)
+  const suggestions = await store.readSameSourceWarmStarts(source, 500)
   const { candidateEncodingKey } = await import('@main/services/MeasuredOptimizationPolicy')
   expect(suggestions).toEqual([{ candidateKey: candidateEncodingKey({ ...candidate, quality: 31.5 }),
     probeWallMs: observation.probeWallMs, sameSource: true }])
   expect(await store.read(identity)).toHaveLength(1)
-  expect(await store.readSameSourceWarmStarts('e'.repeat(64), 500)).toEqual([])
-  expect(await store.readSameSourceWarmStarts(source.sourceSha256, 300)).toEqual([])
+  expect(await store.readSameSourceWarmStarts({ ...source, sourceSha256: 'e'.repeat(64) }, 500)).toEqual([])
+  expect(await store.readSameSourceWarmStarts(source, 300)).toEqual([])
   expect(await createOptimStreamObservationStore(current, {}, old).read(identity)).toHaveLength(1)
   expect(await historic.read(identity)).toHaveLength(1)
 })
@@ -997,6 +999,28 @@ it('admits native configured-scorer observations across titles only within the s
     expect(cudaPrior[0].mean).toBe(candidate.vmafMean)
     expect((await store.readTransferObservations(source(current, cpu))).map(row => row.sourceSha256)).toEqual([otherDonor])
     expect(await store.readTransferObservations(source(current, optimStreamMeasurementKey(['ffmpeg', 'vmafx-cuda', 'different-build'])))).toEqual([])
+  } finally { await rm(directory, { recursive: true, force: true }) }
+})
+
+it('reuses remove-grain observations only across titles with the exact reference transform', async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), 'optimstream-grain-transfer-'))
+  try {
+    const store = createOptimStreamObservationStore(directory)
+    const video = { index: 0, codec: 'h264', width: 1920, height: 1080, frameRate: 24, bitDepth: 10 }
+    const source = (id: string, filter?: string) => optimStreamWarmSource(id.repeat(64), video,
+      [MEASUREMENT_VERSION, 'capabilities', 'scorer', candidate.metricBasis, '.mkv',
+        ...(filter ? ['remove', filter] : [])], 500)!
+    const command = () => ['-c:v', 'hevc_nvenc']
+    const donor = source('b', GRAIN_REMOVAL_FILTER), current = source('c', GRAIN_REMOVAL_FILTER)
+    const preserve = source('d'), changed = source('e', GRAIN_REMOVAL_FILTER + ':percent=50')
+    for (const [index, warmSource] of [donor, current, preserve, changed].entries()) {
+      await store.upsertMeasured(String(index + 1).repeat(64), candidate,
+        { probeWallMs: 42, timingMode: 'isolated', warmSource }, command)
+    }
+    const rows = await store.readTransferObservations(current, 'isolated', 450)
+    expect(rows.map(row => row.sourceSha256)).toEqual([donor.sourceSha256])
+    expect(await store.readTransferObservations(preserve)).toEqual([])
+    expect(await store.readTransferObservations(changed)).toEqual([])
   } finally { await rm(directory, { recursive: true, force: true }) }
 })
 

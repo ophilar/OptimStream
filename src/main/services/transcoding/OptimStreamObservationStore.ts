@@ -750,17 +750,18 @@ export function createOptimStreamObservationStore(directory: string, options: Op
     if (!saved) throw new Error('Tuning window receipt was not durably published')
     return {...saved,newlyRecorded}
   }
-  /** Same-source parameters survive metric/version invalidation. Old scores
+  /** Same-source compatible parameters are suggestions. Cached scores
    * only rank suggestions; they never become current measurements. */
-  const readSameSourceWarmStarts = async (sourceSha256: string, maximumVideoRate: number): Promise<Array<{ candidateKey: string; probeWallMs: number; sameSource: true }>> => {
-    assertIdentity(sourceSha256)
-    if (!isFinitePositive(maximumVideoRate)) throw new Error('Invalid current video rate for OptimStream historical warm starts')
+  const readSameSourceWarmStarts = async (source: OptimStreamWarmSource, currentVideoCap: number): Promise<Array<{ candidateKey: string; probeWallMs: number; sameSource: true }>> => {
+    assertIdentity(source.sourceSha256)
+    if (!SHA256.test(source.compatibility)) throw new Error('Invalid current compatibility for OptimStream historical warm starts')
+    if (!isFinitePositive(currentVideoCap)) throw new Error('Invalid current video rate for OptimStream historical warm starts')
     const collect = (db: Database.Database) => {
       const tables = db.prepare<[], { name: string }>(
         "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('observations','archived_observations')").all()
       return tables.flatMap(({ name }) => {
         const rows = db.prepare<[string], { payload: string }>(
-          `SELECT payload FROM ${name} WHERE json_extract(payload, '$.warmSource.sourceSha256') = ?`).all(sourceSha256)
+          `SELECT payload FROM ${name} WHERE json_extract(payload, '$.warmSource.sourceSha256') = ? AND json_extract(payload, '$.warmSource.compatibility') = ?`).all(source.sourceSha256, source.compatibility)
         return rows.map(({ payload }) => {
           const value: unknown = JSON.parse(payload)
           if (!validateObservation(value) && !lacksLegacyColorRangeEvidence(value)) throw new Error('Invalid historical OptimStream observation')
@@ -771,7 +772,7 @@ export function createOptimStreamObservationStore(directory: string, options: Op
     const rows = await withDatabase(collect)
     const rate = (row: OptimStreamObservation) => row.candidate.outputBytes / row.candidate.sampledDurationSeconds
     const eligible = rows.filter(row => row.candidate.gpuId !== undefined &&
-      rate(row) <= Math.min(maximumVideoRate, row.warmSource!.maximumVideoRate))
+      rate(row) <= Math.min(currentVideoCap, row.warmSource!.maximumVideoRate))
       .sort((a, b) => b.candidate.vmafP5 - a.candidate.vmafP5 || b.candidate.vmafMean - a.candidate.vmafMean ||
         rate(a) - rate(b) || a.probeWallMs - b.probeWallMs)
     const seen = new Set<string>()

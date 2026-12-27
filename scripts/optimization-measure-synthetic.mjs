@@ -3199,7 +3199,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
             ...(grainPolicy === 'remove' ? [grainPolicy, referenceFilter] : []),
             ...(weightedSampling ? ['stratified-content-panel-v1'] : [])],
           Number(input.size) * 1000 / analysis.durationMs, sourceContent)
-        warmSource = grainPolicy === 'preserve' && !modules.options.jointPanelCapture ? sizeRejectionSource : undefined
+        warmSource = !modules.options.jointPanelCapture ? sizeRejectionSource : undefined
         measurementKey = comparisonMux ? scopeForWindows(searchWindows, 'tuning', authoritativeSourceKey) : measurementScope
         measurementCache.status = 'ready'
       } catch (error) {
@@ -3240,7 +3240,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     let adaptiveQualification
     let calibratedPolicy
     if (qualification || calibrationPath) {
-      if (!warmSource || !measurementKey) throw new Error('Adaptive calibration requires a source-bound compatible observation scope')
+      if (!warmSource || grainPolicy === 'remove' || !measurementKey) throw new Error('Adaptive calibration requires a preserved-grain source-bound compatible observation scope')
       const scope = adaptiveCalibrationScope(warmSource, timingMode, samplePositions, sampleDurationSeconds)
       if (qualification) adaptiveQualification = { scope, catalogueDigest: adaptiveCatalogueDigest(catalogue) }
       else calibratedPolicy = prepareAdaptiveCalibration(JSON.parse(await readFile(calibrationPath, 'utf8')), {
@@ -3290,9 +3290,8 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         sampledSavingsRejections.push(bound)
         attempted.add(policy.candidateEncodingKey(bound))
       }
-      if (maximumOutputBytesPerSecond > 0&&!freshReference&&!comparisonCold) {
-        warmStarts = await modules.observationStore.readSameSourceWarmStarts(authoritativeSourceKey,
-          maximumOutputBytesPerSecond)
+      if (sizeRejectionSource && maximumOutputBytesPerSecond > 0&&!freshReference&&!comparisonCold) {
+        warmStarts = await modules.observationStore.readSameSourceWarmStarts(sizeRejectionSource, maximumOutputBytesPerSecond)
       }
       // Ordinary adaptive search admits only same-source warm starts.
       // Other titles enter the hierarchical posterior through transfer evidence.
@@ -3667,7 +3666,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       trace?.('control-preflight', row)
     })
     // Do not contaminate matched comparisons with historical economic learning.
-    if (warmSource && !session && !capture && !reviewDirectory && !isolatedJointEvidence &&
+    if (grainPolicy === 'preserve' && warmSource && !session && !capture && !reviewDirectory && !isolatedJointEvidence &&
         modules.options.solverKind==='anchored-replacement-experimental') {
       // Production metadata keys and research content digests never share
       // title trajectories. A stat identity is not a content identity.
