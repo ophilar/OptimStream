@@ -52,7 +52,7 @@ export function createOptimizationTimeBudget(totalMs, { reserveFinalist = true, 
     const signal = parentSignal ?? new AbortController().signal
     return { reserveMs: 0, tuningDeadline: Infinity, totalDeadline: Infinity, tuningTimeout: undefined,
       searchSignal: signal, validationSignal: signal, reserveForFinalists: () => false, reconcileFinalistReserve: () => false,
-      resumeTuningAfterAudit: () => false }
+      resumeTuningAfterAudit: allowSettledZeroReserve => evidenceDrivenReserve&&allowSettledZeroReserve&&!signal.aborted }
   }
   if (!Number.isSafeInteger(totalMs) || totalMs < 1) throw new RangeError('Optimization time budget must be positive integer milliseconds')
   const startedAt = performance.now()
@@ -132,6 +132,8 @@ export function createOptimizationTimeBudget(totalMs, { reserveFinalist = true, 
 export async function recycleProgressiveAuditReserve(budget,state,runCycle){
   while(state.blockedByReserve&&state.panel?.status==='panel-observed'&&
       (state.stagingApproval?.status!=='validated'||hasSealedFinalistPanel(state))){
+    // Preserve the existing no-deadline stopping policy after approval.
+    if(budget.totalDeadline===Infinity&&hasSealedFinalistPanel(state))break
     const releasedReserveMs=budget.reserveMs
     // A completely settled rejected panel may be fully cached. The loop's
     // completion/approval checks and strictly new audit evidence guard apply
@@ -722,13 +724,12 @@ export function planProgressiveReserve(roles,windows,{price,history,pipelinedPai
  * uses the existing completed-panel reentry authority. */
 export function initialIndependentPanelHandoff({stagingDiscovery,evidenceDrivenReserve,reenteringAfterPanel,
   panel,auditPlan,remainingMs,validationAborted}) {
-  const ready=stagingDiscovery&&evidenceDrivenReserve&&!reenteringAfterPanel&&
-    !validationAborted&&auditPlan?.independent===true&&auditPlan.windows?.length&&
-    panel?.roles?.length&&panel.tuningSet?.keys?.length&&
-    Number.isFinite(remainingMs)&&remainingMs>0
-  if(!ready)return false
-  // The cache hydrates exact compatible full prefixes before reserve pricing.
-  // A zero-price, already settled nonempty panel also hands off immediately.
+  if(!stagingDiscovery||!evidenceDrivenReserve||validationAborted||auditPlan?.independent!==true||
+    !auditPlan.windows?.length||!panel?.tuningSet?.keys?.length||!(remainingMs>0))return false
+  // Without a deadline, eligibility is independent of prospective cost.
+  // Only a genuinely pending canonical audit may trigger a repeated handoff.
+  if(remainingMs===Infinity&&panel.pendingWork)return true
+  if(reenteringAfterPanel||!panel.roles?.length)return false
   const fullyCached=panel.plan?.status==='no-eligible-finalist'&&panel.plan.blocks===0&&panel.plan.reserveMs===0&&
     panel.roles.every(role=>role.nextBlock===auditPlan.windows.length)
   return fullyCached||Boolean(panel.plan?.status==='eligible-finalists'&&panel.plan.blocks>0&&

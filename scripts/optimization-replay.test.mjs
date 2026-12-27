@@ -3299,6 +3299,37 @@ test('evidence-driven finalist reserve follows real unique roles and releases be
   assert.equal(budget.reconcileFinalistReserve(0),false)
 })
 
+test('unbounded independent discovery hands off unpriced work and reenters only after rejection', async () => {
+  const {initialIndependentPanelHandoff,planProgressiveReserve,recycleProgressiveAuditReserve}=await import('../src/main/services/OptimizationFinalistValidation.mjs')
+  const windows=[{startSeconds:10,durationSeconds:1}]
+  const roles=[{key:'candidate-a',nextBlock:0}]
+  const plan=planProgressiveReserve(roles,windows,{price:()=>undefined,coldPreparationMs:0})
+  assert.equal(plan.status,'unpriced-finalist')
+  const panel={roles,tuningSet:{keys:roles.map(role=>role.key)},plan,pendingWork:true}
+  const input={stagingDiscovery:true,evidenceDrivenReserve:true,panel,auditPlan:{independent:true,windows},
+    remainingMs:Infinity,validationAborted:false,reenteringAfterPanel:false}
+  assert.equal(initialIndependentPanelHandoff(input),true)
+  assert.equal(initialIndependentPanelHandoff({...input,remainingMs:10_000}),false)
+  assert.equal(initialIndependentPanelHandoff({...input,validationAborted:true}),false)
+  assert.equal(initialIndependentPanelHandoff({...input,reenteringAfterPanel:true,panel:{...panel,pendingWork:false}}),false)
+  const controller=new AbortController()
+  const budget=createOptimizationTimeBudget(undefined,{parentSignal:controller.signal,evidenceDrivenReserve:true})
+  let cycles=0
+  const rejected={panel:{status:'panel-observed'},blockedByReserve:true,settledAudits:1}
+  const final=await recycleProgressiveAuditReserve(budget,rejected,previous=>{
+    cycles++
+    const nextRoles=[{key:'candidate-b',nextBlock:0}]
+    const nextPanel={roles:nextRoles,tuningSet:{keys:['candidate-b']},pendingWork:true,
+      plan:planProgressiveReserve(nextRoles,windows,{price:()=>undefined,coldPreparationMs:0})}
+    assert.equal(initialIndependentPanelHandoff({...input,reenteringAfterPanel:true,panel:nextPanel}),true)
+    return {...previous,settledAudits:2,blockedByReserve:false}
+  })
+  assert.equal(cycles,1)
+  assert.equal(final.settledAudits,2)
+  controller.abort()
+  assert.equal(budget.resumeTuningAfterAudit(true),false)
+})
+
 test('expired total deadlines do not start a new finalist panel', () => {
   assert.equal(finalistPanelMayStart({ validationAborted: false, totalDeadline: 100, now: 99 }), true)
   assert.equal(finalistPanelMayStart({ validationAborted: false, totalDeadline: 100, now: 100 }), false)

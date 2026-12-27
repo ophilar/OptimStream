@@ -5063,23 +5063,20 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     const projectFinalistPanel=()=>anchoredSolver?fidelityProgress.project(measured,{nominationEvidence:true}):
       {rows:measured,refinedNominationEvidence:undefined}
     const reconcileFinalistReserve = async reason => {
-      if (!evidenceDrivenReserve || searchBudgetMs === undefined || searchSignal.aborted) return
+      if (!evidenceDrivenReserve || searchSignal.aborted || searchBudgetMs===undefined&&!stagingDiscovery) return
       const {rows,refinedNominationEvidence}=projectFinalistPanel()
       const byKey = new Map(rows.map(row=>[policy.candidateEncodingKey(row),row]))
       let keys = []
       let replacementKeys = []
-      let tuningSet
+      let tuningSet, admittedRows, nominatedKeys
+      const progressForKey=key=>auditProgressFor(byKey.get(key))
       if (audit && anchoredSolver) {
         tuningSet = buildTuningRecommendationSet(rows)
-        const admittedRows = rows.filter(nominationAdmission)
+        admittedRows = rows.filter(nominationAdmission)
         const auditPool = tuningSet ? nominateAuditReplacementPool(admittedRows, tuningSet, recommendationOptions,
           {includeOmittedKeys:stagingDiscovery}) : undefined
-         const nominatedKeys=auditPool?.keys ?? tuningSet?.keys ?? []
-        const progressForKey=key=>auditProgressFor(byKey.get(key))
-         keys = nominatedKeys.filter(key=>{
-          const state=progressForKey(key)
-           return !state.rejected
-        })
+        nominatedKeys=auditPool?.keys ?? tuningSet?.keys ?? []
+        keys = nominatedKeys.filter(key=>!progressForKey(key).rejected)
         if (auditPool?.omittedKeys?.length && (!reentryState || progressiveAuditHasPendingWork({
           keys:nominatedKeys,nominationCandidates:admittedRows,tuningSet,options:recommendationOptions,progressForKey,nominationAdmission,auditAdmission
         }))) {
@@ -5110,6 +5107,18 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
           return candidate ? qualificationReceipts.hydratePrefix(candidate, progressiveBlocks.length, searchSignal) : undefined
         }))
       }
+      if(anchoredSolver) {
+        keys=keys.filter(key=>!progressForKey(key).rejected)
+        replacementKeys=replacementKeys.filter(key=>{
+          const state=progressForKey(key)
+          return !state.complete&&!state.rejected
+        })
+      }
+      const pendingWork=searchBudgetMs===undefined&&Boolean(tuningSet)&&
+        (!reentryState||!hasSealedFinalistPanel(reentryState))&&progressiveAuditHasPendingWork({
+          keys:nominatedKeys,nominationCandidates:admittedRows,tuningSet,options:recommendationOptions,
+          progressForKey,nominationAdmission,auditAdmission
+        })
       const reserveRole = key=>{
         const baseMs = probeWallMsByCandidate.get(key)
         const candidate = byKey.get(key)
@@ -5141,16 +5150,19 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         trace?.('finalist-reserve-protected',lastFinalistReserve)
         return
       }
-       if(stagingDiscovery&&tuningSet&&['eligible-finalists','no-eligible-finalist'].includes(plan.status)&&plan.reserveMs<=remainingMs&&roles.length)
-        committedAuditPanel={rows:[...rows],refinedNominationEvidence,tuningRows:[...measured],tuningSet,roles,plan,reserveOptions}
+       if(stagingDiscovery&&tuningSet&&(pendingWork||
+         ['eligible-finalists','no-eligible-finalist'].includes(plan.status)&&plan.reserveMs<=remainingMs&&roles.length))
+        committedAuditPanel={rows:[...rows],refinedNominationEvidence,tuningRows:[...measured],tuningSet,roles,plan,reserveOptions,pendingWork}
        else if(stagingDiscovery&&plan.status==='no-eligible-finalist'&&!roles.length)committedAuditPanel=undefined
       pendingAuditExpansion=undefined
       // If the only actionable finalist has no measured price, spend the
       // actual remaining operational budget on its audit, not a fictional
       // estimated-cost tuning action. This is never economic convergence.
       const amountMs = plan.status === 'unpriced-finalist' ? Math.max(0,budget.totalDeadline-performance.now()) : plan.reserveMs
-      if (plan.status === 'unpriced-finalist') budget.reserveForFinalists(searchBudgetMs)
-      else budget.reconcileFinalistReserve(amountMs)
+      if(searchBudgetMs!==undefined){
+        if (plan.status === 'unpriced-finalist') budget.reserveForFinalists(searchBudgetMs)
+        else budget.reconcileFinalistReserve(amountMs)
+      }
       lastFinalistReserve = {...plan,reason,keys:[...new Set(keys)],previousMs,retainedMs:budget.reserveMs,
         releasedMs:Math.max(0,previousMs-budget.reserveMs),availableMs:Math.max(0,budget.tuningDeadline-performance.now())}
       trace?.('finalist-reserve-planned',lastFinalistReserve)
@@ -5817,7 +5829,8 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     // not a requirement to fill time. Reprice tuning on the same solver
     // and retain the receipt cache for exact independent-audit reuse.
     const reserveBoundary=()=>!reentryStoppedForValue&&
-      Boolean(searchTimedOut||search.noProbeFits||search.deferredToFinalists||reachedTuningDeadline)
+      Boolean(searchTimedOut||search.noProbeFits||search.deferredToFinalists||reachedTuningDeadline||
+        searchBudgetMs===undefined&&protectedAuditPanel?.pendingWork)
     if(!sizeAuthorityBlock&&!selection&&stagingDiscovery&&evidenceDrivenReserve){
       const last=await recycleProgressiveAuditReserve(budget,{panel:recommendationPanel,panelApproval,
         stagingApproval:panelApproval.stagingApproval,sealedReceipts,nominationCandidates,refinedNominationEvidence,tuningRecommendationSet,
@@ -5832,14 +5845,17 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         trace?.('finalist-reserve-reentry',{cycle:reserveReentry.cycles.length+1,...timing})
         const tuningResumedAt=performance.now(), priorMeasurements=measured.length,priorRefinements=fidelityHistory.length,
           priorModelRefinements=modelRefinementHistory.length
+        if(searchBudgetMs===undefined)await reconcileFinalistReserve('rejected-panel-reentry')
         await runSearch()
+        if(searchBudgetMs===undefined&&committedAuditPanel?.pendingWork&&auditDeadlineAvailable())
+          protectedAuditPanel??=committedAuditPanel
         const cycle={...timing,tuningElapsedMs:Math.round(performance.now()-tuningResumedAt),
           newMeasurements:measured.length-priorMeasurements,refinements:fidelityHistory.length-priorRefinements}
         tuningElapsedMs+=cycle.tuningElapsedMs
         reachedTuningDeadline=performance.now()>=budget.tuningDeadline
         let settled=state
         if(cycle.newMeasurements||cycle.refinements||priorModelRefinements!==modelRefinementHistory.length||
-          qualificationReceipts.settledCount()>state.settledAudits){
+          qualificationReceipts.settledCount()>state.settledAudits||protectedAuditPanel?.pendingWork){
           protectedAuditPanel??=pendingAuditExpansion
           ;({rows:nominationCandidates,refinedNominationEvidence}=protectedAuditPanel??projectFinalistPanel())
           tuningRecommendationSet=protectedAuditPanel?.tuningSet??buildTuningRecommendationSet(nominationCandidates)
