@@ -748,6 +748,7 @@ test('paired audit can beat a new probe on the same nonempty quality frontier wi
   assert.equal(better.evidence, 'paired-quality-frontier-acquisition')
   assert.deepEqual(better.axes, ['mean','p5'])
   assert.equal(better.costSeconds, 1)
+  assert.equal(estimateFidelityAction([row],row,[pair('a',10),pair('b',10)],{...opts,batchCostSeconds:.25}).costSeconds,.25)
   assert.ok(Math.abs(better.gainPerSecond - .17) < 1e-12)
   const probe = {kind:'probe',costSeconds:1,gainPerSecond:.1}
   assert.equal(selectRecommendationAction({probe,qualification:[{ kind: 'qualify', ...better }]}).kind, 'qualify')
@@ -896,6 +897,34 @@ test('paired fidelity evidence preserves scope and compares rates and denoised q
   assert.equal(measuredFidelityPair(a,b,{...options,refinedScope:'short'}),undefined)
   assert.equal(measuredFidelityPair(a,{...b,key:'b'},options),undefined)
   assert.equal(measuredFidelityPair(a,{...b,pooledStructuralVmaf:undefined},options),undefined)
+})
+
+test('paired structural fidelity applies primary admission to every actual scenario', () => {
+  const row=(key,mean,p5,structuralMean,structuralP5)=>({key,metricBasis:'native',sampledDurationSeconds:1,outputBytes:50,
+    vmafMean:mean,vmafP5:p5,pooledStructuralVmaf:{frames:24,vmafMean:structuralMean,vmafP5:structuralP5}})
+  const target=row('target',96,93,90,85),peer=row('peer',97,94,80,80)
+  const options={sourceBytes:100,durationSeconds:1,retainedBytesPerSecond:0,maximumVideoRate:100,
+    candidateKey:r=>r.key,comparable:()=>true,qualityBasis:'symmetric-filtered',baselineWallMs:1000,
+    recommendationTier:r=>r.vmafMean>=95&&r.vmafP5>=92?'high':undefined}
+  const projection=rows=>({frontierKey:JSON.stringify(prepareJointQualityDiscovery(measuredRecommendationPoints(rows,options)).frontier)})
+  const paired=(key,after)=>measuredFidelityPair({...target,key},{...after,key,sampledDurationSeconds:2,outputBytes:100},
+    {...options,sameMetricContract:(a,b)=>a===b,baselineScope:'short',refinedScope:'long',refinedWallMs:2000})
+  const after=row('target',94,91,99,98),a=paired('a',after),b=paired('b',after)
+  assert.deepEqual([a.deltaMean,a.deltaP5,a.primaryDeltaMean,a.primaryDeltaP5],[9,13,-2,-2])
+  const opts={...options,qualityDiscoveryProjection:projection([target,peer])}
+  const loss=estimateFidelityAction([target,peer],target,[a,b],opts)
+  assert.equal(loss.gain,0); assert.ok(loss.signedGain<0)
+  const missing={...a,key:'missing',primaryDeltaMean:undefined,primaryDeltaP5:undefined}
+  assert.equal(fidelityPairSupport([a,missing],{qualityBasis:options.qualityBasis,primaryAdmission:true}),1)
+  assert.equal(estimateFidelityAction([target,peer],target,[a,missing],opts),undefined)
+  assert.deepEqual(estimateFidelityAction([target,peer],target,[a,b,missing],opts),loss)
+  const recovery={...after,pooledStructuralVmaf:{frames:24,vmafMean:90,vmafP5:85}}
+  const recovered={...recovery,vmafMean:96,vmafP5:93,pooledStructuralVmaf:{frames:24,vmafMean:95,vmafP5:90}}
+  const gainPair=key=>measuredFidelityPair({...recovery,key},{...recovered,key,sampledDurationSeconds:2,outputBytes:100},
+    {...options,sameMetricContract:(a,b)=>a===b,baselineScope:'short',refinedScope:'long',refinedWallMs:2000})
+  const gain=estimateFidelityAction([recovery,peer],recovery,[gainPair('a'),gainPair('b')],
+    {...options,qualityDiscoveryProjection:projection([recovery,peer])})
+  assert.ok(gain.gain>0)
 })
 
 test('fidelity diagnostics isolate uniquely matched reference frames and reject ambiguous sequences', () => {

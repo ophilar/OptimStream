@@ -202,7 +202,8 @@ export function measuredFidelityPair<T extends { metricBasis?: unknown; sampledD
     baselineScope: string; refinedScope: string; baselineWallMs?: number; refinedWallMs?: number }): {
   key: string; baselineScope: string; refinedScope: string; qualityBasis: RecommendationQualityBasis;
   baselineSeconds: number; refinedSeconds: number; baselineWallMs?: number; refinedWallMs?: number;
-  deltaMean: number; deltaP5: number; logRateRatio: number; logEffortRatio?: number;
+  deltaMean: number; deltaP5: number; primaryDeltaMean?: number; primaryDeltaP5?: number;
+  logRateRatio: number; logEffortRatio?: number;
   evidence: 'paired-panel-aggregate'; matchedInterior: false; optimalityCertified: false
 } | undefined
 

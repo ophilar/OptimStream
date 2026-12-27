@@ -1284,16 +1284,21 @@ function measuredEvidencePair(before, after, options,evidence) {
       !comparable(before) || !comparable(after) || candidateKey(before) !== candidateKey(after) ||
       !sameMetricContract(before.metricBasis, after.metricBasis) ||
       !(after.sampledDurationSeconds > 0 && before.sampledDurationSeconds > 0)) return undefined
-  const a = recommendationQuality(before, qualityBasis), b = recommendationQuality(after, qualityBasis)
+  const primaryBefore = recommendationQuality(before, 'primary-reference')
+  const primaryAfter = recommendationQuality(after, 'primary-reference')
+  const selectedBefore = recommendationQuality(before, qualityBasis)
+  const selectedAfter = recommendationQuality(after, qualityBasis)
   const rate = recommendationVideoRate
   const effort = recommendationEncodeEffort
-  if (!a || !b || ![rate(before), rate(after)].every(v => Number.isFinite(v) && v > 0)) return undefined
+  if (!selectedBefore || !selectedAfter || ![rate(before), rate(after)].every(v => Number.isFinite(v) && v > 0)) return undefined
   const timed = v => Number.isFinite(v) && v > 0
   return { key: candidateKey(before), baselineScope, refinedScope, qualityBasis,
     baselineSeconds: before.sampledDurationSeconds, refinedSeconds: after.sampledDurationSeconds,
     baselineWallMs: timed(baselineWallMs) ? baselineWallMs : undefined,
     refinedWallMs: timed(refinedWallMs) ? refinedWallMs : undefined,
-    deltaMean: b.mean - a.mean, deltaP5: b.p5 - a.p5,
+    deltaMean: selectedAfter.mean - selectedBefore.mean, deltaP5: selectedAfter.p5 - selectedBefore.p5,
+    ...(qualityBasis==='symmetric-filtered'&&primaryBefore&&primaryAfter?{primaryDeltaMean:primaryAfter.mean-primaryBefore.mean,
+      primaryDeltaP5:primaryAfter.p5-primaryBefore.p5}:{}),
     logRateRatio: Math.log(rate(after) / rate(before)),
     ...(timed(effort(before)) && timed(effort(after)) ? { logEffortRatio: Math.log(effort(after) / effort(before)) } : {}),
     evidence, matchedInterior: false, optimalityCertified: false }
@@ -1376,8 +1381,14 @@ export function fidelityTransferGeometry(state,plan){
   return JSON.stringify([plan.kind,parent,child,Boolean(state.row?.stratifiedPanelEvidence)])
 }
 
-export function fidelityPairSupport(pairs){
-  return new Set(pairs.map(p=>JSON.stringify([p.supportSource??null,p.key]))).size
+function eligibleFidelityPair(p,qualityBasis,primaryAdmission){
+  const finiteDelta=v=>Number.isFinite(v)&&v>=-100&&v<=100
+  return (qualityBasis===undefined||p.qualityBasis===qualityBasis)&&finiteDelta(p.deltaMean)&&finiteDelta(p.deltaP5)&&
+    [p.logRateRatio,p.refinedWallMs,p.baselineWallMs].every(Number.isFinite)&&p.refinedWallMs>0&&p.baselineWallMs>0&&
+    (!(p.qualityBasis==='symmetric-filtered'&&primaryAdmission)||[p.primaryDeltaMean,p.primaryDeltaP5].every(finiteDelta))
+}
+export function fidelityPairSupport(pairs,{qualityBasis,primaryAdmission=false}={}){
+  return new Set(pairs.filter(p=>eligibleFidelityPair(p,qualityBasis,primaryAdmission)).map(p=>JSON.stringify([p.supportSource??null,p.key]))).size
 }
 
 /** Historical exact-coordinate pairs are weighted by source, not probe
@@ -1429,12 +1440,12 @@ export function estimateJointFidelityAction(measurements,actions,options){
     if(keys.has(key)||!measurements.some(row=>options.candidateKey(row)===key))return reject("missing-or-duplicate-target")
     if(!Array.isArray(pairs))return reject("invalid-pair-evidence")
     if(!Number.isFinite(baselineWallMs)||baselineWallMs<=0)return reject("missing-baseline-timing")
-    const targetPoint=measuredRecommendationPoints([target],{...options,includeInfeasible:true})?.[0]
-    const usable=pairs.filter(p=>p.qualityBasis===basis&&
-      [p.deltaMean,p.deltaP5,p.logRateRatio,p.refinedWallMs,p.baselineWallMs].every(Number.isFinite)&&
-      p.refinedWallMs>0&&p.baselineWallMs>0)
+    const targetPoint=measuredRecommendationPoints([target],{...options,includeInfeasible:true,recommendationTier:undefined})?.[0]
+    const primaryAdmission=typeof options.recommendationTier==='function'||options.primaryAdmission===true
+    const usable=pairs.filter(p=>eligibleFidelityPair(p,basis,primaryAdmission))
     if(!targetPoint)return reject("target-metrics-unavailable")
-    if(fidelityPairSupport(usable)<2)return reject("insufficient-compatible-pair-support")
+    if(fidelityPairSupport(usable,{qualityBasis:basis,primaryAdmission})<2)
+      return reject("insufficient-compatible-pair-support")
     if(reference!==undefined&&(targetPoint.effort===undefined||usable.some(p=>!Number.isFinite(p.logEffortRatio))))
       return reject("encode-effort-evidence-unavailable")
     keys.add(key)
@@ -1448,7 +1459,11 @@ export function estimateJointFidelityAction(measurements,actions,options){
     const quality = recommendationQuality(target,basis)
     const updated = {...target, outputBytes:target.outputBytes*Math.exp(p.logRateRatio),
       ...(reference===undefined ? {} : {encodingDurationMs:target.encodingDurationMs*Math.exp(p.logEffortRatio)})}
-    const q = {vmafMean:clamp(quality.mean+p.deltaMean),vmafP5:clamp(quality.p5+p.deltaP5)}
+    const primaryBase=primaryAdmission&&basis==='symmetric-filtered'?recommendationQuality(target,'primary-reference'):undefined
+    if(primaryAdmission&&basis==='symmetric-filtered'&&!primaryBase)return reject('primary-admission-evidence-unavailable')
+    const primaryQ=basis==='primary-reference'?{vmafMean:clamp(quality.mean+p.deltaMean),vmafP5:clamp(quality.p5+p.deltaP5)}:
+      primaryBase?{vmafMean:clamp(primaryBase.mean+p.primaryDeltaMean),vmafP5:clamp(primaryBase.p5+p.primaryDeltaP5)}:undefined
+    const structuralQ=basis==='symmetric-filtered'?{vmafMean:clamp(quality.mean+p.deltaMean),vmafP5:clamp(quality.p5+p.deltaP5)}:undefined
     if(target.stratifiedPanelEvidence!==undefined){
       // Scenario-only projected metrics; the original receipt is untouched.
       const panel=weightedPanel(target)
@@ -1456,9 +1471,12 @@ export function estimateJointFidelityAction(measurements,actions,options){
         videoBytesPerSecond:panel.videoBytesPerSecond*Math.exp(p.logRateRatio),
         encodeSecondsPerSampleSecond:reference===undefined?panel.encodeSecondsPerSampleSecond:
           panel.encodeSecondsPerSampleSecond*Math.exp(p.logEffortRatio),
-        ...(basis==='symmetric-filtered'?{structural:{...panel.structural,...q}}:q)}
-    }else if (basis==='symmetric-filtered') updated.pooledStructuralVmaf={...target.pooledStructuralVmaf,...q}
-    else Object.assign(updated,q)
+        ...(primaryQ??{}),
+        ...(panel.structural&&structuralQ?{structural:{...panel.structural,...structuralQ}}:{})}
+    }else {
+      if(primaryQ)Object.assign(updated,primaryQ)
+      if(target.pooledStructuralVmaf&&structuralQ)updated.pooledStructuralVmaf={...target.pooledStructuralVmaf,...structuralQ}
+    }
       outcomes.push({row:updated,weight:weight(p)/totalWeight})
     }
     models.push({key,costSeconds,outcomes})
@@ -1496,9 +1514,11 @@ export function estimateJointFidelityAction(measurements,actions,options){
     // Observed point displacement does not tell us which decisions become
     // admissible after qualification. Without that conditional decision
     // model, neither a nonpositive nor a positive shift prices this action.
+    const costSeconds=options.batchCostSeconds??model.costSeconds
+    if(!Number.isFinite(costSeconds)||costSeconds<=0)return reject('invalid-estimated-cost')
     if(options.actionKind==='qualify')return reject('qualification-recourse-unmodeled',{
-      signedPointFrontierGain:signedGain,costSeconds:model.costSeconds,scenarios:model.outcomes.length})
-    return {keys:[model.key],gain,signedGain,costSeconds:model.costSeconds,gainPerSecond:gain/model.costSeconds,
+      signedPointFrontierGain:signedGain,costSeconds,scenarios:model.outcomes.length})
+    return {keys:[model.key],gain,signedGain,costSeconds,gainPerSecond:gain/costSeconds,
       payoffKind:'expected-positive-part-hypervolume-improvement',
       scenarios:model.outcomes.length,axes:['mean','p5'],evidence:'paired-quality-frontier-acquisition',
       statisticalCoverage:false,optimalityCertified:false}

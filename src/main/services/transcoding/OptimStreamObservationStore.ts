@@ -1442,7 +1442,7 @@ export function createOptimStreamObservationStore(directory: string, options: Op
     continuation?: {pairIdentity:string;runIdentity:string;lane:string;auditScope:string;geometry:string;before:AuditRevealPoint;after:AuditRevealPoint};
     pair:{key:string;baselineScope:string;refinedScope:string;qualityBasis:string;
       baselineSeconds:number;refinedSeconds:number;baselineWallMs:number;refinedWallMs:number;
-      deltaMean:number;deltaP5:number;logRateRatio:number;logEffortRatio?:number;evidence:string}
+      deltaMean:number;deltaP5:number;primaryDeltaMean?:number;primaryDeltaP5?:number;logRateRatio:number;logEffortRatio?:number;evidence:string}
   }
   const recordFidelityTransition=async(scope:string,row:FidelityTransitionReceipt)=>{
     for(const key of [scope,row.identity,row.sourceKey,row.pair.baselineScope,row.pair.refinedScope])assertIdentity(key)
@@ -1454,6 +1454,9 @@ export function createOptimStreamObservationStore(directory: string, options: Op
       ![p.baselineSeconds,p.refinedSeconds,p.baselineWallMs,p.refinedWallMs].every(isFinitePositive)||
       p.refinedSeconds<=p.baselineSeconds||![p.deltaMean,p.deltaP5,p.logRateRatio].every(Number.isFinite)||
       Math.abs(p.deltaMean)>100||Math.abs(p.deltaP5)>100||
+      (p.primaryDeltaMean!==undefined&&(!Number.isFinite(p.primaryDeltaMean)||Math.abs(p.primaryDeltaMean)>100))||
+      (p.primaryDeltaP5!==undefined&&(!Number.isFinite(p.primaryDeltaP5)||Math.abs(p.primaryDeltaP5)>100))||
+      (p.primaryDeltaMean===undefined)!==(p.primaryDeltaP5===undefined)||
       (p.logEffortRatio!==undefined&&!Number.isFinite(p.logEffortRatio)))throw new Error('Invalid fidelity transition receipt')
     if(row.continuation){
       const c=row.continuation

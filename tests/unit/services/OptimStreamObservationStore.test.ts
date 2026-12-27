@@ -27,6 +27,23 @@ const candidate = {
 }
 const observation: OptimStreamObservation = { candidate, probeWallMs: 42 }
 
+it('persists paired primary fidelity evidence atomically and rejects incomplete or invalid pairs',async()=>{
+  const directory=await mkdtemp(path.join(os.tmpdir(),'optimstream-fidelity-evidence-'))
+  try{
+    const store=createOptimStreamObservationStore(directory),key='coordinate-a',scope='c'.repeat(64),sourceKey='d'.repeat(64)
+    const receipt={identity,sourceKey,candidateKey:key,geometry:'nested',pair:{key,
+      baselineScope:'e'.repeat(64),refinedScope:'f'.repeat(64),qualityBasis:'symmetric-filtered',
+      baselineSeconds:1,refinedSeconds:2,baselineWallMs:500,refinedWallMs:800,
+      deltaMean:3,deltaP5:2,primaryDeltaMean:-2,primaryDeltaP5:-4,logRateRatio:0,evidence:'paired-panel-aggregate'}}
+    await store.recordFidelityTransition(scope,receipt)
+    expect(await createOptimStreamObservationStore(directory).readFidelityTransitions(scope,'9'.repeat(64))).toEqual([receipt])
+    for(const invalid of [{primaryDeltaMean:undefined},{primaryDeltaP5:101},{primaryDeltaMean:NaN}]){
+      await expect(store.recordFidelityTransition(scope,{...receipt,identity:'b'.repeat(64),pair:{...receipt.pair,...invalid}})).rejects.toThrow('Invalid fidelity transition receipt')
+    }
+    expect(await createOptimStreamObservationStore(directory).readFidelityTransitions(scope,'9'.repeat(64))).toEqual([receipt])
+  }finally{await rm(directory,{recursive:true,force:true})}
+})
+
 it('retains actual SQLite selection approvals when optional continuation is cancelled',async()=>{
   const directory=await mkdtemp(path.join(os.tmpdir(),'optimstream-sealed-approval-'))
   try{

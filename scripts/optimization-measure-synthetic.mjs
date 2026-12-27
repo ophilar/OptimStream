@@ -3996,11 +3996,13 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         alternativeKeys.has(policy.candidateEncodingKey(state.origin)))
       const fidelityModelRows=qualityContext?.modelRows??decisionRows
       const lane = row => policy.candidateDeviceKey(row)
+      const primaryAdmission=typeof options.recommendationTier==='function'
+      const pairSupport=pairs=>fidelityPairSupport(pairs,{qualityBasis,primaryAdmission})
       const compatiblePairs = ({state,plan}) => {
         const local=fidelityHistory.filter(entry=>entry.pair&&!entry.reused&&
           entry.executionContext==='single-action'&&entry.transitionKey===plan.transitionKey&&
           entry.lane===lane(state.origin)).map(entry=>entry.pair)
-        if(fidelityPairSupport(local)>=2)return local
+        if(pairSupport(local)>=2)return local
         const prior=historicalFidelityPairs(historicalFidelityHistory,{sourceKey,
           candidateKey:policy.candidateEncodingKey(state.origin),geometry:fidelityTransferGeometry(state,plan)})
         return prior.length?prior:local
@@ -4029,12 +4031,12 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
           controlContrast: { ...readiness, projectionPresent: Boolean(projection), measuredCandidates: measured.length },
         })
       }
-      const cold=candidates.filter(candidate=>(qualityContext||comparablePhase&&projectionMatches)&&fidelityPairSupport(compatiblePairs(candidate))<2&&
+      const cold=candidates.filter(candidate=>(qualityContext||comparablePhase&&projectionMatches)&&pairSupport(compatiblePairs(candidate))<2&&
         (fullActions||set.keys.includes(policy.candidateEncodingKey(candidate.state.origin))))
         .map(({state,plan,key})=>({kind:'refine',row:state.origin,actionKey:key,
           costSeconds:state.wallMs/1000*plan.windows.reduce((sum,w)=>sum+w.durationSeconds,0)/
             state.windows.reduce((sum,w)=>sum+w.durationSeconds,0),
-          pairSupport:fidelityPairSupport(compatiblePairs({state,plan,key})),
+          pairSupport:pairSupport(compatiblePairs({state,plan,key})),
           pairGeometry:fidelityTransferGeometry(state,plan)&&plan.transitionKey,evidence:'cold-start-paired-learning'}))
       if(contextAcquisition){
         contextAcquisition.maxNominated=Math.max(contextAcquisition.maxNominated,candidates.length)
@@ -4046,7 +4048,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         const estimate=estimateFidelityAction(fidelityModelRows,state.row,compatiblePairs(candidate),{...options,
           ...(qualityContext?qualityContext.valuation:{effortReference:projection.effortReference,expectedAxes:projection.axes}),
           canContinue:()=>!searchSignal.aborted&&performance.now()<budget.tuningDeadline,
-          baselineWallMs:state.wallMs})
+          baselineWallMs:state.wallMs,primaryAdmission})
         return estimate?[{...estimate,kind:'refine',row:state.origin,actionKey:key}]:[]
       }):[]
       const opportunityRate=valuation?.phase==='recommendation-search'&&projectionMatches&&
@@ -4116,13 +4118,13 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         const estimate=estimateFidelityAction(qualityProbe?qualityRows:qualificationModelRows,target,pairs,{...options,
           ...(qualityProbe?{qualityDiscoveryProjection:qualityProbe.qualityProjection,
             canContinue:()=>!searchSignal.aborted&&performance.now()<budget.tuningDeadline}:
-            {effortReference:projection.effortReference,expectedAxes:projection.axes}),actionKind:'qualify',baselineWallMs,onUnpriced:recordUnpricedAudit})
+            {effortReference:projection.effortReference,expectedAxes:projection.axes}),actionKind:'qualify',baselineWallMs,primaryAdmission,onUnpriced:recordUnpricedAudit})
         return estimate?[{...estimate,kind:'qualify',row,block}]:[]
       }):[]
       if(!(comparablePhase&&projectionMatches||qualityProbe)&&qualificationCandidates.length)
         unpricedAuditReasons['incomparable-qualification-phase-or-projection']=qualificationCandidates.length
       const qualificationCold=qualificationCandidates.filter(candidate=>qualificationTarget(candidate)&&
-        (fullActions||set.keys.includes(policy.candidateEncodingKey(candidate.row)))&&fidelityPairSupport(auditPairs(candidate))<2)
+        (fullActions||set.keys.includes(policy.candidateEncodingKey(candidate.row)))&&pairSupport(auditPairs(candidate))<2)
         .map(({row,block,baseline,baselineWallMs})=>({kind:'qualify',row,block,costSeconds:baselineWallMs/1000*
           progressiveBlocks[block].windows[0].durationSeconds/baseline.sampledDurationSeconds,evidence:'cold-start-audit-learning'}))
       const modelSnapshot=subsetState?.snapshot()
@@ -4332,12 +4334,6 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         plannedBlocksPerCandidate: progressiveBlocks.length, reservePlan: lastFinalistReserve,
         retainedReserveMs: budget.reserveMs, remainingMs: Math.max(0,budget.totalDeadline-performance.now()),
       }))
-      if(jointEconomicStopReceipt(latestJointEconomics,Number(input.size))){
-        if(progress)logAcquisitionDecision(auditAcquisitionProgress({
-          qualificationDomain, eligible: qualificationCandidates.length, unpricedReasons: unpricedAuditReasons, opportunityRate, probe: proposedAcquisition, qualification:qualificationEstimates, economicStop: true,
-        }))
-        return false
-      }
       // Existing cold-start probes are still needed to learn the discrepancy
       // model. Use explicit unpriced learning only before a comparable
       // positive forecast is available, never label it expected improvement.
