@@ -65,21 +65,21 @@ export class TranscodeCommandFactory {
   }
 
   /** Build a measured command from the resolved coordinate's canonical encoder. */
-  static buildMeasuredCandidateTemplate(options: TranscodeOptions, analysis: FileAnalysisResult, outputExtension: string): string[] {
+  static buildMeasuredCandidateTemplate(options: TranscodeOptions, analysis: FileAnalysisResult, outputExtension: string, preparedInput = false): string[] {
     const encoder = options.encoder === undefined ? undefined : ENCODER_PROBES[options.encoder]
     if (!encoder || encoder.codec !== options.targetCodec) throw new Error('Measured candidate has no matching target encoder')
-    const args = this.buildCommandTemplate(encoder.vendor, options, analysis, outputExtension)
+    const args = this.buildCommandTemplate(encoder.vendor, options, analysis, outputExtension, preparedInput)
     this.assertEncodingCommand(args, options.encoder, options.targetCodec)
     return args
   }
 
   /** Admission exercises the same measured encoder on video only. */
-  static buildMeasuredAdmissionTemplate(options: TranscodeOptions, analysis: FileAnalysisResult): string[] {
-    return this.buildMeasuredCandidateTemplate(options, { ...analysis, audioTracks: [], subtitleTracks: [], embeddedArtwork: undefined }, '.mkv')
+  static buildMeasuredAdmissionTemplate(options: TranscodeOptions, analysis: FileAnalysisResult, preparedInput = false): string[] {
+    return this.buildMeasuredCandidateTemplate(options, { ...analysis, audioTracks: [], subtitleTracks: [], embeddedArtwork: undefined }, '.mkv', preparedInput)
   }
 
   /** Build the exact reviewed command using the actual container extension. */
-  static buildCommandTemplate(vendor: string | undefined, options: TranscodeOptions, analysis: FileAnalysisResult, outputExtension: string): string[] {
+  static buildCommandTemplate(vendor: string | undefined, options: TranscodeOptions, analysis: FileAnalysisResult, outputExtension: string, preparedInput = false): string[] {
     const remux = options.optimizationMode === 'remux_only' || options.encoder === 'remux' || options.encoder === 'copy'
     if (!validMeasuredRateControl(options) || (options.measuredRateControlMode && options.targetConversion))
       throw new Error('Invalid measured rate-control coordinate or conflicting explicit playback plan')
@@ -97,7 +97,7 @@ export class TranscodeCommandFactory {
       artwork.length?{...analysis,embeddedArtwork:undefined}:analysis)
     if (args[args.length - 1] !== output) throw new Error('Transcode command did not identify its output')
     applyMeasuredEncoderControl(args, options.encoder, options.measuredEncoderControl)
-    applyGrainPolicy(args, options, analysis.video)
+    applyGrainPolicy(args, options, analysis.video, preparedInput)
     // Preserve FFmpeg's explicit source range for unchanged color domains.
     // Probe and final output verification still require matching decoded tags.
     if (!remux && !options.targetConversion && analysis.video?.colorRange === 'pc') {

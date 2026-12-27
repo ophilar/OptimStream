@@ -85,13 +85,14 @@ export function assertGrainPolicySource(options: TranscodeOptions, video: FileAn
 }
 
 /** Apply once before any existing format conversion or hardware upload. */
-export function applyGrainPolicy(args: string[], options: TranscodeOptions, video: FileAnalysisResult['video']): void {
+export function applyGrainPolicy(args: string[], options: TranscodeOptions, video: FileAnalysisResult['video'], preparedInput = false): void {
   assertGrainPolicySource(options, video)
   if (grainPolicy(options) !== 'remove') return
   if (!options.encoder || !supportsGrainPolicyEncoder(options.encoder, 'remove', options.grainRemoval, options.gpuId)) {
     throw new Error('The selected encoder does not support verified grain removal')
   }
   const removal = options.grainRemoval
+  if (preparedInput && !removal) throw new Error('Prepared grain input requires explicit GPU removal')
   if (removal && optimStreamUsesNvenc(options.encoder)) {
     // FFmpeg has one global filter device. Retire the D3D11 upload only for
     // this explicit, independently verified same-device Vulkan/CUDA route.
@@ -105,6 +106,10 @@ export function applyGrainPolicy(args: string[], options: TranscodeOptions, vide
     if (filter < 0 || !/^format=(p010le|nv12),hwupload$/.test(args[filter + 1]))
       throw new Error('GPU grain removal requires the verified NVENC software-frame upload route')
     args[filter + 1] += '=derive_device=cuda'
+  }
+  if (preparedInput) {
+    if (removal && optimStreamUsesNvenc(options.encoder)) args.splice(args.indexOf('-i'), 0, ...grainRemovalInputArgs(removal))
+    return
   }
   const filter = args.indexOf('-vf')
   const creativeFilter = removal ? grainRemovalVideoFilter(removal) : GRAIN_REMOVAL_FILTER

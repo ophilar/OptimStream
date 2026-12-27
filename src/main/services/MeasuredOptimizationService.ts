@@ -218,7 +218,23 @@ export interface MeasuredSampleRequest {
   sampleWindows?: readonly SampleWindow[]
   /** CLI sampled-projection pruning only; must not populate scored caches. */
   maximumSampleOutputBytesPerSecond?: number
+  /**
+   * Candidate templates for encoding from the already verified native scoring
+   * reference. These are deliberately separate from the persisted full-file
+   * templates: GPU grain removal must not be applied a second time.
+   */
+  preparedInputTemplates?: ReadonlyMap<string, readonly string[]>
 }
+/** Bind encoding and scoring to the same verified transformed artifact only
+ * for explicit GPU removal; all other samples use their original input. */
+export function resolveMeasuredSampleEncoding(request: Pick<MeasuredSampleRequest, 'inputPath' | 'grainRemoval' | 'preparedInputTemplates'>,
+  candidate: CandidateEncodingParameters & { ffmpegArgs: string[] }, window: SampleWindow, scoringReference?: string) {
+  if (!request.grainRemoval) return { template: candidate.ffmpegArgs, inputPath: request.inputPath, window }
+  const template = request.preparedInputTemplates?.get(candidateEncodingKey(candidate))
+  if (!scoringReference || !template) throw new Error('GPU grain removal requires a verified prepared-input reference and candidate template')
+  return { template: [...template], inputPath: scoringReference, window: { ...window, startSeconds: 0 } }
+}
+
 export interface SampledSavingsRejection extends CandidateEncodingParameters {
   reason: 'sampled-projection-proven-no-savings'
   prefixOutputBytes: number
@@ -1800,9 +1816,9 @@ export class MeasuredOptimizationService {
           if (!sample) {
             await request.onProgress?.(`Encoding sample ${index + 1} of ${starts.length} with ${candidate.encoder} (${candidate.quality})`)
             ownedPaths.add(outputPath)
+            const encoding = resolveMeasuredSampleEncoding(request, candidate, windows[index], scoringReferences[index])
             const { args, encodingDurationMs } = await stage('encode', candidate.gpuId, () => this.sampleEncoder.encode({
-              binary, candidate, template: candidate.ffmpegArgs, inputPath: request.inputPath, outputPath,
-              window: { startSeconds: starts[index], durationSeconds: length }, signal: request.signal,
+              binary, candidate, ...encoding, outputPath, signal: request.signal,
             }))
             this.environment.log?.info('[MeasuredOptimization]', `stage=encoding encoder=${candidate.encoder} preset=${candidate.preset} quality=${candidate.quality} sample=${index} durationMs=${Math.round(encodingDurationMs)}`)
             const inspectionStartedAt = performance.now()

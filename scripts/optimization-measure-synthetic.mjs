@@ -2590,7 +2590,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
   const directory = await createOptimStreamScratch({ mode: workspaceMode, minimumFreeBytes })
   const workspaceDevice = String((await stat(directory, { bigint: true })).dev)
   trace?.('preflight', { stage: 'scratch-workspace', mode: workspaceMode, device: workspaceDevice })
-  const referenceClips = capture ? undefined : measurement.createMeasurementReferenceCache(directory)
+  const referenceClips = capture && !grainRemoval ? undefined : measurement.createMeasurementReferenceCache(directory)
   let terminationUnconfirmed = false
   let reviewDirectory, reviewSampleCount = 0
   const resumedPartialSamples = new Map()
@@ -3126,6 +3126,11 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
           samplePositions: positions, sampleDurationSeconds: durationSeconds, sampleWindows: windows, qualityProfile, retainSamples: keepSamples,
           maximumSampleOutputBytesPerSecond: keepSamples || weightedPanel || frozenSlot!==undefined ? undefined : sampleCutoff(maximumSampleRate),
           candidates: rows.map(row => ({ ...row, ffmpegArgs: commandFor(row) })),
+          ...(grainRemoval ? {
+            preparedInputTemplates: new Map(rows.map(row => {
+              return [policy.candidateEncodingKey(row), modules.command.TranscodeCommandFactory.buildMeasuredAdmissionTemplate(optionsFor(row), analysis, true)]
+            }))
+          } : {}),
           onSampleSoftwareDecode: ({ sampleIndex, status, wallMs, reused }) => {
             const window = windows[sampleIndex]
             if (window) checks.push({ status, wallMs, plannedSampleSeconds: window.durationSeconds, mode: 'combined-inspection',...(reused?{reused:true}:{}) })
