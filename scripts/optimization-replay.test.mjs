@@ -110,6 +110,13 @@ test('measurement scopes isolate longer windows and revealed holdouts without in
     measurementFingerprint: 'metric', metricBasis: { model: 'vmaf_v1.0.16_3d0h' }, outputExtension: '.mkv',
     grainPolicy: 'preserve', windows: [{ startSeconds: 2, durationSeconds: 1 }] }
   const tuning = optimStreamMeasurementScope(base)
+  const grainRemoval={backend:'vulkan-nlmeans',gpuId:'gpu',strength:1,patchSize:7,researchSize:15,parallelism:8,
+    deviceName:'device',deviceUuid:'uuid',vendorId:'10de',deviceId:'abcd',driverVersion:'driver',pixelFormat:'yuv420p10le',ffmpegFingerprint:'a'.repeat(64)}
+  const gpuScope=optimStreamMeasurementScope({...base,grainPolicy:'remove',grainRemoval})
+  assert.notEqual(gpuScope,tuning)
+  assert.notEqual(gpuScope,optimStreamMeasurementScope({...base,grainPolicy:'remove',referenceFilter:'vaguedenoiser'}))
+  assert.notEqual(gpuScope,optimStreamMeasurementScope({...base,grainPolicy:'remove',grainRemoval:{...grainRemoval,strength:2}}))
+  assert.equal(gpuScope,optimStreamMeasurementScope({...base,grainPolicy:'remove',grainRemoval:Object.fromEntries(Object.entries(grainRemoval).reverse())}))
   assert.equal(optimStreamMeasurementScope({ ...base, purpose: 'tuning' }), tuning)
   const longer = { ...base, windows: [{ startSeconds: 1, durationSeconds: 2 }] }
   assert.notEqual(optimStreamMeasurementScope(longer), tuning)
@@ -255,6 +262,7 @@ test('actual input metadata determines primary video and exact target container 
 test('explicit protocol software encoding skips hardware discovery and shared snapshot scope',()=>{
   const request=encoderPolicy=>productionRequest.parse({protocolVersion:2,sourcePath:path.resolve('source.mkv'),encoderPolicy})
   assert.deepEqual(encodingCapabilityScope(request('software')),{softwareOnly:true,persistHardwareSnapshot:false})
+  assert.deepEqual(encodingCapabilityScope({...request('software'),grainRemoval:{backend:'vulkan-nlmeans'}}),{softwareOnly:false,persistHardwareSnapshot:true})
   for(const mode of ['automatic','hardware'])assert.deepEqual(encodingCapabilityScope(request(mode)),{softwareOnly:false,persistHardwareSnapshot:true})
   assert.deepEqual(encodingCapabilityScope({software:true}),{softwareOnly:true,persistHardwareSnapshot:false})
   assert.deepEqual(encodingCapabilityScope({...request('automatic'),experiment:{}}),{softwareOnly:false,persistHardwareSnapshot:false})
@@ -2946,6 +2954,12 @@ test('selected execution binds source, exact stored outcomes, tools and independ
     samplePositions:[.1,.9],sampleDurationSeconds:1,tuningResponseFingerprint:h,auditResponseFingerprint:h,
     auditPlan:{independent:true,positions:[.5],windows:[{startSeconds:4,durationSeconds:1}],overlaps:[]}}
   assert.equal(validateSelectionBindings(receipt,receipt),true)
+  const grainRemoval={backend:'vulkan-nlmeans',gpuId:'gpu',strength:1,patchSize:7,researchSize:15,parallelism:8,
+    deviceName:'device',deviceUuid:'uuid',vendorId:'10de',deviceId:'abcd',driverVersion:'driver',pixelFormat:'yuv420p10le',ffmpegFingerprint:h}
+  const gpuReceipt={...receipt,grainPolicy:'remove',grainRemoval}
+  assert.equal(validateSelectionBindings(gpuReceipt,{...gpuReceipt,grainRemoval:Object.fromEntries(Object.entries(grainRemoval).reverse())}),true)
+  assert.throws(()=>validateSelectionBindings(gpuReceipt,{...gpuReceipt,grainRemoval:{...grainRemoval,driverVersion:'changed'}}),/grainRemoval/)
+  assert.throws(()=>validateSelectionBindings(gpuReceipt,{...gpuReceipt,grainRemoval:undefined}),/grainRemoval/)
   const lower={...receipt,qualification:'audited-staging-recommendation',qualificationScope:h,qualificationObservationFingerprint:h,recommendationTier:'space-saver',minimumSavingsFraction:.1}
   assert.equal(validateSelectionBindings(lower,lower),true)
   assert.throws(()=>validateSelectionBindings(lower,{...lower,minimumSavingsFraction:.09}),/minimumSavingsFraction/)

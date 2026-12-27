@@ -1,5 +1,5 @@
 import { measuredRecommendationSet, isFeasibleAnchoredRecommendation, recommendationQuality, recommendationEncodeEffort, matchedRecommendationPanelEvidence, nominateAuditReplacementPool, estimateConcurrentBatchCost } from './OptimStreamRecommendationSet.mjs'
-import { candidateEncodingKey, optimStreamMeasurementKey } from './transcoding/OptimStreamSourceIdentity.mjs'
+import { candidateEncodingKey, optimStreamMeasurementKey, grainRemovalIdentity } from './transcoding/OptimStreamSourceIdentity.mjs'
 import { sameOptimizationMetricContract } from './OptimizationMetricContract.mjs'
 
 /** Held-out panel and budget are identical in both live entry points. */
@@ -167,6 +167,8 @@ export function validateSelectionBindings(receipt, actual) {
   if(receipt?.version!==1||!['independently-measured-relative-recommendation','calibrated-full-file-recommendation','audited-staging-recommendation'].includes(receipt.qualification))
     throw new Error('Unsupported selection receipt')
   for(const field of fields)if(receipt[field]!==actual[field])throw new Error('Stale selection binding: '+field)
+  if(JSON.stringify(grainRemovalIdentity(receipt.grainRemoval))!==JSON.stringify(grainRemovalIdentity(actual.grainRemoval)))
+    throw new Error('Stale selection binding: grainRemoval')
   const plan=r=>[r?.independent,r?.positions,r?.windows?.map(w=>[w.startSeconds,w.durationSeconds]),r?.overlaps?.length]
   if(!actual.auditPlan?.independent||JSON.stringify(plan(receipt.auditPlan))!==JSON.stringify(plan(actual.auditPlan))||
       JSON.stringify(receipt.samplePositions)!==JSON.stringify(actual.samplePositions))
@@ -208,6 +210,7 @@ export function selectionApprovalBinding(receipt,{executionOnly=false}={}){
     'candidateKey','tuningResponseFingerprint','auditResponseFingerprint','qualityProfile','grainPolicy','outputContainer',
     'targetCodec','encoderPolicy','gpuId','sampleDurationSeconds','qualification','qualificationScope','calibrationFingerprint','qualificationObservationFingerprint']
     .map(k=>executionOnly&&(k==='searchVersion'||k==='qualificationScope')?null:receipt[k]??null),
+    ...(receipt.grainRemoval?[grainRemovalIdentity(receipt.grainRemoval)]:[]),
     receipt.samplePositions,receipt.auditPlan.positions,receipt.auditPlan.windows.map(w=>[w.startSeconds,w.durationSeconds]),
     receipt.auditPlan.independent,receipt.auditPlan.overlaps,
     ...(receipt.samplingPlanKey!==undefined?[receipt.samplingPlanKey]:[]),
@@ -821,7 +824,7 @@ export function selectSealedFinalistUnion(previous,next,options) {
     'measurementFingerprint','qualityProfile','grainPolicy','outputContainer','encoderPolicy','gpuId',
     'targetCodec','sampleDurationSeconds','qualification','qualificationScope','calibrationFingerprint',
     'samplingPlanKey','qualificationTimingMode','samplePositions','auditPlan']
-  const contract=receipt=>JSON.stringify(common.map(field=>receipt[field]))
+  const contract=receipt=>JSON.stringify([...common.map(field=>receipt[field]),grainRemovalIdentity(receipt.grainRemoval)])
   const expected=contract(previous.sealedReceipts[0])
   const rows=new Map(),receipts=new Map()
   for(const state of [previous,next]){

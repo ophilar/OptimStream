@@ -11,6 +11,7 @@ import type { OptimizationVideoCodec } from './OptimizationCodecPolicy'
 export interface TranscodeOptions {
   targetCodec?: OptimizationVideoCodec
   grainPolicy?: import('./GrainPolicy').GrainPolicy
+  grainRemoval?: import('./GrainPolicy').ResolvedGrainRemoval
   streamSelection?: StreamSelectionPolicy
   useGpu?: boolean
   encoder?: string

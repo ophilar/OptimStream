@@ -297,6 +297,7 @@ Discovery request fields:
 | `targetCodec` | `hevc` or `av1` | Optional; otherwise search eligible supported target codecs. HEVC and AV1 sources may also be measured against their own codec. The same technical eligibility, measured quality and meaningful savings rules apply; retain the original when no qualified gain is demonstrated. |
 | `outputContainer` | `mkv` or `mp4` | Optional; default MKV for discovery |
 | `grainPolicy` | `preserve` or `remove` | Optional, source processing requirement |
+| `grainRemoval` | explicit Vulkan NLMeans object: `backend`, `gpuId`, `strength`, `patchSize`, `researchSize`, `parallelism` | Optional only with `grainPolicy: "remove"`; stock FFmpeg resolves the actual physical GPU and native pixel format, then binds the exact resolved transform to observations and selected receipts. |
 | `videoRateCeiling` | research only | Not a production discovery input; production uses exact whole-container feasibility. |
 | `encoderPolicy` | `automatic`, `hardware`, `software` | Optional; automatic by default |
 | `gpuId` | nonempty string | Optional; requires hardware policy |

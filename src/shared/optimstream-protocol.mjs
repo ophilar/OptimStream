@@ -1,6 +1,6 @@
 import path from 'node:path'
 import { z } from 'zod'
-import { candidateEncodingKey, optimStreamCommandFingerprint } from '../main/services/transcoding/OptimStreamSourceIdentity.mjs'
+import { candidateEncodingKey, grainRemovalIdentity, optimStreamCommandFingerprint } from '../main/services/transcoding/OptimStreamSourceIdentity.mjs'
 import { isOptimizationMetricBasis, sameOptimizationMetricContract, isComparableOptimStreamObservation } from '../main/services/OptimizationMetricContract.mjs'
 
 /** Authoritative public executable request contract. Keep runtime validation here. */
@@ -8,6 +8,17 @@ export const codec = z.enum(['hevc', 'av1'])
 export const protocolVersion = 2
 const absoluteLocalPath = z.string().refine(value => path.isAbsolute(value), 'Expected an absolute path')
 const exportBudgetSeconds = z.number().int().min(1).max(86400).optional()
+const digest = z.string().regex(/^[a-f0-9]{64}$/)
+const grainRemovalRequest = z.strictObject({
+  backend: z.literal('vulkan-nlmeans'), gpuId: z.string().min(1),
+  strength: z.number().finite().positive(), patchSize: z.number().int().positive().refine(v => v % 2 === 1, 'patchSize must be odd'),
+  researchSize: z.number().int().positive().refine(v => v % 2 === 1, 'researchSize must be odd'),
+  parallelism: z.number().int().positive(),
+})
+const resolvedGrainRemoval = grainRemovalRequest.extend({
+  deviceName: z.string().min(1), deviceUuid: z.string().min(1), vendorId: z.string().min(1), deviceId: z.string().min(1),
+  driverVersion: z.string().min(1), pixelFormat: z.enum(['yuv420p', 'yuv420p10le']), ffmpegFingerprint: digest,
+})
 export const optimizeRequest = z.strictObject({
   protocolVersion: z.literal(protocolVersion),
   sourcePath: absoluteLocalPath,
@@ -37,6 +48,7 @@ export const optimizeRequest = z.strictObject({
   gpuId: z.string().min(1).optional(),
   qualityProfile: z.enum(['transparent', 'balanced', 'maximum_savings']).optional(),
   grainPolicy: z.enum(['preserve', 'remove']).optional(),
+  grainRemoval: grainRemovalRequest.optional(),
   outputContainer: z.enum(['mkv', 'mp4']).optional(),
   ffmpegPath: z.union([absoluteLocalPath, z.literal('ffmpeg')]).optional(),
   ffprobePath: z.union([absoluteLocalPath, z.literal('ffprobe')]).optional(),
@@ -46,6 +58,8 @@ export const optimizeRequest = z.strictObject({
     ctx.addIssue({ code: 'custom', message: 'Review samples require a source filesystem identity key' })
   if (request.reviewResume && !request.reviewDirectory)
     ctx.addIssue({ code: 'custom', message: 'Resume evidence requires a review workspace' })
+  if (request.grainRemoval && request.grainPolicy !== 'remove')
+    ctx.addIssue({ code: 'custom', message: 'GPU grain removal requires grainPolicy remove' })
   if (request.gpuId && request.encoderPolicy !== 'hardware')
     ctx.addIssue({ code: 'custom', message: 'A GPU ID requires hardware encoder policy' })
   if (Boolean(request.ffmpegPath) !== Boolean(request.ffprobePath))
@@ -61,11 +75,14 @@ export const verifyOutputRequest = z.strictObject({
   durationMs: z.number().finite().positive(),
   qualityProfile: z.enum(['transparent', 'balanced', 'maximum_savings']),
   samplePositions: z.array(z.number().min(0).max(1)).min(1).optional(),
+  grainPolicy: z.enum(['preserve', 'remove']).optional(),
+  grainRemoval: grainRemovalRequest.optional(),
   referenceFilter: z.string().optional(),
   referenceInputArgs: z.array(z.string()).optional(),
   recommendationTier: z.literal('space-saver').optional(),
   minimumSavingsFraction: z.number().finite().gt(0).lt(1).optional(),
   approvedFinalist: z.strictObject({
+    grainRemoval: resolvedGrainRemoval.optional(),
     plan: z.strictObject({
       independent: z.literal(true),
       positions: z.array(z.number().min(0).max(1)).min(1),
@@ -85,6 +102,12 @@ export const verifyOutputRequest = z.strictObject({
   ffmpegPath: z.union([absoluteLocalPath, z.literal('ffmpeg')]),
   ffprobePath: z.union([absoluteLocalPath, z.literal('ffprobe')]),
 }).superRefine((request,ctx)=>{
+  if (request.grainRemoval && request.grainPolicy !== 'remove')
+    ctx.addIssue({ code: 'custom', message: 'GPU grain removal requires grainPolicy remove' })
+  if (request.grainRemoval && (request.referenceFilter || request.referenceInputArgs?.length))
+    ctx.addIssue({ code: 'custom', message: 'GPU grain removal requires an independently prepared reference without additional filters' })
+  if (Boolean(request.grainRemoval) !== Boolean(request.approvedFinalist.grainRemoval))
+    ctx.addIssue({ code: 'custom', message: 'GPU grain removal verification requires the approved resolved transform' })
   if(Boolean(request.recommendationTier)!==Boolean(request.minimumSavingsFraction)||request.recommendationTier&&request.qualityProfile==='transparent')
     ctx.addIssue({code:'custom',message:'Space-saver verification requires an explicit saving margin and non-transparent profile'})
 })
@@ -96,7 +119,6 @@ export const identifySourceRequest = z.strictObject({
 })
 /** Selected execution consumes producer evidence, not executable arguments.
  * The engine re-resolves every binding and loads exact authoritative rows. */
-const digest = z.string().regex(/^[a-f0-9]{64}$/)
 export const selectionReceipt = z.strictObject({
   version: z.literal(1),
   sourceKey: digest, measurementScope: digest, auditScope: digest,
@@ -106,7 +128,7 @@ export const selectionReceipt = z.strictObject({
   qualityProfile: z.enum(['transparent','balanced','maximum_savings']),
   recommendationTier: z.literal('space-saver').optional(),
   minimumSavingsFraction: z.number().finite().gt(0).lt(1).optional(),
-  grainPolicy: z.enum(['preserve','remove']), outputContainer: z.enum(['mkv','mp4']),
+  grainPolicy: z.enum(['preserve','remove']), grainRemoval: resolvedGrainRemoval.optional(), outputContainer: z.enum(['mkv','mp4']),
   targetCodec: codec.optional(), encoderPolicy: z.enum(['automatic','hardware','software']),
   gpuId: z.string().min(1).optional(),
   samplePositions: z.array(z.number().min(0).max(1)).min(1),
@@ -124,6 +146,8 @@ export const selectionReceipt = z.strictObject({
 }).superRefine((receipt,ctx)=>{
   const calibrated=receipt.qualification==='calibrated-full-file-recommendation'
   const staged=receipt.qualification==='audited-staging-recommendation'
+  if (receipt.grainRemoval && receipt.grainPolicy !== 'remove')
+    ctx.addIssue({ code: 'custom', message: 'GPU grain removal requires grainPolicy remove' })
   if(Boolean(receipt.recommendationTier)!==Boolean(receipt.minimumSavingsFraction)||receipt.recommendationTier&&(!staged||receipt.qualityProfile==='transparent'))
     ctx.addIssue({code:'custom',message:'Space-saver selection requires an audited staging receipt and explicit saving margin'})
   if((calibrated||staged)!==Boolean(receipt.qualificationScope&&receipt.qualificationObservationFingerprint)||
@@ -142,7 +166,8 @@ export const qualifiedPanelSealedEvidence = z.strictObject({
   publicationQualified: z.literal(false),
 }).superRefine((evidence,ctx)=>{
   const receipts=evidence.selectionReceipts
-  if(receipts.some(receipt=>receipt.qualification!==evidence.qualification||receipt.sourceKey!==receipts[0]?.sourceKey)||
+  if(receipts.some(receipt=>receipt.qualification!==evidence.qualification||receipt.sourceKey!==receipts[0]?.sourceKey||
+    JSON.stringify(grainRemovalIdentity(receipt.grainRemoval))!==JSON.stringify(grainRemovalIdentity(receipts[0]?.grainRemoval)))||
     new Set(receipts.map(receipt=>receipt.candidateKey)).size!==receipts.length)
     ctx.addIssue({code:'custom',message:'Sealed panel receipts must be distinct audited staging selections for one source'})
 })
@@ -353,7 +378,7 @@ export function validateAnchoredDiscoveryReport(report,expectedSourceKey){
       if(receipt.qualification!==row.qualification||receipt.sourceKey!==report.sourceIdentity.key||
         receipt.measurementScope!==report.measurementScope||receipt.measurementFingerprint!==report.measurementFingerprint||
         receipt.capabilityFingerprint!==report.hardwareSnapshotFingerprint||receipt.measurementVersion!==report.measurementVersion||
-        receipt.searchVersion!==report.searchVersion||receipt.candidateKey!==key||receipt.outputContainer!==row.outputContainer||
+        receipt.searchVersion!==report.searchVersion||JSON.stringify(grainRemovalIdentity(receipt.grainRemoval))!==JSON.stringify(grainRemovalIdentity(report.grainRemoval))||receipt.candidateKey!==key||receipt.outputContainer!==row.outputContainer||
         receipt.recommendationTier!==row.recommendationTier||receipt.minimumSavingsFraction!==row.minimumSavingsFraction||
         receipt.auditResponseFingerprint!==row.sampleResponseFingerprint||
         receipt.commandFingerprint!==optimStreamCommandFingerprint(row.ffmpegArgs)||

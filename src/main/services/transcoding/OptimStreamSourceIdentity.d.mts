@@ -14,7 +14,7 @@ export function optimStreamMeasurementScope(scope: {
   sourceSha256: string; measurementVersion: number; capabilityFingerprint: string; measurementFingerprint: string
   metricBasis?: import('../OptimizationMetricBasis').OptimizationMetricBasis
   windows: readonly import('../MeasuredOptimizationService').SampleWindow[]; outputExtension: string
-  grainPolicy: import('./GrainPolicy').GrainPolicy; referenceFilter?: string
+  grainPolicy: import('./GrainPolicy').GrainPolicy; referenceFilter?: string; grainRemoval?: import('./GrainPolicy').ResolvedGrainRemoval
   purpose?: 'tuning' | 'refinement' | 'finalist-audit'
 }): string
 export function optimStreamCommandFingerprint(command: readonly string[]): string
@@ -30,3 +30,5 @@ export function validMeasuredRateControl(point: { encoder?: unknown; gpuId?: unk
 export function candidateDeviceKey(candidate: Pick<CandidateEncodingParameters, 'encoder' | 'gpuId'>): string
 export function candidateFamilyKey(candidate: Omit<CandidateEncodingParameters, 'quality'>): string
 export function candidateEncodingKey(candidate: CandidateEncodingParameters): string
+
+export function grainRemovalIdentity(transform?: import('./GrainPolicy').ResolvedGrainRemoval): readonly unknown[] | undefined

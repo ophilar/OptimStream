@@ -6,7 +6,7 @@ import { createOptimStreamScratch, createOptimStreamOutputStage, pruneOptimStrea
 import path from 'node:path'
 import { admitCompletedReviewCheckpoint } from './optimstream-review-resume.mjs'
 import { protocolVersion, qualifiedPanelSealedEvidence, anchoredRecommendationRoles, anchoredSearchExhausted, completedObservedNoQualification, completeObservedAuditPanelKeys, comparableRowsInMetricContract } from '../src/shared/optimstream-protocol.mjs'
-import { hashOptimStreamSourceIdentity, resolveOptimStreamSourceIdentity, optimStreamSourceKey, sameOptimStreamSourceStat, optimStreamMeasurementKey, optimStreamMeasurementScope, optimStreamCommandFingerprint, candidateEncodingKey, validMeasuredRateControl } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
+import { hashOptimStreamSourceIdentity, resolveOptimStreamSourceIdentity, optimStreamSourceKey, sameOptimStreamSourceStat, optimStreamMeasurementKey, optimStreamMeasurementScope, grainRemovalIdentity, optimStreamCommandFingerprint, candidateEncodingKey, validMeasuredRateControl } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
 import { createOptimizationOutcomeResolution, describeQualityOutcomeTopology } from '../src/main/services/OptimizationOutcomeResolution.mjs'
 import { optimizationQualityReviewPolicyFor } from '../src/main/config/OptimizationQualityReviewPolicy.mjs'
 import { sameOptimizationMetricContract, vmafIncludesCambi, isNativeVmafModel } from '../src/main/services/OptimizationMetricContract.mjs'
@@ -485,7 +485,7 @@ async function readProbeMetadata(measurement, binary, args, signal) {
   return JSON.parse(stdout)
 }
 
-async function probeSourceMetadata(measurement,modules,sourcePath,signal){
+export async function probeSourceMetadata(measurement,modules,sourcePath,signal){
   try{return await readProbeMetadata(measurement,modules.ffprobe,
     ['-v','error',...localInput,'-show_format','-show_streams','-show_data_hash','sha256','-of','json',sourcePath],signal)}
   catch(error){
@@ -1936,15 +1936,15 @@ export function summarizeCatalogueFamilies(families, catalogueSize, codecOf) {
 /** Reuse the pure catalogue expansion within a batch for the same eligible domain.
  * The array is copied only when a caller changes order; candidate coordinates are read-only. */
 export function buildLocalSearchCatalogue(policy, modules, { targetCodecs, snapshot, fingerprint,
-  encoderPolicy, selectedGpuId, nativeBitDepth, metricDomain, grainPolicy, legacyCapture, capturePoints }) {
+  encoderPolicy, selectedGpuId, nativeBitDepth, metricDomain, grainPolicy, grainRemoval, legacyCapture, capturePoints }) {
   const cache = capturePoints === undefined ? modules.searchCatalogues : undefined
   const key = JSON.stringify([fingerprint, policy.OPTIMIZATION_SEARCH_VERSION, targetCodecs, encoderPolicy,
-    encoderPolicy === 'hardware' ? selectedGpuId : null, nativeBitDepth, metricDomain, grainPolicy, Boolean(legacyCapture)])
+    encoderPolicy === 'hardware' ? selectedGpuId : null, nativeBitDepth, metricDomain, grainPolicy, grainRemovalIdentity(grainRemoval), Boolean(legacyCapture)])
   const previous = cache?.get(key)
   if (previous) return previous
   let catalogue = targetCodecs.flatMap(codec => {
     const devices = modules.eligibility.verifiedOptimizationDevices(codec, snapshot)
-      .filter(device => modules.grain.supportsGrainPolicyEncoder(device.encoder, grainPolicy))
+      .filter(device => modules.grain.supportsGrainPolicyEncoder(device.encoder, grainPolicy, grainRemoval, device.gpuId))
       .filter(device => encoderPolicy === 'automatic' || (encoderPolicy === 'software'
         ? device.gpuId === undefined : device.gpuId !== undefined && device.gpuId === selectedGpuId))
     const eligible = policy.buildJointComparisonLadder(codec, devices, true)
@@ -2355,7 +2355,6 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
   const artworkIndexes=retainedPlan.artwork??[],retainedPacketIndexes=[...retainedPlan.timed,...artworkIndexes]
   const qualityProfile = modules.options.qualityProfile ?? 'balanced'
   const grainPolicy = modules.grain.grainPolicy(modules.options)
-  const referenceFilter = modules.grain.grainReferenceFilter({ grainPolicy })
   modules.grain.assertGrainPolicySource({ grainPolicy }, analysis.video)
   const capture = modules.options.capture
   const legacyCapture = capture?.metric === 'legacy-audit'
@@ -2403,10 +2402,17 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
   parentSignal?.throwIfAborted()
   if (modules.options.expectedCapabilityFingerprint && modules.options.expectedCapabilityFingerprint !== fingerprint)
     throw new Error('Requested encoder capability fingerprint differs from installed OptimStream')
+  const grainRemoval = modules.options.grainRemoval
+    ? await modules.resolveVulkanGrainRemoval(modules.ffmpeg, modules.options.grainRemoval, snapshot.gpus, analysis.video.pixelFormat, parentSignal)
+    : undefined
+  if (selection && JSON.stringify(grainRemovalIdentity(selection.grainRemoval)) !== JSON.stringify(grainRemovalIdentity(grainRemoval)))
+    throw new Error('Selected GPU grain transform differs from the resolved device and installed FFmpeg')
+  modules.grain.assertGrainPolicySource({ grainPolicy, grainRemoval }, analysis.video)
+  const referenceFilter = modules.grain.grainReferenceFilter({ grainPolicy, grainRemoval })
   const encoderPolicy = modules.options.encoderPolicy ?? 'automatic'
   const selectedGpuId = modules.options.gpuId ?? snapshot.selectedGpuId
   let catalogue = buildLocalSearchCatalogue(policy, modules, { targetCodecs, snapshot, fingerprint,
-    encoderPolicy, selectedGpuId, nativeBitDepth, metricDomain: metricBasis?.domain, grainPolicy, legacyCapture, capturePoints: capture?.points })
+    encoderPolicy, selectedGpuId, nativeBitDepth, metricDomain: metricBasis?.domain, grainPolicy, grainRemoval, legacyCapture, capturePoints: capture?.points })
   if (capture) catalogue = resolveBenchmarkCapturePoints(policy, catalogue, capture.points, nativeBitDepth)
   if (capture?.groupedQualification && modules.configuredFrameMetricScorer) {
     // Native scoring consumes the verified stock-decoded lossless reference,
@@ -2646,7 +2652,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     const optionsFor = row => {
       if (legacyCapture && row.measuredBitDepth !== nativeBitDepth) throw new Error('The candidate depth is outside the verified native-depth lane')
       return modules.command.TranscodeCommandFactory.resolveMeasuredCandidateOptions(row, snapshot.gpus, {
-        grainPolicy, targetContainer: outputExtension.slice(1), optimizationMode: 'transcode',
+        grainPolicy, grainRemoval, targetContainer: outputExtension.slice(1), optimizationMode: 'transcode',
         encoderPolicy: row.gpuId === undefined ? 'software' : 'hardware',
       })
     }
@@ -2982,7 +2988,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       let preserveProbeDirectory=false
       try {
         const result = await service.measure({
-          metricMode, referenceFilter, sourceSha256: sourceKey, stageScheduler: measurementStageScheduler,
+          metricMode, referenceFilter, grainRemoval, sourceSha256: sourceKey, stageScheduler: measurementStageScheduler,
           ...(tuningWindowAuthority?{tuningWindows:{...tuningWindowAuthority,...(pauseAfterFreshWindow?{pauseAfterFreshWindow:true}:{}),...(reassembleOnly?{reassembleOnly:true}:{})}}:{}),
           ...(prepareOnly?{prepareOnly:true}:{}),
           onStageTiming: receipt => { stageTimings.push(receipt); trace?.('stage-timing',{phase,...(rows.length?{point:policy.candidateEncodingKey(rows[0])}:{}),...receipt}) },
@@ -3096,7 +3102,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     const scopeForWindows = (windows, purpose = 'tuning', identity = sourceKey) => optimStreamMeasurementScope({
       sourceSha256: identity, measurementVersion: policy.MEASUREMENT_VERSION,
       capabilityFingerprint: fingerprint, measurementFingerprint, metricBasis, windows,
-      outputExtension, grainPolicy, referenceFilter, purpose,
+      outputExtension, grainPolicy, referenceFilter, grainRemoval, purpose,
     })
     const nativeMeasurementScope = scopeForWindows(searchWindows,modules.options.jointPanelCapture?'joint-panel-tuning':'tuning')
     const weightedSampling = contentSampling?.probabilitySampling === true
@@ -3106,7 +3112,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       sourceIdentity.kind === 'filesystem-v1')
     const catalogueDigest=adaptiveCatalogueDigest(catalogue)
     const jointDecisionScope = optimStreamMeasurementKey(['joint-decision-shadow-v29-output-feedback',policy.MEASUREMENT_VERSION,
-      policy.OPTIMIZATION_SEARCH_VERSION,fingerprint,measurementFingerprint,metricBasis,outputExtension,grainPolicy,
+      policy.OPTIMIZATION_SEARCH_VERSION,fingerprint,measurementFingerprint,metricBasis,outputExtension,grainPolicy,...(grainRemoval?[grainRemovalIdentity(grainRemoval)]:[]),
       timingMode,catalogueDigest,samplePositions,sampleDurationSeconds,
       ...(modules.options.solverKind==='anchored-replacement-experimental'?['branching-context-policy-v1']:[]),
       ...(weightedSampling?[samplingPlanKey?'frozen-stratified-content-panel-v1':'research-stratified-content-panel-v1']:[])])
@@ -3196,7 +3202,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         // Denoised size proofs have their own scope and are not preserve-grain priors.
         sizeRejectionSource = modules.optimStreamWarmSource(authoritativeSourceKey, analysis.video,
           [policy.MEASUREMENT_VERSION, fingerprint, measurementFingerprint, metricBasis, outputExtension,
-            ...(grainPolicy === 'remove' ? [grainPolicy, referenceFilter] : []),
+            ...(grainPolicy === 'remove' ? [grainPolicy, grainRemoval ? grainRemovalIdentity(grainRemoval) : referenceFilter] : []),
             ...(weightedSampling ? ['stratified-content-panel-v1'] : [])],
           Number(input.size) * 1000 / analysis.durationMs, sourceContent)
         warmSource = !modules.options.jointPanelCapture ? sizeRejectionSource : undefined
@@ -3324,7 +3330,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       if (!reviewDirectory || !modules.cacheEvidence) throw new Error('Review resume has no qualified workspace')
       const preparationIdentity = measurement.measurementSourcePreparationIdentity({
         sourceSha256: sourceKey, measurement: measurementFingerprint,
-        metricMode, durationMs: analysis.durationMs, referenceFilter, samplePositions, sampleDurationSeconds,
+        metricMode, durationMs: analysis.durationMs, referenceFilter, grainRemoval, samplePositions, sampleDurationSeconds,
       })
       const resumed = await admitCompletedReviewCheckpoint(modules.options.reviewResume, {
         root: reviewRoot, measurementScope, sourceSha256: sourceKey,
@@ -3443,7 +3449,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         searchVersion:policy.OPTIMIZATION_SEARCH_VERSION,capabilityFingerprint:fingerprint,measurementFingerprint,
         candidateKey:policy.candidateEncodingKey(candidate),commandFingerprint:optimStreamCommandFingerprint(commandFor(candidate)),
         tuningResponseFingerprint:tuning?.sampleResponseFingerprint,auditResponseFingerprint:candidate.sampleResponseFingerprint,
-        qualityProfile:profile,grainPolicy,outputContainer:outputExtension.slice(1),targetCodec,encoderPolicy,
+        qualityProfile:profile,grainPolicy,...(grainRemoval?{grainRemoval}:{}),outputContainer:outputExtension.slice(1),targetCodec,encoderPolicy,
         ...(encoderPolicy==='hardware'?{gpuId:selectedGpuId}:{}),samplePositions:[...samplePositions],sampleDurationSeconds,auditPlan}
     }
     let selectedAudit,selectedTuningAnchor
@@ -3892,7 +3898,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       if(!await sourceUnchanged())throw new Error('Source changed before frozen-slot receipt inspection')
       const {source,reference}=preparation.samples[baseIndex>=0?baseIndex:0]
       const binding=measurement.tuningWindowBinding({sourceSha256:sourceKey,measurement:measurementFingerprint,metricMode,
-        durationMs:analysis.durationMs,referenceFilter},slot,window,source,reference)
+        durationMs:analysis.durationMs,referenceFilter,grainRemoval},slot,window,source,reference)
       const authority=createTuningWindowReceiptAuthority({sourceKey,windows:[window],slots:[slot],scopeForWindows,timingMode,
         observationStore:modules.observationStore,sourceUnchanged})
       const evidence={binding,basis,authority,preparation,argumentsForWindow}
@@ -5161,7 +5167,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         searchSignal.throwIfAborted()
         const {source,reference}=sourcePreparation.samples[index]
         const binding=measurement.tuningWindowBinding({sourceSha256:sourceKey,measurement:measurementFingerprint,metricMode,
-          durationMs:analysis.durationMs,referenceFilter},costWindowSlots[index],window,source,reference)
+          durationMs:analysis.durationMs,referenceFilter,grainRemoval},costWindowSlots[index],window,source,reference)
         for(const receipt of await authority.hydrate(binding,prepared.metricBasis,point=>{const legal=resolvePoint(policy.candidateEncodingKey(point));return legal&&commandFor(legal)})){
           const point=resolvePoint(receipt.candidateKey)
           if(point)rememberWindowTiming(point,{slot:receipt.binding.slot,durationSeconds:receipt.binding.sampledDurationSeconds,elapsedMs:receipt.elapsedMs,binding:receipt.binding})
@@ -6187,7 +6193,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
               const quality = await exportStage('quality-verification', async () => {
                 const verified=await service.verifyOutputQuality({
                 sourcePath: sourcePath, outputPath: staged, outputDirectory: encodeScratch, ...(artworkIndexes.length?{}:{trustedStagedOutput:true}),
-                durationMs: analysis.durationMs, samplePositions: validationPositions, qualityProfile, signal, referenceFilter,
+                durationMs: analysis.durationMs, samplePositions: validationPositions, qualityProfile, signal, referenceFilter, grainRemoval,
                 approvedFinalist: auditPlan && currentValidation?.winner ? { plan: auditPlan, measurement: currentValidation.winner } : undefined,
                 calibratedOutput,
                 })
@@ -6449,7 +6455,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     return {
       evidenceKind: 'local-file-sample', runtimeMeasured: true, hardwareMeasured: measured.some(row => row.gpuId !== undefined),
       executionMode: modules.options.throughputCapture ? 'throughput-capture' : modules.deviceScheduler ? 'parallel-device-search' : 'isolated-search',
-      sourceIdentity, ...(contentSha256 ? { contentSha256 } : {}), grainPolicy, ...(referenceFilter ? { referenceFilter } : {}), ...(sourceNoise ? { sourceNoise } : {}), measurementScope,
+      sourceIdentity, ...(contentSha256 ? { contentSha256 } : {}), grainPolicy, ...(grainRemoval ? { grainRemoval } : {}), ...(referenceFilter ? { referenceFilter } : {}), ...(sourceNoise ? { sourceNoise } : {}), measurementScope,
       measurementVersion: policy.MEASUREMENT_VERSION, searchVersion: policy.OPTIMIZATION_SEARCH_VERSION,
       measurementFingerprint, ffmpegVersion,
       ...(modules.scoringBackend ? { scoringBackend: modules.scoringBackend } : {}),
