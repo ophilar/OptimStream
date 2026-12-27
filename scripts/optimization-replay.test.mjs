@@ -1,6 +1,6 @@
 import { jointAuditContinuationScope, sampleProjectionCutoff, sourceContainerMatchesTarget, readEbmlDocType, selectStandalonePrimaryVideo, buildLocalSearchCatalogue, resolveBenchmarkCapturePoints, packReplayCatalogue, unpackReplayCatalogue, summarizeSolverDomains, summarizeCatalogueFamilies, withComparisonCheckpoint, compactComparisonReport, matchedMuxArms, canPersistComparisonTuning, usesMeasurementObservationScope, assertLocalMeasurementMode, readFrozenComparisonEvidence, freezeComparisonEvidence, outputQualityPassesConfiguredGate, requireConfiguredOutputQuality } from './optimization-measure-synthetic.mjs'
 import { candidateDeviceKey, candidateFamilyKey, candidateEncodingKey, optimStreamMeasurementKey, optimStreamMeasurementScope, optimStreamCommandFingerprint, optimStreamObservationMatches, hashOptimStreamSourceIdentity, resolveOptimStreamSourceIdentity, optimStreamSourceKey, sameOptimStreamSourceStat } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
-import { summarizeSoftwareDecodeChecks, auditAcquisitionProgress, controlContrastAuditProgress, comparableQualityDiscoveryProbe, hasPositiveCompletedSavings, acquisitionCoordinateToken, searchDecisionProgress, continuationEconomicsProgress, preflightOptimStreamOutputDelivery, traceDispatchedTuningForecast, settleDispatchedTuningForecast } from './optimization-measure-synthetic.mjs'
+import { summarizeSoftwareDecodeChecks, auditAcquisitionProgress, recommendationDispatchDisposition, controlContrastAuditProgress, comparableQualityDiscoveryProbe, hasPositiveCompletedSavings, acquisitionCoordinateToken, searchDecisionProgress, continuationEconomicsProgress, preflightOptimStreamOutputDelivery, traceDispatchedTuningForecast, settleDispatchedTuningForecast } from './optimization-measure-synthetic.mjs'
 import { auditRankedFinalists, independentComparisonPlan, independentValidationPlan, createProgressiveAuditReceiptCache, finalistValidationReserveMs, finalistPanelMayStart, createOptimizationTimeBudget, estimateFinalistPanelMs, planActionableFinalistReserve, evaluateFinalistMeasurement, validateSelectionBindings, createIndependentFinalistPanel, selectIndependentPanelFinalist } from '../src/main/services/OptimizationFinalistValidation.mjs'
 import { usesOrdinaryPacketAccounting, optimStreamReportBinding, isTemporalContextPacketStudy, projectedVideoRateCeiling, projectRetainedPacketBudget, retainedStreamAccounting, retainedAttachmentSignature, resolveTargetMuxPacketBudget, estimateIncrementalMuxOverhead, ordinaryStagingSizeAuthorityBlock, ordinaryTerminalActionEconomics, completedNoQualificationEvidence, selectedOutputSizeRejection, matchedOutputQualityRejection, assessmentArtifactReceipt } from './optimization-measure-synthetic.mjs'
 import { spawnSync } from 'node:child_process'
@@ -1208,6 +1208,28 @@ test('audit acquisition progress reports only compact pricing and selection evid
   const stop = auditAcquisitionProgress({ qualificationDomain, eligible: 0, economicStop: true })
   assert.equal(stop.opportunityRate, null)
   assert.deepEqual(stop.selected, { kind: 'economic-stop', costSeconds: null, gainPerSecond: null })
+})
+
+test('completed selector decline defers rather than redispatching an unpriced probe before any finalist seal',async()=>{
+  const {selectRecommendationAction}=await import('../src/main/services/OptimStreamRecommendationSet.mjs')
+  const {finalistReentryAction}=await import('../src/main/services/OptimizationFinalistValidation.mjs')
+  const qualificationDomain={pending:1,priced:0}
+  const probe={kind:'probe',costSeconds:10}
+  const unknownRefinement={kind:'refine',costSeconds:4}
+  const rejected=selectRecommendationAction({probe,refinements:[unknownRefinement],opportunityRate:.1})
+  const disposition=recommendationDispatchDisposition(rejected,probe)
+  assert.equal(disposition,'defer-to-finalists')
+  assert.equal(finalistReentryAction(undefined,disposition,false),'defer-to-finalists')
+  assert.equal(auditAcquisitionProgress({qualificationDomain,eligible:0,probe,choice:rejected,opportunityRate:.1}).selected.kind,disposition)
+  const initial=selectRecommendationAction({probe})
+  assert.equal(recommendationDispatchDisposition(initial,probe),'probe')
+  const positive={...probe,gainPerSecond:.2}
+  const selected=selectRecommendationAction({probe:positive,opportunityRate:.1})
+  assert.equal(recommendationDispatchDisposition(selected,positive),'probe')
+  assert.equal(recommendationDispatchDisposition(undefined,undefined),'none')
+  assert.equal(recommendationDispatchDisposition({kind:'refine'},positive,false),'defer-to-finalists')
+  assert.equal(recommendationDispatchDisposition({kind:'measured-pair'},positive,false),'defer-to-finalists')
+  assert.equal(recommendationDispatchDisposition(selected,positive,false),'probe')
 })
 
 test('search diagnostics expose acquisition time and coverage without serializing raw decision evidence', () => {

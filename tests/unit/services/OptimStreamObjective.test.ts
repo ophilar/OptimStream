@@ -1616,7 +1616,7 @@ it('uses actual matched adjacent BSG size brackets as unresolved coverage withou
       const priced={kind:'probe',costSeconds:chosen.costSeconds,gainPerSecond:positive!.expectedRawGainPerSecond}
       const boundary={kind:'boundary-probe',costSeconds:chosen.costSeconds}
       expect(positive?.expectedRawGain).toBeGreaterThan(0)
-      expect(recommendations.selectRecommendationAction({probe:priced,cold:[boundary],bootstrap:[boundary],remainingSeconds:300})).toBe(priced)
+      expect(recommendations.selectRecommendationAction({probe:priced,cold:[boundary],remainingSeconds:300})).toBe(priced)
       expect(recommendations.selectRecommendationAction({cold:[boundary],remainingSeconds:.1})).toBeUndefined()
     }
   }
@@ -1748,7 +1748,8 @@ it('preserves the marginal and labels rank-deficient paired effort as unidentifi
   const rows=Array.from({length:6},(_,i)=>measured(point('p5',20+i),{vmafMean:100-i,vmafP5:100-i,
     outputBytes:100*Math.exp(-.5-.1*i),encodingDurationMs:1000*(3+i)}))
   rows.push(measured(point('p5',30),{vmafMean:95,vmafP5:91,outputBytes:120,encodingDurationMs:undefined}))
-  const next=point('p5',24.5),onDecision=vi.fn()
+  // This interior coordinate has positive marginal value under the quality/savings anchors.
+  const next=point('p5',22.5),onDecision=vi.fn()
   const run = async (extra: Partial<import('@main/services/OptimStreamObjective').OptimStreamFeasibilityPolicy> = {}) => nextOptimStreamProbeAsync(undefined,[...rows,next],rows,new Set(rows.map(candidateEncodingKey)),{
     maximumOutputBytesPerSecond:100,onDecision,probeWallMs:new Map(rows.map(row=>[candidateEncodingKey(row),10000])),
     feasibilityPolicy:{history:[],metricModel:'vmaf_v1.0.16_3d0h',recommendationQualityBasis:'primary-reference',
@@ -1763,8 +1764,8 @@ it('preserves the marginal and labels rank-deficient paired effort as unidentifi
   expect(model.conditionalEvidence).toBeUndefined()
   expect(decision.prediction?.recommendationAcquisition?.jointPayoffFallbackReason).toBe('rank-deficient-paired-predictors')
   expect(decision.prediction?.recommendationAcquisition?.jointPayoffShadow).toBeUndefined()
-  const matched: recommendations.MatchedOutputErrorModel = { scenarios:[{mean:-.01,p5:-.02,weight:1}],
-    mean:[-.01,-.02],covariance:[[0,0],[0,0]],sources:2,evidence:'matched-audit-empirical-transfer',statisticalCoverage:false }
+  const matched: recommendations.MatchedOutputErrorModel = { scenarios:[{mean:.01,p5:.02,weight:1}],
+    mean:[.01,.02],covariance:[[0,0],[0,0]],sources:2,evidence:'matched-audit-empirical-transfer',statisticalCoverage:false }
   const matchedOutputErrors=new Map([[candidateEncodingKey(next),matched]])
   await run({matchedOutputErrors})
   const signed=onDecision.mock.lastCall![0].prediction?.recommendationAcquisition

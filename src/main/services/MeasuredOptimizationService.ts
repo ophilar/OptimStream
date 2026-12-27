@@ -581,14 +581,21 @@ export function measurementSourcePreparationIdentity(request: {
   })).digest('hex')
 }
 
+type PhysicalPreparationRequest = Omit<Parameters<typeof measurementSourcePreparationIdentity>[0], 'samplePositions'|'sampleDurationSeconds'|'windows'>
+
 /** One physical window, independently of its enclosing sampled panel or reveal order. */
-export function tuningWindowBinding(request: Omit<Parameters<typeof measurementSourcePreparationIdentity>[0], 'samplePositions'|'sampleDurationSeconds'|'windows'>,
+export function physicalWindowPreparationIdentity(request: PhysicalPreparationRequest, window: SampleWindow): string {
+  const {startSeconds,durationSeconds}=window
+  return measurementSourcePreparationIdentity({ ...request,
+    samplePositions: [(startSeconds + durationSeconds / 2) / (request.durationMs / 1000)],
+    sampleDurationSeconds: durationSeconds, windows:[{startSeconds,durationSeconds}] })
+}
+
+export function tuningWindowBinding(request: PhysicalPreparationRequest,
   slot: number, window: SampleWindow, source: SampleTimingEvidence & {durationSeconds:number}, reference: SampleTimingEvidence): TuningWindowBinding {
   if (source.frameChecksums?.length !== source.frames || reference.frameChecksums?.length !== reference.frames)
     throw new Error('Tuning window receipt requires exact prepared reference frame identities')
-  const physicalPreparation = measurementSourcePreparationIdentity({ ...request,
-    samplePositions: [(window.startSeconds + window.durationSeconds / 2) / (request.durationMs / 1000)],
-    sampleDurationSeconds: window.durationSeconds, windows:[window] })
+  const physicalPreparation = physicalWindowPreparationIdentity(request,window)
   const preparationIdentity = createHash('sha256').update(JSON.stringify([physicalPreparation,
     [source.frameChecksums, source.timestamps, source.timestampPrecisionSeconds],
     [reference.frameChecksums, reference.timestamps, reference.timestampPrecisionSeconds]])).digest('hex')
@@ -1583,7 +1590,7 @@ export class MeasuredOptimizationService {
         request.tuningWindows.slots.some(slot => !Number.isSafeInteger(slot) || slot < 0)))
       throw new Error('Tuning receipt slots must identify distinct frozen windows')
     const preparationFingerprint = request.sourceSha256 ? await this.fingerprintBinary(binary, request.signal) : undefined
-    const sourcePreparationKey = request.sourceSha256 && measurementSourcePreparationIdentity({
+    const physicalPreparation = request.sourceSha256 ? {
       sourceSha256: request.sourceSha256,
       measurement: preparationFingerprint!,
       metricMode: request.metricMode,
@@ -1591,6 +1598,10 @@ export class MeasuredOptimizationService {
       grainRemoval: request.grainRemoval,
       referenceFilter: request.referenceFilter,
       referenceInputArgs: request.referenceInputArgs,
+    } : undefined
+    const physicalPreparationKeys = windows.map(window=>physicalPreparation && physicalWindowPreparationIdentity(physicalPreparation,window))
+    const sourcePreparationKey = physicalPreparation && measurementSourcePreparationIdentity({
+      ...physicalPreparation,
       samplePositions,
       sampleDurationSeconds: windowSeconds,
       windows: alternativeWindows ? windows : undefined,
@@ -1615,7 +1626,7 @@ export class MeasuredOptimizationService {
       const scoringReferences: Array<string | undefined> = []
       const prepareScoringReference=async(index:number,source:SampleTimingEvidence,cachedReference?:SampleTimingEvidence)=>{
         if(!nativeReferenceClips)return undefined // explicit legacy audit only
-        const clip=await nativeReferenceClips.get((sourcePreparationKey??'request-local')+':'+index,async file=>{
+        const clip=await nativeReferenceClips.get(physicalPreparationKeys[index]??'request-local:'+index,async file=>{
           await this.requireVerifiedReferenceClip(binary,request.inputPath,file,windows[index],source,request.signal,request.onProgress,request.grainRemoval)
           if(request.grainRemoval && cachedReference){
             // A regenerated GPU artifact must bind the same decoded reference
@@ -1633,26 +1644,35 @@ export class MeasuredOptimizationService {
         return clip
       }
       const providedSourcePreparation = matchesMeasurementSourcePreparation(request.sourcePreparation, sourcePreparationKey, windows.length, legacyAudit)
-      const cachedSourcePreparation = providedSourcePreparation
-        ? request.sourcePreparation
-        : sourcePreparationKey ? this.sourcePreparations.get(sourcePreparationKey) : undefined
-      const compatiblePreparation = matchesMeasurementSourcePreparation(cachedSourcePreparation, sourcePreparationKey, windows.length, legacyAudit)
-        ? cachedSourcePreparation : undefined
-      const reusedSources = Boolean(compatiblePreparation)
-      if (compatiblePreparation) {
-        for (const sample of compatiblePreparation.samples) {
-          establishReferenceBasis(sample.source, sample.reference)
+      let reusedSources = 0
+      const rememberPreparation=(key:string|undefined,sample:MeasurementSourcePreparation['samples'][number])=>{
+        if(!key)return
+        const existing=this.sourcePreparations.get(key)
+        const maximumEntries=Math.max(MeasuredOptimizationService.MAX_SOURCE_PREPARATIONS,windows.length,this.sourcePreparations.size)
+        this.sourcePreparations.delete(key)
+        this.sourcePreparations.set(key,existing?.samples[0]===sample?existing:structuredClone({identity:key,metricBasis,samples:[sample]}))
+        if(this.sourcePreparations.size>maximumEntries)
+          this.sourcePreparations.delete(this.sourcePreparations.keys().next().value!)
+      }
+      for (const index of starts.keys()) {
+        const window = windows[index], key=physicalPreparationKeys[index]
+        const cached = key ? this.sourcePreparations.get(key) : undefined
+        const sample = providedSourcePreparation ? request.sourcePreparation!.samples[index] :
+          matchesMeasurementSourcePreparation(cached,key,1,legacyAudit)?cached.samples[0]:undefined
+        if(sample){
+          establishReferenceBasis(sample.source,sample.reference)
           if (legacyAudit && request.includeSdrV1Diagnostic) assertSdrV1Domain(sample.reference)
-          await prepareScoringReference(sourceSamples.length,sample.source,sample.reference)
+          await prepareScoringReference(index,sample.source,sample.reference)
           sourceSamples.push(sample.source)
           referenceSamples.push(sample.reference)
           sourceSelfVmafs.push(sample.sourceSelfVmaf)
           sourceCambiMeans.push(sample.sourceCambiMean)
           if (!sample.grainSource) throw new Error('Cached source preparation is missing grain evidence')
           grainSources.push(sample.grainSource)
+          rememberPreparation(key,sample)
+          reusedSources++
+          continue
         }
-      } else for (const [index, start] of starts.entries()) {
-        const window = { startSeconds: start, durationSeconds: length }
         await request.onProgress?.(`Inspecting source frames ${index + 1} of ${starts.length}`)
         const source = await this.inspectWindow(binary, request.inputPath, window, request.signal)
         const clip=await prepareScoringReference(index,source)
@@ -1701,24 +1721,18 @@ export class MeasuredOptimizationService {
         sourceCambiMeans.push(control.cambiScores.reduce((sum, score) => sum + score, 0) / control.cambiScores.length)
         this.environment.log?.debug('[MeasuredOptimization]', 'Source sample control', { sampleIndex: index, window, source: sampleTimingSummary(source), reference: sampleTimingSummary(reference), selfVmaf: sourceSelfVmafs[index], cambiMean: sourceCambiMeans[index] })
         await fs.unlink(sourceControlLogPath)
+        rememberPreparation(key,{source,reference,sourceSelfVmaf:sourceSelfVmafs[index],sourceCambiMean:sourceCambiMeans[index],grainSource})
       }
       if (request.sourcePreparation) {
         request.sourcePreparation.identity = sourcePreparationKey
         request.sourcePreparation.metricBasis = metricBasis
-        request.sourcePreparation.samples = sourceSamples.map((source, index) => ({
+        request.sourcePreparation.samples = structuredClone(sourceSamples.map((source, index) => ({
           source,
           reference: referenceSamples[index],
           sourceSelfVmaf: sourceSelfVmafs[index],
           sourceCambiMean: sourceCambiMeans[index],
           grainSource: grainSources[index],
-        }))
-        if (sourcePreparationKey) {
-          this.sourcePreparations.delete(sourcePreparationKey)
-          this.sourcePreparations.set(sourcePreparationKey, structuredClone(request.sourcePreparation))
-          if (this.sourcePreparations.size > MeasuredOptimizationService.MAX_SOURCE_PREPARATIONS) {
-            this.sourcePreparations.delete(this.sourcePreparations.keys().next().value!)
-          }
-        }
+        })))
         if (!providedSourcePreparation) await request.onSourcePrepared?.(request.sourcePreparation)
       }
       this.environment.log?.info('[MeasuredOptimization]', `stage=source-preparation directory=${request.outputDirectory} reused=${reusedSources} samples=${sourceSamples.length} durationMs=${Math.round(performance.now() - preparationStartedAt)}`)

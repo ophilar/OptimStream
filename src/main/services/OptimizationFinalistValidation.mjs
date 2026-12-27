@@ -857,8 +857,10 @@ export function selectSealedFinalistUnion(previous,next,options) {
     // second selector or threshold over small timing differences.
     if(replacement.evidence!=='measured-domain-only'||replacement.optimalityCertified!==false||
         !replacement.qualityAnchorKeys?.includes(replacement.keys[0])||
-        replacement.fastestEvidence!=='comparable-measured-sample-effort'||
-        !replacement.keys.includes(replacement.fastestObservedSampleKey)||
+        !replacement.axes?.includes('encode-effort')||
+        (replacement.fastestObservedSampleKey!==undefined&&(!replacement.keys.includes(replacement.fastestObservedSampleKey)||replacement.fastestEvidence!=='comparable-measured-sample-effort'))||
+        (replacement.balancedKey!==undefined&&!replacement.keys.includes(replacement.balancedKey))||
+        (replacement.spaceSaverKey!==undefined&&!replacement.keys.includes(replacement.spaceSaverKey))||
         replacement.keys.some(key=>{
           const row=rows.get(key)
           if(!row||!receipts.has(key)||!sameOptimizationMetricContract(basis,row.metricBasis)||

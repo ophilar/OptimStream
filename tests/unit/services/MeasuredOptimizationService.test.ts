@@ -12,12 +12,16 @@ import { parseContentWindowFeatures, selectContentRepresentatives, stratifyConte
 import { ChildProcessMeasurementRunner, fullWindowScorer, createMeasurementReferenceCache, matchesMeasurementSourcePreparation, createShowinfoInspection, inspectGrainShowinfo, compareAv1DecodedGrain, FullOutputQualityRegressionError, MeasuredOptimizationService, assertLegacySdrQualityBasis, isSampledSavingsImpossible, buildMeasuredCandidateArgs, findReusableMeasuredSample, measuredSampleStem, poolSourceControlMetrics, runMeasuredSearchRounds, resolveOptimizationMetricBasis, verifyOptimStreamEncoderFrameProduction, verifyQsvQualityMode, verifySampleFrameAlignment, verifyReferenceBoundScoredOutput, type SampleTimingEvidence } from '@main/services/MeasuredOptimizationService'
 
 it('binds a physical tuning window independently of local panel position and rejects changed prepared frames', async () => {
-  const { tuningWindowBinding } = await import('@main/services/MeasuredOptimizationService')
+  const { physicalWindowPreparationIdentity, tuningWindowBinding } = await import('@main/services/MeasuredOptimizationService')
   const { sameTuningWindowBinding } = await import('@main/services/transcoding/SamplePanelResponse')
   const request={sourceSha256:'a'.repeat(64),measurement:'b'.repeat(64),durationMs:180000}
   const source={frames:2,frameChecksums:['DEADBEEF','1234ABCD'],timestamps:[0,.5],timestampPrecisionSeconds:.000001,durationSeconds:1}
   const window={startSeconds:20,durationSeconds:1}
   const selected=tuningWindowBinding(request,17,window,source,source)
+  const physical=physicalWindowPreparationIdentity(request,window)
+  expect(physicalWindowPreparationIdentity(request,{durationSeconds:1,startSeconds:20})).toBe(physical)
+  expect(physicalWindowPreparationIdentity(request,{...window,durationSeconds:2})).not.toBe(physical)
+  expect(physicalWindowPreparationIdentity(request,{...window,startSeconds:21})).not.toBe(physical)
   // The physical address never contains a local panel index or reveal order.
   expect(sameTuningWindowBinding(selected,tuningWindowBinding(request,17,{...window},structuredClone(source),structuredClone(source)))).toBe(true)
   expect(sameTuningWindowBinding(selected,tuningWindowBinding(request,18,window,source,source))).toBe(false)
@@ -76,6 +80,28 @@ it.skipIf(process.env.TOTALITY_FFMPEG_SMOKE !== '1' || process.platform !== 'win
       expect(Number.isFinite(assessment.vmafMean)).toBe(true)
       expect(Number.isFinite(assessment.vmafP5)).toBe(true)
       expect(assessment).not.toHaveProperty('pooledStructuralVmaf')
+      // The same service and verified physical reference cache serve an enlarged
+      // panel; only the newly added window may inspect/prepare source evidence.
+      const {resolveOptimStreamSourceIdentity}=await import('@main/services/transcoding/OptimStreamSourceIdentity.mjs')
+      const sourceSha256=(await resolveOptimStreamSourceIdentity(source)).key
+      const referenceClips=createMeasurementReferenceCache(directory)
+      const progress:string[]=[]
+      const first={samples:[]} as import('@main/services/MeasuredOptimizationService').MeasurementSourcePreparation
+      const child={samples:[]} as import('@main/services/MeasuredOptimizationService').MeasurementSourcePreparation
+      const request={inputPath:source,outputDirectory:directory,durationMs:1000,sourceSha256,grainRemoval,referenceClips,
+        candidates:[],prepareOnly:true as const,sampleDurationSeconds:.5,onProgress:(phase:string)=>{progress.push(phase)}}
+      try {
+        await service.measure({...request,sourcePreparation:first,samplePositions:[.25],
+          sampleWindows:[{startSeconds:0,durationSeconds:.5}]})
+        progress.length=0
+        await service.measure({...request,sourcePreparation:child,samplePositions:[.25,.75],
+          sampleWindows:[{startSeconds:0,durationSeconds:.5},{startSeconds:.5,durationSeconds:.5}]})
+        expect(progress.filter(phase=>phase.startsWith('Inspecting source frames'))).toEqual(['Inspecting source frames 2 of 2'])
+        expect(progress.filter(phase=>phase==='Verified reference clip native frame hashes')).toHaveLength(1)
+        expect(child.samples).toHaveLength(2)
+        expect(child.samples[0]).toEqual(first.samples[0])
+        expect(child.samples[1].source.frameChecksums).not.toEqual(first.samples[0].source.frameChecksums)
+      } finally { await referenceClips.dispose() }
     } finally { await rm(directory,{recursive:true,force:true}) }
   },60_000)
 it.skipIf(process.env.TOTALITY_FFMPEG_SMOKE !== '1')('runs real sample encoding and admission through the injectable encoder boundary', async () => {

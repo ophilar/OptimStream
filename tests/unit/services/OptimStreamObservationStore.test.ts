@@ -45,6 +45,24 @@ it('persists paired primary fidelity evidence atomically and rejects incomplete 
   }finally{await rm(directory,{recursive:true,force:true})}
 })
 
+it('durably reads quality fidelity evidence when timing is unavailable',async()=>{
+  const directory=await mkdtemp(path.join(os.tmpdir(),'optimstream-untimed-fidelity-'))
+  try{
+    const store=createOptimStreamObservationStore(directory),scope='c'.repeat(64),sourceKey='d'.repeat(64),key='coordinate-a'
+    const receipt={identity,sourceKey,candidateKey:key,geometry:'nested',pair:{key,
+      baselineScope:'e'.repeat(64),refinedScope:'f'.repeat(64),qualityBasis:'primary-reference',
+      baselineSeconds:1,refinedSeconds:2,deltaMean:3,deltaP5:2,logRateRatio:0,evidence:'paired-panel-aggregate'}}
+    await store.recordFidelityTransition(scope,receipt)
+    expect(await createOptimStreamObservationStore(directory).readFidelityTransitions(scope,'9'.repeat(64))).toEqual([receipt])
+    await expect(store.recordFidelityTransition(scope,{...receipt,pair:{...receipt.pair,baselineWallMs:0}})).rejects.toThrow('Invalid fidelity transition receipt')
+    const mixed={...receipt,identity:'8'.repeat(64),pair:{...receipt.pair,incrementalTiming:{elapsedMs:900,windowCount:2,reusedSlots:[0]}}}
+    await store.recordFidelityTransition(scope,mixed)
+    expect(await createOptimStreamObservationStore(directory).readFidelityTransitions(scope,'9'.repeat(64))).toEqual(expect.arrayContaining([mixed]))
+    for(const invalid of [{...mixed.pair.incrementalTiming,reusedSlots:[0,1]}, {...mixed.pair.incrementalTiming,elapsedMs:0}, {...mixed.pair.incrementalTiming,reusedSlots:[2]}])
+      await expect(store.recordFidelityTransition(scope,{...mixed,pair:{...mixed.pair,incrementalTiming:invalid}})).rejects.toThrow('Invalid incremental fidelity timing')
+  }finally{await rm(directory,{recursive:true,force:true})}
+})
+
 it('returns an incomplete prior panel on the exact local tuning timeout, not a failed request',async()=>{
   const budget=createOptimizationTimeBudget(1000,{evidenceDrivenReserve:true})
   budget.reserveForFinalists(100)
@@ -336,7 +354,20 @@ describe('OptimStreamObservationStore', () => {
       expect(await reopened.readTuningWindow(identity,binding,sample,candidate.metricBasis,'isolated',command)).toMatchObject({binding,sample:{vmafScores:[94,100]}})
       expect(await reopened.readTuningWindow(identity,binding,sample,candidate.metricBasis,'parallel-devices',command)).toBeUndefined()
       expect(await reopened.readTuningWindow(identity,binding,sample,candidate.metricBasis,'isolated',['other'])).toBeUndefined()
-      await expect(reopened.readTuningWindow(identity,{...binding,slot:1},sample,candidate.metricBasis,'isolated',command)).rejects.toThrow(/binding/)
+      // Slot is the current panel's ordinal, not durable physical evidence.
+      const rebound={...binding,slot:1}
+      expect(await reopened.readTuningWindow(identity,rebound,sample,candidate.metricBasis,'isolated',command))
+        .toMatchObject({binding:rebound,elapsedMs:42,sample:{sampleIndex:1,samplePath:'',grainDiagnostic:{sampleIndex:1},vmafScores:[94,100]}})
+      expect(await reopened.recordTuningWindow(identity,{...receipt,binding:rebound,
+        sample:{...sample,sampleIndex:1,grainDiagnostic:{...sample.grainDiagnostic!,sampleIndex:1}}},'isolated',command))
+        .toMatchObject({binding:rebound,elapsedMs:42,newlyRecorded:false})
+      // A different logical ordinal may read the same immutable physical data;
+      // altered preparation/frame identity or geometry cannot.
+      for(const altered of [{...rebound,preparationIdentity:'f'.repeat(64)}, {...rebound,startSeconds:11},
+        {...rebound,referenceFrames:3}, {...rebound,durationSeconds:2}, {...rebound,sourceKey:'f'.repeat(64)}])
+        await expect(reopened.readTuningWindow(identity,altered,sample,candidate.metricBasis,'isolated',command)).rejects.toThrow(/binding/)
+      expect(await reopened.readTuningWindow(scopeForWindows([{...window,durationSeconds:2}],'tuning-window-v1'),
+        {...binding,durationSeconds:2},sample,candidate.metricBasis,'isolated',command)).toBeUndefined()
       await expect(reopened.recordTuningWindow(identity,{...receipt,sample:{...sample,structuralVmafScores:[80,90]}},'isolated',command)).rejects.toThrow(/Conflicting/)
       await expect(reopened.recordTuningWindow(identity,{...receipt,decodeWallMs:100},'isolated',command)).rejects.toThrow(/Invalid/)
       expect(await reopened.readProgressiveAuditBlock(identity,sample,candidate.metricBasis,'isolated',command)).toBeUndefined()
@@ -571,7 +602,7 @@ describe('OptimStreamObservationStore', () => {
       expect(priced).toMatchObject({kind:'frozen-slot-pair',costSeconds:2,pairSupport:0})
       expect(priced.gainPerSecond).toBeUndefined()
       expect(selectRecommendationAction({cold:[priced],remainingSeconds:1.9})).toBeUndefined()
-      expect(selectRecommendationAction({cold:[priced],remainingSeconds:2})).toBe(priced)
+      expect(selectRecommendationAction({cold:[priced],remainingSeconds:2})).toBeUndefined()
       expect(await progression.executeFrozenPair(priced,readReceipt,writeReceipt,()=>remaining)).toBe(false)
       expect(writes).toEqual([actions[0].candidates[0]])
       expect(await readReceipt(writes[0],1)).toBeDefined()

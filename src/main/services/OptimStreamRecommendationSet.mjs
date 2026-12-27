@@ -41,7 +41,7 @@ const gainOrder = (a, b) => b.gain - a.gain || keyOrder(a.row, b.row)
 const speedOrder = (a,b) => a.effort-b.effort || b.p5-a.p5 || b.mean-a.mean || b.savings-a.savings || keyOrder(a,b)
 const fastestMeasuredPoint=(rows,reference)=>reference===undefined?undefined:
   rows.reduce((best,row)=>!best||speedOrder(row,best)<0?row:best,undefined)
-const requiredRecommendationKeys=(seed,fastest,k)=>[seed?.key,...(k>=2&&fastest&&fastest.key!==seed?.key?[fastest.key]:[])].filter(Boolean)
+const requiredRecommendationKeys=(seed,saver,k)=>[seed,...(k>=2&&saver&&saver!==seed?[saver]:[])].filter(Boolean)
 const orderProtectedKeys=(keys,required)=>[...required,...keys.filter(key=>!required.includes(key))]
 
 
@@ -88,7 +88,8 @@ function selectProjectedRecommendationSet(rows, { axes, reference, seed, fastest
   // many anchors exist. The singleton bound covers every omitted anchor.
   const ranked = includeBounds ? [...rows].sort(singletonOrder) : undefined
   const selected = [seed], selectedKeys = new Set([seed.key])
-  const allowed=row=>!row.spaceSaverOnly||!selected.some(existing=>existing.spaceSaverOnly)
+  const saver = rows.reduce((winner,row)=>!winner||row.savings>winner.savings||row.savings===winner.savings&&qualityOrder(row,winner)<0?row:winner,undefined)
+  const allowed=row=>!row.spaceSaverOnly||row.key===saver.key
   let utility = seed.singleton
   const bounds = []
   for (let k = 1; k <= 3; k++) {
@@ -105,7 +106,7 @@ function selectProjectedRecommendationSet(rows, { axes, reference, seed, fastest
     for (let i = 0; i < pending.length; i++) {
       const entry = { row: pending[i], gain: batch[i] }
       if (gains) gains.push(entry)
-      else if (allowed(entry.row)&&(!best || gainOrder(entry, best) < 0)) best = entry
+      else if (allowed(entry.row)&&(!best || !allowed(best.row) || gainOrder(entry, best) < 0)) best = entry
     }
     if (includeBounds) {
       gains.sort(gainOrder)
@@ -125,9 +126,9 @@ function selectProjectedRecommendationSet(rows, { axes, reference, seed, fastest
       bounds.push({ k, keys: selected.map(row => row.key), lower: utility,
         upper, gap: upper - utility })
     }
-    const requiredSpeed=k===1&&fastest&&!selectedKeys.has(fastest.key)?fastest:undefined
-    if (k < 3 && (requiredSpeed||best?.gain > 0)) {
-      const {row,gain}=requiredSpeed?{row:requiredSpeed,gain:marginal(requiredSpeed.values,boxes)}:best
+    const requiredSaver = k===1 && saver && !selectedKeys.has(saver.key) ? saver : undefined
+    if (k < 3 && (requiredSaver || best?.gain > 0)) {
+      const {row,gain}=requiredSaver ? {row:requiredSaver,gain:marginal(requiredSaver.values,boxes)} : best
       selected.push(row); selectedKeys.add(row.key); utility = Math.min(1, utility + gain)
     } else if (!includeBounds) return utility
   }
@@ -138,11 +139,11 @@ function selectProjectedRecommendationSet(rows, { axes, reference, seed, fastest
     for(const bound of bounds){
       const keys=preferredKeysByCardinality[bound.k-1]
       if(!Array.isArray(keys)||!keys.length||keys.length>bound.k||new Set(keys).size!==keys.length||
-        keys.some(key=>!byKey.has(key))||keys.filter(key=>byKey.get(key)?.spaceSaverOnly).length>1||!requiredRecommendationKeys(seed,fastest,bound.k).every(key=>keys.includes(key))||!keys.some(key=>anchorKeys.has(key)))continue
+        keys.some(key=>!byKey.has(key)||!allowed(byKey.get(key)))||!requiredRecommendationKeys(seed.key,saver.key,bound.k).every(key=>keys.includes(key))||!keys.some(key=>anchorKeys.has(key)))continue
       const vectors=keys.map(key=>byKey.get(key).values)
       const lower=vectors.reduce((sum,v,i)=>sum+marginal(v,uncoveredParetoBoxes(vectors.slice(0,i),dimensions)),0)
       if(lower>bound.lower){
-        bound.keys=orderProtectedKeys(keys,requiredRecommendationKeys(seed,fastest,bound.k));bound.lower=lower;bound.upper=Math.max(lower,bound.upper);bound.gap=bound.upper-lower
+        bound.keys=orderProtectedKeys(keys,requiredRecommendationKeys(seed.key,saver.key,bound.k));bound.lower=lower;bound.upper=Math.max(lower,bound.upper);bound.gap=bound.upper-lower
       }
     }
   }
@@ -151,8 +152,17 @@ function selectProjectedRecommendationSet(rows, { axes, reference, seed, fastest
   // as a stopping condition. No empirical utility resolution is assumed.
   return { axes, effortReference: reference, keys: [...bounds.at(-1).keys],
     qualityAnchorKeys: seed.spaceSaverOnly?[]:anchors.map(row => row.key).sort(),
-    ...(bounds.at(-1).keys.some(key=>rows.find(row=>row.key===key)?.spaceSaverOnly)?{spaceSaverKey:bounds.at(-1).keys.find(key=>rows.find(row=>row.key===key)?.spaceSaverOnly)}:{}),
-    ...(fastest?{fastestObservedSampleKey:fastest.key,fastestEvidence:'comparable-measured-sample-effort'}:{}),bounds,
+    ...(bounds.at(-1).keys.includes(saver?.key)?{spaceSaverKey:saver.key}:{}),
+    ...(fastest&&bounds.at(-1).keys.includes(fastest.key)?{fastestObservedSampleKey:fastest.key,fastestEvidence:'comparable-measured-sample-effort'}:{}),
+    ...(() => {
+      const selectedRows = bounds.at(-1).keys.map(key => rows.find(row => row.key === key)).filter(Boolean)
+      const highSelected = selectedRows.filter(row => !row.spaceSaverOnly)
+      if (!highSelected.length) return {}
+      const balanced = highSelected.find(row=>row.key!==seed.key&&row.key!==saver.key)??highSelected
+        .map(row => ({row, contribution: marginal(row.values, uncoveredParetoBoxes(selectedRows.filter(other => other !== row).map(other => other.values), dimensions))}))
+        .sort((a,b) => b.contribution - a.contribution || qualityOrder(a.row,b.row))[0].row
+      return {balancedKey: balanced.key}
+    })(), bounds,
     evidence: 'measured-domain-only', optimalityCertified: false }
 }
 
@@ -165,7 +175,7 @@ export function createMeasuredSubsetRefinement(points,{effortReference}={}){
   const initial=selectAnchoredRecommendationSet(points,{effortReference})
   const anchors=new Set(initial.qualityAnchorKeys)
   const protectedAnchor=initial.bounds[0]?.keys[0]
-  const fastest=initial.fastestObservedSampleKey
+  const saver=initial.spaceSaverKey
   const rows=[...points].sort(keyOrder).map(row=>({...row,values:[row.mean,row.p5,row.savings,
     ...(initial.effortReference===undefined?[]:[Math.max(0,1-row.effort/initial.effortReference)])]}))
   const dims=initial.axes.length
@@ -174,12 +184,12 @@ export function createMeasuredSubsetRefinement(points,{effortReference}={}){
   const done=()=>rows.length<2||i>=rows.length-1||best.every(b=>b.gap===0)
   const update=(set,value)=>{
     const keys=set.map(row=>row.key)
-    if(protectedAnchor===undefined||!keys.includes(protectedAnchor)||set.filter(row=>row.spaceSaverOnly).length>1)return
+    if(protectedAnchor===undefined||!keys.includes(protectedAnchor)||set.some(row=>row.spaceSaverOnly&&row.key!==saver))return
     for(let k=set.length;k<=3;k++){
-      if(k>=2&&fastest&&!keys.includes(fastest))continue
+      if(!requiredRecommendationKeys(protectedAnchor,saver,k).every(key=>keys.includes(key)))continue
       const b=best[k-1]
       if(value>b.lower||(value===b.lower&&keys.length<b.keys.length)){
-        b.keys=orderProtectedKeys(keys,[protectedAnchor,...(k>=2&&fastest&&fastest!==protectedAnchor?[fastest]:[])]);b.lower=value;b.upper=Math.max(value,b.upper);b.gap=b.upper-value
+        b.keys=orderProtectedKeys(keys,requiredRecommendationKeys(protectedAnchor,saver,k));b.lower=value;b.upper=Math.max(value,b.upper);b.gap=b.upper-value
       }
     }
   }
@@ -542,7 +552,6 @@ function prepareMeasuredRecommendationUtility(points, baseline) {
   const rows = points.map(point => projectMeasuredRecommendationPoint(point, reference))
   const byKey = new Map(rows.map(row => [row.key, row]))
   const originalSeed = byKey.get(baseline.bounds[0].keys[0])
-  const originalFastest=byKey.get(baseline.fastestObservedSampleKey)
   const steps = baseline.bounds.slice(0, 2).map((bound, i) => {
     const selected = bound.keys.map(key => byKey.get(key))
     const boxes = uncoveredParetoBoxes(selected.map(row => row.values), axes.length)
@@ -556,10 +565,9 @@ function prepareMeasuredRecommendationUtility(points, baseline) {
       return selectAnchoredRecommendationSet([...points, point], { effortReference: reference }).bounds.at(-1)?.lower ?? 0
     const candidate = projectMeasuredRecommendationPoint(point, reference)
     const seed = originalSeed.spaceSaverOnly||qualityOrder(candidate, originalSeed) < 0 ? candidate : originalSeed
-    const fastest=reference!==undefined&&(!originalFastest||speedOrder(candidate,originalFastest)<0)?candidate:originalFastest
     rows.push(candidate)
     try {
-      return selectProjectedRecommendationSet(rows, { axes, reference, seed, fastest }, false, { steps, candidate })
+      return selectProjectedRecommendationSet(rows, { axes, reference, seed }, false, { steps, candidate })
     } finally {
       rows.pop()
     }
@@ -915,7 +923,7 @@ export function prepareAnchoredReplacementGain(points, options = {}) {
   const retained = selected.length < 3 ? [selected] :
     selected.map((_, i) => selected.filter((_, j) => i !== j))
       .filter(rows => protectedAnchor !== undefined && rows.some(row => row.key === protectedAnchor)&&
-        (!selection.fastestObservedSampleKey||rows.some(row=>row.key===selection.fastestObservedSampleKey)))
+        (!selection.spaceSaverKey||rows.some(row=>row.key===selection.spaceSaverKey)))
   // Let X=log(1+e), r=effortReference and a=r/(1+r).
   // P(clamp(1-e/r,0,1)>u) = P(1-exp(X-log(1+r))>a*u)
   // for 0<=u<1. Change variables in the fourth box integral, using
@@ -1066,7 +1074,8 @@ export function createNestedFidelityProgression({candidateKey,baseWindows,baseSc
     const bindings=summary.bindings
     if(bindings.some((binding,i)=>{
       const window=frozenPanel.candidateWindows[baseSlots[i]]
-      return !frozenPanel.sameBinding(binding,binding)||binding.sourceKey!==frozenPanel.sourceKey||binding.slot!==baseSlots[i]||
+      const expected=frozenPanel.bindings?.[baseSlots[i]]
+      return expected!==undefined&&!frozenPanel.sameBinding(binding,expected)||binding.sourceKey!==frozenPanel.sourceKey||binding.slot!==baseSlots[i]||
         binding.startSeconds!==window.startSeconds||binding.durationSeconds!==window.durationSeconds||
         window.startSeconds!==baseWindows[i]?.startSeconds||window.durationSeconds!==baseWindows[i]?.durationSeconds
     }))return false
@@ -1190,7 +1199,7 @@ export function createNestedFidelityProgression({candidateKey,baseWindows,baseSc
     }
     if(!missing.length)return {...action,missing}
     return {...action,kind:'frozen-slot-pair',missing,costSeconds:missing.reduce((sum,side)=>sum+side.costSeconds,0),
-      pairSupport:action.candidates.length-missing.length,reason:'unpriced-frozen-slot-value',evidence:'bounded-boundary-pair-bootstrap'}
+      pairSupport:action.candidates.length-missing.length,reason:'unpriced-frozen-slot-value'}
   }
   async function executeFrozenPair(action,readReceipt,measureReceipt,remainingSeconds){
     for(const side of action.missing){
@@ -1404,7 +1413,8 @@ export function fidelityTransferGeometry(state,plan){
 function eligibleFidelityPair(p,qualityBasis,primaryAdmission){
   const finiteDelta=v=>Number.isFinite(v)&&v>=-100&&v<=100
   return (qualityBasis===undefined||p.qualityBasis===qualityBasis)&&finiteDelta(p.deltaMean)&&finiteDelta(p.deltaP5)&&
-    [p.logRateRatio,p.refinedWallMs,p.baselineWallMs].every(Number.isFinite)&&p.refinedWallMs>0&&p.baselineWallMs>0&&
+    Number.isFinite(p.logRateRatio)&&
+    (p.baselineWallMs===undefined||p.baselineWallMs>0)&&(p.refinedWallMs===undefined||p.refinedWallMs>0)&&
     (!(p.qualityBasis==='symmetric-filtered'&&primaryAdmission)||[p.primaryDeltaMean,p.primaryDeltaP5].every(finiteDelta))
 }
 export function fidelityPairSupport(pairs,{qualityBasis,primaryAdmission=false}={}){
@@ -1429,8 +1439,20 @@ export function historicalFidelityPairs(history,{sourceKey,candidateKey,geometry
   return [...groups].flatMap(([supportSource,rows])=>rows.map(pair=>({...pair,supportSource,scenarioWeight:1/rows.length})))
 }
 
+/** Scope the incremental wall-time evidence to the same physical reuse pattern.
+ * Quality scenarios may remain valid even when no comparable cost exists. */
+export function estimateIncrementalFidelitySeconds(pairs,windowCount,reusedSlots){
+  if(!reusedSlots.length||reusedSlots.length>=windowCount)return undefined
+  const same=pairs.filter(p=>p.incrementalTiming?.windowCount===windowCount&&
+    JSON.stringify(p.incrementalTiming.reusedSlots)===JSON.stringify(reusedSlots)&&
+    Number.isFinite(p.incrementalTiming.elapsedMs)&&p.incrementalTiming.elapsedMs>0)
+  if(!same.length)return undefined
+  const weight=p=>Number.isFinite(p.scenarioWeight)&&p.scenarioWeight>0?p.scenarioWeight:1
+  return same.reduce((sum,p)=>sum+weight(p)*p.incrementalTiming.elapsedMs,0)/same.reduce((sum,p)=>sum+weight(p),0)/1000
+}
+
 export function estimateFidelityAction(measurements,target,pairs,options){
-  const result=estimateJointFidelityAction(measurements,[{target,pairs,baselineWallMs:options.baselineWallMs}],options)
+  const result=estimateJointFidelityAction(measurements,[{target,pairs,baselineWallMs:options.baselineWallMs,incrementalCostSeconds:options.incrementalCostSeconds}],options)
   return result&&{...result,key:options.candidateKey(target),evidence:result.evidence}
 }
 
@@ -1462,11 +1484,10 @@ export function estimateJointFidelityAction(measurements,actions,options){
   const projection={...options,effortReference:reference,includeEffort:reference!==undefined,includeInfeasible:false}
   const keys=new Set(),models=[]
   const clamp=q=>Math.max(0,Math.min(100,q))
-  for(const {target,pairs,baselineWallMs} of actions){
+  for(const {target,pairs,baselineWallMs,incrementalCostSeconds} of actions){
     const key=options.candidateKey(target)
     if(keys.has(key)||!measurements.some(row=>options.candidateKey(row)===key))return reject("missing-or-duplicate-target")
     if(!Array.isArray(pairs))return reject("invalid-pair-evidence")
-    if(!Number.isFinite(baselineWallMs)||baselineWallMs<=0)return reject("missing-baseline-timing")
     const targetPoint=measuredRecommendationPoints([target],{...options,includeInfeasible:true,recommendationTier:undefined})?.[0]
     const primaryAdmission=typeof options.recommendationTier==='function'||options.primaryAdmission===true
     const usable=pairs.filter(p=>eligibleFidelityPair(p,basis,primaryAdmission))
@@ -1477,9 +1498,17 @@ export function estimateJointFidelityAction(measurements,actions,options){
       return reject("encode-effort-evidence-unavailable")
     keys.add(key)
     const weight=p=>Number.isFinite(p.scenarioWeight)&&p.scenarioWeight>0?p.scenarioWeight:1
-    const totalWeight=usable.reduce((sum,p)=>sum+weight(p),0)
-    const costSeconds=baselineWallMs*usable.reduce((sum,p)=>sum+weight(p)*p.refinedWallMs/p.baselineWallMs,0)/totalWeight/1000
-    if(!Number.isFinite(costSeconds)||costSeconds<=0)return reject("invalid-estimated-cost")
+    const timed=usable.filter(p=>Number.isFinite(p.baselineWallMs)&&p.baselineWallMs>0&&Number.isFinite(p.refinedWallMs)&&p.refinedWallMs>0)
+    const timingWeight=timed.reduce((sum,p)=>sum+weight(p),0)
+    const qualityWeight=usable.reduce((sum,p)=>sum+weight(p),0)
+    if(incrementalCostSeconds!==undefined&&!(Number.isFinite(incrementalCostSeconds)&&incrementalCostSeconds>0))return reject("invalid-estimated-cost")
+    if(incrementalCostSeconds===undefined&&(!Number.isFinite(baselineWallMs)||baselineWallMs<=0))return reject("missing-baseline-timing")
+    const costSeconds=incrementalCostSeconds!==undefined
+      ? incrementalCostSeconds
+      : Number.isFinite(baselineWallMs)&&baselineWallMs>0&&timed.length
+      ? baselineWallMs*timed.reduce((sum,p)=>sum+weight(p)*p.refinedWallMs/p.baselineWallMs,0)/timingWeight/1000
+      : undefined
+    if(costSeconds!==undefined&&(!Number.isFinite(costSeconds)||costSeconds<=0))return reject("invalid-estimated-cost")
     const outcomes=[]
     for(const p of usable){
       if(!canContinue())return reject("valuation-budget-exhausted")
@@ -1504,7 +1533,7 @@ export function estimateJointFidelityAction(measurements,actions,options){
       if(primaryQ)Object.assign(updated,primaryQ)
       if(target.pooledStructuralVmaf&&structuralQ)updated.pooledStructuralVmaf={...target.pooledStructuralVmaf,...structuralQ}
     }
-      outcomes.push({row:updated,weight:weight(p)/totalWeight})
+      outcomes.push({row:updated,weight:weight(p)/qualityWeight})
     }
     models.push({key,costSeconds,outcomes})
   }
@@ -1611,8 +1640,7 @@ export function estimateJointFidelityAction(measurements,actions,options){
       // Same policy as singleton information value: abstain from
       // infeasible coordinates, retaining a feasible quality anchor.
       const selected=rows.filter(row=>choice.includes(row.key))
-      if(!selected.some(row=>row.key===set.bounds[0]?.keys[0])||
-        set.keys.length>=2&&set.fastestObservedSampleKey&&!selected.some(row=>row.key===set.fastestObservedSampleKey))continue
+      if(!requiredRecommendationKeys(set.bounds[0]?.keys[0],set.spaceSaverKey,3).every(key=>selected.some(row=>row.key===key)))continue
       const values=selected.map(row=>[row.mean,row.p5,row.savings,...(reference===undefined?[]:[Math.max(0,1-row.effort/reference)])])
       const utility=values.reduce((sum,row,j)=>sum+marginal(row,uncoveredParetoBoxes(values.slice(0,j),reference===undefined?3:4)),0)
       totals[i]+=utility*weight;best=Math.max(best,utility)
@@ -2276,6 +2304,7 @@ export function refinementContinuationHistory(paired,unpaired){
     const c=row.continuation,l=row.lineage
     if(!c||!l||!row.pair||c.before?.responseFingerprint!==l.baselineResponseFingerprint||
       c.after?.responseFingerprint!==l.refinedResponseFingerprint)return []
+    if(!(Number.isFinite(row.pair.refinedWallMs)&&row.pair.refinedWallMs>0))return []
     return [{identity:row.identity,sourceKey:row.sourceKey,candidateKey:row.candidateKey,
       runIdentity:c.runIdentity,lane:c.lane,auditScope:c.auditScope,geometry:c.geometry,
       commandFingerprint:l.commandFingerprint,anchorResponseFingerprint:l.anchorResponseFingerprint,
@@ -2744,75 +2773,31 @@ function boundaryFidelityBrackets(rows, options, candidateFamilyKey) {
   return brackets
 }
 
-export function nominateBoundaryFidelityBootstrap(cold, rows, options, candidateFamilyKey, remainingSeconds) {
-  const bracketKeys=new Set(boundaryFidelityBrackets(rows,options,candidateFamilyKey).flatMap(({below,above})=>[...below,...above].map(options.candidateKey)))
-  const selectedKeys=new Set(options.selectedKeys??[])
-  const selectedFamilies=new Set(rows.filter(row=>selectedKeys.has(options.candidateKey(row))).map(candidateFamilyKey))
-  const plans=new Map()
-  for(const action of cold){
-    if((!bracketKeys.has(options.candidateKey(action.row))&&!selectedFamilies.has(candidateFamilyKey(action.row)))||!action.pairGeometry||
-      !Number.isSafeInteger(action.pairSupport)||action.pairSupport<0||action.pairSupport>=2||
-      !(Number.isFinite(action.costSeconds)&&action.costSeconds>0&&action.costSeconds<=remainingSeconds))continue
-    const key=JSON.stringify([candidateFamilyKey(action.row),action.pairGeometry]),bucket=plans.get(key)??[]
-    bucket.push(action);plans.set(key,bucket)
-  }
-  return [...plans.values()].flatMap(bucket=>{
-    const byCandidate=new Map()
-    for(const action of bucket){
-      const key=options.candidateKey(action.row),prior=byCandidate.get(key)
-      if(!prior||action.costSeconds<prior.costSeconds)byCandidate.set(key,action)
-    }
-    const ordered=[...byCandidate.values()].sort((a,b)=>b.pairSupport-a.pairSupport||a.costSeconds-b.costSeconds)
-    const missing=2-(ordered[0]?.pairSupport??0)
-    // Do not start a pair set that cannot fit even its measured-cost estimate
-    // in the tuning allocation left after the independent audit reserve.
-    if(ordered.length<missing||ordered.slice(0,missing).reduce((sum,a)=>sum+a.costSeconds,0)>remainingSeconds)return []
-    return ordered.map(action=>({...action,evidence:options.protectedPanel&&selectedFamilies.has(candidateFamilyKey(action.row))?'bounded-qualified-panel-pair-bootstrap':'bounded-boundary-pair-bootstrap'}))
-  })
-}
-
-/** Compare priced actions on one frozen recommendation projection.
- * Cold actions are unpriced learning, not infinite expected utility.
- * All estimates remain research estimates, not stopping certificates. */
-export function selectRecommendationAction({probe, refinements=[], qualification=[], modelRefinement=[], cold=[], bootstrap=[], remainingSeconds=Infinity, opportunityRate, allowColdLearning=true}) {
+/** Select only comparable positive-value discretionary actions. Initial
+ * solver/coverage probes are unresolved observations, not a substitute for
+ * a priced action that clears the opportunity rate. */
+export function selectRecommendationAction({probe, refinements=[], qualification=[], modelRefinement=[], cold=[], remainingSeconds=Infinity, opportunityRate, allowColdLearning=true}) {
   const fits=a=>a&&Number.isFinite(a.costSeconds)&&a.costSeconds>0&&a.costSeconds<=remainingSeconds
-  const priced=a=>fits(a)&&Number.isFinite(a.gainPerSecond)&&a.gainPerSecond>0
-  const choices=[probe,...refinements,...qualification,...modelRefinement].filter(priced).sort((a,b)=>b.gainPerSecond-a.gainPerSecond)
-  const best=choices[0]
-  if(best&&(!Number.isFinite(opportunityRate)||best.gainPerSecond>opportunityRate)){
-    // Explicit conservative exploration cost rule, not a comparison of
-    // unknown expected value with positive EI. Finish existing pair support
-    // before opening another bracket; never displace a priced refinement.
-    const learn=best.kind==='probe'&&bootstrap.filter(action=>action.kind!=='frozen-slot-pair'&&action.kind!=='boundary-probe'&&fits(action)&&
-      (action.evidence==='bounded-qualified-panel-pair-bootstrap'||allowColdLearning&&action.costSeconds<=best.costSeconds))
-      .sort((a,b)=>(b.pairSupport??0)-(a.pairSupport??0)||a.costSeconds-b.costSeconds)[0]
-    return learn||best
-  }
-  // A sealed panel permits the bounded matched-pair prerequisite, not
-  // unrestricted unpriced exploration. The pair group was admitted against
-  // the remaining physical budget before reaching this selector.
-  if(!allowColdLearning)return bootstrap.filter(action=>action.evidence==='bounded-qualified-panel-pair-bootstrap'&&fits(action))
-    .sort((a,b)=>(b.pairSupport??0)-(a.pairSupport??0)||a.costSeconds-b.costSeconds)[0]
-  // An observed opportunity rate prices continuation; it does not price
-  // a missing discrepancy model. The coordinator checks the whole-domain
-  // stop first. If no priced action clears the rate, allow a bounded cold
-  // learning action rather than deadlocking unresolved action coverage.
-  if(!best||Number.isFinite(opportunityRate)&&best.gainPerSecond<=opportunityRate){
-    // A verified size-boundary interval is a specific unresolved coverage
-    // opportunity, not an expected gain. Prefer affordable boundary or missing
-    // lane coverage over unrelated unpriced probing; preserve priced actions.
-    if(cold.some(action=>action.kind==='boundary-probe'&&fits(action))){
-      const coverage=cold.filter(action=>['boundary-probe','coverage-probe'].includes(action.kind)&&fits(action)&&!priced(action))
-        .sort((a,b)=>a.costSeconds-b.costSeconds)
-      if(coverage.length)return coverage[0]
-    }
-    if(probe&&!(Number.isFinite(probe.costSeconds)&&probe.costSeconds>0))return probe
-    const unpriced=[...cold,...(!Number.isFinite(opportunityRate)&&probe&&
-      (!Number.isFinite(probe.gainPerSecond)||probe.gainPerSecond<=0)?[probe]:[])]
-      .filter(fits).sort((a,b)=>a.costSeconds-b.costSeconds)
-    if(unpriced.length)return unpriced[0]
-  }
-  if(fits(probe)&&(!Number.isFinite(opportunityRate)||opportunityRate<=0))return probe
+  const priced=a=>fits(a)&&Number.isFinite(a.gainPerSecond)&&a.gainPerSecond>0&&
+    (!Number.isFinite(opportunityRate)||a.gainPerSecond>opportunityRate)
+  const best=[probe,...refinements,...qualification,...modelRefinement].filter(priced)
+    .sort((a,b)=>b.gainPerSecond-a.gainPerSecond)[0]
+  if(best)return best
+  if(!allowColdLearning)return undefined
+  // An exact observed size bracket defines missing constraint evidence,
+  // but cannot displace a priced action. Ordinary uncovered lanes do not
+  // override the solver's actual initial nomination on cost alone.
+  const boundary=cold.filter(a=>a.kind==='boundary-probe'&&fits(a)&&!Number.isFinite(a.gainPerSecond))
+    .sort((a,b)=>a.costSeconds-b.costSeconds)[0]
+  if(boundary)return boundary
+  // Keep the actual initial solver nomination when its value has not yet
+  // been identified; cost-only incomplete coverage cannot override it.
+  if(probe?.kind==='probe'&&!Number.isFinite(probe.gainPerSecond)&&
+    (!Number.isFinite(opportunityRate)||opportunityRate<=0)&&
+    (fits(probe)||probe.costSeconds===undefined))return probe
+  const coverage=cold.filter(a=>a.kind==='coverage-probe'&&fits(a)&&!Number.isFinite(a.gainPerSecond))
+    .sort((a,b)=>a.costSeconds-b.costSeconds)
+  if(coverage.length)return coverage[0]
   return undefined
 }
 

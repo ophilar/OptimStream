@@ -226,16 +226,15 @@ export const requestErrorEnvelope = z.strictObject({
 export function anchoredRecommendationRoles(set,unavailableReason){
   const keys=set?.keys??[]
   if(!keys.length)return {
-    quality:{reason:unavailableReason},fastestObservedSample:{reason:unavailableReason},
+    quality:{reason:unavailableReason},balanced:{reason:unavailableReason},
     spaceSaver:{reason:unavailableReason}
   }
   const qualityKey=keys.find(key=>set.qualityAnchorKeys?.includes(key))
-  const hasHigh=keys.some(key=>key!==set.spaceSaverKey)
+  const balancedKey=keys.find(key=>key===set.balancedKey)
+  const hasHigh=keys.some(key=>key!==set.spaceSaverKey||set.qualityAnchorKeys?.includes(key)||key===set.balancedKey)
   return {
     quality:qualityKey?{candidateKey:qualityKey}:{reason:hasHigh?'no-retained-measured-quality-anchor':'no-high-tier-recommendation'},
-    fastestObservedSample:set.fastestObservedSampleKey?{candidateKey:set.fastestObservedSampleKey}:
-      {reason:!hasHigh?'no-high-tier-recommendation':
-        set.axes?.includes('encode-effort')?'no-fastest-sample-key-in-selected-set':'no-distinct-comparable-sample-effort-axis'},
+    balanced:balancedKey?{candidateKey:balancedKey}:{reason:'no-retained-measured-balanced-candidate'},
     spaceSaver:set.spaceSaverKey?{candidateKey:set.spaceSaverKey}:{reason:'no-dedicated-space-saver-in-selected-set'}
   }
 }
@@ -396,6 +395,7 @@ export function validateAnchoredDiscoveryReport(report,expectedSourceKey){
     if(!Array.isArray(set.keys)||JSON.stringify(set.keys)!==JSON.stringify([...keys])||
       !Array.isArray(set.qualityAnchorKeys)||set.qualityAnchorKeys.some(key=>!nonempty(key))||
       new Set(set.qualityAnchorKeys).size!==set.qualityAnchorKeys.length||
+      (set.balancedKey!==undefined&&(!nonempty(set.balancedKey)||!set.keys.includes(set.balancedKey)))||
       ![['mean','p5','savings'],['mean','p5','savings','encode-effort']].some(axes=>JSON.stringify(axes)===JSON.stringify(set.axes))||
       (set.axes.length===4?!positive(set.effortReference):set.effortReference!==undefined)||
       !Array.isArray(set.bounds)||set.bounds.length!==(set.keys.length?3:0)||
@@ -409,7 +409,9 @@ export function validateAnchoredDiscoveryReport(report,expectedSourceKey){
     if(highRows.length&&report.recommendationQualification!=='calibrated-full-file-recommendation'&&
       !set.qualityAnchorKeys.includes(set.keys[0]))fail('quality anchor recommendation role')
     const saverRows=report.recommendations.filter(row=>row.recommendationTier==='space-saver')
-    if(saverRows.length>1||set.spaceSaverKey!==saverRows[0]?.candidateKey||saverRows.some(row=>set.qualityAnchorKeys?.includes(row.candidateKey)||set.fastestObservedSampleKey===row.candidateKey))fail('space-saver recommendation role')
+    if(saverRows.length>1||saverRows.some(row=>set.qualityAnchorKeys?.includes(row.candidateKey)||set.balancedKey===row.candidateKey)||
+      (set.spaceSaverKey!==undefined&&!set.keys.includes(set.spaceSaverKey))||
+      (saverRows[0]&&set.spaceSaverKey!==saverRows[0].candidateKey))fail('space-saver recommendation role')
     if(set.fastestObservedSampleKey!==undefined&&(!set.keys?.includes(set.fastestObservedSampleKey)||set.axes?.length!==4||
       set.fastestEvidence!=='comparable-measured-sample-effort'))fail('fastest sample recommendation binding')
   }else if(keys.size)fail('recommendations lack measured set')

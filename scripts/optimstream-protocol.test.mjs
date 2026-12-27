@@ -183,7 +183,7 @@ test('anchored discovery validates bounded recommendations, projection, source a
     qualification:'relative-sample-recommendation',qualificationReason:'incomplete-panel'}
   const report={sourceIdentity:{kind:'filesystem-v1',key:h,bytes:'1000'},sourceBytes:1000,durationSeconds:10,
     recommendationRoles:{quality:{candidateKey:candidate.candidateKey},
-      fastestObservedSample:{reason:'no-distinct-comparable-sample-effort-axis'},
+      balanced:{reason:'no-retained-measured-balanced-candidate'},
       spaceSaver:{reason:'no-dedicated-space-saver-in-selected-set'}},
     solverKind:'anchored-replacement-experimental',searchCompleteness:'incomplete',partial:true,decision:'sample-relative-recommendation',
     stopReason:'measurement-deadline',
@@ -209,7 +209,7 @@ test('anchored discovery validates bounded recommendations, projection, source a
   const calibratedSet={...report.recommendationSet,qualityAnchorKeys:['original-audited-anchor']}
   const calibratedReport={...report,fullFileQualificationScope:h,recommendationSet:calibratedSet,
     recommendationRoles:{quality:{reason:'no-retained-measured-quality-anchor'},
-      fastestObservedSample:{reason:'no-distinct-comparable-sample-effort-axis'},
+      balanced:{reason:'no-retained-measured-balanced-candidate'},
       spaceSaver:{reason:'no-dedicated-space-saver-in-selected-set'}},
     recommendations:[{...candidate,sampleResponseFingerprint:h,qualification:calibratedReceipt.qualification,
       selectionReceipt:calibratedReceipt}],selectionReceipts:[calibratedReceipt],
@@ -272,15 +272,17 @@ test('anchored recommendation roles preserve a coincident quality and speed key 
   const shared='high',saver='saver'
   const keys=[shared,saver]
   const roles=anchoredRecommendationRoles({keys,qualityAnchorKeys:[shared,'not-retained'],
-    fastestObservedSampleKey:shared,spaceSaverKey:saver})
-  assert.deepEqual(roles,{quality:{candidateKey:shared},fastestObservedSample:{candidateKey:shared},spaceSaver:{candidateKey:saver}})
+    balancedKey:shared,spaceSaverKey:saver})
+  assert.deepEqual(roles,{quality:{candidateKey:shared},balanced:{candidateKey:shared},spaceSaver:{candidateKey:saver}})
   assert.deepEqual(keys,[shared,saver])
   assert.deepEqual(anchoredRecommendationRoles({keys:[saver],qualityAnchorKeys:[],spaceSaverKey:saver}),{
-    quality:{reason:'no-high-tier-recommendation'},fastestObservedSample:{reason:'no-high-tier-recommendation'},spaceSaver:{candidateKey:saver}})
+    quality:{reason:'no-high-tier-recommendation'},balanced:{reason:'no-retained-measured-balanced-candidate'},spaceSaver:{candidateKey:saver}})
+  assert.deepEqual(anchoredRecommendationRoles({keys:[saver],qualityAnchorKeys:[saver],balancedKey:saver,spaceSaverKey:saver}),{
+    quality:{candidateKey:saver},balanced:{candidateKey:saver},spaceSaver:{candidateKey:saver}})
   assert.deepEqual(anchoredRecommendationRoles({keys:['retained-high'],qualityAnchorKeys:['excluded-anchor'],
-    axes:['mean','p5','savings','encode-effort'],fastestObservedSampleKey:'retained-high'}),{
-    quality:{reason:'no-retained-measured-quality-anchor'},fastestObservedSample:{candidateKey:'retained-high'},
+    axes:['mean','p5','savings','encode-effort'],balancedKey:'retained-high'}),{
+    quality:{reason:'no-retained-measured-quality-anchor'},balanced:{candidateKey:'retained-high'},
     spaceSaver:{reason:'no-dedicated-space-saver-in-selected-set'}})
   assert.deepEqual(anchoredRecommendationRoles(undefined,'measurement-deadline'),{
-    quality:{reason:'measurement-deadline'},fastestObservedSample:{reason:'measurement-deadline'},spaceSaver:{reason:'measurement-deadline'}})
+    quality:{reason:'measurement-deadline'},balanced:{reason:'measurement-deadline'},spaceSaver:{reason:'measurement-deadline'}})
 })

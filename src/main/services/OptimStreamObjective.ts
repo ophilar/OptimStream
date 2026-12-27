@@ -2023,7 +2023,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
       const ordinary=priced??(firstAdmissibleDiscovery&&chosen&&Number.isFinite(chosen.expectedProbeMs)&&chosen.expectedProbeMs!>0
         ?{kind:'probe' as const,costSeconds:chosen.expectedProbeMs!/1000}:undefined)
       const selected=selectRecommendationAction<ColdAction>({probe:ordinary,cold:[...nondominated,...(coverage?[coverage]:[])],
-        bootstrap:coverage?[coverage]:[],remainingSeconds:Math.max(0,(decisionDeadline-performance.now())/1000),opportunityRate:valuation?.rate})
+        remainingSeconds:Math.max(0,(decisionDeadline-performance.now())/1000),opportunityRate:valuation?.rate})
       if(selected?.kind==='boundary-probe'){
         const {kind,proposal,...quote}=selected
         selectedBoundary=quote

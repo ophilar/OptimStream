@@ -287,13 +287,13 @@ describe('OptimStream search catalogue', () => {
             isPending:key=>key===candidateEncodingKey(partial)}}})
       return {point,decision}
     }
-    // Preserve the original discriminating positive-priced structural
-    // comparison in its explicit shadow scope. Cold admission uses a
-    // different payoff, so its unresolved action may be chosen ordinarily.
+    // A genuinely priced comparable probe wins even over cheap unresolved
+    // lane coverage; the unobserved lane remains explicitly pending.
     const cheap=await run(4361.856,false,true)
-    expect(cheap.point).toEqual(hevc)
-    expect(cheap.decision?.acquisitionScope?.observationalCoverage).toMatchObject({admittedHardwareLanes:2,observedHardwareLanes:1,pendingUnobservedLanes:1,selectedPending:true})
-    expect(cheap.decision?.priority).toBeUndefined()
+    expect(cheap.point).toEqual(next)
+    expect(cheap.decision?.acquisitionScope?.observationalCoverage).toMatchObject({admittedHardwareLanes:2,observedHardwareLanes:1,pendingUnobservedLanes:1})
+    expect(cheap.decision?.acquisitionScope?.observationalCoverage?.selectedPending).toBeUndefined()
+    expect(cheap.decision?.priority).toBeGreaterThan(0)
     const expensive=await run(57976,false,true)
     expect(expensive.point).toEqual(next)
     expect(expensive.decision?.priority).toBeGreaterThan(0)

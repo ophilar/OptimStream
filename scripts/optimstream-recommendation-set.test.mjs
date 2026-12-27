@@ -10,7 +10,7 @@ import { test } from 'node:test'
 import { matchedQualityFidelityContext, controlContrastAuditProgress } from './optimization-measure-synthetic.mjs'
 import { evaluateJointGaussianPayoff } from '@fluxcommon/optimization'
 import { planColdTemporalContextPilot, parseTemporalContextFrameHashes, sameTemporalContextFrames, pairTemporalContextTrial, summarizeMatchedContextEvidence, observeMatchedContextCorpus, fullFileCalibrationPolicyScope, boundFullFileQualificationScope, installFullFileCalibration, assignFullFileCalibrationCohort, registerFullFileCalibrationPlan, collectFullFileCalibrationTrajectory, calibratedPanelEconomicHeadroom, calibratedFullFileEconomicHeadroom, evaluateFullFileApproval, evaluateAuditedStagingApproval, resolveCalibratedCardinality, applyCalibratedCardinality, captureFullFileReference, createFullFileReferenceObserver, assembleFullFileCalibration, resolveFullFileCalibration, resolveSelectedOutputQuality, calibratedOutputQualityBinding, canonicalPriorSourceKeys, assertReferenceTrainingContext, evaluateResearchAuditStop, assembleJointReferenceCalibration, usesIsolatedJointEvidence, createJointReferenceObserver, evaluateLiveJointEpoch, evaluateJointDecisionEnvelope, calibrateJointDecisionResolution, replayJointDecision, replayJointCatalogueTrajectory } from './optimstream-adaptive-calibration.mjs'
-import { evaluateOutputContinuation, shadowQualificationChoice, linkedFidelityOutputEvidence, priceAuditCompletion, priceProbeAuditCompletion, priceRefinementAuditCompletion, refinementContinuationHistory, priceJointAuditReveal, priceJointAcquisitionCompletion, priceAdaptiveAuditReveal, outputRevealUtility, estimateOutputOpportunityRate, stagedOutputScenarios, priceStagedOutputAction, fidelityTransferGeometry, fidelityPairSupport, historicalFidelityPairs, modelMatchedOutputErrors, expectedGainWithMatchedOutputErrors, matchedOutputContextPairs, provisionalRecommendationSet, isFeasibleAnchoredRecommendation, summarizeRecommendationProjection, summarizeMeasuredActionDomain, createMeasuredSubsetRefinement, compatibleRefinedKeys, createNestedFidelityProgression, chooseConcurrentScoreCapacity, summarizeConcurrentActionDomain, accumulatePairedDiscrepancy, completedOutputDiscrepancies, widenWithPairedDiscrepancy, evaluateJointActionEconomics, jointEconomicStopReceipt, jointSearchCompletion, preferredProbeAcquisition, measuredAuditPair, estimateConcurrentBatchCost, selectRecommendationAction, nominateAuditReplacementPool, nominateBoundaryFidelityBootstrap, measureBatchMarginalUtility, matchedRecommendationPanelEvidence, boundJointRecommendationGap, estimateFidelityAction, estimateJointFidelityAction, nominateConcurrentRefinement, buildMixedMeasuredActionPanel, summarizeMixedConcurrentDomain, summarizeProbeMeasuredConcurrentDomain, combineConcurrentActionDomains, matchedFidelityFrameEvidence, measuredFidelityPair, recommendationQuality, recommendationVideoRate, recommendationEncodeEffort, measuredRecommendationPoints, selectAnchoredRecommendationSet, measuredRecommendationSet, prepareAnchoredReplacementGain, prepareJointQualityDiscovery, measureMarginalUtility, estimateMarginalUtilityRate, estimateTitleMarginalUtilityRate, estimatedEconomicBound } from '../src/main/services/OptimStreamRecommendationSet.mjs'
+import { evaluateOutputContinuation, shadowQualificationChoice, linkedFidelityOutputEvidence, priceAuditCompletion, priceProbeAuditCompletion, priceRefinementAuditCompletion, refinementContinuationHistory, priceJointAuditReveal, priceJointAcquisitionCompletion, priceAdaptiveAuditReveal, outputRevealUtility, estimateOutputOpportunityRate, stagedOutputScenarios, priceStagedOutputAction, fidelityTransferGeometry, fidelityPairSupport, historicalFidelityPairs, modelMatchedOutputErrors, expectedGainWithMatchedOutputErrors, matchedOutputContextPairs, provisionalRecommendationSet, isFeasibleAnchoredRecommendation, summarizeRecommendationProjection, summarizeMeasuredActionDomain, createMeasuredSubsetRefinement, compatibleRefinedKeys, createNestedFidelityProgression, chooseConcurrentScoreCapacity, summarizeConcurrentActionDomain, accumulatePairedDiscrepancy, completedOutputDiscrepancies, widenWithPairedDiscrepancy, evaluateJointActionEconomics, jointEconomicStopReceipt, jointSearchCompletion, preferredProbeAcquisition, measuredAuditPair, estimateConcurrentBatchCost, selectRecommendationAction, nominateAuditReplacementPool, measureBatchMarginalUtility, matchedRecommendationPanelEvidence, boundJointRecommendationGap, estimateFidelityAction, estimateJointFidelityAction, estimateIncrementalFidelitySeconds, nominateConcurrentRefinement, buildMixedMeasuredActionPanel, summarizeMixedConcurrentDomain, summarizeProbeMeasuredConcurrentDomain, combineConcurrentActionDomains, matchedFidelityFrameEvidence, measuredFidelityPair, recommendationQuality, recommendationVideoRate, recommendationEncodeEffort, measuredRecommendationPoints, selectAnchoredRecommendationSet, measuredRecommendationSet, prepareAnchoredReplacementGain, prepareJointQualityDiscovery, measureMarginalUtility, estimateMarginalUtilityRate, estimateTitleMarginalUtilityRate, estimatedEconomicBound } from '../src/main/services/OptimStreamRecommendationSet.mjs'
 import { estimateJointOutcomeCorrelation, estimateJointOutcomeCovariance, evaluateJointPosteriorHypervolumePayoff, prepareJointPosteriorHypervolumePayoff, compareJointPosteriorPayoffReplay } from '../src/main/services/OptimStreamRecommendationSet.mjs'
 
 const p = (key, mean, p5, savings, effort) => ({ key, mean, p5, savings, effort })
@@ -30,7 +30,7 @@ test('one space-saver is permitted without a high anchor and cannot displace hig
   const only=selectAnchoredRecommendationSet([lower,other]);assert.deepEqual(only.keys,['space-saver'])
   assert.deepEqual(only.qualityAnchorKeys,[]);assert.equal(only.fastestObservedSampleKey,undefined);assert.equal(only.spaceSaverKey,lower.key)
   const mixed=selectAnchoredRecommendationSet([lower,other,high,fast]);assert.equal(mixed.keys[0],high.key)
-  assert.equal(mixed.fastestObservedSampleKey,fast.key);assert.ok(mixed.keys.includes(lower.key));assert.ok(!mixed.keys.includes(other.key))
+  assert.equal(mixed.fastestObservedSampleKey,undefined);assert.equal(mixed.spaceSaverKey,lower.key);assert.ok(mixed.keys.includes(lower.key));assert.ok(!mixed.keys.includes(other.key))
   const refined=createMeasuredSubsetRefinement([lower,other,high,fast]);while(!refined.snapshot().complete)refined.step()
   assert.ok(refined.snapshot().keysByCardinality.every(keys=>keys.filter(key=>[lower.key,other.key].includes(key)).length<=1))
 })
@@ -117,16 +117,16 @@ test('prepared posterior replacement exactly matches a complete selector on ever
   }
 })
 
-test('forced faster feasible coverage preserves signed HV displacement separately from posterior EI',()=>{
+test('balanced selection does not force faster coverage',()=>{
   const points=[p('quality',.99,.98,.1,2),p('compact',.96,.93,.8,1),p('fast',.96,.95,.4,.2),
     p('other-anchor',.98,.99,.09,1.8)]
   const candidate=p('new-faster',.95,.92,.001,.001),effortReference=3.5
   const before=selectAnchoredRecommendationSet(points,{effortReference})
   const after=selectAnchoredRecommendationSet([...points,candidate],{effortReference})
   const delta=after.bounds.at(-1).lower-before.bounds.at(-1).lower
-  assert.deepEqual(before.keys,['other-anchor','fast','compact'])
-  assert.deepEqual(after.keys,['other-anchor','new-faster','compact'])
-  assert.ok(Math.abs(delta-(-.08777979257142854))<1e-14)
+  assert.deepEqual(before.keys,['other-anchor','compact','fast'])
+  assert.deepEqual(after.keys,['other-anchor','compact','fast'])
+  assert.equal(delta,0)
   const checkpoint={baselinePoints:points,candidateKey:candidate.key,effortReference,
     channels:[{mean:candidate.mean,sd:0},{mean:candidate.p5,sd:0},{mean:Math.log1p(-candidate.savings),sd:0},
       {mean:Math.log1p(candidate.effort),sd:0}],approximationExpectedGain:0,observedOutcome:candidate}
@@ -591,7 +591,7 @@ test('quality anchor remains the highest-quality feasible point when savings dif
   assert.deepEqual(result.qualityAnchorKeys, ['highest-quality', 'other-quality'])
 })
 
-test('measured recommendation selection preserves distinct fastest nondominated feasible coverage and exact refinement',()=>{
+test('measured recommendation selection preserves quality and savings with a distinct balanced compromise',()=>{
   const points=[p('quality',.99,.99,.05,3),p('large-saving',.98,.98,.9,2),
     p('balanced',.97,.97,.5,.2),p('fast',.95,.92,.02,.1),p('dominated-fast',.94,.91,.01,.1)]
   const rows=points.map(point=>({encoder:point.key,preset:'p',quality:20,vmafMean:point.mean*100,vmafP5:point.p5*100,
@@ -600,12 +600,14 @@ test('measured recommendation selection preserves distinct fastest nondominated 
     candidateKey:row=>row.encoder,comparable:row=>row.vmafMean>=95&&row.vmafP5>=92,effortReference:4}
   const set=measuredRecommendationSet(rows,options)
   assert.equal(set.keys[0],'quality')
-  assert.equal(set.fastestObservedSampleKey,'fast')
-  assert.ok(set.keys.includes('fast')&&set.keys.length===3&&!set.keys.includes('dominated-fast'))
+  assert.equal(set.fastestObservedSampleKey,undefined)
+  assert.equal(set.spaceSaverKey,'large-saving')
+  assert.equal(set.balancedKey,'balanced')
+  assert.ok(set.keys.length<=3&&!set.keys.includes('dominated-fast'))
   const domain=measuredRecommendationPoints(rows,options)
   const refinement=createMeasuredSubsetRefinement(domain,{effortReference:4})
   let step=refinement.snapshot();while(!step.complete)step=refinement.step()
-  assert.ok(step.bounds.slice(1).every(b=>b.keys.includes('quality')&&b.keys.includes('fast')&&b.gap===0))
+  assert.ok(step.bounds.slice(1).every(b=>b.keys.includes('quality')&&b.keys.includes('large-saving')&&b.gap===0))
   assert.equal(step.optimalityCertified,false)
   const fastestAlsoAnchor=selectAnchoredRecommendationSet([p('both',.99,.99,.1,.1),...points.slice(1)],{effortReference:4})
   assert.equal(fastestAlsoAnchor.fastestObservedSampleKey,'both')
@@ -732,7 +734,7 @@ test('joint quality discovery uses compatible cross-axis covariance when availab
   assert.ok(Number.isFinite(search.expectedGain(gain(.9,.2),gain(.9,.2),gain(-.2,.1))))
 })
 
-test('cold control contrast admits size-boundary refinement on the actual feasible quality frontier', () => {
+test('control contrast prices size-boundary refinement on the actual feasible quality frontier', () => {
   // Explicit deterministic scenario shaped like the observed weighted panel:
   // a lower-tier size-feasible point and an oversized high-tier point.
   const row=(key,mean,p5,rate)=>({key,encoder:'nvenc_av1',preset:'p5',measuredBitDepth:10,vmafMean:mean,vmafP5:p5,outputBytes:rate*3,
@@ -752,39 +754,12 @@ test('cold control contrast admits size-boundary refinement on the actual feasib
   const context=matchedQualityFidelityContext(decision,measured,options)
   assert.deepEqual(context.modelRows,measured)
   assert.deepEqual(controlContrastAuditProgress(decision,false,context.probe,true).blockers,[])
-  const cold=(row,costSeconds,pairSupport=0,pairGeometry='exact-transition')=>({kind:'refine',row,costSeconds,pairSupport,pairGeometry})
-  const first=cold(boundary,7),second=cold(feasible,8)
-  const bootstrap=(actions,remaining=20)=>nominateBoundaryFidelityBootstrap(actions,measured,options,candidateFamilyKey,remaining)
-  const proposed=bootstrap([first,second])
-  assert.equal(proposed.length,2)
-  const chosen=selectRecommendationAction({probe:context.probe,bootstrap:proposed,remainingSeconds:20})
-  assert.equal(chosen.row.key,boundary.key)
-  assert.equal(chosen.evidence,'bounded-boundary-pair-bootstrap')
-  assert.equal(chosen.gainPerSecond,undefined)
-  // One observed compatible pair allows the remaining coordinate to complete
-  // the existing two-pair evidence minimum instead of opening another group.
-  const remaining=bootstrap([cold(feasible,8,1)])
-  assert.equal(selectRecommendationAction({probe:context.probe,bootstrap:remaining,remainingSeconds:20}).row.key,feasible.key)
-  assert.deepEqual(bootstrap([first,second],14),[])
-  assert.deepEqual(bootstrap([first,cold(feasible,8,0,'other-transition')]),[])
-  assert.deepEqual(bootstrap([cold(boundary,7,2),cold(feasible,8,2)]),[])
-  assert.deepEqual(bootstrap([first,{...second,costSeconds:undefined}]),[])
-  assert.equal(selectRecommendationAction({probe:context.probe,bootstrap:bootstrap([cold(boundary,11),cold(feasible,12)],30),remainingSeconds:30}).kind,'probe')
-  assert.deepEqual(nominateBoundaryFidelityBootstrap([first,second],[feasible,{...boundary,preset:'p6'}],options,candidateFamilyKey,20),[])
-  // Ordinary approved-panel continuation uses the same support/cost rule,
-  // even when all observed coordinates fit and there is no size bracket.
-  const fitOther=row('fit-other',95.2,92.5,120000)
-  const panelOptions={...options,selectedKeys:[feasible.key],protectedPanel:true}
-  const postPanel=nominateBoundaryFidelityBootstrap([cold(feasible,11),cold(fitOther,12)],
-    [feasible,fitOther],panelOptions,candidateFamilyKey,30)
-  assert.equal(postPanel.length,2)
-  assert.equal(selectRecommendationAction({probe:context.probe,bootstrap:postPanel,remainingSeconds:30,allowColdLearning:false}).evidence,
-    'bounded-qualified-panel-pair-bootstrap')
-  assert.equal(selectRecommendationAction({bootstrap:postPanel,remainingSeconds:30,allowColdLearning:false}).evidence,
-    'bounded-qualified-panel-pair-bootstrap')
-  assert.equal(selectRecommendationAction({bootstrap:proposed,cold:proposed,remainingSeconds:30,allowColdLearning:false}),undefined)
-  assert.deepEqual(nominateBoundaryFidelityBootstrap([cold(feasible,11),cold(fitOther,12)],
-    [feasible,fitOther],panelOptions,candidateFamilyKey,22),[])
+  const cheap={kind:'refine',row:boundary,costSeconds:4}
+  const expensive={kind:'refine',row:feasible,costSeconds:46}
+  for(const remaining of [20,60])for(const allowColdLearning of [true,false]){
+    assert.equal(selectRecommendationAction({probe:context.probe,cold:[cheap,expensive],remainingSeconds:remaining,allowColdLearning}),context.probe)
+    assert.equal(selectRecommendationAction({cold:[cheap,expensive],remainingSeconds:remaining,allowColdLearning}),undefined)
+  }
   const pair=(key,ratio)=>({key,qualityBasis:options.qualityBasis,deltaMean:0,deltaP5:0,
     logRateRatio:Math.log(ratio),baselineWallMs:10000,refinedWallMs:10000})
   // These are hypothetical paired outcomes, not measured Freedom evidence.
@@ -813,6 +788,14 @@ test('paired audit can beat a new probe on the same nonempty quality frontier wi
   assert.equal(better.evidence, 'paired-quality-frontier-acquisition')
   assert.deepEqual(better.axes, ['mean','p5'])
   assert.equal(better.costSeconds, 1)
+  const untimed=[pair('a',10),pair('b',10)].map(({baselineWallMs,refinedWallMs,...row},index)=>({...row,incrementalTiming:{windowCount:3,reusedSlots:[0,1],elapsedMs:500+index*200}}))
+  assert.equal(estimateIncrementalFidelitySeconds(untimed,3,[0,1]),.6)
+  assert.equal(estimateIncrementalFidelitySeconds(untimed,3,[0,2]),undefined)
+  assert.equal(estimateIncrementalFidelitySeconds(untimed,4,[0,1]),undefined)
+  const incremental=estimateFidelityAction([row],row,untimed,{...opts,baselineWallMs:undefined,incrementalCostSeconds:.6})
+  assert.equal(incremental.costSeconds,.6)
+  assert.ok(Math.abs(incremental.gain-better.gain)<1e-12)
+  assert.equal(estimateFidelityAction([row],row,untimed,{...opts,incrementalCostSeconds:0}),undefined)
   assert.equal(estimateFidelityAction([row],row,[pair('a',10),pair('b',10)],{...opts,batchCostSeconds:.25}).costSeconds,.25)
   assert.ok(Math.abs(better.gainPerSecond - .17) < 1e-12)
   const probe = {kind:'probe',costSeconds:1,gainPerSecond:.1}
@@ -1437,30 +1420,30 @@ test('compares priced probe and refinement actions without imputed cold gain',()
  const choose=(overrides={})=>selectRecommendationAction({probe,refinements:[refine],cold:[cold],...overrides})
  assert.equal(choose(),refine)
  assert.equal(choose({refinements:[]}),probe)
- assert.equal(choose({remainingSeconds:1,probe:undefined}),cold)
+ assert.equal(choose({remainingSeconds:1,probe:undefined}),undefined)
  assert.equal(choose({remainingSeconds:1,probe:undefined,cold:[]}),undefined)
  // A known opportunity rate does not establish the value of a still
  // unpriced cold action. The whole-domain stopping gate owns abstention.
- assert.equal(choose({opportunityRate:.4}),cold)
+ assert.equal(choose({opportunityRate:.4}),undefined)
  assert.equal(choose({opportunityRate:.4,cold:[]}),undefined)
- assert.equal(choose({probe:undefined,refinements:[],opportunityRate:0}),cold)
+ assert.equal(choose({probe:undefined,refinements:[],opportunityRate:0}),undefined)
  assert.equal(choose({probe:undefined,refinements:[],opportunityRate:0,cold:[]}),undefined)
  assert.equal(choose({probe:{kind:'probe'},refinements:[]}).kind,'probe')
 })
 
-test('Freedom frozen-slot learning does not repeatedly displace positive priced search',()=>{
- const probe={kind:'probe',costSeconds:15.405997074811882,gainPerSecond:.013363066710538612}
- const frozen={kind:'frozen-slot-pair',costSeconds:10.62773582175646,pairSupport:0,evidence:'bounded-boundary-pair-bootstrap'}
- assert.equal(selectRecommendationAction({probe,cold:[frozen],bootstrap:[frozen],remainingSeconds:316.6,opportunityRate:0}),probe)
- assert.equal(selectRecommendationAction({probe,cold:[frozen],bootstrap:[frozen],remainingSeconds:316.6,opportunityRate:.014}),frozen)
- assert.equal(selectRecommendationAction({cold:[frozen],remainingSeconds:10}),undefined)
- assert.equal(selectRecommendationAction({cold:[frozen],remainingSeconds:11}),frozen)
- // A first comparable observation of a genuinely uncovered lane is a
- // distinct, bounded coverage action, not another already-matched pair.
- const coverage={kind:'coverage-probe',costSeconds:2*4.361856}
- assert.equal(selectRecommendationAction({probe,cold:[coverage],bootstrap:[coverage]}),coverage)
- const expensive={kind:'coverage-probe',costSeconds:2*57.976}
- assert.equal(selectRecommendationAction({probe,cold:[expensive],bootstrap:[expensive],remainingSeconds:316.6}),probe)
+test('unpriced optional actions never displace a priced probe or bypass opportunity cost',()=>{
+ const probe={kind:'probe',costSeconds:10,gainPerSecond:.02}
+ for(const kind of ['refine','frozen-slot-pair','model-refinement','qualify'])for(const costSeconds of [4,46]){
+   const unknown={kind,costSeconds}
+   for(const allowColdLearning of [true,false]){
+     assert.equal(selectRecommendationAction({probe,refinements:[unknown],cold:[unknown],allowColdLearning,remainingSeconds:60}),probe)
+     assert.equal(selectRecommendationAction({probe,cold:[unknown],allowColdLearning,remainingSeconds:60,opportunityRate:.03}),undefined)
+     assert.equal(selectRecommendationAction({cold:[unknown],allowColdLearning,remainingSeconds:60}),undefined)
+   }
+ }
+ const coverage={kind:'coverage-probe',costSeconds:4}
+ assert.equal(selectRecommendationAction({probe,cold:[coverage]}),probe)
+ assert.equal(selectRecommendationAction({cold:[coverage]}),coverage)
 })
 
 test('audit feedback replaces rejected finalists using equal-prefix measurements',async()=>{
@@ -1931,7 +1914,7 @@ test('nested fidelity progresses across multiple levels without replacing baseli
  assert.equal(progress.eligible(progress.read(b,200)),false)
  assert.equal(progress.read(b,200).row.sampledDurationSeconds,1)
  const probe={kind:'probe',costSeconds:4},cold={kind:'refine',costSeconds:1}
- assert.equal(selectRecommendationAction({probe,cold:[cold]}),cold)
+ assert.equal(selectRecommendationAction({probe,cold:[cold]}),probe)
 })
 
 test('research audit early exit requires statistical and economic evidence and explicit activation',async()=>{
@@ -2086,17 +2069,17 @@ test('concurrent action coverage prices all device pairs and capacities without 
   assert.ok(unavailable.unresolved.every(row=>row.reason==='missing-compatible-joint-posterior'))
 })
 
-test('known opportunity cost still permits necessary cold action learning below the priced continuation rate',()=>{
+test('known opportunity cost does not authorize unpriced optional learning',()=>{
   const probe={kind:'probe',costSeconds:4,gainPerSecond:.1}
   const cold={kind:'qualify',costSeconds:2}
   const args={probe,cold:[cold],opportunityRate:.2}
-  assert.equal(selectRecommendationAction(args),cold)
-  assert.equal(selectRecommendationAction({...args,probe:undefined}),cold)
+  assert.equal(selectRecommendationAction(args),undefined)
+  assert.equal(selectRecommendationAction({...args,probe:undefined}),undefined)
   assert.equal(selectRecommendationAction({...args,remainingSeconds:1}),undefined)
   const good={kind:'refine',costSeconds:3,gainPerSecond:.3}
   assert.equal(selectRecommendationAction({...args,refinements:[good]}),good)
   const unknown={kind:'probe'}
-  assert.equal(selectRecommendationAction({...args,probe:unknown}),unknown)
+  assert.equal(selectRecommendationAction({...args,probe:unknown}),undefined)
   assert.equal(selectRecommendationAction({...args,cold:[]}),undefined)
   assert.equal(selectRecommendationAction({...args,probe:unknown,allowColdLearning:false}),undefined)
   assert.equal(selectRecommendationAction({...args,probe:{...probe,gainPerSecond:0},allowColdLearning:false}),undefined)
@@ -3890,12 +3873,12 @@ test('frozen calibration roster automatically assigns disjoint roles independent
  assert.throws(()=>assignFullFileCalibrationCohort({...input,sourceKeys:[...sourceKeys,sourceKeys[0]]}),/Invalid/)
 })
 
-test('a comparable cold audit can learn when a priced quality probe cannot win',()=>{
+test('an unpriced optional audit cannot substitute for a declined quality probe',()=>{
  const audit={kind:'qualify',costSeconds:2,evidence:'cold-start-audit-learning'}
  const probe={kind:'probe',costSeconds:5,gainPerSecond:.2}
  const options={probe,cold:[audit]}
- assert.equal(selectRecommendationAction({...options,remainingSeconds:3}),audit)
- assert.equal(selectRecommendationAction({...options,opportunityRate:.3}),audit)
+ assert.equal(selectRecommendationAction({...options,remainingSeconds:3}),undefined)
+ assert.equal(selectRecommendationAction({...options,opportunityRate:.3}),undefined)
  assert.equal(selectRecommendationAction({...options,opportunityRate:.1}),probe)
  assert.equal(selectRecommendationAction({...options,remainingSeconds:1}),undefined)
 })

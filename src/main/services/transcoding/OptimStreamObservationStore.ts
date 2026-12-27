@@ -685,8 +685,10 @@ export function createOptimStreamObservationStore(directory: string, options: Op
     if (!validateObservation(row)) throw new Error('Invalid stored tuning window receipt')
     return restoreTuningWindow(row,binding,metricBasis)
   }
+  // The indexed receipt is physical. Rebind only the caller's panel ordinal;
+  // every source, frame, geometry, metric and command binding remains exact.
   function restoreTuningWindow(row: OptimStreamObservation, binding: TuningWindowBinding, metricBasis: OptimizationMetricBasis): TuningWindowReceipt {
-    if (!row.tuningWindow || !row.auditSample || !sameTuningWindowBinding(row.tuningWindow.binding, binding) ||
+    if (!row.tuningWindow || !row.auditSample || !sameTuningWindowBinding({...row.tuningWindow.binding,slot:binding.slot}, binding) ||
         !sameOptimizationMetricContract(metricBasis, row.candidate.metricBasis) || metricBasis.colorEvidence !== row.candidate.metricBasis?.colorEvidence || metricBasis.rangeEvidence !== row.candidate.metricBasis?.rangeEvidence)
       throw new Error('Tuning window receipt differs from its expected binding')
     return { binding, elapsedMs: row.probeWallMs, decodeStatus: row.tuningWindow.decodeStatus, decodeWallMs: row.tuningWindow.decodeWallMs, stageTimings: row.stageTimings!,
@@ -738,7 +740,7 @@ export function createOptimStreamObservationStore(directory: string, options: Op
       const previous = db.prepare<[string, string], {payload: string}>('SELECT payload FROM observations WHERE identity=? AND candidate_key=?').get(identity, key)
       if (previous) {
         const existing: unknown = JSON.parse(previous.payload)
-        if (!validateObservation(existing) || !existing.tuningWindow || !sameTuningWindowBinding(existing.tuningWindow.binding, binding) ||
+        if (!validateObservation(existing) || !existing.tuningWindow || !sameTuningWindowBinding({...existing.tuningWindow.binding,slot:binding.slot}, binding) ||
             !sameOptimizationMetricContract(existing.candidate.metricBasis, sample.metricBasis) ||
             !isDeepStrictEqual(existing.auditSample, JSON.parse(JSON.stringify(auditSample))) ||
             !isDeepStrictEqual(existing.candidate, JSON.parse(JSON.stringify(candidate))))
@@ -1442,17 +1444,24 @@ export function createOptimStreamObservationStore(directory: string, options: Op
     lineage?: { anchorScope:string; anchorResponseFingerprint:string; baselineResponseFingerprint:string; refinedResponseFingerprint:string; commandFingerprint:string };
     continuation?: {pairIdentity:string;runIdentity:string;lane:string;auditScope:string;geometry:string;before:AuditRevealPoint;after:AuditRevealPoint};
     pair:{key:string;baselineScope:string;refinedScope:string;qualityBasis:string;
-      baselineSeconds:number;refinedSeconds:number;baselineWallMs:number;refinedWallMs:number;
+      baselineSeconds:number;refinedSeconds:number;baselineWallMs?:number;refinedWallMs?:number;
+      incrementalTiming?:{elapsedMs:number;windowCount:number;reusedSlots:number[]};
       deltaMean:number;deltaP5:number;primaryDeltaMean?:number;primaryDeltaP5?:number;logRateRatio:number;logEffortRatio?:number;evidence:string}
   }
   const recordFidelityTransition=async(scope:string,row:FidelityTransitionReceipt)=>{
     for(const key of [scope,row.identity,row.sourceKey,row.pair.baselineScope,row.pair.refinedScope])assertIdentity(key)
     if(row.pairIdentity!==undefined)assertIdentity(row.pairIdentity)
     if(row.lineage)for(const key of [row.lineage.anchorScope,row.lineage.anchorResponseFingerprint,row.lineage.baselineResponseFingerprint,row.lineage.refinedResponseFingerprint,row.lineage.commandFingerprint])assertIdentity(key)
-    const p=row.pair
+    const p=row.pair, incremental=p.incrementalTiming
+    if(incremental&&(!isFinitePositive(incremental.elapsedMs)||!Number.isSafeInteger(incremental.windowCount)||
+      !Array.isArray(incremental.reusedSlots)||!incremental.reusedSlots.length||incremental.reusedSlots.length>=incremental.windowCount||
+      incremental.reusedSlots.some((slot,index)=>!Number.isSafeInteger(slot)||slot<0||slot>=incremental.windowCount||index>0&&slot<=incremental.reusedSlots[index-1])||
+      p.refinedWallMs!==undefined))throw new Error('Invalid incremental fidelity timing')
     if(!row.geometry||!row.candidateKey||p.key!==row.candidateKey||p.baselineScope===p.refinedScope||
       p.evidence!=='paired-panel-aggregate'||!['primary-reference','symmetric-filtered'].includes(p.qualityBasis)||
-      ![p.baselineSeconds,p.refinedSeconds,p.baselineWallMs,p.refinedWallMs].every(isFinitePositive)||
+      ![p.baselineSeconds,p.refinedSeconds].every(isFinitePositive)||
+      (p.baselineWallMs!==undefined&&!isFinitePositive(p.baselineWallMs))||
+      (p.refinedWallMs!==undefined&&!isFinitePositive(p.refinedWallMs))||
       p.refinedSeconds<=p.baselineSeconds||![p.deltaMean,p.deltaP5,p.logRateRatio].every(Number.isFinite)||
       Math.abs(p.deltaMean)>100||Math.abs(p.deltaP5)>100||
       (p.primaryDeltaMean!==undefined&&(!Number.isFinite(p.primaryDeltaMean)||Math.abs(p.primaryDeltaMean)>100))||
