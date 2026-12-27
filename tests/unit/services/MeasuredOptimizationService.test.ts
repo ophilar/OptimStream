@@ -806,6 +806,13 @@ describe('automatic decoded VMAF basis', () => {
     expect(() => resolveOptimizationMetricBasis({ ...hdr, colorTransfer: 'arib-std-b67' })).toThrow()
     expect(() => resolveOptimizationMetricBasis({ ...hdr, unsupportedHdrMetadata: true })).toThrow('Dolby Vision')
   })
+
+  it('accepts metadata-free 10-bit SDR and preserves unknown range evidence', () => {
+    const metadataFree10Bit = { ...sdr, pixelFormat: 'yuv420p10le', colorTransfer: undefined,
+      colorPrimaries: undefined, colorSpace: undefined, colorRange: undefined }
+    expect(resolveOptimizationMetricBasis(metadataFree10Bit)).toMatchObject({
+      domain: 'sdr', colorEvidence: 'inferred', rangeEvidence: 'unknown' })
+  })
 })
 
 describe('SDR classification evidence', () => {
@@ -814,7 +821,8 @@ describe('SDR classification evidence', () => {
       width: 1920, height: 1080, pixelFormat: 'yuv420p', colorRange: 'tv' }
     const output = { ...source, pixelFormat: 'yuv420p10le' }
     const basis = resolveOptimizationMetricBasis(source)
-    expect(() => resolveOptimizationMetricBasis(output)).toThrow('SDR classification')
+    expect(resolveOptimizationMetricBasis(output)).toMatchObject({
+      domain: 'sdr', colorEvidence: 'inferred', rangeEvidence: 'embedded', qualityContract: 'uncalibrated' })
     expect(() => verifyReferenceBoundScoredOutput(source, output, basis, true)).not.toThrow()
     expect(() => verifyReferenceBoundScoredOutput(source, output, basis)).toThrow()
     for (const changed of [
@@ -854,6 +862,14 @@ describe('SDR classification evidence', () => {
       expect(() => verifyReferenceBoundScoredOutput(source, { ...source, colorRange: to },
         resolveOptimizationMetricBasis(source), true)).toThrow(/colorRange/)
     }
+  })
+
+  it('accepts the conventional limited-range output for metadata-free 10-bit SDR', () => {
+    const reference = { frames: 2, timestamps: [0, .5], timestampPrecisionSeconds: .001,
+      width: 1920, height: 1080, pixelFormat: 'yuv420p10le' }
+    const basis = resolveOptimizationMetricBasis(reference)
+    expect(basis.rangeEvidence).toBe('unknown')
+    expect(() => verifyReferenceBoundScoredOutput(reference, { ...reference, colorRange: 'tv' }, basis)).not.toThrow()
   })
 
   it('infers metadata-free 8-bit 4:2:0 SDR for both legal ranges', () => {

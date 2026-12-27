@@ -55,6 +55,8 @@ export function assessOptimizationMetricBasis(frame: MetricFrameEvidence): Optim
   if (unsupportedHdrMetadata) return unsupported('dynamic-hdr', 'Dolby Vision, HDR10+ and dynamic HDR are outside the SDR VMAF measurement domain')
   const hasSdrTag = [colorTransfer, colorPrimaries, colorSpace].includes('bt709')
   const hasHdrTag = [colorTransfer, colorPrimaries, colorSpace].some(tag => ['smpte2084', 'arib-std-b67', 'bt2020', 'bt2020nc'].includes(tag ?? ''))
+  const metadataFree = [colorTransfer, colorPrimaries, colorSpace].every(tag => !tag || tag === 'unknown' || tag === 'unspecified') &&
+    (pixelFormat === 'yuv420p' || pixelFormat === 'yuv420p10le')
   if (hasSdrTag && hasHdrTag) return unsupported('unverified-colorimetry', 'Contradictory SDR and HDR color metadata is blocked')
   // The native HDR model is a distinct measurement contract. Require
   // coherent, explicitly ranged 10-bit PQ evidence; never reinterpret HDR
@@ -69,12 +71,10 @@ export function assessOptimizationMetricBasis(frame: MetricFrameEvidence): Optim
   if (colorTransfer === 'smpte2084' || colorTransfer === 'arib-std-b67' || colorPrimaries === 'bt2020' || colorSpace === 'bt2020nc') {
     return unsupported(colorTransfer === 'arib-std-b67' ? 'unsupported-hlg' : 'unsupported-hdr10-domain', 'Unsupported HDR evidence is outside the SDR and native HDR10 optimization measurement domains')
   }
-  if (!validGeometry || !pixelFormat || (!['tv', 'pc'].includes(colorRange ?? '') && !(pixelFormat === 'yuv420p' &&
-      [colorTransfer, colorPrimaries, colorSpace].every(tag => !tag || tag === 'unknown' || tag === 'unspecified')))) {
+  if (!validGeometry || !pixelFormat || (!['tv', 'pc'].includes(colorRange ?? '') && !metadataFree)) {
     return unsupported('missing-frame-evidence', 'VMAF v1 requires verified geometry, pixel format and color range')
   }
   const explicitSdr = colorTransfer === 'bt709' && colorPrimaries === 'bt709' && colorSpace === 'bt709'
-  const metadataFree = [colorTransfer, colorPrimaries, colorSpace].every(tag => !tag || tag === 'unknown' || tag === 'unspecified') && pixelFormat === 'yuv420p'
   if ((!explicitSdr && !metadataFree) || !bitDepth) {
     return unsupported('unverified-colorimetry', 'SDR classification requires coherent BT.709 metadata or metadata-free 8/10-bit 4:2:0 evidence')
   }

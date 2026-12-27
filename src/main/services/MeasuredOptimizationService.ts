@@ -685,7 +685,7 @@ export function verifySampleFrameAlignment(source: SampleTimingEvidence, output:
 
 /** One decoded-output gate for scored samples and completed-file assessment.
  * The established reference remains the scoring authority. Standalone source
- * classification is unchanged. Metadata-free 8-bit yuv420p may acquire
+  * classification is unchanged. Metadata-free 8/10-bit yuv420p may acquire
  * the conventional limited-range tag, without claiming source range evidence. */
 export function verifyReferenceBoundScoredOutput(reference: SampleTimingEvidence, output: SampleTimingEvidence,
   basis: OptimizationMetricBasis, allowSdrBitDepthChange = false): void {
@@ -696,11 +696,17 @@ export function verifyReferenceBoundScoredOutput(reference: SampleTimingEvidence
   // never replace an explicit range or rewrite the source evidence.
   const implicitLimitedRange = !legacyAudit && basis.domain === 'sdr' &&
     basis.colorEvidence === 'inferred' && basis.rangeEvidence === 'unknown' &&
-    reference.pixelFormat === 'yuv420p' &&
+    (reference.pixelFormat === 'yuv420p' || reference.pixelFormat === 'yuv420p10le') &&
     (reference.colorRange === undefined || reference.colorRange === 'unknown' || reference.colorRange === 'unspecified') &&
     output.colorRange === 'tv'
   const alignmentReference = implicitLimitedRange ? { ...reference, colorRange: 'tv' } : reference
   verifySampleFrameAlignment(alignmentReference, output, allowSdrBitDepthChange, !legacyAudit)
+  const unknownRangeBitDepthChange = allowSdrBitDepthChange && basis.domain === 'sdr' &&
+    basis.rangeEvidence === 'unknown' && reference.pixelFormat === 'yuv420p' &&
+    output.pixelFormat === 'yuv420p10le' &&
+    (reference.colorRange === undefined || reference.colorRange === 'unknown' || reference.colorRange === 'unspecified') &&
+    (output.colorRange === undefined || output.colorRange === 'unknown' || output.colorRange === 'unspecified')
+  if (unknownRangeBitDepthChange) throw new Error('Reference-bound 8-to-10-bit conversion requires measured or explicit color range evidence')
   if (legacyAudit) {
     assertLegacySdrQualityBasis(output)
     return
