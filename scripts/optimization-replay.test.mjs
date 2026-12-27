@@ -1045,18 +1045,33 @@ test('actual output savings reject empty, equal-size and larger completed contai
   assert.equal(hasPositiveCompletedSavings(10_000n, 0n), false)
 })
 
-test('a public HEVC output request cannot reuse the original as its output', () => {
+test('selected execution cannot reuse the original as its output', async () => {
   const directory = mkdtempSync(path.join(os.tmpdir(), 'optimstream-preserve-original-'))
   try {
     const sourcePath = path.join(directory, 'original.mkv')
     const original = Buffer.from('original source sentinel')
     writeFileSync(sourcePath, original)
-    const result = runStandalone(['--request', '-'], {
-      input: JSON.stringify({protocolVersion: 2, sourcePath, outputPath: sourcePath, targetCodec: 'hevc'}),
+    const sourceKey = (await resolveOptimStreamSourceIdentity(sourcePath)).key
+    const h = 'a'.repeat(64)
+    await withPolicy(policy => {
+      // A schema-valid staged request must refuse an existing output before
+      // media inspection or qualification receipt lookup; the hashes here are
+      // intentionally not approval evidence.
+      const selection = {version:1, sourceKey, measurementScope:h, auditScope:h,
+        measurementVersion:policy.MEASUREMENT_VERSION, searchVersion:policy.OPTIMIZATION_SEARCH_VERSION,
+        capabilityFingerprint:h, measurementFingerprint:h, commandFingerprint:h,
+        candidateKey:'candidate', tuningResponseFingerprint:h, auditResponseFingerprint:h,
+        qualityProfile:'balanced', grainPolicy:'preserve', outputContainer:'mkv', targetCodec:'hevc', encoderPolicy:'automatic',
+        samplePositions:[.1], sampleDurationSeconds:1,
+        auditPlan:{independent:true,positions:[.5],windows:[{startSeconds:4,durationSeconds:1}],overlaps:[]},
+        qualification:'audited-staging-recommendation', qualificationScope:h, qualificationObservationFingerprint:h}
+      const request = productionRequest.parse({protocolVersion:2, operation:'encode-selection', sourcePath,
+        outputPath:sourcePath, expectedSourceKey:sourceKey, selection})
+      const result = runStandalone(['--request', '-'], {input:JSON.stringify(request)})
+      assert.equal(result.status, 1, result.stderr)
+      assert.match(requestErrorEnvelope.parse(JSON.parse(result.stdout)).error.message, /refusing to overwrite/)
+      assert.deepEqual(readFileSync(sourcePath), original)
     })
-    assert.equal(result.status, 1, result.stderr)
-    assert.match(requestErrorEnvelope.parse(JSON.parse(result.stdout)).error.message, /refusing to overwrite/)
-    assert.deepEqual(readFileSync(sourcePath), original)
   } finally { rmSync(directory, { recursive: true, force: true }) }
 })
 
