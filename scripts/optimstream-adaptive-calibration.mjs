@@ -954,8 +954,7 @@ export function evaluateSampleToFullQualityShadow({training, calibration, valida
 }
 
 export async function captureFullFileReference({catalogue,sourceFrames,scope,sourceKey,contentSha256,sourceIdentityKind,measure,signal,readCoordinate,recordCoordinate,commandFingerprint,sameMetricContract,metricBasis}){
-  const local=sourceIdentityKind==='filesystem-v1'
-  if(!validHash(scope)||!validHash(sourceKey)||(local?contentSha256!==undefined:!validHash(contentSha256))||
+  if(!validHash(scope)||!validHash(sourceKey)||sourceIdentityKind!=='filesystem-v1'||!validHash(contentSha256)||
     !Number.isSafeInteger(sourceFrames)||sourceFrames<1||!Array.isArray(catalogue)||!catalogue.length)
     throw new Error('Invalid full-file reference domain')
   const keys=catalogue.map(candidateEncodingKey)
@@ -979,7 +978,7 @@ export async function captureFullFileReference({catalogue,sourceFrames,scope,sou
       throw new Error('Incomplete full-file reference coordinate: '+keys[index])
       return row
     }
-    const identity=digest([local?'full-file-local-reference-coordinate-v2':'full-file-reference-coordinate-v1',scope,sourceKey,contentSha256,sourceFrames,
+    const identity=digest(['full-file-dual-reference-coordinate-v1',scope,sourceKey,contentSha256,sourceFrames,
       keys[index],commandFingerprint?.(point),metricBasis])
     const cached=readCoordinate?await readCoordinate(identity):undefined
     let row
@@ -995,10 +994,10 @@ export async function captureFullFileReference({catalogue,sourceFrames,scope,sou
     rows.push(row)
     signal?.throwIfAborted()
   }
-  const referenceFingerprint=digest([local?'optimstream-full-file-local-reference-v2':'optimstream-full-file-reference-v1',scope,sourceKey,contentSha256,sourceFrames,keys,rows])
+  const referenceFingerprint=digest(['optimstream-full-file-dual-reference-v1',scope,sourceKey,contentSha256,sourceFrames,keys,rows])
   return {status:'catalogue-full-files-observed',scope,sourceKey,rows,sourceFrames,keys,reusedCoordinates,
     fullFileEvidence:{target:'complete-encoded-file',coverage:'all-aligned-frames',rateBasis:'actual-container-bytes',
-      effortBasis:'actual-full-encode-wall-time',catalogueComplete:true,coordinateCount:rows.length,...(local?{sourceIdentityKind,statisticalCoverage:false}:{contentSha256}),referenceFingerprint},
+      effortBasis:'actual-full-encode-wall-time',catalogueComplete:true,coordinateCount:rows.length,sourceIdentityKind,statisticalCoverage:false,contentSha256,referenceFingerprint},
     publicationQualified:false}
 }
 
@@ -1009,15 +1008,11 @@ export function createFullFileReferenceObserver(report,{scope,sourceKey,contentS
   options,sameMetricContract,metricBasis,commandFingerprint,measurementFingerprint,capabilityFingerprint,outputQualityBinding}){
   const r=report?.reference,p=r?.fullFileEvidence,keys=catalogue.map(candidateEncodingKey)
   const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b)
-  const local=report?.evidenceKind==='full-file-local-reference-capture-v2'
-  const identityMatches=local
-    ? contentSha256===undefined&&p?.contentSha256===undefined&&p?.sourceIdentityKind==='filesystem-v1'&&
-      p.statisticalCoverage===false&&report.statisticalCoverage===false&&report.publicationQualified===false&&
-      validHash(measurementFingerprint)&&report.measurementFingerprint===measurementFingerprint&&
-      validHash(capabilityFingerprint)&&report.capabilityFingerprint===capabilityFingerprint
-    : validHash(contentSha256)&&p?.contentSha256===contentSha256&&p?.sourceIdentityKind===undefined&&
-      validHash(measurementFingerprint)&&report.measurementFingerprint===measurementFingerprint&&
-      validHash(capabilityFingerprint)&&report.capabilityFingerprint===capabilityFingerprint
+  const identityMatches=report?.evidenceKind==='full-file-dual-reference-capture-v1'&&
+    validHash(contentSha256)&&p?.contentSha256===contentSha256&&p?.sourceIdentityKind==='filesystem-v1'&&
+    p.statisticalCoverage===false&&report.statisticalCoverage===false&&report.publicationQualified===false&&
+    validHash(measurementFingerprint)&&report.measurementFingerprint===measurementFingerprint&&
+    validHash(capabilityFingerprint)&&report.capabilityFingerprint===capabilityFingerprint
   if(!validHash(scope)||!validHash(sourceKey)||!identityMatches||report?.sourceIdentity?.kind!=='filesystem-v1'||
     report.sourceIdentity.key!==sourceKey||report.fullFileQualificationScope!==scope||
     r?.status!=='catalogue-full-files-observed'||r.scope!==scope||r.sourceKey!==sourceKey||
@@ -1027,7 +1022,7 @@ export function createFullFileReferenceObserver(report,{scope,sourceKey,contentS
     !Number.isSafeInteger(r.sourceFrames)||r.sourceFrames<1||!Array.isArray(r.rows)||r.rows.length!==keys.length||
     !same(report.tuningWindows,tuningWindows)||!same(report.auditWindows,auditWindows)||
     !['sourceBytes','durationSeconds','retainedBytesPerSecond','maximumVideoRate'].every(k=>report[k]===options[k])||
-    p.referenceFingerprint!==digest([local?'optimstream-full-file-local-reference-v2':'optimstream-full-file-reference-v1',
+    p.referenceFingerprint!==digest(['optimstream-full-file-dual-reference-v1',
       scope,sourceKey,contentSha256,r.sourceFrames,keys,r.rows]))
     throw new Error('Incompatible whole-file reference trajectory')
   const truth=new Map()

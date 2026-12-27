@@ -2329,7 +2329,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     sharedAnchoredComparison: session?.requirePooledSeed })
   if (session && (session.sourcePath !== sourcePath || !sameOptimStreamSourceStat(session.input, input)))
     throw new Error('Source changed between solver arms')
-  if((modules.options.fullFileReference&&modules.options.fullFileReference.evidenceKind!=='full-file-local-reference-capture-v2')||
+  if((modules.options.fullFileReference&&modules.options.fullFileReference.evidenceKind!=='full-file-dual-reference-capture-v1')||
       modules.options.jointReference||modules.options.jointCalibrationShadow||
       process.env.TOTALITY_OPTIMSTREAM_ADAPTIVE_QUALIFICATION==='1'||process.env.TOTALITY_OPTIMSTREAM_ADAPTIVE_CALIBRATION)
     throw new Error('Live statistical qualification requires independent content identity; historical evidence is offline only')
@@ -3698,6 +3698,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       const referenceSignal=pilotSignal?(parentSignal?AbortSignal.any([parentSignal,pilotSignal]):pilotSignal):parentSignal
       const countFrames=file=>countCalibrationVideoFrames(measurement,modules.ffprobe,file,localInput,referenceSignal)
       const sourceFrames=await countFrames(sourcePath)
+      const referenceContentSha256=contentSha256??(await hashOptimStreamSourceIdentity(sourcePath,input,referenceSignal)).sha256
       const sourceMetrics=await completeSourcePacketMetrics(referenceSignal)
       const timingAnalysis=modules.packetScanner.applyPacketMetricsToAnalysis(analysis,sourceMetrics)
       const dispositionSignature=streams=>streams.filter(stream=>['audio','subtitle'].includes(stream.codec_type))
@@ -3705,7 +3706,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       // One private full encode at a time. Do not prune oversized reference
       // coordinates, since their signed savings are part of the truth domain.
       const reference=await captureFullFileReference({catalogue:pilot?.points??catalogue,sourceFrames,scope:fullFileQualificationScope,sourceKey,
-        sourceIdentityKind:sourceIdentity.kind,signal:referenceSignal,metricBasis,sameMetricContract:policy.sameOptimizationMetricContract,
+        sourceIdentityKind:sourceIdentity.kind,contentSha256:referenceContentSha256,signal:referenceSignal,metricBasis,sameMetricContract:policy.sameOptimizationMetricContract,
         commandFingerprint:point=>optimStreamCommandFingerprint(commandFor(point)),
         readCoordinate:identity=>modules.observationStore.readFullFileReferenceCoordinate(identity),
         async recordCoordinate(identity,row){
@@ -3762,7 +3763,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
           }finally{if(!terminationUnconfirmed)await cleanMeasurementDirectory(scratch)}
         }})
       if(!await sourceUnchanged())throw new Error('Source changed during full-file reference capture')
-      return {evidenceKind:pilot?'bounded-full-file-reference-pilot-v1':'full-file-local-reference-capture-v2',
+      return {evidenceKind:pilot?'bounded-full-file-reference-pilot-v1':'full-file-dual-reference-capture-v1',
         statisticalCoverage:false,sourceIdentity,fullFilePolicyScope,fullFileQualificationScope,...referenceTrainingContext,
         reference:pilot?{...reference,status:'selected-full-files-observed',
           fullFileEvidence:{...reference.fullFileEvidence,catalogueComplete:false}}:reference,
@@ -3792,9 +3793,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       comparable:policy.isComparableOptimStreamObservation,qualityBasis:'symmetric-filtered'}
     const referenceObserver=modules.options.fullFileReference?createFullFileReferenceObserver(modules.options.fullFileReference,{
       scope:fullFileQualificationScope,sourceKey,catalogue,tuningWindows:searchWindows,auditWindows:auditPlan?.windows,
-      // Reuse an independently established content identity only from the
-      // source- and tool-bound reference receipt; never hash the live source.
-      contentSha256:modules.options.fullFileReference.reference?.fullFileEvidence?.contentSha256,
+      contentSha256:contentSha256??(await hashOptimStreamSourceIdentity(sourcePath,input,parentSignal)).sha256,
       options:referenceOptions,sameMetricContract:policy.sameOptimizationMetricContract,metricBasis,
       measurementFingerprint,capabilityFingerprint:fingerprint,outputQualityBinding,
       commandFingerprint:point=>optimStreamCommandFingerprint(commandFor(point))}):

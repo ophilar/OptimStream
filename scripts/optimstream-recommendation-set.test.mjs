@@ -2348,19 +2348,19 @@ test('full-file reference capture retains oversized results and rejects missing 
  const row=point=>({...point,actualOutputBytes:point.quality===20?200:80,actualEncodeWallMs:100,frameCount:10,outputFrameCount:10,
    vmafMean:98,vmafP5:95,cambiMean:1,pooledStructuralVmaf:{frames:10,vmafMean:97,vmafP5:94},
    streamsVerified:true,commandFingerprint:h,metricBasis:{model:'vmaf_v1.0.16_3d0h'}})
- const args={catalogue,sourceFrames:10,scope:h,sourceKey:h,contentSha256:h,measure:async point=>row(point)}
+ const args={catalogue,sourceFrames:10,scope:h,sourceKey:h,sourceIdentityKind:'filesystem-v1',contentSha256:h,measure:async point=>row(point)}
  const result=await captureFullFileReference(args)
  assert.equal(result.status,'catalogue-full-files-observed')
  assert.deepEqual(result.rows.map(x=>x.actualOutputBytes),[200,80])
  assert.equal(result.fullFileEvidence.coordinateCount,2)
  assert.equal(result.fullFileEvidence.coverage,'all-aligned-frames')
- const local=await captureFullFileReference({...args,contentSha256:undefined,sourceIdentityKind:'filesystem-v1'})
- assert.deepEqual(local.rows,result.rows)
- assert.equal(local.fullFileEvidence.sourceIdentityKind,'filesystem-v1')
- assert.equal(local.fullFileEvidence.contentSha256,undefined)
- assert.equal(local.fullFileEvidence.statisticalCoverage,false)
- assert.notEqual(local.fullFileEvidence.referenceFingerprint,result.fullFileEvidence.referenceFingerprint)
- await assert.rejects(()=>captureFullFileReference({...args,sourceIdentityKind:'filesystem-v1'}),/Invalid full-file reference domain/)
+ assert.equal(result.fullFileEvidence.sourceIdentityKind,'filesystem-v1')
+ assert.equal(result.fullFileEvidence.contentSha256,h)
+ assert.equal(result.fullFileEvidence.statisticalCoverage,false)
+ await assert.rejects(()=>captureFullFileReference({...args,contentSha256:undefined}),/Invalid full-file reference domain/)
+ await assert.rejects(()=>captureFullFileReference({...args,contentSha256:'bad'}),/Invalid full-file reference domain/)
+ const other=await captureFullFileReference({...args,contentSha256:'b'.repeat(64)})
+ assert.notEqual(other.fullFileEvidence.referenceFingerprint,result.fullFileEvidence.referenceFingerprint)
 
  assert.equal(result.publicationQualified,false)
  for(const change of [{frameCount:9},{outputFrameCount:9},{streamsVerified:false},{pooledStructuralVmaf:undefined},{actualEncodeWallMs:0}]){
@@ -2375,16 +2375,16 @@ test('full-file reference capture retains oversized results and rejects missing 
 test('local full-file capture replays exact reference truth without admitting it as independent calibration',async()=>{
  const h='a'.repeat(64),other='b'.repeat(64),metricBasis={model:'native'}
  const catalogue=[{encoder:'x265',preset:'medium',quality:20}]
- const reference=await captureFullFileReference({catalogue,sourceFrames:10,scope:h,sourceKey:h,sourceIdentityKind:'filesystem-v1',
+ const reference=await captureFullFileReference({catalogue,sourceFrames:10,scope:h,sourceKey:h,sourceIdentityKind:'filesystem-v1',contentSha256:h,
    measure:async point=>({...point,actualOutputBytes:200,actualEncodeWallMs:100,frameCount:10,outputFrameCount:10,
      vmafMean:98,vmafP5:95,cambiMean:1,pooledStructuralVmaf:{frames:10,vmafMean:97,vmafP5:94},
      streamsVerified:true,commandFingerprint:h,metricBasis})})
  const tuningWindows=[{startSeconds:0,durationSeconds:1}],auditWindows=[{startSeconds:4,durationSeconds:1}]
  const sizing={sourceBytes:100,durationSeconds:10,retainedBytesPerSecond:1,maximumVideoRate:9}
  const report={...sizing,reference,tuningWindows,auditWindows,sourceIdentity:{kind:'filesystem-v1',key:h},
-   evidenceKind:'full-file-local-reference-capture-v2',publicationQualified:false,statisticalCoverage:false,
+   evidenceKind:'full-file-dual-reference-capture-v1',publicationQualified:false,statisticalCoverage:false,
    fullFilePolicyScope:h,fullFileQualificationScope:h,measurementFingerprint:h,capabilityFingerprint:h}
- const args={scope:h,sourceKey:h,catalogue,tuningWindows,auditWindows,options:{...sizing,comparable:()=>true},
+ const args={scope:h,sourceKey:h,contentSha256:h,catalogue,tuningWindows,auditWindows,options:{...sizing,comparable:()=>true},
    sameMetricContract:(a,b)=>a.model===b.model,metricBasis,commandFingerprint:()=>h,measurementFingerprint:h,capabilityFingerprint:h}
  const observer=createFullFileReferenceObserver(report,args)
  const outcome=observer.finish({auditCompleted:false,interrupted:true})
@@ -2392,11 +2392,13 @@ test('local full-file capture replays exact reference truth without admitting it
  assert.equal(outcome.statisticalCoverage,false)
  assert.equal(outcome.liveQualification,false)
  for(const change of [{sourceKey:other},{measurementFingerprint:other},{capabilityFingerprint:other},
-   {auditWindows:tuningWindows},{commandFingerprint:()=>other},{contentSha256:h}])
+   {auditWindows:tuningWindows},{commandFingerprint:()=>other},{contentSha256:undefined},{contentSha256:other}])
    assert.throws(()=>createFullFileReferenceObserver(report,{...args,...change}),/Incompatible|incompatible/)
  assert.throws(()=>createFullFileReferenceObserver({...report,reference:{...reference,rows:[{...reference.rows[0],actualOutputBytes:150}]}},args),
    /Incompatible whole-file reference/)
- // The registered collector must reject local-only proof before any store I/O.
+ for(const override of [{statisticalCoverage:true},{publicationQualified:true},{evidenceKind:'full-file-local-reference-capture-v2'},{reference:{...reference,fullFileEvidence:{...reference.fullFileEvidence,catalogueComplete:false}}}])
+   assert.throws(()=>createFullFileReferenceObserver({...report,...override},args),/Incompatible whole-file reference/)
+ // The collector cannot promote dual provenance without independent title evidence.
  const trajectory={...outcome,titles:[{fullFileEvidence:reference.fullFileEvidence}]}
  assert.deepEqual(await collectFullFileCalibrationTrajectory({...report,jointReferenceTrajectory:trajectory},{}),
    {status:'research-only',reason:'independent-content-identity-unavailable'})
@@ -2889,7 +2891,7 @@ test('full-file reference checkpoints resume completed coordinates without expos
    vmafMean:98,vmafP5:95,cambiMean:1,pooledStructuralVmaf:{frames:10,vmafMean:97,vmafP5:94},
    streamsVerified:true,commandFingerprint:h,metricBasis})
  const cache=new Map(),calls=[]
- const args={catalogue,sourceFrames:10,scope:h,sourceKey:h,contentSha256:h,metricBasis,commandFingerprint:()=>h,
+ const args={catalogue,sourceFrames:10,scope:h,sourceKey:h,sourceIdentityKind:'filesystem-v1',contentSha256:h,metricBasis,commandFingerprint:()=>h,
    sameMetricContract:(a,b)=>a.model===b.model,readCoordinate:async key=>cache.get(key),
    recordCoordinate:async(key,value)=>{cache.set(key,value);return value}}
  let failed=false
@@ -2902,7 +2904,7 @@ test('full-file reference checkpoints resume completed coordinates without expos
  assert.deepEqual(calls,[20,21,21,22])
  assert.equal(resumed.reusedCoordinates,1)
  assert.deepEqual(resumed.rows,catalogue.map(row))
- const clean=await captureFullFileReference({catalogue,sourceFrames:10,scope:h,sourceKey:h,contentSha256:h,measure:async point=>row(point)})
+ const clean=await captureFullFileReference({catalogue,sourceFrames:10,scope:h,sourceKey:h,sourceIdentityKind:'filesystem-v1',contentSha256:h,measure:async point=>row(point)})
  assert.equal(resumed.fullFileEvidence.referenceFingerprint,clean.fullFileEvidence.referenceFingerprint)
  assert.equal(cache.size,3)
  let rejected=false
