@@ -1889,6 +1889,43 @@ it('uses exact joint payoff for ordinary symmetric-filtered primary-gated discov
   expect(after!.slice(3)).toEqual(before.slice(3))
 })
 
+it('prices ordinary terminal acquisition from an empty admitted panel, including high-only sources', async () => {
+  const { optimStreamRecommendationTier, optimStreamRecommendationPrimaryGate, optimStreamSpaceSaverAdmission } = await import('@main/services/MeasuredOptimizationPolicy')
+  const candidates = [20,21,22,23,24,25,29].map(quality=>point('p5',quality))
+  const rows = candidates.slice(0,-1).map((candidate,i)=>measured(candidate,{
+    outputBytes: 125-i*8, vmafMean: 99-i*.25, vmafP5: 98-i*.3,
+    encodingDurationMs: 3000-i*100,
+  }))
+  const pending = candidates.at(-1)!
+  const sourceBytes = 1000, cap = 80
+  const projection = { sourceBytes, durationSeconds:10, retainedBytesPerSecond:20 }
+  const primaryQualityGate=optimStreamRecommendationPrimaryGate('balanced')
+  expect(optimStreamSpaceSaverAdmission('balanced', sourceBytes)).toEqual({qualityGate:{vmafMean:93,vmafP5:88},maximumOutputBytes:900})
+  expect(optimStreamSpaceSaverAdmission('transparent', sourceBytes)).toBeUndefined()
+  for(const saver of [false,true]){
+    const admission = saver ? projection : undefined
+    const recommendationTier=(row:MeasuredCandidate)=>optimStreamRecommendationTier(row,'balanced',cap,admission)
+    expect(rows.every(row=>recommendationTier(row)===undefined)).toBe(true)
+    const result=solveOptimStreamProbe(candidates,[pending],rows,rows.map(point=>({point,probeMs:1000})),cap,undefined,false,
+      createOptimStreamPosteriorCache(),[],{
+        history:[], metricModel:'vmaf_v1.0.16_3d0h',recommendationQualityBasis:'primary-reference',
+        recommendationAcquisition:true, recommendationTier, primaryQualityGate,
+        ...(saver?{spaceSaverAdmission:optimStreamSpaceSaverAdmission('balanced',sourceBytes)}:{}),
+        recommendationSource:{sourceRate:100,retainedRate:20,sourceBytes}, economics:{sourceDurationSeconds:10},
+      })
+    const acquisition=result?.prediction?.recommendationAcquisition
+    const payoff=acquisition?.jointPayoffShadow
+    expect(acquisition?.axes).toEqual(['mean','p5','savings'])
+    expect(acquisition?.incumbentKeys).toEqual([])
+    expect(payoff?.replayInputs?.objective).toBe('anchored-replacement')
+    expect(payoff?.replayInputs?.baselinePoints).toEqual([])
+    expect(payoff?.replayInputs?.sourceBytes).toBe(sourceBytes)
+    expect(payoff?.expectedRawGain).toBeGreaterThan(0)
+    expect(acquisition?.gainPerSecond).toBeCloseTo(payoff!.expectedRawGain/payoff!.replayInputs!.costSeconds!,12)
+    expect(result?.prediction?.qualityDiscoveryAcquisition).toBeUndefined()
+  }
+})
+
 it('evaluates joint-payoff shadow only for the dispatched forecast, without changing its ranking', () => {
   const a = point('p5', 20), b = point('p5', 25)
   const alternatives = [22, 27, 30, 34].map(quality => point('p5', quality))

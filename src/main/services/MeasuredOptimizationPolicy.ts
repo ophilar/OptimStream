@@ -33,7 +33,7 @@ export { OPTIMIZATION_QUALITY_PROFILES, type OptimizationQualityProfile } from '
 // Version 36 binds model-aware active-picture geometry; version 37 binds encoded-side integrated CAMBI.
 // Version 38 binds stock seekable local decoding and mandatory verified native scoring references.
 export const MEASUREMENT_VERSION = 38
-export const OPTIMIZATION_SEARCH_VERSION = 110
+export const OPTIMIZATION_SEARCH_VERSION = 111
 export const OPTIMSTREAM_DEFAULT_SEARCH_BUDGET_MS = 5 * 60 * 1000
 /** Hard bound on expensive full-sample evaluations in each encoder/preset domain. */
 export const MAX_MEASURED_CANDIDATES_PER_PRESET = 5
@@ -1888,6 +1888,14 @@ export function spaceSaverOutputLimit(sourceBytes: number): number | undefined {
   if (!Number.isSafeInteger(sourceBytes) || sourceBytes <= 0 || !(SPACE_SAVER_MINIMUM_SAVINGS_FRACTION > 0 && SPACE_SAVER_MINIMUM_SAVINGS_FRACTION < 1)) return undefined
   return sourceBytes - Math.ceil(sourceBytes * SPACE_SAVER_MINIMUM_SAVINGS_FRACTION)
 }
+/** The exact configured lower tier, absent for transparent requests. */
+export function optimStreamSpaceSaverAdmission(profile: OptimizationQualityProfile, sourceBytes: number) {
+  if (profile === 'transparent') return undefined
+  const maximumOutputBytes = spaceSaverOutputLimit(sourceBytes)
+  if (maximumOutputBytes === undefined) return undefined
+  const { vmafMean, vmafP5 } = QUALITY_GATES.maximum_savings
+  return { qualityGate: { vmafMean, vmafP5 }, maximumOutputBytes }
+}
 export interface RecommendationContainerProjection {
   sourceBytes: number
   durationSeconds: number
@@ -1899,14 +1907,14 @@ export function optimStreamRecommendationTier(candidate: MeasuredCandidate, prof
   const high = (row: MeasuredCandidate) => isEligibleOptimStreamRecommendation(row, optimStreamRecommendationQualityProfile(profile), maximumOutputBytesPerSecond)
   if(tuning&&(candidateEncodingKey(candidate)!==candidateEncodingKey(tuning)||!sameOptimizationMetricContract(candidate.metricBasis,tuning.metricBasis)))return undefined
   if (high(candidate) && (!tuning || high(tuning))) return 'high'
-  if (profile === 'transparent' || !projection) return undefined
-  const limit = spaceSaverOutputLimit(projection.sourceBytes)
-  if (limit === undefined || !(Number.isFinite(projection.durationSeconds) && projection.durationSeconds > 0 &&
+  if (!projection) return undefined
+  const admission = optimStreamSpaceSaverAdmission(profile, projection.sourceBytes)
+  if (!admission || !(Number.isFinite(projection.durationSeconds) && projection.durationSeconds > 0 &&
     Number.isFinite(projection.retainedBytesPerSecond) && projection.retainedBytesPerSecond >= 0)) return undefined
   const saver = (row: MeasuredCandidate) => {
     if (!isEligibleOptimStreamRecommendation(row, 'maximum_savings', maximumOutputBytesPerSecond)) return false
     const projectedBytes = projectedContainerBytes(recommendationVideoRate(row),projection.retainedBytesPerSecond,projection.durationSeconds)
-    return Number.isFinite(projectedBytes) && projectedBytes > 0 && projectedBytes <= limit
+    return Number.isFinite(projectedBytes) && projectedBytes > 0 && projectedBytes <= admission.maximumOutputBytes
   }
   return saver(candidate) && (!tuning || saver(tuning)) ? 'space-saver' : undefined
 }

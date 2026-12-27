@@ -1529,6 +1529,38 @@ it('pins exact audited staging evidence without adding a discovery-cache entry',
   } finally { await rm(directory,{recursive:true,force:true}) }
 })
 
+it('binds the effective refined tuning response to a stable base-scope approval', async () => {
+  const directory=await mkdtemp(path.join(os.tmpdir(),'optimstream-refined-approval-pin-'))
+  try {
+    const store=createOptimStreamObservationStore(directory)
+    const {optimStreamRecommendationTier}=await import('@main/services/MeasuredOptimizationPolicy')
+    const base={...candidate,vmafMean:90,vmafP5:85}
+    const refined={...candidate,sampledDurationSeconds:6,outputBytes:2000,sampleResponseFingerprint:'c'.repeat(64)}
+    const audit={...candidate,sampleResponseFingerprint:'d'.repeat(64)}
+    const refinedScope='e'.repeat(64), auditPanel='f'.repeat(64)
+    const command=()=>['-c:v','hevc_nvenc']
+    const evidence={probeWallMs:42,timingMode:'isolated' as const}
+    const read=(scope:string,response:string)=>store.readExact(scope,[candidate],candidate.metricBasis,'isolated',500,command,new Set(),
+      row=>row.sampleResponseFingerprint===response)
+    expect(optimStreamRecommendationTier(audit,'balanced',500,undefined,base)).toBeUndefined()
+    expect(optimStreamRecommendationTier(audit,'balanced',500,undefined,refined)).toBe('high')
+    expect(await store.upsertMeasured(identity,base,evidence,command)).toBe(true)
+    expect(await store.upsertMeasured(refinedScope,refined,evidence,command)).toBe(true)
+    const effective=(await read(refinedScope,refined.sampleResponseFingerprint)).measurements[0]
+    const fingerprint=qualifiedObservationFingerprint(audit,refined)
+    expect(fingerprint).not.toBe(qualifiedObservationFingerprint(audit,base))
+    const auditScope=approvedAuditScope(auditPanel,fingerprint,true)
+    const tuningScope=approvedTuningScope(identity,auditScope)
+    expect(await store.upsertMeasured(auditScope,audit,evidence,command)).toBe(true)
+    await store.upsert(tuningScope,effective.observation)
+    const pinned=(await read(tuningScope,refined.sampleResponseFingerprint)).measurements[0].candidate
+    expect(qualifiedObservationFingerprint(audit,pinned)).toBe(fingerprint)
+    expect((await read(identity,base.sampleResponseFingerprint)).measurements[0].candidate.vmafP5).toBe(85)
+    expect((await read(tuningScope,base.sampleResponseFingerprint)).measurements).toHaveLength(0)
+    expect((await read(approvedTuningScope(refinedScope,auditScope),refined.sampleResponseFingerprint)).measurements).toHaveLength(0)
+  } finally {await rm(directory,{recursive:true,force:true})}
+})
+
 it('preserves both approval observations when an ordinary tuning replicate changes the same response', async () => {
   const directory = await mkdtemp(path.join(os.tmpdir(), 'optimstream-approval-pin-'))
   try {

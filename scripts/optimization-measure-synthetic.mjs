@@ -3115,14 +3115,22 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     const spaceSaverProjection=(stagingDiscovery&&!selection||selection?.recommendationTier==='space-saver')&&
       modules.options.videoRateCeiling===undefined&&(sourceSizeProjection?.status==='observed-packet-budget'||retainedStreams.length===0&&retainedBytesPerSecond===0)
       ?{sourceBytes:Number(input.size),durationSeconds:analysis.durationMs/1000,retainedBytesPerSecond}:undefined
+    const effectiveStateFor=row=>{
+      const key=policy.candidateEncodingKey(row)
+      const origin=measured.find(tuning=>policy.candidateEncodingKey(tuning)===key)
+      return origin&&fidelityProgress.read(origin,probeWallMsByCandidate.get(key))
+    }
     const recommendationTier=row=>policy.optimStreamRecommendationTier(row,qualityProfile,maximumOutputBytesPerSecond,spaceSaverProjection,
-      measured.find(tuning=>policy.candidateEncodingKey(tuning)===policy.candidateEncodingKey(row)))
+      effectiveStateFor(row)?.row)
+    // Acquisition classification is evaluated on the actual/scenario row. The
+    // predecessor-aware classifier remains authoritative for audit approval.
+    const acquisitionTier=row=>policy.optimStreamRecommendationTier(row,qualityProfile,maximumOutputBytesPerSecond,spaceSaverProjection)
     const highAdmission=row=>policy.optimStreamRecommendationTier(row,qualityProfile,maximumOutputBytesPerSecond,undefined,
-      measured.find(tuning=>policy.candidateEncodingKey(tuning)===policy.candidateEncodingKey(row)))==='high'
+      effectiveStateFor(row)?.row)==='high'
     const pairedTier=(row,tuning)=>tuning?policy.optimStreamRecommendationTier(row,qualityProfile,maximumOutputBytesPerSecond,spaceSaverProjection,tuning):undefined
     const linkedOutputRejections=[]
     const auditTier=row=>{
-      const tuning=measured.find(tuning=>policy.candidateEncodingKey(tuning)===policy.candidateEncodingKey(row))
+      const tuning=effectiveStateFor(row)?.row
       const tier=pairedTier(row,tuning)
       if(tier&&stagingDiscovery&&!selection&&row.sampleResponseFingerprint&&tuning?.sampleResponseFingerprint&&linkedOutputRejections.length&&exactRejectedOutput(
         policy,row,selectionBinding(row,tuning,qualityProfile,{scope:fullFilePolicyScope,qualification:'audited-staging-recommendation'}),
@@ -3888,8 +3896,8 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     const initialRecommendationOptions = { sourceBytes:Number(input.size),durationSeconds:analysis.durationMs/1000,
       retainedBytesPerSecond,maximumVideoRate:maximumOutputBytesPerSecond,
       candidateKey:policy.candidateEncodingKey,comparable:policy.isComparableOptimStreamObservation,
-      qualityBasis:grainPolicy === 'remove' ? 'primary-reference' : 'symmetric-filtered' }
-    const initialRecommendationPoints = measuredRecommendationPoints(fidelityProgress.project(measured).filter(highAdmission),initialRecommendationOptions)
+      qualityBasis:grainPolicy === 'remove' ? 'primary-reference' : 'symmetric-filtered', recommendationTier:acquisitionTier }
+    const initialRecommendationPoints = measuredRecommendationPoints(fidelityProgress.project(measured),initialRecommendationOptions)
     const frozenEffortReference = initialRecommendationPoints?.length
       ? selectAnchoredRecommendationSet(initialRecommendationPoints).effortReference : undefined
     // Historical four-axis sensitivity is explicit research, never a
@@ -3901,7 +3909,11 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         sourceBytes: Number(input.size), sourceDurationSeconds: analysis.durationMs / 1000,
       })
       : undefined
-    const fidelityOptions={...initialRecommendationOptions,recommendationTier:row=>highAdmission(row)?'high':undefined,
+    const spaceSaverAdmission=spaceSaverProjection?policy.optimStreamSpaceSaverAdmission(qualityProfile,Number(input.size)):undefined
+    const terminalPolicy=anchoredAudit&&!modules.options.jointPayoffIntegration&&!outcomeResolution&&
+      Math.abs((maximumOutputBytesPerSecond+retainedBytesPerSecond)*analysis.durationMs/1000/Number(input.size)-1)<=1e-12
+    const fidelityOptions={...initialRecommendationOptions,
+      ...(spaceSaverAdmission?{spaceSaverAdmission}:{}),
       effortReference:frozenEffortReference,
       ...(outcomeResolution?{outcomeResolution}:{})}
     let reentryState, reentryProbeSelected=false, reentryStoppedForValue=false
@@ -3913,8 +3925,9 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       // A raw structural frontier cannot price recourse on the empty
       // first-admissible gate projection. Retain the existing audit reserve
       // and wait for comparable action value rather than mixing objectives.
-      if (decision?.recommendationPhase?.firstAdmissibleDiscovery) return contextGate('unpriced-first-admissible-recourse')
-      if (decision?.acquisitionScope?.observationalCoverage?.selectedPending) return contextGate('unpriced-observational-coverage')
+      if (decision?.recommendationPhase?.firstAdmissibleDiscovery && decision?.recommendationPhase?.phase !== 'recommendation-search')
+        return contextGate('unpriced-first-admissible-recourse')
+      if (!terminalPolicy&&decision?.acquisitionScope?.observationalCoverage?.selectedPending) return contextGate('unpriced-observational-coverage')
       const stage = decision?.acquisitionScope?.stage
       const controlContrast = stage === 'control-contrast'
       if (stage && stage !== 'unrestricted' && !controlContrast) return contextGate('restricted-'+stage)
@@ -3925,7 +3938,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       const qualityBasis=options.qualityBasis
       const modelStarted=performance.now()
       const qualityRows=fidelityProgress.project(measured)
-      const decisionRows=qualityRows.filter(highAdmission)
+      const decisionRows=qualityRows.filter(row=>acquisitionTier(row)!==undefined)
       const rawPoints=measuredRecommendationPoints(decisionRows,options)
       const initialSet=measuredRecommendationSet(decisionRows, options)
       if(!initialSet||!rawPoints||!measured.length)return contextGate('missing-comparable-measured-projection')
@@ -3937,7 +3950,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         subsetState=undefined
         recommendationRefinement.current=undefined
       }
-      const preferredKeys=compatibleRefinedKeys(points,recommendationRefinement.current,initialSet)
+      const preferredKeys=terminalPolicy?undefined:compatibleRefinedKeys(points,recommendationRefinement.current,initialSet)
       const set=preferredKeys?measuredRecommendationSet(decisionRows,{...options,preferredKeysByCardinality:preferredKeys}):initialSet
       // Reuse the acquisition's actual frozen projection. A diagnostic
       // must not solve the same measured recommendation set again.
@@ -3985,12 +3998,12 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       const calibratedPanel=liveFullFileHeadroom??calibratedPanelEconomicHeadroom(latestJointPanelDecision,modules.options.jointAuditStop===true)
       const qualityContext=matchedQualityFidelityContext(decision,qualityRows,options)
       const qualityProbe=qualityContext?.probe
-      const fullActions=Boolean(qualityContext)||coldQualityDiscovery||!decision?.point||latestJointDecision?.statisticallyAdequate===true||calibratedPanel!==undefined||
+      const fullActions=terminalPolicy||Boolean(qualityContext)||coldQualityDiscovery||!decision?.point||latestJointDecision?.statisticallyAdequate===true||calibratedPanel!==undefined||
         decision?.recommendationPhase?.economicBound?.stop===true
       const nominatedKeys=new Set(pool?.keys??set.keys)
       const alternatives=domainRows.filter(row=>recommendationQuality(row,qualityBasis)&&
         (fullActions||nominatedKeys.has(policy.candidateEncodingKey(row))))
-      const fidelityActions=await fidelityProgress.inventory(controlContrast&&!qualityContext?[]:domainRows,
+      const fidelityActions=await fidelityProgress.inventory(domainRows,
         key=>probeWallMsByCandidate.get(key),searchSignal)
       const alternativeKeys=new Set(alternatives.map(policy.candidateEncodingKey))
       const candidates=fidelityActions.filter(({state,status})=>status==='pending'&&
@@ -4026,7 +4039,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       // Restricted probing must not imply evidence that the whole domain is
       // exhausted. It may compete with an already measured candidate's
       // independent audit using the same comparable utility and elapsed cost.
-      if (controlContrast) {
+      if (controlContrast&&!terminalPolicy) {
         const readiness = controlContrastAuditProgress(decision, projectionMatches, proposedAcquisition, Boolean(qualityProbe))
         if (readiness.blockers.length) return contextGate('control-contrast-no-comparable-probe', {
           controlContrast: { ...readiness, projectionPresent: Boolean(projection), measuredCandidates: measured.length },
@@ -4133,7 +4146,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       const modelCost=subsetCostSeconds??selectorSeconds
       const previousModel=modelRefinementHistory.filter(row=>row.signature===signature)
       const modelGain=previousModel.length?previousModel.reduce((sum,row)=>sum+row.gain,0)/previousModel.length:undefined
-      const modelAction=!controlContrast&&comparablePhase&&projectionMatches&&numericalGap>0&&Number.isFinite(modelCost)&&modelCost>0&&
+      const modelAction=!terminalPolicy&&!controlContrast&&comparablePhase&&projectionMatches&&numericalGap>0&&Number.isFinite(modelCost)&&modelCost>0&&
         !modelSnapshot?.complete
         ?{kind:'model-refinement',costSeconds:modelCost,
           gainPerSecond:modelGain===undefined?undefined:Math.min(numericalGap,modelGain)/modelCost,
@@ -4452,8 +4465,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       }
       const observeActionUtility=(beforeRows,afterRows,costSeconds)=>{
         if(!utilityPhase||utilityPhase==='recommendation-search'&&!projectionMatches)return
-        const utilityRows=rows=>utilityPhase==='quality-discovery'?rows:rows.filter(highAdmission)
-        const before=measuredRecommendationPoints(utilityRows(beforeRows),options),after=measuredRecommendationPoints(utilityRows(afterRows),options)
+        const before=measuredRecommendationPoints(beforeRows,options),after=measuredRecommendationPoints(afterRows,options)
         if(!before||!after)return
         const utility=search.recordMeasuredMarginalUtility(before,after,{
           phase:utilityPhase,effortReference:utilityPhase==='recommendation-search'?projection.effortReference:undefined,
@@ -5377,9 +5389,11 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
           traceDispatchedForecasts: Boolean(trace||tuningForecastScope),
           fidelityDiscrepancies,auditDiscrepancies,completedOutputDiscrepancies:outputFeedback,matchedOutputErrors,recommendationRefinement,
           recommendationEvidence:rows=>fidelityProgress.project(rows),
-          recommendationAdmission:highAdmission,
+          recommendationAdmission:row=>acquisitionTier(row)!==undefined,
+          recommendationTier:acquisitionTier,
+          ...(spaceSaverAdmission?{spaceSaverAdmission}:{}),
           recommendationQualityBasis: grainPolicy === 'remove' ? 'primary-reference' : 'symmetric-filtered',
-          recommendationSource: { sourceRate: Number(input.size) * 1000 / analysis.durationMs, retainedRate: retainedBytesPerSecond,
+          recommendationSource: { sourceBytes: Number(input.size), sourceRate: Number(input.size) * 1000 / analysis.durationMs, retainedRate: retainedBytesPerSecond,
             effortReference: frozenEffortReference },
           ...(modules.options.jointPayoffIntegration ? { jointPayoffIntegration: modules.options.jointPayoffIntegration } : {}),
           ...(outcomeResolution ? { outcomeResolution } : {}),
@@ -5759,7 +5773,10 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       const prepared=[]
       for(const candidate of panel.recommendations){
         const key=policy.candidateEncodingKey(candidate)
-        const tuning=measured.find(row=>policy.candidateEncodingKey(row)===key)
+        const effectiveState=effectiveStateFor(candidate)
+        if(!effectiveState)continue
+        const effectiveScope=effectiveState.scope
+        const tuning=effectiveState.row
         const progress=qualificationReceipts.progress(candidate,progressiveBlocks.length,measurement.poolProgressiveAuditCandidate)
         if(!tuning?.sampleResponseFingerprint||!candidate.sampleResponseFingerprint||!progress.complete||
           progress.pooled?.sampleResponseFingerprint!==candidate.sampleResponseFingerprint||
@@ -5770,13 +5787,13 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         const saved=await modules.observationStore.upsertMeasured(scope,candidate,
           {probeWallMs:progress.elapsedMs,timingMode},()=>commandFor(candidate))
         const tuningScope=approvedTuningScope(measurementScope,scope)
-        const probeWallMs=probeWallMsByCandidate.get(key)
         if(!saved)continue
         if(configuredFrameMetricScorer&&!measurementKey){
+          const probeWallMs=effectiveState.wallMs
           if(!Number.isFinite(probeWallMs)||probeWallMs<=0||
             !await modules.observationStore.upsertMeasured(tuningScope,tuning,{probeWallMs,timingMode},()=>commandFor(tuning)))continue
         }else{
-          const tuningRead=await modules.observationStore.readExact(measurementScope,[candidate],metricBasis,timingMode,
+          const tuningRead=await modules.observationStore.readExact(effectiveScope,[candidate],metricBasis,timingMode,
             weightedSampling?undefined:sampleCutoff(maximumOutputBytesPerSecond),commandFor,new Set(),
             row=>acceptsSeedEvidence(row)&&row.sampleResponseFingerprint===tuning.sampleResponseFingerprint)
           if(!tuningRead.measurements[0])continue

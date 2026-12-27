@@ -97,6 +97,7 @@ export function estimateMarginalUtilityRate(receipts: readonly MarginalUtilityRe
   effortReference?: number): { samples: number; rate: number } | undefined
 export { estimateJointOutcomeCovariance } from '@fluxcommon/optimization'
 export type PrimaryQualityGate = { vmafMean: number; vmafP5: number }
+export type SpaceSaverAdmission = { qualityGate: PrimaryQualityGate; maximumOutputBytes: number }
 export function meetsPrimaryQualityGate(quality: {mean:number;p5:number}|undefined, gate: PrimaryQualityGate): boolean
 export function evaluateJointPosteriorHypervolumePayoff(options: {
   objective?: 'quality-discovery' | 'anchored-replacement'
@@ -105,6 +106,7 @@ export function evaluateJointPosteriorHypervolumePayoff(options: {
   channels: readonly { mean: number; sd: number }[]
   axes?: readonly string[]
   primaryQualityGate?: PrimaryQualityGate
+  spaceSaverAdmission?: SpaceSaverAdmission
   correlation?: readonly (readonly number[])[]
   covariance?: readonly (readonly number[])[]
   effortReference?: number
@@ -154,10 +156,13 @@ export function compareJointPosteriorPayoffReplay(checkpoints: readonly {
   channels: readonly { mean: number; sd: number }[]
   axes?: readonly string[]
   primaryQualityGate?: PrimaryQualityGate
+  spaceSaverAdmission?: SpaceSaverAdmission
   correlation?: readonly (readonly number[])[]
   covariance?: readonly (readonly number[])[]
   effortReference?: number
   approximationExpectedGain: number
+  sourceBytes?: number
+  payoffBasis?: 'raw'
   costSeconds?: number
   rateScale?: number
   rateProjection?: 'container-savings-v2'

@@ -7,7 +7,7 @@ import { matchedQualityFidelityContext, controlContrastAuditProgress } from './o
 import { evaluateJointGaussianPayoff } from '@fluxcommon/optimization'
 import { planColdTemporalContextPilot, parseTemporalContextFrameHashes, sameTemporalContextFrames, pairTemporalContextTrial, summarizeMatchedContextEvidence, observeMatchedContextCorpus, fullFileCalibrationPolicyScope, boundFullFileQualificationScope, installFullFileCalibration, assignFullFileCalibrationCohort, registerFullFileCalibrationPlan, collectFullFileCalibrationTrajectory, calibratedPanelEconomicHeadroom, calibratedFullFileEconomicHeadroom, evaluateFullFileApproval, evaluateAuditedStagingApproval, resolveCalibratedCardinality, applyCalibratedCardinality, captureFullFileReference, createFullFileReferenceObserver, assembleFullFileCalibration, resolveFullFileCalibration, canonicalPriorSourceKeys, assertReferenceTrainingContext, evaluateResearchAuditStop, assembleJointReferenceCalibration, usesIsolatedJointEvidence, createJointReferenceObserver, evaluateLiveJointEpoch, evaluateJointDecisionEnvelope, calibrateJointDecisionResolution, replayJointDecision, replayJointCatalogueTrajectory } from './optimstream-adaptive-calibration.mjs'
 import { evaluateOutputContinuation, shadowQualificationChoice, linkedFidelityOutputEvidence, priceAuditCompletion, priceProbeAuditCompletion, priceRefinementAuditCompletion, refinementContinuationHistory, priceJointAuditReveal, priceJointAcquisitionCompletion, priceAdaptiveAuditReveal, outputRevealUtility, estimateOutputOpportunityRate, stagedOutputScenarios, priceStagedOutputAction, fidelityTransferGeometry, fidelityPairSupport, historicalFidelityPairs, modelMatchedOutputErrors, expectedGainWithMatchedOutputErrors, matchedOutputContextPairs, provisionalRecommendationSet, isFeasibleAnchoredRecommendation, summarizeRecommendationProjection, summarizeMeasuredActionDomain, createMeasuredSubsetRefinement, compatibleRefinedKeys, createNestedFidelityProgression, chooseConcurrentScoreCapacity, summarizeConcurrentActionDomain, accumulatePairedDiscrepancy, completedOutputDiscrepancies, widenWithPairedDiscrepancy, evaluateJointActionEconomics, jointEconomicStopReceipt, jointSearchCompletion, preferredProbeAcquisition, measuredAuditPair, estimateConcurrentRecommendationPair, planConcurrentQuadratureRefinement, estimateConcurrentBatchCost, selectRecommendationAction, nominateAuditReplacementPool, nominateBoundaryFidelityBootstrap, measureBatchMarginalUtility, matchedRecommendationPanelEvidence, boundJointRecommendationGap, estimateFidelityAction, estimateJointFidelityAction, nominateConcurrentRefinement, buildMixedMeasuredActionPanel, summarizeMixedConcurrentDomain, summarizeProbeMeasuredConcurrentDomain, combineConcurrentActionDomains, matchedFidelityFrameEvidence, measuredFidelityPair, recommendationQuality, recommendationVideoRate, recommendationEncodeEffort, measuredRecommendationPoints, selectAnchoredRecommendationSet, measuredRecommendationSet, prepareAnchoredReplacementGain, prepareJointQualityDiscovery, measureMarginalUtility, estimateMarginalUtilityRate, estimateTitleMarginalUtilityRate, estimatedEconomicBound } from '../src/main/services/OptimStreamRecommendationSet.mjs'
-import { estimateJointOutcomeCorrelation, estimateJointOutcomeCovariance, evaluateJointPosteriorHypervolumePayoff, compareJointPosteriorPayoffReplay } from '../src/main/services/OptimStreamRecommendationSet.mjs'
+import { estimateJointOutcomeCorrelation, estimateJointOutcomeCovariance, evaluateJointPosteriorHypervolumePayoff, prepareJointPosteriorHypervolumePayoff, compareJointPosteriorPayoffReplay } from '../src/main/services/OptimStreamRecommendationSet.mjs'
 
 const p = (key, mean, p5, savings, effort) => ({ key, mean, p5, savings, effort })
 const sample = [p('quality', .99, .98, .1, 2), p('compact', .9, .89, .8, 1),
@@ -29,6 +29,36 @@ test('one space-saver is permitted without a high anchor and cannot displace hig
   assert.equal(mixed.fastestObservedSampleKey,fast.key);assert.ok(mixed.keys.includes(lower.key));assert.ok(!mixed.keys.includes(other.key))
   const refined=createMeasuredSubsetRefinement([lower,other,high,fast]);while(!refined.snapshot().complete)refined.step()
   assert.ok(refined.snapshot().keysByCardinality.every(keys=>keys.filter(key=>[lower.key,other.key].includes(key)).length<=1))
+})
+
+test('empty anchored replacement uses positive-part normalized HV and saver admission',()=>{
+  assert.deepEqual(selectAnchoredRecommendationSet([]).keys,[])
+  const gate={vmafMean:95,vmafP5:93}
+  const admission={qualityGate:{vmafMean:90,vmafP5:89},maximumOutputBytes:80}
+  const base={baselinePoints:[],channelCount:3,axes:['mean','p5','log-rate'],sourceBytes:100,primaryQualityGate:gate,spaceSaverAdmission:admission,
+    integrationMethod:'gauss-hermite',quadratureOrder:3}
+  const saver=prepareJointPosteriorHypervolumePayoff(base)?.({candidateKey:'saver',channels:[{mean:.94,sd:0},{mean:.90,sd:0},{mean:Math.log(.8),sd:0}]})
+  assert.ok(Math.abs(saver.expectedRawGain-.1692)<1e-12)
+  const rejected=prepareJointPosteriorHypervolumePayoff(base)?.({candidateKey:'rejected',channels:[{mean:.94,sd:0},{mean:.90,sd:0},{mean:Math.log(.91),sd:0}]})
+  assert.equal(rejected.expectedRawGain,0)
+  const high=prepareJointPosteriorHypervolumePayoff(base)?.({candidateKey:'high',channels:[{mean:.96,sd:0},{mean:.94,sd:0},{mean:Math.log(.95),sd:0}]})
+  assert.ok(Math.abs(high.expectedRawGain-.04512)<1e-12)
+})
+
+test('prepared mixed-tier replacement preserves canonical high anchors and one saver',()=>{
+  const high=p('high',.96,.94,.05,2), saver={...p('saver',.91,.90,.2,.4),spaceSaverOnly:true}, stronger=p('stronger-saver',.94,.92,.3,.1)
+  const baseline=[high,saver], reference=3.5
+  const primaryQualityGate={vmafMean:95,vmafP5:93},spaceSaverAdmission={qualityGate:{vmafMean:90,vmafP5:89},maximumOutputBytes:80}
+  const prepared=prepareJointPosteriorHypervolumePayoff({baselinePoints:baseline,channelCount:4,axes:['mean','p5','log-rate','log1p-effort'],effortReference:reference,sourceBytes:100,primaryQualityGate,spaceSaverAdmission,integrationMethod:'gauss-hermite'})
+  const actual=prepared?.({candidateKey:stronger.key,channels:[{mean:stronger.mean,sd:0},{mean:stronger.p5,sd:0},{mean:Math.log1p(-stronger.savings),sd:0},{mean:Math.log1p(stronger.effort),sd:0}]})
+  const expected=selectAnchoredRecommendationSet([high,saver,{...stronger,spaceSaverOnly:true}],{effortReference:reference})
+  const before=selectAnchoredRecommendationSet(baseline,{effortReference:reference}).bounds.at(-1)?.lower??0
+  const after=expected.bounds.at(-1)?.lower??0
+  assert.ok(Math.abs(actual?.expectedRawGain-Math.max(0,after-before))<1e-12)
+  assert.ok(Math.abs(actual?.expectedSignedRawGain-(after-before))<1e-12)
+  assert.equal(expected.keys[0],high.key)
+  const lowerOnly=selectAnchoredRecommendationSet([saver,{...stronger,spaceSaverOnly:true}],{effortReference:reference})
+  assert.equal(lowerOnly.keys[0],stronger.key)
 })
 
 test('prepared posterior replacement exactly matches a complete selector on every draw', () => {
@@ -135,6 +165,22 @@ test('quality-discovery posterior and replay reward only quality on the feasible
   assert.ok(replay.summary.byObjective['anchored-replacement'].meanExpectedJointGain>.67)
 })
 
+test('replay preserves checkpoint bytes and saver admission for anchored empty-frontier outcomes', () => {
+  const checkpoint={objective:'anchored-replacement',baselinePoints:[],candidateKey:'saver',
+    axes:['mean','p5','log-rate'],sourceBytes:100,primaryQualityGate:{vmafMean:95,vmafP5:93},
+    spaceSaverAdmission:{qualityGate:{vmafMean:90,vmafP5:89},maximumOutputBytes:80},
+    channels:[{mean:.94,sd:0},{mean:.90,sd:0},{mean:Math.log(.8),sd:0}],
+    approximationExpectedGain:0,observedOutcome:{mean:.94,p5:.90,savings:.2}}
+  const direct=evaluateJointPosteriorHypervolumePayoff(checkpoint)
+  assert.ok(direct.expectedRawGain>0)
+  const replay=compareJointPosteriorPayoffReplay([checkpoint]).checkpoints[0]
+  assert.equal(replay.payoffBasis,'raw')
+  assert.ok(Math.abs(replay.expectedJointGain-.1692)<1e-12)
+  assert.ok(Math.abs(replay.realizedRawGain-.1692)<1e-12)
+  assert.equal(replay.observedOutcomeStatus,'feasible')
+  assert.equal(compareJointPosteriorPayoffReplay([checkpoint],{sourceBytes:101}),undefined)
+})
+
 test('joint quality payoff prices the first feasible point from an empty frontier', () => {
   const options={objective:'quality-discovery',baselinePoints:[],candidateKey:'first',
     channels:[{mean:.9,sd:0},{mean:.8,sd:0},{mean:Math.log(.5),sd:0}],
@@ -148,7 +194,8 @@ test('joint quality payoff prices the first feasible point from an empty frontie
     channels:[...options.channels.slice(0,2),{mean:Math.log(1.2),sd:0}]})
   assert.equal(blocked?.expectedRawGain,0)
   assert.equal(blocked?.feasibleProbability,0)
-  assert.equal(evaluateJointPosteriorHypervolumePayoff({...options,objective:'anchored-replacement'}),undefined)
+  const anchored=evaluateJointPosteriorHypervolumePayoff({...options,objective:'anchored-replacement'})
+  assert.equal(anchored?.baselineAnchoredHypervolume,0)
   const withResolution={outcomeResolution:{version:1,qualityMean:1,qualityP5:1,sourceBytes:1000,sourceDurationSeconds:10,policyId:'test'},
     sourceBytes:1000,sourceDurationSeconds:10}
   const explicit=evaluateJointPosteriorHypervolumePayoff({...options,...withResolution})
@@ -771,6 +818,31 @@ test('paired audit can beat a new probe on the same nonempty quality frontier wi
   assert.equal(selectRecommendationAction({probe,refinements:[{kind:'refine',...risk}]}).kind,'probe')
   assert.equal(estimateFidelityAction([row],row,[pair('a',10),pair('b',10)],{
     ...opts,qualityDiscoveryProjection:{frontierKey:'[]'}, }),undefined)
+})
+
+test('terminal refinement and new probe compare positive-part anchored gains in physical seconds',()=>{
+  const row={key:'candidate',outputBytes:80,sampledDurationSeconds:1,vmafMean:92,vmafP5:88}
+  const opts={sourceBytes:100,durationSeconds:1,retainedBytesPerSecond:0,maximumVideoRate:100,
+    candidateKey:x=>x.key,comparable:()=>true,baselineWallMs:1000,expectedAxes:['mean','p5','savings'],
+    recommendationTier:x=>x.vmafMean>=95&&x.vmafP5>=92?'high':x.vmafMean>=93&&x.vmafP5>=88&&x.outputBytes<=90?'space-saver':undefined}
+  const pair=(key,delta)=>({key,qualityBasis:'primary-reference',deltaMean:delta,deltaP5:delta,
+    logRateRatio:0,baselineWallMs:1000,refinedWallMs:2000})
+  const pairs=[pair('good',2),pair('bad',-2)]
+  const refinement=estimateFidelityAction([row],row,pairs,opts)
+  assert.equal(refinement.evidence,'paired-anchored-replacement-acquisition')
+  assert.ok(Math.abs(refinement.gain-.0846)<1e-12)
+  assert.ok(Math.abs(refinement.signedGain-.0846)<1e-12)
+  assert.ok(Math.abs(refinement.gainPerSecond-.0423)<1e-12)
+  const probe={kind:'probe',costSeconds:3,gainPerSecond:.04512/3}
+  assert.equal(selectRecommendationAction({probe,refinements:[{kind:'refine',...refinement}]}).kind,'refine')
+  const slow=estimateFidelityAction([row],row,pairs,{...opts,batchCostSeconds:10})
+  assert.equal(selectRecommendationAction({probe,refinements:[{kind:'refine',...slow}]}).kind,'probe')
+  const admitted={...row,vmafMean:94,vmafP5:90}
+  const risk=estimateFidelityAction([admitted],admitted,[pair('good',2),pair('bad',-2)],opts)
+  assert.ok(risk.gain>0&&risk.signedGain<0)
+  assert.equal(estimateFidelityAction([row],row,pairs,{...opts,expectedAxes:['mean','p5','savings','encode-effort']}),undefined)
+  assert.equal(estimateFidelityAction([row],row,pairs,{...opts,maximumVideoRate:90}),undefined)
+  assert.equal(estimateFidelityAction([row],row,pairs,{...opts,actionKind:'qualify'}),undefined)
 })
 
 test('reports quality-audit recourse as unpriced when paired point shifts do not model decision admissibility',()=>{
@@ -3327,7 +3399,8 @@ test('durable fidelity evidence transfers only matching exact coordinates and re
  assert.equal(geometry,fidelityTransferGeometry({windows:[{startSeconds:20,durationSeconds:1}],row:{}},
   {kind:'context-extension',windows:[{startSeconds:19,durationSeconds:2}]}))
  assert.notEqual(geometry,fidelityTransferGeometry(state,{...plan,windows:[{startSeconds:10,durationSeconds:2}]}))
- const receipt=(sourceKey,identity,changes={})=>({sourceKey,identity,candidateKey:'same',geometry,pair:{key:'same',deltaMean:1},...changes})
+ const receipt=(sourceKey,identity,changes={})=>({sourceKey,identity,candidateKey:'same',geometry,
+   pair:{key:'same',deltaMean:1,deltaP5:1,logRateRatio:Math.log(.9),baselineWallMs:100,refinedWallMs:50},...changes})
  const rows=[receipt('a','a'),receipt('a','a'),receipt('a','a2'),receipt('b','b'),receipt('current','c'),receipt('d','d',{candidateKey:'other'}),receipt('e','e',{geometry:'other'})]
  const pairs=historicalFidelityPairs(rows,{sourceKey:'current',candidateKey:'same',geometry})
  assert.equal(pairs.length,3)
