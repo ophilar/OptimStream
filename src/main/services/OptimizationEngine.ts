@@ -1,4 +1,4 @@
-import { activeOptimStreamSearchCatalogue, indexActiveOptimStreamSearchCatalogue, candidateEncodingKey, resolvedOptimizationCoordinateKeys, isComparableOptimStreamObservation, type CandidateEncodingParameters, type MeasuredCandidate, type OptimStreamProbeOptions, type createOptimStreamControlVerification } from './MeasuredOptimizationPolicy'
+import { indexActiveOptimStreamSearchCatalogue, candidateEncodingKey, resolvedOptimizationCoordinateKeys, isComparableOptimStreamObservation, type CandidateEncodingParameters, type MeasuredCandidate, type OptimStreamProbeOptions, type createOptimStreamControlVerification } from './MeasuredOptimizationPolicy'
 import { measureMarginalUtility, measureBatchMarginalUtility, summarizeConcurrentActionDomain, measuredRecommendationPoints, recommendationQuality, recommendationVideoRate, recommendationEncodeEffort, type MarginalUtilityReceipt, type RecommendationPoint } from './OptimStreamRecommendationSet.mjs'
 import { createOptimStreamPosteriorCache, type OptimStreamSizeLowerBound, type OptimStreamForecastResiduals } from './OptimStreamObjective'
 import { runMeasuredSearchRounds, isSampledSavingsImpossible, OptimStreamTerminationError } from './MeasuredOptimizationService'
@@ -417,6 +417,7 @@ export function createOptimizationEngine(deadline: number | (() => number), solv
         for (const [key, rows] of options.initialConcurrentBatchCosts ?? []) batchCosts.set(key,[...rows])
       }
       let activeCatalogueIndex = options.activeCatalogueIndex
+      if (activeCatalogueIndex && activeCatalogueIndex.catalogue !== catalogue) throw new Error('Active search index does not belong to this catalogue')
       let nextScoreCapacity=1
       let mixedCompanion: MixedProbeCompanion | undefined
       const devicePair = (points: readonly CandidateEncodingParameters[]) => JSON.stringify(points.map(p=>p.gpuId??null).sort())
@@ -477,9 +478,7 @@ export function createOptimizationEngine(deadline: number | (() => number), solv
           for (;;) {
           latestDecision = undefined
           const proposed = await engine.nextRound(signal, {
-            catalogue: calibrated ? catalogue : activeOptimStreamSearchCatalogue(catalogue, measurements, nativeBitDepth, attempted,
-              admission.firstProbe ? warmStarts?.filter(seed => seed.sameSource).map(seed => seed.candidateKey) : undefined,
-              activeCatalogueIndex ??= indexActiveOptimStreamSearchCatalogue(catalogue)),
+            catalogue,
             measurements, attempted, profile, maximumOutputBytesPerSecond,
             probeOptions: {
               ...(slotLimitReached?{candidateKeys:pendingKeys}:{}),

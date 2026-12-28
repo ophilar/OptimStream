@@ -747,7 +747,7 @@ function* firstWindowEvidenceSteps(screening:ScreeningEvidence,
   coordinate:(point:CandidateEncodingParameters)=>Coordinate,cache:OptimStreamPosteriorCache) {
   const seconds=screening.windowSeconds()
   if(seconds===undefined||!Number.isFinite(seconds)||seconds<=0)return
-  const groups=new Map<string,{quality:HierarchicalRow[];time:HierarchicalRow[]}>(),seen=new Map<string,boolean>()
+  const groups=new Map<string,HierarchicalRow[]>(),seen=new Map<string,boolean>()
   const current=(point:CandidateEncodingParameters):SourceCoordinate=>({coordinate:coordinate(point),source:'',logCapRatio:0})
   let threshold:number|undefined
   for(const row of screening.observations()){
@@ -757,29 +757,27 @@ function* firstWindowEvidenceSteps(screening:ScreeningEvidence,
     const key=candidateEncodingKey(row.point)
     if(seen.has(key))throw new Error('Duplicate first-window screening observation')
     seen.set(key,target.value>=target.threshold);threshold=target.threshold
-    const lane=conditionalModelLaneKey(row.point),group=groups.get(lane)??{quality:[],time:[]},x=current(row.point)
-    group.quality.push({...x,value:target.value});group.time.push({...x,value:Math.log(row.elapsedMs/1000)})
+    const lane=conditionalModelLaneKey(row.point),group=groups.get(lane)??[],x=current(row.point)
+    group.push({...x,value:target.value})
     groups.set(lane,group)
   }
   if(threshold===undefined)return
-  const fits=new Map<string,{quality:HierarchicalFit;cost:HierarchicalFit}>()
+  const fits=new Map<string,HierarchicalFit>()
   return function* (point:CandidateEncodingParameters) {
     const known=seen.get(candidateEncodingKey(point))
-    if(known!==undefined)return {logSurvivalProbability:known?0:-Infinity,firstWindowSeconds:undefined}
+    if(known!==undefined)return {logSurvivalProbability:known?0:-Infinity,observed:true}
     const lane=conditionalModelLaneKey(point),group=groups.get(lane)
     if(!group)return
     let fit=fits.get(lane)
     if(!fit){
-      const prior=titleLaneQualityPrior([...groups].filter(([key])=>key!==lane).map(([,g])=>g.quality.map(row=>row.value)))
-      fit={quality:yield* learnedHierarchicalChannel(group.quality,'quality',cache,prior),cost:yield* learnedHierarchicalChannel(group.time,'time',cache)}
+      const prior=titleLaneQualityPrior([...groups].filter(([key])=>key!==lane).map(([,g])=>g.map(row=>row.value)))
+      fit=yield* learnedHierarchicalChannel(group,'quality',cache,prior)
       fits.set(lane,fit)
     }
-    const x=current(point),q=fit.quality.predict(x),cost=fit.cost.predict(x)
-    if(![q.mean,q.sd,cost.mean,cost.sd].every(Number.isFinite)||q.sd<0||cost.sd<0)return
+    const q=fit.predict(current(point))
+    if(![q.mean,q.sd].every(Number.isFinite)||q.sd<0)return
     const logProbability=q.sd===0?(q.mean>=threshold!?0:-Infinity):logNormalCdf((q.mean-threshold!)/q.sd)
-    const firstWindowSeconds=Math.exp(cost.mean+cost.sd**2/2)
-    if(!Number.isFinite(firstWindowSeconds)||firstWindowSeconds<=0)return
-    return {logSurvivalProbability:logProbability,firstWindowSeconds}
+    return {logSurvivalProbability:logProbability,observed:false}
   }
 }
 
@@ -894,9 +892,16 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
   }
   // Only observed strict window wall time prices ordinary missing windows.
   // Each coordinate contributes one aggregate, never independent copies per slot.
+  // Timing smoothness is conditional within an observed compatible CQ bracket;
+  // numerical GP regularization is not measured timing noise.
+  const timingSupport = new Map<string, [number, number]>()
   for (const row of policy.tuningWindowCosts?.observations() ?? []) {
-    if (Number.isFinite(row.elapsedMs) && row.elapsedMs > 0 && Number.isFinite(row.durationSeconds) && row.durationSeconds > 0)
+    if (Number.isFinite(row.elapsedMs) && row.elapsedMs > 0 && Number.isFinite(row.durationSeconds) && row.durationSeconds > 0) {
       group(conditionalModelLaneKey(row.point)).time.push({ ...current(row.point), value: Math.log(row.elapsedMs / 1000 / row.durationSeconds) })
+      const key = candidateFamilyKey(row.point)
+      const [lo, hi] = timingSupport.get(key) ?? [row.point.quality, row.point.quality]
+      timingSupport.set(key, [Math.min(lo, row.point.quality), Math.max(hi, row.point.quality)])
+    }
   }
   for (const row of bounds) {
     const ratio = row.prefixOutputBytes / row.plannedSampleDurationSeconds / cap
@@ -1124,7 +1129,8 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
   let qualityForecasts = 0, qualityBlockers = 0, pricedRecommendationForecasts = 0
   let minimumRecommendationProbeSeconds = Infinity
   const concurrentDevicePrices = new Map<string | null, { gpuId: string | null; pending: number; priced: number; minimumCostSeconds?: number }>()
-  let bestReplacement: HierarchicalPrediction | undefined, bestReplacementRate = 0, bestTerminalBoundLogRate = -Infinity
+  let bestReplacement: HierarchicalPrediction | undefined, bestTerminalBound: HierarchicalPrediction | undefined
+  let bestReplacementRate = 0, bestTerminalBoundLogRate = -Infinity
   let qualityShadow: (() => ReturnType<typeof buildJointPayoffShadow>) | undefined
   let replacementShadow: (() => ReturnType<typeof buildJointPayoffShadow>) | undefined
   const economicValue = economic && (economic.bytesPerComputeSecond ?? observedComputeOpportunity(measured.map(row => row.point), history, cap))
@@ -1327,7 +1333,10 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
       cached.predictions.set(encodingKey, prediction)
       predictionMs += performance.now() - predictStart
     } else cachedPredictions++
-    const { rate, q, cost, mean, banding, encode, primaryMean, primaryP5 } = channels as HierarchicalChannels
+    const { rate, q, mean, banding, encode, primaryMean, primaryP5 } = channels as HierarchicalChannels
+    const timingBracket = policy.tuningWindowCosts ? timingSupport.get(candidateFamilyKey(candidate)) : undefined
+    const cost = !policy.tuningWindowCosts || timingBracket &&
+      candidate.quality >= timingBracket[0] && candidate.quality <= timingBracket[1] ? channels.cost : undefined
     // No unmeasured fidelity-error inflation is assigned to the additional admission axes.
     const primaryChannels=primaryMean&&primaryP5?[primaryMean,primaryP5]:undefined
     const z = 1.6448536269514722
@@ -1449,7 +1458,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
       }
       const predictedSeconds = cost && sampleSeconds ? Math.exp(cost.mean + cost.sd ** 2 / 2) * sampleSeconds : undefined
       const expectedSeconds = predictedSeconds !== undefined && Number.isFinite(predictedSeconds) && predictedSeconds > 0
-        ? predictedSeconds : fallbackSeconds
+        ? predictedSeconds : policy.tuningWindowCosts ? undefined : fallbackSeconds
       if (expectedSeconds === undefined) unknownCost = true
       else {
         const probeCost = economicValue * expectedSeconds
@@ -1528,28 +1537,36 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
     const logSeconds = cost && sampleSeconds ? cost.mean + cost.sd ** 2 / 2 + Math.log(sampleSeconds) : undefined
     const seconds = logSeconds === undefined ? Infinity : Math.exp(logSeconds)
     const admission = firstWindowEvidence ? yield* firstWindowEvidence(candidate) : undefined
-    const nextDuration = policy.tuningWindowCosts?.nextWindowSeconds?.(encodingKey)
-    const nextActionSeconds = admission?.firstWindowSeconds ?? (admission && cost && nextDuration && nextDuration>0
-      ? Math.exp(cost.mean+cost.sd**2/2)*nextDuration : undefined)
+    const nextDuration = policy.tuningWindowCosts?.nextWindowSeconds?.(encodingKey) ??
+      (admission&&!admission.observed ? policy.tuningWindowCosts?.screening?.windowSeconds() : undefined)
+    const nextActionSeconds = cost && nextDuration && nextDuration>0
+      ? Math.exp(cost.mean+cost.sd**2/2)*nextDuration : undefined
     const dispatchSeconds = nextActionSeconds ?? seconds
+    const fullPanelFits = !budget?.enforceDispatchFit || !optimStreamDispatchBudgetBlock(available, seconds * 1000)
     // Keep the complete economic forecast above, including coordinates that
     // cannot fit today. Only dispatch eligibility uses the shared time gate.
     if (budget?.enforceDispatchFit && optimStreamDispatchBudgetBlock(available, dispatchSeconds * 1000)) {
       budget.onPredictedNoFit?.()
       continue
     }
-    const logFinish = budget && cost && sampleSeconds ? cost.sd < Number.EPSILON
+    // Strict-window timing has no replicated noise estimate; the conditional
+    // price is not a calibrated probability of completing before the deadline.
+    const logFinish = !policy.tuningWindowCosts && budget && cost && sampleSeconds ? cost.sd < Number.EPSILON
       ? Number(cost.mean + Math.log(sampleSeconds) <= Math.log(available / 1000)) ? 0 : -Infinity
       : logNormalCdf((Math.log(available / 1000 / sampleSeconds) - cost.mean) / cost.sd) : 0
     if (logFinish === -Infinity && nextActionSeconds===undefined) continue
     // Price only a genuinely unfinished, admitted coverage coordinate using
     // the same remaining-window timing model and dispatch budget as all probes.
     // Its first comparable observation is missing: no quality payoff is claimed.
-    if (policy.recommendationAcquisition && policy.pendingLaneCoverage?.has(encodingKey) &&
-        Number.isFinite(seconds) && seconds > 0 && seconds * 1000 <= available &&
-        (!pendingCoverage || seconds * 1000 < pendingCoverage.expectedProbeMs!)) {
-      pendingCoverage = { point: candidate, expectedProbeMs: seconds * 1000,
-        completionProbability: Math.exp(logFinish), coverageBootstrap: true }
+    if (policy.recommendationAcquisition && policy.pendingLaneCoverage?.has(encodingKey)) {
+      const expectedProbeMs = Number.isFinite(dispatchSeconds) && dispatchSeconds > 0 ? dispatchSeconds * 1000 : undefined
+      if (!optimStreamDispatchBudgetBlock(available, expectedProbeMs) &&
+          (!pendingCoverage || expectedProbeMs !== undefined &&
+            (pendingCoverage.expectedProbeMs === undefined || expectedProbeMs < pendingCoverage.expectedProbeMs))) {
+        pendingCoverage = { point: candidate, expectedProbeMs,
+          ...(nextActionSeconds !== undefined ? { coverageBootstrap: true } : {}),
+          ...(!policy.tuningWindowCosts && expectedProbeMs !== undefined ? { completionProbability: Math.exp(logFinish) } : {}) }
+      }
     }
     const tier = upperLogRate < 0 || upperLogRate === 0 && rate.sd > 0 ? 1 : 0
     const estimatedRate = Math.exp(rate.mean)
@@ -1589,10 +1606,10 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
       } : undefined,
 
       ...(seconds > 0 && Number.isFinite(seconds * 1000) ? { expectedProbeMs: seconds * 1000 } : {}),
-      ...(budget && Number.isFinite(seconds) ? { completionProbability: Math.exp(logFinish) } : {}) }
+      ...(!policy.tuningWindowCosts && budget && Number.isFinite(seconds) ? { completionProbability: Math.exp(logFinish) } : {}) }
     }
-    if (!terminalContract && jointQuality && validJointForecast && q && mean) {
-      const probeSeconds = Number.isFinite(seconds) && seconds > 0 ? seconds : undefined
+    if (jointQuality && validJointForecast && q && mean) {
+      const probeSeconds = fullPanelFits && Number.isFinite(seconds) && seconds > 0 ? seconds : undefined
       if (probeSeconds !== undefined && probeSeconds > 0) {
         const widen = (g: Gaussian, residual: number | undefined) => ({ mean: g.mean, sd: g.sd + (residual ?? 0) / z })
         // The run-wide maximum optimistic miss widens coverage diagnostics,
@@ -1634,7 +1651,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
         const omit=firstAdmissibleDiscovery&&upperRate!==undefined&&Number.isFinite(bestQualityRate)&&bestQualityRate>0&&
           gamma!==undefined&&gamma>=0&&upperRate*(1+gamma)<bestQualityRate*(1-gamma)
         if(omit)firstAdmissionPricing.boundedNumericalOmissions++
-        const jointPayoffShadow = !omit&&(useJointPayoff||firstAdmissibleDiscovery)
+        const jointPayoffShadow = !omit&&(useJointPayoff||firstAdmissibleDiscovery||terminalContract)
           ? buildJointPayoffShadow(encodingKey, discoveryChannels, probeSeconds, 'quality-discovery',undefined,primaryChannels) : undefined
         if(firstAdmissibleDiscovery&&!omit){
           if(jointPayoffShadow)firstAdmissionPricing.evaluated++
@@ -1693,7 +1710,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
     const terminalKeys = terminalContract?terminalSelection!.keys:replacement?.keys
     let terminalEstimatedGain:number|undefined
     if ((replacement || terminalContract) && scope && q && mean && (terminalReference === undefined || encode)) {
-      const probeSeconds = Number.isFinite(seconds) && seconds > 0 ? seconds : undefined
+      const probeSeconds = fullPanelFits && Number.isFinite(seconds) && seconds > 0 ? seconds : undefined
       if (probeSeconds !== undefined && probeSeconds > 0) {
         const widen = (g: Gaussian, miss: number | undefined, transform: GaussianUtilityAxis['transform']): GaussianUtilityAxis =>
           ({ mean: g.mean, sd: g.sd + (miss ?? 0) / z, transform })
@@ -1724,7 +1741,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
           gain * (jointGain === undefined ? materialPayoffFactor : 1) * Math.exp(logFinish) / probeSeconds
         if(materialImprovementProbability!==undefined&&perSecond!==undefined)observeMaterialRate(replacementMaterialRates,perSecond)
         if(terminalContract)terminalEstimatedGain=gain
-        if ((!firstWindowEvidence || !terminalContract) && gain!==undefined&&perSecond!==undefined&&perSecond > bestReplacementRate) {
+        if (gain!==undefined&&perSecond!==undefined&&perSecond > bestReplacementRate) {
           const choice = proposal()
           if (!useJointReplacementPayoff) replacementShadow = () => buildJointPayoffShadow(encodingKey, acquisitionChannels, probeSeconds, 'anchored-replacement', terminalReference,primaryChannels)
           bestReplacementRate = perSecond
@@ -1745,8 +1762,10 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
       if(quote&&quote.logGainPerSecondUpper>bestTerminalBoundLogRate){
         const choice=proposal()
         bestTerminalBoundLogRate=quote.logGainPerSecondUpper
-        bestReplacementRate=quote.gainPerSecondUpper
-        bestReplacement={...choice,gainPerSecond:quote.gainPerSecondUpper,terminalAcquisitionBound:quote,
+        // The terminal ceiling is an optimistic bound, not an estimated gain.
+        // Keep it solely as unresolved decision evidence; dispatch selection
+        // must not treat the bound as a priced action.
+        bestTerminalBound={...choice,terminalAcquisitionBound:quote,
           expectedProbeMs:nextActionSeconds*1000,prediction:choice.prediction&&{...choice.prediction,probeWallMs:nextActionSeconds*1000}}
       }
     }
@@ -2109,21 +2128,25 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
     // four-dimensional recommendation volume.
     const qualityCompletion = covered ? 'supported' as const : 'incomplete' as const
     const recommendationChoice = terminalActive ? bestReplacement : (covered ? bestReplacement : undefined)
-    const qualityChoice = !covered && !recommendationChoice && bestQualityRate > 0 ? bestQuality : undefined
-    let chosen = recommendationChoice ?? qualityChoice ?? bestQuality ?? best ?? fallback
-    if (terminalActive && !recommendationChoice) {
-      const unresolved = firstWindowEvidence && !policy.coverageOnly ? pendingCoverage : pendingCoverage ?? best ?? fallback ?? bestQuality
+    const qualityChoice = (!covered || terminalActive) && bestQualityRate > 0 ? bestQuality : undefined
+    // Terminal quality discovery has lexicographic priority when its joint
+    // high-admission/meaningful-improvement quote is identified. A lower-role
+    // replacement bound must not eclipse that supported quality action.
+    let chosen = terminalActive && qualityChoice
+      ? qualityChoice : recommendationChoice ?? qualityChoice ?? bestQuality ?? best ?? fallback ?? bestTerminalBound
+    if (terminalActive && !recommendationChoice && !qualityChoice) {
+      const unresolved = bestTerminalBound ?? pendingCoverage ?? best ?? fallback ?? bestQuality
       chosen = unresolved && { ...unresolved, gainPerSecond: undefined }
     }
     // If the gated numerical model has no positive priced action, keep the
     // existing unresolved cold nomination, never its ungated expected gain.
-    if(firstAdmissibleDiscovery&&!qualityChoice){
+    if(firstAdmissibleDiscovery&&!qualityChoice&&!recommendationChoice&&!chosen?.terminalAcquisitionBound){
       // A zero quadrature estimate is not a coverage certificate or a
       // reason to choose the first zero-valued coordinate in catalogue order.
-      const unresolved=best??fallback??bestQuality
+      const unresolved=chosen??best??fallback??bestQuality
       chosen=unresolved&&{...unresolved,gainPerSecond:undefined}
     }
-    const recommendationPhaseActive = Boolean(terminalActive || (covered && replacement))
+    const recommendationPhaseActive = Boolean(!qualityChoice && (terminalActive || (covered && replacement)))
     const valuationPhase = recommendationPhaseActive ? 'recommendation-search' : 'quality-discovery'
     const valuationReference = recommendationPhaseActive ? (terminalContract?terminalSelection!.effortReference:replacement?.effortReference) : undefined
     const valuation = firstAdmissibleDiscovery?undefined:estimateTitleMarginalUtilityRate(policy.marginalUtilityReceipts ?? [], policy.marginalUtilityHistory ?? [], valuationPhase, valuationReference)
@@ -2138,15 +2161,14 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
       other.vector.every((value,i)=>value<=action.vector[i])&&other.vector.slice(0,3).some((value,i)=>
         value<action.vector[i]&&action.vector[i]-value>=margins[i])))
       .sort((a,b)=>a.candidateKey<b.candidateKey?-1:a.candidateKey>b.candidateKey?1:0)
-    const logBound=chosen?.terminalAcquisitionBound?.logGainPerSecondUpper
-    const pricedNomination=Number.isFinite(logBound)||Number.isFinite(chosen?.gainPerSecond)&&chosen!.gainPerSecond!>0
-    const pendingChoice=pendingCoverage&&(!terminalActive||!pricedNomination)&&(!chosen||candidateEncodingKey(chosen.point)!==candidateEncodingKey(pendingCoverage.point))?pendingCoverage:undefined
+    const pricedNomination=Number.isFinite(chosen?.gainPerSecond)&&chosen!.gainPerSecond!>0
+    const pendingChoice=pendingCoverage&&(!terminalActive||!pricedNomination&&!chosen?.terminalAcquisitionBound)&&(!chosen||candidateEncodingKey(chosen.point)!==candidateEncodingKey(pendingCoverage.point))?pendingCoverage:undefined
     if(pendingChoice||nondominated.length){
       type ColdAction = BoundaryNomination | {kind:'coverage-probe'|'probe';costSeconds?:number;gainPerSecond?:number;logGainPerSecond?:number}
-      const coverage:ColdAction|undefined=pendingChoice?{kind:'coverage-probe',costSeconds:pendingChoice.expectedProbeMs!/1000}:undefined
+      const coverage:ColdAction|undefined=pendingChoice?.expectedProbeMs!==undefined
+        ?{kind:'coverage-probe',costSeconds:pendingChoice.expectedProbeMs/1000}:undefined
       const priced:ColdAction|undefined=chosen&&pricedNomination&&Number.isFinite(chosen.expectedProbeMs)&&chosen.expectedProbeMs!>0
-        ?{kind:'probe',costSeconds:chosen.expectedProbeMs!/1000,gainPerSecond:chosen.gainPerSecond,
-          ...(Number.isFinite(logBound)?{logGainPerSecond:logBound}:{} )}:undefined
+        ?{kind:'probe',costSeconds:chosen.expectedProbeMs!/1000,gainPerSecond:chosen.gainPerSecond}:undefined
       const ordinary=priced??(firstAdmissibleDiscovery&&chosen&&Number.isFinite(chosen.expectedProbeMs)&&chosen.expectedProbeMs!>0
         ?{kind:'probe' as const,costSeconds:chosen.expectedProbeMs!/1000}:undefined)
       const selected=selectRecommendationAction<ColdAction>({probe:ordinary,cold:[...nondominated,...(coverage?[coverage]:[])],
@@ -2347,10 +2369,8 @@ export function* optimStreamObjectiveSteps(
   // The coordinator still needs the frozen measured utility and coverage.
   if ((!pending.length && !feasibilityPolicy?.jointActionAcquisition) || budget && !(budget.remainingMs > 0)) return undefined
   const decisionDeadline = budget ? performance.now() + budget.remainingMs : Infinity
-  // Cached evidence cannot waive a first live hardware probe with available dispatch time.
-  const gpuFirst = firstProbe && pending.some(point =>
-    point.gpuId !== undefined && availableOptimStreamProbeMs(point, budget) > 0)
-  const candidates = gpuFirst ? pending.filter(point => point.gpuId !== undefined) : pending
+  // Every legal time-admissible coordinate competes in this strategy.
+  const candidates = pending
   const range = new Map<string, [number, number]>()
   for (const p of catalogue) {
     yield

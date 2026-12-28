@@ -82,8 +82,9 @@ function selectMeasuredRecommendationSet(points, { effortReference, preferredKey
  * gains are unchanged and only the new candidate needs evaluation. */
 function selectProjectedRecommendationSet(rows, { axes, reference, seed, fastest, anchors, preferredKeysByCardinality }, includeBounds, prepared) {
   const dimensions = axes.length
-  if (!seed) return includeBounds ? { axes, effortReference: reference, keys: [], qualityAnchorKeys: [],
-    bounds: [], evidence: 'measured-domain-only', optimalityCertified: false } : 0
+  if (!seed) return includeBounds ? { axes, effortReference: reference, keys: [], selectedSet: [],
+    roles: {}, value: null, qualityAnchorKeys: [], bounds: [], evidence: 'measured-domain-only',
+    optimalityCertified: false } : 0
   // A linear number of candidate gain evaluations per slot, even when
   // many anchors exist. The singleton bound covers every omitted anchor.
   const ranked = includeBounds ? [...rows].sort(singletonOrder) : undefined
@@ -150,19 +151,22 @@ function selectProjectedRecommendationSet(rows, { axes, reference, seed, fastest
   // Real-arithmetic bounds on the observed domain only; floating-point
   // error is not outward-rounded. Do not claim a certified gap or use it
   // as a stopping condition. No empirical utility resolution is assumed.
-  return { axes, effortReference: reference, keys: [...bounds.at(-1).keys],
+  const terminalKeys = [...bounds.at(-1).keys]
+  const selectedRows = terminalKeys.map(key => rows.find(row => row.key === key)).filter(Boolean)
+  const saverKey = saver && terminalKeys.includes(saver.key) ? saver.key : undefined
+  const balancedRow = selectedRows.filter(row => row.key !== seed.key && row.key !== saverKey)
+    .map(row => ({ row, contribution: marginal(row.values,
+      uncoveredParetoBoxes(selectedRows.filter(other => other !== row).map(other => other.values), dimensions)) }))
+    .sort((a, b) => b.contribution - a.contribution || qualityOrder(a.row, b.row))[0]?.row
+  const roles = { ...(seed.spaceSaverOnly ? {'space-saver': seed.key} : { quality: seed.key }),
+    ...(saverKey && saverKey !== seed.key ? {'space-saver': saverKey} : {}),
+    ...(balancedRow ? { balanced: balancedRow.key } : {}) }
+  return { axes, effortReference: reference, keys: terminalKeys, selectedSet: terminalKeys,
+    roles, value: [seed.spaceSaverOnly ? 0 : 1, seed.p5, seed.mean, bounds.at(-1)?.lower ?? 0],
     qualityAnchorKeys: seed.spaceSaverOnly?[]:anchors.map(row => row.key).sort(),
     ...(bounds.at(-1).keys.includes(saver?.key)?{spaceSaverKey:saver.key}:{}),
     ...(fastest&&bounds.at(-1).keys.includes(fastest.key)?{fastestObservedSampleKey:fastest.key,fastestEvidence:'comparable-measured-sample-effort'}:{}),
-    ...(() => {
-      const selectedRows = bounds.at(-1).keys.map(key => rows.find(row => row.key === key)).filter(Boolean)
-      const highSelected = selectedRows.filter(row => !row.spaceSaverOnly)
-      if (!highSelected.length) return {}
-      const balanced = highSelected.find(row=>row.key!==seed.key&&row.key!==saver.key)??highSelected
-        .map(row => ({row, contribution: marginal(row.values, uncoveredParetoBoxes(selectedRows.filter(other => other !== row).map(other => other.values), dimensions))}))
-        .sort((a,b) => b.contribution - a.contribution || qualityOrder(a.row,b.row))[0].row
-      return {balancedKey: balanced.key}
-    })(), bounds,
+    ...(balancedRow ? { balancedKey: balancedRow.key } : {}), bounds,
     evidence: 'measured-domain-only', optimalityCertified: false }
 }
 

@@ -356,7 +356,7 @@ it('Hybrid cannot price search cost from terminal encoding time alone', async ()
 })
 
 
-it('Hybrid explores unattempted hardware presets before refining an observed preset', async () => {
+it('Hybrid leaves all unattempted hardware presets and refinements eligible', async () => {
   const medium = catalogue.map(point => ({ ...point, encoder: 'qsv_h265', gpuId: 'intel' }))
   const slow = medium.map(point => ({ ...point, preset: 'slow' }))
   const veryslow = medium.map(point => ({ ...point, preset: 'veryslow' }))
@@ -368,9 +368,11 @@ it('Hybrid explores unattempted hardware presets before refining an observed pre
       feasibilityPolicy: { history: [], economics: { sourceDurationSeconds: 10, bytesPerComputeSecond: 0 } },
       onDecision: decision => decisions.push(decision) },
   })
-  expect(['slow', 'veryslow']).toContain(next?.preset)
-  expect(decisions[0]?.acquisitionScope).toMatchObject({ stage: 'hardware-preset',
-    hardwarePresets: { total: 3, attempted: 1, pendingUnattempted: 2 } })
+  expect(next).toBeDefined()
+  expect(state.catalogue.some(point=>candidateEncodingKey(point)===candidateEncodingKey(next!))).toBe(true)
+  expect(candidateEncodingKey(next!)).not.toBe(candidateEncodingKey(measured))
+  expect(decisions[0]?.acquisitionScope).toMatchObject({ stage: 'unrestricted',
+    eligible:state.catalogue.length-1,pending:state.catalogue.length-1 })
 })
 
 

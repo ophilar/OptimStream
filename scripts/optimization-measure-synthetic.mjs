@@ -4060,7 +4060,9 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       latestJointEconomics=undefined
       latestJointPanelDecision=undefined
       if (decision?.reason === 'objective-no-time-fit') return contextGate('new-coordinate-time-boundary')
-      if(decision?.terminalAcquisitionBound)return contextGate('terminal-optimistic-bound-not-expected-utility')
+      // An optimistic terminal bound is an unpriced nomination, not a
+      // supported payoff. The common selector can consider it only after
+      // comparable priced actions, subject to independent audit reserves.
       // A raw structural frontier cannot price recourse on the empty
       // first-admissible gate projection. Retain the existing audit reserve
       // and wait for comparable action value rather than mixing objectives.
@@ -4129,6 +4131,15 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       const calibratedPanel=calibratedPanelEconomicHeadroom(latestJointPanelDecision,modules.options.jointAuditStop===true)
       const qualityContext=matchedQualityFidelityContext(decision,qualityRows,options)
       const qualityProbe=qualityContext?.probe
+      // The selected terminal quality action already carries its solver
+      // quote. A mismatched fidelity projection cannot price recourse on
+      // its geometry, but must not erase that ordinary action's value.
+      const qualityReceipt=decision?.prediction?.qualityDiscoveryAcquisition
+      const qualityOnlyProbe=terminalPolicy&&!qualityContext&&
+        decision?.recommendationPhase?.phase==='quality-discovery'&&
+        qualityReceipt?.qualityBasis===qualityBasis&&
+        Number.isFinite(qualityReceipt.gainPerSecond)&&qualityReceipt.gainPerSecond>0
+        ? recommendationProbe(decision,qualityReceipt.gainPerSecond) : undefined
       const fullActions=terminalPolicy||Boolean(qualityContext)||coldQualityDiscovery||!decision?.point||latestJointDecision?.statisticallyAdequate===true||calibratedPanel!==undefined||
         decision?.recommendationPhase?.economicBound?.stop===true
       const nominatedKeys=new Set(pool?.keys??set.keys)
@@ -4164,7 +4175,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       const projectionMatches=projection&&JSON.stringify(projection.axes)===JSON.stringify(set.axes)&&projection.effortReference===set.effortReference
       const probe=qualityProbe??recommendationProbe(decision,
         comparablePhase&&projectionMatches&&prediction?prediction.gainPerSecond:undefined)
-      const proposedAcquisition=probe
+      const proposedAcquisition=qualityOnlyProbe??probe
       // Restricted probing must not imply evidence that the whole domain is
       // exhausted. It may compete with an already measured candidate's
       // independent audit using the same comparable utility and elapsed cost.
@@ -4464,9 +4475,13 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         })
         pricePair('mixed',mixedPrices,mixedPanel,describeMixed)
       }
-      const choice=selectRecommendationAction({probe:proposedAcquisition,refinements:[...estimates,...concurrentMeasured],
-        qualification:qualificationEstimates,modelRefinement:modelPriced,
-        cold:coldActions,
+      // A quality-only quote and a different recourse payoff cannot be
+      // compared. All supported comparable actions use the same selector;
+      // an optimistic bound enters as an unpriced ordinary nomination.
+      const choice=selectRecommendationAction({probe:proposedAcquisition,
+        refinements:qualityOnlyProbe?[]:[...estimates,...concurrentMeasured],
+        qualification:qualityOnlyProbe?[]:qualificationEstimates,
+        modelRefinement:qualityOnlyProbe?[]:modelPriced,cold:coldActions,
         remainingSeconds:searchBudgetMs===undefined?Infinity:Math.max(0,(budget.tuningDeadline-performance.now())/1000),
         allowColdLearning:!hasSealedFinalistPanel(reentryState)})
       const dispatch=recommendationDispatchDisposition(choice,proposedAcquisition,undefined,finalistAvailable())
@@ -5297,7 +5312,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       if(!stagingDiscovery||!evidenceDrivenReserve||searchBudgetMs===undefined||!committedAuditPanel||!nomination.points.length)return true
       // A nominal ceiling prices only the next physical action, not a
       // hypothetical full-panel/audit cost. Preserve the current reserve.
-      if(decision?.terminalAcquisitionBound){
+      if(decision?.terminalAcquisitionBound||decision?.acquisitionScope?.observationalCoverage?.selectedPending){
         const estimate=nomination.dispatchEstimates[0],remainingMs=Math.max(0,budget.totalDeadline-performance.now())
         const admitted=nomination.points.length===1&&Number.isFinite(estimate)&&estimate>0&&estimate<=Math.max(0,remainingMs-budget.reserveMs)
         if(!admitted)prospectiveAuditDeferralReason='next-action-does-not-fit-retained-reserve'
@@ -5630,7 +5645,9 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
           const result = await measureRows(rows, {
             positions: samplePositions, durationSeconds: sampleDurationSeconds, preparation: sourcePreparation, requestSignal: searchSignal,
             maximumSampleRate: !capture && !modules.options.jointPanelCapture ? maximumOutputBytesPerSecond : undefined,
-            pauseAfterFreshWindow:strictWindowCosts&&(Boolean(dispatchDecision?.terminalAcquisitionBound)||!Number.isFinite(dispatchDecision?.prediction?.probeWallMs??dispatchDecision?.expectedProbeMs)||tuningWindowCosts.isPending(policy.candidateEncodingKey(point))),
+            pauseAfterFreshWindow:strictWindowCosts&&(Boolean(dispatchDecision?.terminalAcquisitionBound)||
+              dispatchDecision?.acquisitionScope?.observationalCoverage?.selectedPending===true||
+              !Number.isFinite(dispatchDecision?.prediction?.probeWallMs??dispatchDecision?.expectedProbeMs)),
             reassembleOnly:strictWindowCosts&&tuningWindowCosts.isPending(policy.candidateEncodingKey(point))&&tuningWindowCosts.remainingSeconds(policy.candidateEncodingKey(point))===0,
             onFidelityFrames: collectFidelityFrames ? (index, row) => { frames[index] = row } : undefined,
             onScoredSample: forecast?.status === 'available' ? (sample, window) => scored.push({

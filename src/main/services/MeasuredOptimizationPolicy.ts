@@ -1,13 +1,12 @@
-import { selectWarmStart } from '@fluxcommon/optimization'
 import { CandidateMeasurementError, UnsupportedEncoderControlError } from './transcoding/CandidateMeasurementError'
 import type { OptimizationStoppingDecision } from './OptimizationStoppingDecision'
 import { setImmediate } from 'node:timers/promises'
-import { availableOptimStreamProbeMs, hasOptimStreamObjective, optimStreamObjectiveSteps, type OptimStreamTimeBudget, type OptimStreamProbePrediction, type OptimStreamPosteriorCache, type OptimStreamSizeLowerBound, type OptimStreamFeasibilityPolicy, type OptimStreamEconomicStop, type OptimStreamEconomicAssessment, type OptimStreamRecommendationPhase, type TerminalAcquisitionBound } from './OptimStreamObjective'
+import { availableOptimStreamProbeMs, optimStreamObjectiveSteps, type OptimStreamTimeBudget, type OptimStreamProbePrediction, type OptimStreamPosteriorCache, type OptimStreamSizeLowerBound, type OptimStreamFeasibilityPolicy, type OptimStreamEconomicStop, type OptimStreamEconomicAssessment, type OptimStreamRecommendationPhase, type TerminalAcquisitionBound } from './OptimStreamObjective'
 import { vmafIncludesCambi } from './OptimizationMetricContract.mjs'
 import { isComparableOptimStreamObservation, isOptimizationMetricBasis, sameOptimizationMetricContract, LEGACY_VMAF_MODEL, type OptimizationMetricBasis } from './OptimizationMetricBasis'
 import { isSdrVmafV1Model, type CambiEncoding } from './OptimizationMetricContract.mjs'
 import type { OptimizationEncoderPolicy } from '../../shared/optimizationEncoderPolicies'
-import { isNativeGrainControl, isMeasuredSoftwareEncoder, candidateControlApplies, parseMeasuredEncoderControl, enumerateMeasuredEncoderControlCombinations, measuredEncoderControlNeedsProbe, optimStreamQualityStep, optimStreamUsesNvenc, isPresetCoverageSeed, measuredOptimizationEncoderSpec, NVENC_HEVC_CONSTQP, type MeasuredRateControlMode, type MeasuredEncoderControl, type OptimizationDevice } from './transcoding/OptimizationEncoderPolicy'
+import { isNativeGrainControl, isMeasuredSoftwareEncoder, candidateControlApplies, parseMeasuredEncoderControl, enumerateMeasuredEncoderControlCombinations, measuredEncoderControlNeedsProbe, optimStreamQualityStep, optimStreamUsesNvenc, measuredOptimizationEncoderSpec, NVENC_HEVC_CONSTQP, type MeasuredRateControlMode, type MeasuredEncoderControl, type OptimizationDevice } from './transcoding/OptimizationEncoderPolicy'
 
 import { APP_CONFIG } from '@main/config'
 import type { GrainPolicy } from './transcoding/GrainPolicy'
@@ -35,7 +34,7 @@ export { OPTIMIZATION_QUALITY_PROFILES, type OptimizationQualityProfile } from '
 // Version 39 binds GPU sample encoding to the exact verified transformed reference.
 export const MEASUREMENT_VERSION = 39
 // Search 125 removes the retired GPU creative transform contract; CPU sample identities remain valid.
-export const OPTIMIZATION_SEARCH_VERSION = 129
+export const OPTIMIZATION_SEARCH_VERSION = 130
 export const OPTIMSTREAM_DEFAULT_SEARCH_BUDGET_MS = 5 * 60 * 1000
 /** Hard bound on expensive full-sample evaluations in each encoder/preset domain. */
 export const MAX_MEASURED_CANDIDATES_PER_PRESET = 5
@@ -471,43 +470,30 @@ const candidateDepthLaneKey = (point: CandidateEncodingParameters) => JSON.strin
 const activeCatalogueRootKey = (candidate: CandidateEncodingParameters) =>
   JSON.stringify([candidate.encoder, candidate.gpuId ?? null, candidate.preset])
 
-type ActiveCatalogueRoot = { id: number; baseline: boolean; implicitDepth: boolean; ranges: number[] }
-
-/** Derived once for an immutable search catalogue; keep original positions,
- * not duplicate coordinates or persisted keys for unattempted variants. */
+/** Derived once for immutable catalogue hydration; store only contiguous
+ * ordinal ranges for each device/preset root. */
 export function indexActiveOptimStreamSearchCatalogue(catalogue: readonly CandidateEncodingParameters[]) {
-  const roots = new Map<string, ActiveCatalogueRoot>()
-  const byId: ActiveCatalogueRoot[] = []
-  const rootIds = new Uint32Array(catalogue.length)
+  const roots = new Map<string, number[]>()
   for (let i = 0; i < catalogue.length; i++) {
     const point = catalogue[i], key = activeCatalogueRootKey(point)
-    let root = roots.get(key)
-    if (!root) {
-      root = { id: byId.length, baseline: false, implicitDepth: false, ranges: [] }
-      roots.set(key, root); byId.push(root)
-    }
-    rootIds[i] = root.id
-    const ranges = root.ranges
+    const ranges = roots.get(key) ?? []
     if (ranges.length && ranges[ranges.length - 1] === i) ranges[ranges.length - 1] = i + 1
     else ranges.push(i, i + 1)
-    if (point.measuredEncoderControl === undefined) {
-      root.baseline = true
-      if (point.measuredBitDepth === undefined) root.implicitDepth = true
-    }
+    roots.set(key, ranges)
   }
   const queried = new Map<string, readonly number[]>()
   const exactPositions = (key: string): readonly number[] => {
     const previous = queried.get(key)
     if (previous !== undefined) return previous
     const positions: number[] = []
-    // The shared persisted identity is a JSON tuple; use only its root and
-    // quality to narrow lookup, then require the exact canonical key.
+    // Narrow by the canonical persisted tuple's root and quality, then
+    // require the exact key; distinct controls and depths remain distinct.
     let parts: unknown
     try { parts = JSON.parse(key) } catch { return positions }
     if (!Array.isArray(parts) || parts.length < 4) return positions
-    const root = roots.get(JSON.stringify(parts.slice(0, 3)))
-    if (root) for (let j = 0; j < root.ranges.length; j += 2) {
-      for (let i = root.ranges[j]; i < root.ranges[j + 1]; i++) {
+    const ranges = roots.get(JSON.stringify(parts.slice(0, 3)))
+    if (ranges) for (let j = 0; j < ranges.length; j += 2) {
+      for (let i = ranges[j]; i < ranges[j + 1]; i++) {
         const point = catalogue[i]
         if (point.quality === parts[3] && candidateEncodingKey(point) === key) positions.push(i)
       }
@@ -515,35 +501,7 @@ export function indexActiveOptimStreamSearchCatalogue(catalogue: readonly Candid
     queried.set(key, positions)
     return positions
   }
-  return { catalogue, roots, byId, rootIds, exactPositions }
-}
-
-/** Expose baseline depth lanes; activate controls once their device/preset root has been attempted. */
-export function activeOptimStreamSearchCatalogue(
-  catalogue: CandidateEncodingParameters[], measured: readonly CandidateEncodingParameters[], nativeBitDepth: 8 | 10 | undefined,
-  attempted?: ReadonlySet<string>, historicalCandidateKeys?: readonly string[],
-  index = indexActiveOptimStreamSearchCatalogue(catalogue),
-): CandidateEncodingParameters[] {
-  if (index.catalogue !== catalogue) throw new Error('Active search index does not belong to this catalogue')
-  const { roots, byId, rootIds, exactPositions } = index
-  const activated = new Uint8Array(byId.length)
-  for (const point of measured) {
-    const root = roots.get(activeCatalogueRootKey(point))
-    if (root) activated[root.id] = 1
-  }
-  for (const key of attempted ?? []) {
-    const positions = exactPositions(key)
-    if (positions.length) activated[rootIds[positions[0]]] = 1
-  }
-  const historical = new Set<number>()
-  for (const key of historicalCandidateKeys ?? []) for (const i of exactPositions(key)) historical.add(i)
-  const result: CandidateEncodingParameters[] = []
-  for (let i = 0; i < catalogue.length; i++) {
-    const point = catalogue[i], root = byId[rootIds[i]]
-    if (activated[root.id] || !root.baseline || point.measuredEncoderControl === undefined &&
-      (nativeBitDepth !== undefined || point.measuredBitDepth === undefined || !root.implicitDepth) || historical.has(i)) result.push(point)
-  }
-  return result
+  return { catalogue, exactPositions }
 }
 
 /** Shared eligibility and ranking for already scoped calibration priors. */
@@ -777,12 +735,7 @@ export function buildCandidateLadder(targetCodec: OptimizationVideoCodec, encode
     const qualities = declaredCq === undefined ? anchors : [...new Set([
       declaredCq[0], ...anchors.filter(quality => quality >= declaredCq[0] && quality <= declaredCq[1]), declaredCq[1],
     ])]
-    // Retain the one-preset-per-device automatic budget. A scoped, validated
-    // prior can choose that preset, but never authorize the current encode.
-    const prior = encoderPolicy === 'automatic' && automaticPrior
-      ? selectCalibrationPrior(automaticPrior.entries, automaticPrior.profile, targetCodec, automaticPrior.maximumOutputBytesPerSecond, { encoder, gpuId }, presets, qualities)
-      : undefined
-    const selectedPresets = encoderPolicy === 'automatic' ? [prior?.preset ?? presets[Math.floor(presets.length / 2)]] : [...new Set(presets)]
+    const selectedPresets = [...new Set(presets)]
     return selectedPresets.flatMap(preset => qualities.map(quality => ({ encoder, gpuId, preset, quality })))
   })
 }
@@ -985,11 +938,6 @@ export async function nextOptimStreamProbeAsync(
   const pendingAdmitted: CandidateEncodingParameters[] = []
   const observations: MeasuredCandidate[] = []
   const activeKeys = new Set<string>()
-  const hardwareDeviceKeys = new Set<string>()
-  const hardwareFamilies = new Set<string>()
-  const hybrid = hasOptimStreamObjective(options.feasibilityPolicy?.economics?.terminalObjectives, 'encode-effort') && !options.feasibilityPolicy?.calibration
-  const baselineHardware = (point: CandidateEncodingParameters) => point.gpuId !== undefined &&
-    !point.measuredEncoderControl && !point.measuredRateControlMode
   const sliceMs = 8
   let yieldAt = performance.now() + sliceMs
   let calibratedGap: number | undefined
@@ -1022,11 +970,8 @@ export async function nextOptimStreamProbeAsync(
       signal?.throwIfAborted()
       yieldAt = performance.now() + sliceMs
     }
-    if (point.gpuId !== undefined && hardwareDeviceKeys.size < 2)
-      hardwareDeviceKeys.add(candidateDepthLaneKey(point))
     const key = candidateEncodingKey(point)
     if (options.unsupportedKeys?.has(key)) continue
-    if (hybrid && baselineHardware(point)) hardwareFamilies.add(candidateFamilyKey(point))
     if (!attempted.has(key) || options.feasibilityPolicy?.tuningWindowCosts?.isPending(key)) {
       if (!options.candidateKeys || options.candidateKeys.has(key)) {
         pending.push(point)
@@ -1062,124 +1007,20 @@ export async function nextOptimStreamProbeAsync(
   })
   const sizeLowerBounds = options.sizeLowerBounds?.filter(row => activeKeys.has(candidateEncodingKey(row)))
   const budget = options.timeBudget && { ...options.timeBudget, remainingMs: Math.max(0, deadline - performance.now()) }
-  // Every verified hardware encoder/GPU family gets one real probe before
-  // objective refinement can spend the budget inside an already-seeded family.
-  // The family key deliberately excludes preset, quality, and controls here.
-  const attemptsByDevice = new Map<string, number>()
-  for (const point of explored) {
-    if (point.gpuId === undefined) continue
-    const key = candidateDepthLaneKey(point)
-    attemptsByDevice.set(key, (attemptsByDevice.get(key) ?? 0) + 1)
-  }
-  // Admission is not observed coverage. A pending coordinate can finish the
-  // first comparable hardware depth-lane observation without a new seed.
-  const observedHardwareLanes = new Set(comparable.filter(point=>point.gpuId!==undefined).map(candidateDepthLaneKey))
-  const pendingCoverage = pendingAdmitted.filter(point=>point.gpuId!==undefined && !observedHardwareLanes.has(candidateDepthLaneKey(point)))
-  const pendingLaneCoverage = new Set(pendingCoverage.map(candidateEncodingKey))
-  const observationalCoverage = {admittedHardwareLanes:attemptsByDevice.size,observedHardwareLanes:observedHardwareLanes.size,
-    pendingUnobservedLanes:new Set(pendingCoverage.map(candidateDepthLaneKey)).size}
-  // Reserve the final bounded measurement slot for an unobserved verified software
-  // candidate, after hardware has actually been measured. A time-infeasible
-  // software candidate must not prevent an otherwise feasible hardware probe.
-  const reservedSoftware = options.reserveSoftwareProbe && !options.feasibilityPolicy?.economics && !options.firstProbe &&
-    observations.some(point => point.gpuId !== undefined) &&
-    !observations.some(point => point.gpuId === undefined)
-    ? pending.filter(point => point.gpuId === undefined) : []
-  if (!options.feasibilityPolicy?.calibration && (options.firstProbe ?? explored.length === 0) && options.warmStarts?.length) {
-    const legalHardware = new Map(pending.filter(point => point.gpuId !== undefined)
-      .map(point => [candidateEncodingKey(point), point]))
-    // Same-title settings are remeasured. Cross-title seeds do not bypass the hierarchical model.
-    const warm = selectWarmStart(options.warmStarts, legalHardware,
-      point => availableOptimStreamProbeMs(point, budget),
-      seed => Boolean(seed.sameSource || (!options.feasibilityPolicy && !evidence.some(({ point }) => point.gpuId !== undefined))))
-    if (warm) return choose('objective-warm-start', warm.point, { expectedProbeMs: warm.expectedProbeMs })
-  }
+  const admittedHardwareLanes = new Set(explored.filter(point => point.gpuId !== undefined).map(candidateDepthLaneKey))
+  const observedHardwareLanes = new Set(comparable.filter(point => point.gpuId !== undefined).map(candidateDepthLaneKey))
+  const observationalCoverage = { admittedHardwareLanes: admittedHardwareLanes.size, observedHardwareLanes: observedHardwareLanes.size,
+    pendingUnobservedLanes: new Set(pendingAdmitted.filter(point => point.gpuId !== undefined &&
+      !observedHardwareLanes.has(candidateDepthLaneKey(point))).map(candidateDepthLaneKey)).size }
+  const pendingLaneCoverage = new Set(pending.filter(point => point.gpuId !== undefined &&
+    !observedHardwareLanes.has(candidateDepthLaneKey(point))).map(candidateEncodingKey))
   const timeAllowed = (point: CandidateEncodingParameters) => availableOptimStreamProbeMs(point, budget) > 0
-  const hardwareSeed = !reservedSoftware.length && hardwareDeviceKeys.size > 1 && pending.find(point => point.gpuId !== undefined &&
-    !attemptsByDevice.has(candidateDepthLaneKey(point)) && !point.measuredEncoderControl && !point.measuredRateControlMode && timeAllowed(point))
-  if (hardwareSeed && !options.feasibilityPolicy) {
-    // Cover each device/encoder once, using the existing middle-of-family seed rule.
-    // Do not spend three probes per device repeating the least compressed endpoint.
-    const familyKey = candidateFamilyKey(hardwareSeed)
-    const family = pending.filter(point => candidateFamilyKey(point) === familyKey && timeAllowed(point))
-      .sort((left, right) => left.quality - right.quality)
-    return choose('objective-coverage', middleQuality(family))
-  }
-  // Coverage is an acquisition restriction, not a bypass of the size model.
-  // Try a fresh encoder/device/depth lane before refining seeded lanes.
-  const eligibleSeedCoordinates = options.feasibilityPolicy && !options.feasibilityPolicy.calibration &&
-    !reservedSoftware.length
-    ? pending.filter(point => point.gpuId !== undefined && !point.measuredEncoderControl && !point.measuredRateControlMode && timeAllowed(point)) : []
-  const virginLanes = eligibleSeedCoordinates.filter(point => !attemptsByDevice.has(candidateDepthLaneKey(point)))
-  // Exact rejected seeds resolve coordinates, not their lanes' quality models.
-  // If there is no comparable or pending first observation, keep the existing
-  // cold seed domain available over other eligible, unattempted coordinates.
-  const unseededLanes = !virginLanes.length && options.feasibilityPolicy?.tuningWindowCosts &&
-    !comparable.length && !pendingCoverage.length && observations.some(row => row.qualityRejectedReason)
-    ? eligibleSeedCoordinates.filter(point => !attempted.has(candidateEncodingKey(point))) : virginLanes
-  const attemptedHardwareFamilies = new Set(explored.filter(baselineHardware).map(candidateFamilyKey))
-  const unseededPresets = hybrid && !reservedSoftware.length && !unseededLanes.length
-    ? pending.filter(point => baselineHardware(point) && isPresetCoverageSeed(point.encoder, point.preset) &&
-      !attemptedHardwareFamilies.has(candidateFamilyKey(point)) && timeAllowed(point)) : []
-  const unseeded = unseededLanes.length ? unseededLanes : unseededPresets
-  const seedStage = unseededLanes.length ? 'hardware-seed' : 'hardware-preset'
-  const hardwarePresets = hybrid ? { total: hardwareFamilies.size, attempted: attemptedHardwareFamilies.size,
-    pendingUnattempted: new Set(pending.filter(point => baselineHardware(point) &&
-      !attemptedHardwareFamilies.has(candidateFamilyKey(point))).map(candidateFamilyKey)).size } : undefined
-  // The same midpoint rule used by Lexicographic supplies an informative
-  // starting coordinate in each cold family. Compatible transfer observations
-  // can instead inform the full lane's learned proposal. This restriction is
-  // coverage-only, never a pruning or convergence proof.
-  const historicalLanes = new Set(options.feasibilityPolicy?.history.map(row => candidateDepthLaneKey(row.point)))
-  const seedChoices = options.feasibilityPolicy?.economics
-    ? [...groupMeasurementsBy(unseeded, candidateFamilyKey).values()].flatMap(family =>
-      historicalLanes.has(candidateDepthLaneKey(family[0])) && !unseededPresets.length ? family :
-        [middleQuality([...family].sort((a, b) => a.quality - b.quality))])
-    : unseeded
-  let retrySeedDomain = seedChoices.length > 0 && seedChoices.length < unseeded.length
-  // A control effect is identifiable only against a baseline. Establish a
-  // within-family rate/quality contrast before changing controls; observe
-  // each component separately before proposing their interaction.
-  // The unrestricted domain remains available if staged acquisition stalls.
-  const baselineContrasts = new Map<string, Set<number>>()
-  const measuredFamilies = new Set<string>()
-  for (const row of comparable) {
-    const family = candidateFamilyKey(row)
-    measuredFamilies.add(family)
-    if (!row.measuredEncoderControl) {
-      const qualities = baselineContrasts.get(family) ?? new Set<number>()
-      qualities.add(row.quality)
-      baselineContrasts.set(family, qualities)
-    }
-  }
-  const controlReady = new Map<string, boolean>()
-  const staged = options.feasibilityPolicy?.economics && !options.feasibilityPolicy.calibration &&
-    !reservedSoftware.length && !seedChoices.length ? pending.filter(point => {
-      if (!point.measuredEncoderControl) return true
-      const family = candidateFamilyKey(point)
-      let ready = controlReady.get(family)
-      if (ready === undefined) {
-        const baseline = candidateFamilyKey({ ...point, measuredEncoderControl: undefined })
-        const controls = parseMeasuredEncoderControl(point.measuredEncoderControl, point.encoder)
-        ready = (baselineContrasts.get(baseline)?.size ?? 0) >= 2 &&
-          (controls.length === 1 || controls.every(control => measuredFamilies.has(
-            candidateFamilyKey({ ...point, measuredEncoderControl: control }))))
-        controlReady.set(family, ready)
-      }
-      return ready
-    }) : pending
-  const choices = reservedSoftware.length ? reservedSoftware : seedChoices.length ? seedChoices : staged.length ? staged : pending
-  let restricted = choices.length !== pending.length
-  acquisitionScope = { stage: reservedSoftware.length ? 'software-reserve' : seedChoices.length ? seedStage :
-    restricted ? 'control-contrast' : 'unrestricted', eligible: choices.length, pending: pending.length, retriedUnrestricted: false,
-    ...(options.feasibilityPolicy?.tuningWindowCosts ? {observationalCoverage} : {}),
-    ...(hybrid ? { hardwarePresets, controlContrast: {
-      stage: seedChoices.length || reservedSoftware.length ? 'awaiting-coverage' : 'evaluated',
-      ready: seedChoices.length || reservedSoftware.length ? 0 : staged.filter(point => point.measuredEncoderControl).length,
-      deferred: pending.filter(point => point.measuredEncoderControl).length -
-        (seedChoices.length || reservedSoftware.length ? 0 : staged.filter(point => point.measuredEncoderControl).length) } } : {}) }
+  const choices = pending
+  acquisitionScope = { stage: 'unrestricted', eligible: choices.length, pending: pending.length, retriedUnrestricted: false,
+    observationalCoverage }
   const feasibilityPolicy = options.feasibilityPolicy && {
-    ...options.feasibilityPolicy, resolvedCoordinateKeys: resolvedOptimizationCoordinateKeys(observations), unsupportedKeys: options.unsupportedKeys, acquisitionNominations: options.acquisitionNominations, onConvergenceBound: (gap: number) => {
+    ...options.feasibilityPolicy, resolvedCoordinateKeys: resolvedOptimizationCoordinateKeys(observations), unsupportedKeys: options.unsupportedKeys,
+    pendingLaneCoverage, acquisitionNominations: options.acquisitionNominations, onConvergenceBound: (gap: number) => {
       calibratedGap = gap
       options.feasibilityPolicy?.onConvergenceBound?.(gap)
     },
@@ -1196,22 +1037,15 @@ export async function nextOptimStreamProbeAsync(
       options.feasibilityPolicy?.onEconomicAssessment?.(assessment)
     },
   }
-  // Hardware is a first-probe preference, not an exclusion certificate.
-  // Lift it only after the ordinary objective has found no admissible proposal.
-  let retryWithoutHardwarePreference = (options.firstProbe ?? explored.length === 0) &&
-    pending.some(point => point.gpuId !== undefined && timeAllowed(point)) &&
-    pending.some(point => point.gpuId === undefined && timeAllowed(point))
-  const objective = (choices: CandidateEncodingParameters[], coverageOnly = false, firstProbe = options.firstProbe) => {
+  const objective = (choices: CandidateEncodingParameters[], firstProbe = options.firstProbe) => {
     predictedNoFit = 0
     return optimStreamObjectiveSteps(catalogue, choices, explored, evidence, options.maximumOutputBytesPerSecond,
       budget && { ...budget, remainingMs: Math.max(0, deadline - performance.now()),
         onPredictedNoFit: () => { predictedNoFit++; budget.onPredictedNoFit?.() } },
-      firstProbe, options.posteriorCache, sizeLowerBounds, feasibilityPolicy && { ...feasibilityPolicy, coverageOnly,
-        ...(coverageOnly || reservedSoftware.length ? {} : {pendingLaneCoverage}),
-        deferRestrictedForecasts: !coverageOnly && acquisitionScope?.stage === 'control-contrast' })
+      firstProbe, options.posteriorCache, sizeLowerBounds, feasibilityPolicy)
   }
   objectiveStartedAt = performance.now()
-  let steps = objective(choices, seedChoices.length > 0 && reservedSoftware.length === 0)
+  let steps = objective(choices)
   for (let step = steps.next(); ; step = steps.next()) {
     const now = performance.now()
     if (now >= deadline) return choose('objective-no-time-fit')
@@ -1220,30 +1054,6 @@ export async function nextOptimStreamProbeAsync(
       if (!model && feasibilityPolicy?.activateStopping === true && calibratedGap !== undefined && feasibilityPolicy?.calibration &&
         calibratedGap <= feasibilityPolicy.calibration.toleranceParetoPercent) return choose('objective-certified-gap')
       if (!model && feasibilityPolicy?.activateStopping === true && economicStop) return choose('objective-economic-stop')
-      // A midpoint is a nomination, not the only permissible cold-lane
-      // coordinate. Exhaust the ordinary seed domain before lifting coverage.
-      if (!model && retrySeedDomain) {
-        retrySeedDomain = false
-        restricted = unseeded.length !== pending.length
-        acquisitionScope = { ...acquisitionScope, stage: seedStage, eligible: unseeded.length, pending: pending.length,
-          retriedUnrestricted: false, retriedSeedDomain: true }
-        steps = objective(unseeded, true)
-        continue
-      }
-      if (!model && restricted) {
-        restricted = false
-        acquisitionScope = { ...acquisitionScope, stage: 'unrestricted', eligible: pending.length, pending: pending.length, retriedUnrestricted: true,
-          retriedSeedDomain: acquisitionScope?.retriedSeedDomain }
-        steps = objective(pending)
-        continue
-      }
-      if (!model && retryWithoutHardwarePreference) {
-        retryWithoutHardwarePreference = false
-        acquisitionScope = { ...acquisitionScope, stage: 'unrestricted', eligible: pending.length, pending: pending.length,
-          retriedUnrestricted: true }
-        steps = objective(pending, false, false)
-        continue
-      }
       if (!model && predictedNoFit > 0) return choose('objective-no-time-fit')
       if (!model && !pending.length) return choose('no-eligible-coordinate')
       if (!model && options.feasibilityPolicy && (!budget || pending.some(timeAllowed))) return choose('objective-no-safe-coordinate')

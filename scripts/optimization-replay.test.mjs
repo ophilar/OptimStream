@@ -813,7 +813,9 @@ const measurement = (quality, other = {}) => ({
 const input = measurements => ({
   ...policy, evidenceKind: 'synthetic-fixture', scopeKey: 'fixture-scope', measuredAt: '2026-12-03T00:00:00Z',
   targetCodec: 'hevc', qualityProfile: 'balanced', maximumOutputBytesPerSecond: 1000,
-  hardwareDevices: [hardware], calibrationEvidence: [], measurements,
+  capabilitySnapshot:{gpus:[{id:hardware.gpuId,vendor:'NVIDIA'}],
+    deviceEncoders:{[hardware.gpuId]:[hardware.encoder]},declaredPresetDomains:{[hardware.encoder]:['p6']}},
+  calibrationEvidence: [], measurements,
 })
 
 test('a missing requested observation stops the arm instead of implicitly dropping work', async () => {
@@ -839,7 +841,7 @@ test('old or duplicate evidence is rejected rather than silently reused', async 
 })
 
 test('recorded replay preserves declared positive fractional CQ and rejects invalid lattice/domain evidence', async () => {
-  const { hardwareDevices, ...evidence } = input([measurement(18, {vmafMean:92, vmafP5:89}), measurement(0.5)])
+  const { capabilitySnapshot, ...evidence } = input([measurement(18, {vmafMean:92, vmafP5:89}), measurement(0.5)])
   const snapshot = { gpus: [{id:hardware.gpuId, vendor:'NVIDIA'}], deviceEncoders:{[hardware.gpuId]:[hardware.encoder]},
     declaredPresetDomains:{[hardware.encoder]:['p6']}, declaredCqDomains:{[hardware.encoder]:[0.5,51]} }
   const result = await replayOptimizationEvidence({...evidence, capabilitySnapshot:snapshot})
@@ -860,8 +862,9 @@ const allEncoderDevices = [
   { encoder: 'qsv_h265', gpuId: 'intel', preset: 'slow', seed: 14, low: 6, high: 26 },
   { encoder: 'hevc_amf', gpuId: 'amd', preset: 'balanced', seed: 24, low: 18, high: 30 },
 ]
+const softwarePresets=await withPolicy(policy=>[...new Set(policy.buildCandidateLadder('hevc','automatic','x265').map(point=>point.preset))])
 const snapshotInput = () => {
-  const { hardwareDevices: _, ...evidence } = input([])
+  const { capabilitySnapshot: _, ...evidence } = input([])
   return {
     ...evidence,
     capabilitySnapshot: {
@@ -873,14 +876,16 @@ const snapshotInput = () => {
         software: ['x265'], nvidia: ['nvenc_h265'], intel: ['qsv_h265'], amd: ['hevc_amf'], apple: ['vt_h265'],
         untested: ['nvenc_av1'],
       },
+      declaredPresetDomains:Object.fromEntries(allEncoderDevices.filter(device=>device.gpuId).map(({encoder,preset})=>[encoder,[preset]])),
     },
     measurements: allEncoderDevices.flatMap(({ seed, low, high, step = 1, ...device }, index) =>
-      Array.from({ length: (high - low) / step + 1 }, (_, offset) => {
-        const quality = low + offset * step
-        const extra = quality === seed ? 0 : 1000
-        return measurement(quality, { gpuId: undefined, ...device,
-          outputBytes: 23000 - index * 1500 + extra, encodingDurationMs: 500 + index * 800 + extra })
-      })),
+      (device.gpuId?[device.preset]:softwarePresets).flatMap(preset=>
+        Array.from({ length: (high - low) / step + 1 }, (_, offset) => {
+          const quality = low + offset * step
+          const extra = (quality === seed ? 0 : 1000)+(preset===device.preset?0:500)
+          return measurement(quality, { gpuId: undefined, ...device,preset,
+            outputBytes: 23000 - index * 1500 + extra, encodingDurationMs: 500 + index * 800 + extra })
+        }))),
   }
 }
 
@@ -889,10 +894,11 @@ test('all eligible hardware and software seed before any refinement; no raw qual
   assert.equal(result.mode, 'all-eligible-encoders-replay')
   assert.equal(result.runtimeMeasured, false)
   assert.deepEqual(result.eligibleDevices.map(row => row.encoder), allEncoderDevices.map(row => row.encoder))
-  assert.deepEqual(result.baseline.sequence.slice(0, 4).map(row => row.quality), [22, 18, 14, 24])
-  assert.equal(result.baseline.eligibleFamilies, 4)
-  assert.equal(result.baseline.sampledFamilies, 4)
-  assert.equal(result.baseline.sequence.length, 20)
+  const expectedFamilies=new Set(snapshotInput().measurements.map(candidateFamilyKey))
+  assert.equal(result.baseline.eligibleFamilies,expectedFamilies.size)
+  assert.equal(result.baseline.sampledFamilies,expectedFamilies.size)
+  assert.deepEqual(new Set(result.baseline.sequence.slice(0,expectedFamilies.size).map(candidateFamilyKey)),expectedFamilies)
+  assert.equal(result.baseline.sequence.length,expectedFamilies.size*5)
   assert.equal(result.baseline.selected.encoder, 'hevc_amf')
   assert.deepEqual(result.baseline.measuredFrontier.map(row => row.encoder), allEncoderDevices.map(row => row.encoder).reverse())
 })

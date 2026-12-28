@@ -18,6 +18,27 @@ const sample = [p('quality', .99, .98, .1, 2), p('compact', .9, .89, .8, 1),
   p('fast', .96, .95, .4, .2), p('other-anchor', .98, .99, .09, 1.8),
   p('dominated', .8, .8, .1, 3)]
 
+test('terminal roles keep quality lexicographic and allow a distinct saver', () => {
+  const rows = [p('high', .96, .94, .2, 2), p('lower', .93, .90, .7, 1), {...p('saver', .91, .88, .8, .5), spaceSaverOnly: true}]
+  const result = selectAnchoredRecommendationSet(rows)
+  assert.equal(result.roles.quality, 'high')
+  assert.equal(result.roles['space-saver'], 'saver')
+  assert.equal(result.value[1], .94)
+})
+
+test('optimistic terminal bounds do not displace a priced audit or refinement', async () => {
+  const { selectRecommendationAction } = await import('../src/main/services/OptimStreamRecommendationSet.mjs')
+  const priced = { kind: 'refine', costSeconds: 1, gainPerSecond: 2 }
+  const selected = selectRecommendationAction({
+    probe: undefined,
+    refinements: [priced],
+    cold: [{ kind: 'probe', costSeconds: 1, terminalAcquisitionBound: { optimisticGainUpper: 100 } }],
+    remainingSeconds: 2,
+  })
+  assert.equal(selected, priced)
+  assert.equal(selectRecommendationAction({ probe: undefined, refinements: [], cold: [], remainingSeconds: 2 }), undefined)
+})
+
 
 test('one space-saver is permitted without a high anchor and cannot displace high quality or speed roles',()=>{
   const model={model:'fixture'},unapproved={key:'raw',metricBasis:model,vmafMean:99,vmafP5:98,outputBytes:80,sampledDurationSeconds:1,encodingDurationMs:100}

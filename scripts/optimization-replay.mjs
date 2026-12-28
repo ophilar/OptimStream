@@ -252,7 +252,12 @@ export function hardwareFixture(policy) {
   return {
     evidenceKind: 'synthetic-fixture', measurementVersion: policy.MEASUREMENT_VERSION, searchVersion: policy.OPTIMIZATION_SEARCH_VERSION,
     scopeKey, measuredAt: '2026-12-03T00:00:00Z', targetCodec: 'hevc', qualityProfile: 'transparent',
-    maximumOutputBytesPerSecond, hardwareDevices: [hardware], measurements,
+    maximumOutputBytesPerSecond,
+    // This synthetic evidence intentionally covers one declared preset, not
+    // the expanded automatic production domain of an actual device.
+    capabilitySnapshot:{gpus:[{id:hardware.gpuId,vendor:'NVIDIA'}],
+      deviceEncoders:{[hardware.gpuId]:[hardware.encoder]},declaredPresetDomains:{[hardware.encoder]:['p6']}},
+    measurements,
     calibrationEvidence: [1, 2, 3].map(mediaItemId => ({
       scopeKey, sourceCodec: 'h264', targetCodec: 'hevc', mediaItemId, role: mediaItemId === 3 ? 'holdout' : 'calibration',
       measuredCandidate: point(24, 96, 94), preflightValidated: true, maximumOutputBytesPerSecond,
