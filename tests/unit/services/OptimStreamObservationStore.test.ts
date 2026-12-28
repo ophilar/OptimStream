@@ -328,6 +328,25 @@ describe('OptimStreamObservationStore', () => {
     expect(await before.record(receipt,command)).toMatchObject({binding,elapsedMs:42,sample:{sampleIndex:2,samplePath:''}})
     expect(before.summary()).toEqual({plannedSlots:1,recordedSlots:1,reusedSlots:0,externallyReusedSlots:0,recordedWindowElapsedMs:42,bindings:[binding],timingRows:[{slot:2,durationSeconds:1,elapsedMs:42,reused:false}]})
     const reopened=createOptimStreamObservationStore(directory)
+    const {candidateEncodingKey}=await import('@main/services/MeasuredOptimizationPolicy')
+    const {selectedPanelPrimaryUpperBound,selectedPanelPrimaryRejection}=await import('@main/services/transcoding/MeasuredSamplePlan')
+    const screeningBound=(saved:typeof receipt)=>{
+      const upper=selectedPanelPrimaryUpperBound([{...saved.sample,sampleIndex:0}],[1,1],[1,1])!
+      return {upperMean:upper.vmafMean,upperP5:upper.vmafP5}
+    }
+    const screened=createTuningWindowReceiptAuthority({sourceKey:binding.sourceKey,windows:[window],slots:[2],scopeForWindows,
+      timingMode:'isolated',observationStore:reopened,sourceUnchanged:async()=>unchanged,screeningBound})
+    const hydrated=await screened.hydrate(binding,candidate.metricBasis,()=>command)
+    expect(hydrated).toEqual([{binding,candidateKey:candidateEncodingKey(candidate),elapsedMs:42,screening:{upperMean:98.5,upperP5:94}}])
+    await screened.read(binding,sample,candidate.metricBasis,command)
+    expect(screened.summary().timingRows).toEqual([{slot:2,durationSeconds:1,elapsedMs:42,reused:true,screening:{upperMean:98.5,upperP5:94}}])
+    const rejected=await reopened.readTuningWindows(identity,binding,candidate.metricBasis,'isolated',()=>command,saved=>{
+      const upper=selectedPanelPrimaryUpperBound([{...saved.sample,sampleIndex:0}],[1,1],[1,1])!
+      return {upperMean:upper.vmafMean,upperP5:upper.vmafP5,qualityRejectedReason:selectedPanelPrimaryRejection(upper,[{vmafMean:97,vmafP5:95}])}
+    })
+    expect(rejected[0].rejectedCandidate).toMatchObject({outputBytes:100,incompleteMeasurement:true,stratifiedPanelEvidence:null,qualityRejectedReason:expect.stringContaining('perfect remaining scores')})
+    const {candidateFamilyKey,isComparableOptimStreamObservation}=await import('@main/services/MeasuredOptimizationPolicy')
+    expect(isComparableOptimStreamObservation(rejected[0].rejectedCandidate!)).toBe(false)
     const after=createTuningWindowReceiptAuthority({sourceKey:binding.sourceKey,windows:[{startSeconds:4,durationSeconds:1},window],
       slots:[0,2],scopeForWindows,timingMode:'isolated',observationStore:reopened,sourceUnchanged:async()=>unchanged})
     expect(await after.read(binding,sample,candidate.metricBasis,command)).toMatchObject({binding,elapsedMs:42,sample:{sampleIndex:2,samplePath:''}})
@@ -395,7 +414,6 @@ describe('OptimStreamObservationStore', () => {
     // Forecast is committed before either new physical slot exists.
     const aggregateScope=scopeForWindows([{startSeconds:4,durationSeconds:1},window],'forecast-tuning')
     const diagnosticScope=optimStreamMeasurementKey(['fixture-ordinary-forecast'])
-    const {candidateEncodingKey}=await import('@main/services/MeasuredOptimizationPolicy')
     const {optimStreamCommandFingerprint}=await import('@main/services/transcoding/OptimStreamSourceIdentity.mjs')
     const {summarizeFrameScores}=await import('@main/services/transcoding/SamplePanelResponse')
     const point={...sample,quality:sample.quality+2},forecastCommand=[...command,'-cq','20']
@@ -529,7 +547,6 @@ describe('OptimStreamObservationStore', () => {
     expect(await restartStore.readTuningWindow(scopeForWindows([{startSeconds:4,durationSeconds:1}],'tuning-window-v1'),secondBinding,fresh,candidate.metricBasis,'isolated',command)).toBeDefined()
     expect((await restartStore.readExact(scopeForWindows([{startSeconds:4,durationSeconds:1},window],'tuning'),[sample],candidate.metricBasis,'isolated',undefined,()=>command)).measurements).toEqual([])
     // Pair the actual stored physical receipts; no new native probe or cost is invented.
-    const {candidateFamilyKey,isComparableOptimStreamObservation}=await import('@main/services/MeasuredOptimizationPolicy')
     const {sameTuningWindowBinding}=await import('@main/services/transcoding/SamplePanelResponse')
     const {finitePanelBounds,isFinitePanelBounds}=await import('@main/services/transcoding/MeasuredSamplePlan')
     const {createNestedFidelityProgression,selectRecommendationAction,summarizeMeasuredActionDomain}=await import('@main/services/OptimStreamRecommendationSet.mjs')

@@ -351,6 +351,13 @@ export function selectedPanelPrimaryUpperBound(samples: readonly (Pick<WeightedP
   return { vmafMean: Math.min(100,optimistic.mean), vmafP5: optimistic.percentile() }
 }
 
+/** One exact primary-gate rejection contract for live and restored prefixes. */
+export function selectedPanelPrimaryRejection(upper:{vmafMean:number;vmafP5:number}|undefined,
+  gates:readonly {vmafMean:number;vmafP5:number}[]):string|undefined {
+  if(upper&&gates.length&&gates.every(gate=>upper.vmafMean<gate.vmafMean||upper.vmafP5<gate.vmafP5))
+    return 'Selected tuning panel cannot reach any configured primary quality gate even with perfect remaining scores'
+}
+
 /** Deterministic missing-mass envelope for the declared planned-duration
  * slot population. It does not bound a whole title or the unknown actual
  * duration-weighted population. Never assume the unobserved slots are IID. */

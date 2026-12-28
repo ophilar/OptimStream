@@ -2778,9 +2778,11 @@ function boundaryFidelityBrackets(rows, options, candidateFamilyKey) {
  * a priced action. Historical opportunity rates remain diagnostic only. */
 export function selectRecommendationAction({probe, refinements=[], qualification=[], modelRefinement=[], cold=[], remainingSeconds=Infinity, allowColdLearning=true}) {
   const fits=a=>a&&Number.isFinite(a.costSeconds)&&a.costSeconds>0&&a.costSeconds<=remainingSeconds
-  const priced=a=>fits(a)&&Number.isFinite(a.gainPerSecond)&&a.gainPerSecond>0
+  const logRate=a=>Number.isFinite(a?.logGainPerSecond)?a.logGainPerSecond:
+    Number.isFinite(a?.gainPerSecond)&&a.gainPerSecond>0?Math.log(a.gainPerSecond):undefined
+  const priced=a=>fits(a)&&logRate(a)!==undefined
   const best=[probe,...refinements,...qualification,...modelRefinement].filter(priced)
-    .sort((a,b)=>b.gainPerSecond-a.gainPerSecond)[0]
+    .sort((a,b)=>a.logGainPerSecond!==undefined||b.logGainPerSecond!==undefined?logRate(b)-logRate(a):b.gainPerSecond-a.gainPerSecond)[0]
   if(best)return best
   if(!allowColdLearning)return undefined
   // An exact observed size bracket defines missing constraint evidence,

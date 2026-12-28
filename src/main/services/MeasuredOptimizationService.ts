@@ -35,7 +35,7 @@ import { isNativeGrainControl } from './transcoding/OptimizationEncoderPolicy'
 import { independentValidationPlan, COMPLETED_OUTPUT_VALIDATION_POSITIONS } from './OptimizationFinalistValidation.mjs'
 import { uncalibratedQualityReviewBand } from './OptimizationMetricContract.mjs'
 import { optimizationQualityReviewPolicyFor } from '../config/OptimizationQualityReviewPolicy.mjs'
-import { planMeasuredSampleWindows, planTuningWindows, planNextRefinedTuningWindows, planExpandedTuningWindows, resolveMeasuredSampleWindows, parseContentWindowFeatures, stratifyContentPanel, summarizeSourceContent, selectedPanelPrimaryUpperBound, type SampleWindow, type SampleWindowPlanRequest, type TuningWindowPlanner } from './transcoding/MeasuredSamplePlan'
+import { planMeasuredSampleWindows, planTuningWindows, planNextRefinedTuningWindows, planExpandedTuningWindows, resolveMeasuredSampleWindows, parseContentWindowFeatures, stratifyContentPanel, summarizeSourceContent, selectedPanelPrimaryUpperBound, selectedPanelPrimaryRejection, type SampleWindow, type SampleWindowPlanRequest, type TuningWindowPlanner } from './transcoding/MeasuredSamplePlan'
 export { planMeasuredSampleWindows, summarizeStratifiedPanel, finitePanelBounds, isFinitePanelBounds, type SampleWindow } from './transcoding/MeasuredSamplePlan'
 export { CandidateMeasurementError }
 
@@ -2024,8 +2024,7 @@ export class MeasuredOptimizationService {
           if (!qualityRejectedReason && !playbackBlockers.size && selectedPanelQuality && selectedPanelQuality.gates.length &&
               verifiedStrictWindows === candidateSamples.length && candidateSamples.length < starts.length) {
             const upper = selectedPanelPrimaryUpperBound(candidateSamples,sourceSamples.map(s => s.durationSeconds),selectedPanelQuality.inclusionProbabilities)
-            if (upper && selectedPanelQuality.gates.every(gate => upper.vmafMean < gate.vmafMean || upper.vmafP5 < gate.vmafP5))
-              qualityRejectedReason = 'Selected tuning panel cannot reach any configured primary quality gate even with perfect remaining scores'
+            qualityRejectedReason = selectedPanelPrimaryRejection(upper,selectedPanelQuality.gates)
           }
           if (playbackBlockers.size || qualityRejectedReason) {
             this.environment.log?.info('[MeasuredOptimization]', `stage=candidate-rejected encoder=${candidate.encoder} preset=${candidate.preset} quality=${candidate.quality} measuredSamples=${candidateSamples.length}/${starts.length} reason=${qualityRejectedReason ?? [...playbackBlockers].join('; ')}`)

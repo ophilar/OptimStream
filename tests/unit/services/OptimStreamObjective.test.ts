@@ -3,7 +3,7 @@ import { gaussianAxisIntegral } from '@fluxcommon/optimization'
 import * as recommendations from '@main/services/OptimStreamRecommendationSet.mjs'
 import { nextOptimStreamProbeAsync, candidateEncodingKey, candidateDeviceKey, candidateFamilyKey, isComparableOptimStreamObservation, sameOptimizationMetricContract, countResolvedOptimizationCoordinates, createOptimStreamRecommendationAdmission } from '@main/services/MeasuredOptimizationPolicy'
 import { logBoundedExpectedImprovement } from '@fluxcommon/optimization'
-import { optimStreamObjectiveSteps, solveOptimStreamProbe, boundedQualityImprovement, createOptimStreamPosteriorCache, softCompressionSlope, logNormalCdf, lowerBoundGaussianUpdate, calibratedAdaptiveParetoGap, titleLaneQualityPrior, strictLogRateFeasibilityProbability } from '@main/services/OptimStreamObjective'
+import { optimStreamObjectiveSteps, solveOptimStreamProbe, boundedQualityImprovement, createOptimStreamPosteriorCache, softCompressionSlope, logNormalCdf, lowerBoundGaussianUpdate, calibratedAdaptiveParetoGap, titleLaneQualityPrior, strictLogRateFeasibilityProbability, screeningSurvivalTarget } from '@main/services/OptimStreamObjective'
 import { createOptimizationSolver } from '@main/services/OptimizationSolver'
 import type { CandidateEncodingParameters, MeasuredCandidate, MeasuredCandidateSample } from '@main/services/MeasuredOptimizationPolicy'
 import { sameTuningWindowBinding, sameFrozenPanelBase } from '@main/services/transcoding/SamplePanelResponse'
@@ -18,6 +18,18 @@ const measured = (p: CandidateEncodingParameters, overrides: Partial<MeasuredCan
 })
 
 describe('objective-driven OptimStream proposals', () => {
+  it('the screening scalar exactly matches the union of primary gates, including equality',()=>{
+    for(const gates of [[{vmafMean:97,vmafP5:95}],[{vmafMean:95,vmafP5:92},{vmafMean:93,vmafP5:88}]]){
+      for(const mean of [0,88,92,93,95,97,100])for(const p5 of [0,87,88,92,95,100]){
+        const target=screeningSurvivalTarget(mean,p5,gates)!
+        expect(target.value).toBeGreaterThanOrEqual(0);expect(target.value).toBeLessThanOrEqual(1)
+        expect(target.value>=target.threshold).toBe(gates.some(g=>mean>=g.vmafMean&&p5>=g.vmafP5))
+      }
+    }
+    expect(screeningSurvivalTarget(Infinity,95,[{vmafMean:95,vmafP5:92}])).toBeUndefined()
+    expect(screeningSurvivalTarget(95,92,[])).toBeUndefined()
+  })
+
   it.each(['identity', 'survival', 'inverse-exp'] as const)(
     'matches independent numerical integration of the %s posterior utility', transform => {
       for (const [mean, sd] of [[0, 1], [-2, .3], [2, .7], [0, 0]]) {

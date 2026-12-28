@@ -259,6 +259,30 @@ describe('OptimStream search catalogue', () => {
       expect(pending.size).toBe(0)
     }
   })
+  it('uses observed screening quality rather than timing-only midpoint selection and keeps final utility separate',async()=>{
+    const lane=(gpuId:string,quality:number):CandidateEncodingParameters=>({encoder:'nvenc_av1',gpuId,preset:'p1',quality,measuredBitDepth:10})
+    const a=[lane('gpu-a',20),lane('gpu-a',40)],b=[lane('gpu-b',20),lane('gpu-b',40)],seeds=[...a,...b]
+    const candidates=[lane('gpu-a',15),lane('gpu-b',15)]
+    const attempted=new Set(seeds.map(candidateEncodingKey))
+    const rejected:MeasuredCandidate[]=seeds.map(point=>({...point,outputBytes:50,sampledDurationSeconds:1,encodingDurationMs:1000,
+      vmafMean:85,vmafP5:78,cambiMean:0,incompleteMeasurement:true,qualityRejectedReason:'weighted panel impossible'}))
+    const gates=[{vmafMean:95,vmafP5:92},{vmafMean:93,vmafP5:88}]
+    const run=async(preferred:string,bounded:boolean)=>{
+      let decision:Parameters<NonNullable<NonNullable<Parameters<typeof nextOptimStreamProbeAsync>[4]>['onDecision']>>[0]|undefined
+      const point=await nextOptimStreamProbeAsync(undefined,[...seeds,...candidates],rejected,attempted,{
+        maximumOutputBytesPerSecond:100,...(bounded?{timeBudget:{remainingMs:300000,enforceDispatchFit:true}}:{}),onDecision:x=>{decision=x},
+        feasibilityPolicy:{history:[],recommendationAcquisition:true,recommendationSource:{sourceRate:100,retainedRate:0},
+          economics:{sourceDurationSeconds:180},tuningWindowCosts:{observations:()=>seeds.map(point=>({point,elapsedMs:1000,durationSeconds:1})),
+            remainingSeconds:()=>3,isPending:()=>false,screening:{gates,windowSeconds:()=>1,observations:()=>seeds.map(point=>({point,
+              upperMean:point.gpuId===preferred?92:82,upperP5:(point.gpuId===preferred?86:72)-(point.quality-20)/10,elapsedMs:1000,durationSeconds:1}))}}}})
+      expect(decision?.acquisitionScope?.stage).toBe('screening')
+      expect(decision?.screeningAcquisition?.logSurvivalPerSecond).toBeTypeOf('number')
+      expect(decision?.priority).toBeUndefined();expect(decision?.prediction).toBeUndefined();expect(decision?.economicStop).toBeUndefined()
+      return point
+    }
+    for(const bounded of [true,false]){expect(await run('gpu-a',bounded)).toEqual(candidates[0]);expect(await run('gpu-b',bounded)).toEqual(candidates[1])}
+  })
+
   it('continues cold acquisition after every initial weighted-panel seed is definitively rejected', async () => {
     const seeds: CandidateEncodingParameters[] = [
       {encoder:'qsv_h265',gpuId:'gpu-a',preset:'veryfast',quality:16,measuredBitDepth:8},

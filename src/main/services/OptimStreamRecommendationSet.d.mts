@@ -267,7 +267,7 @@ export function createNestedFidelityProgression(options: {
   },candidateFamilyKey:(row:import('./MeasuredOptimizationPolicy').CandidateEncodingParameters)=>string):
     import('./OptimStreamObjective').MeasuredBoundaryCoverageBracket[]
 }
-export function selectRecommendationAction<T extends {kind:string;costSeconds?:number;gainPerSecond?:number;pairSupport?:number}>(options: {
+export function selectRecommendationAction<T extends {kind:string;costSeconds?:number;gainPerSecond?:number;logGainPerSecond?:number;pairSupport?:number}>(options: {
   probe?: T; refinements?: readonly T[]; qualification?: readonly T[]; modelRefinement?: readonly T[];
   cold?: readonly T[]; remainingSeconds?:number; allowColdLearning?:boolean
 }): T | undefined

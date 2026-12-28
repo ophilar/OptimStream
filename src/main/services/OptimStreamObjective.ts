@@ -213,6 +213,7 @@ export type OptimStreamFeasibilityPolicy = {
     observations(): Iterable<{point: CandidateEncodingParameters; elapsedMs: number; durationSeconds: number}>
     remainingSeconds(key: string): number | undefined
     isPending(key: string): boolean
+    screening?: { gates: readonly PrimaryQualityGate[]; windowSeconds(): number | undefined; observations(): Iterable<{point: CandidateEncodingParameters; upperMean: number; upperP5: number; elapsedMs: number; durationSeconds: number}> }
   }
   /** Actual matched same-family unresolved size brackets; only for ordinary first-admission coverage. */
   boundaryCoverageBrackets?: (rows:readonly MeasuredCandidate[])=>readonly MeasuredBoundaryCoverageBracket[]
@@ -221,6 +222,8 @@ export type OptimStreamFeasibilityPolicy = {
   unsupportedKeys?: ReadonlySet<string>
   /** Exact resolved coordinates, including partial quality rejection proofs; not comparable observations. */
   resolvedCoordinateKeys?: ReadonlySet<string>
+  /** Explicit primary-quality screening discovery; never compare its acquisition with terminal utility. */
+  screeningDiscovery?: boolean
   /** Initial hardware coverage: rank the restricted seed domain, never stop globally. */
   coverageOnly?: boolean
   /** A restricted nomination can defer out-of-scope forecasts after finding a real quality blocker. */
@@ -699,10 +702,76 @@ function* learnedHierarchicalChannel(rows: HierarchicalRow[], channel: 'rate' | 
   return yield* fitHierarchicalChannel(rows, channel, parameters, prior)
 }
 
-type HierarchicalPrediction = { point: CandidateEncodingParameters; gainPerSecond?: number;
+type HierarchicalPrediction = { point: CandidateEncodingParameters; gainPerSecond?: number; screeningAcquisition?: ScreeningAcquisition;
   completionProbability?: number; expectedProbeMs?: number; prediction?: OptimStreamProbePrediction;
   coverageBootstrap?: true;
   exploration?: { candidatesEvaluated: number; positiveGainFraction: number; largestExpectedGainPerSecond: number | null } }
+
+/** Shift the exact union-of-primary-gates margin into the existing bounded
+ * quality channel. This target is screening survival, never panel quality. */
+export function screeningSurvivalTarget(upperMean:number,upperP5:number,gates:readonly PrimaryQualityGate[]) {
+  if(![upperMean,upperP5].every(x=>Number.isFinite(x)&&x>=0&&x<=100)||!gates.length||
+    gates.some(g=>![g.vmafMean,g.vmafP5].every(x=>Number.isFinite(x)&&x>=0&&x<=100)))return undefined
+  const B=Math.min(...gates.map(g=>Math.max(g.vmafMean,g.vmafP5)))
+  const M=Math.max(...gates.map(g=>Math.min(upperMean-g.vmafMean,upperP5-g.vmafP5)))
+  return {value:(M+B)/100,threshold:B/100}
+}
+
+type ScreeningAcquisition={survivalProbability:number;survivalPerSecond:number;logSurvivalProbability:number;logSurvivalPerSecond:number}
+type ScreeningEvidence=NonNullable<NonNullable<OptimStreamFeasibilityPolicy['tuningWindowCosts']>['screening']>
+
+/** In the pre-admission phase only, price a first-window examination using
+ * the existing bounded quality and log-time hierarchical channels. */
+function* screeningAcquisitionSteps(candidates:readonly CandidateEncodingParameters[],screening:ScreeningEvidence,
+  coordinate:(point:CandidateEncodingParameters)=>Coordinate,budget:OptimStreamTimeBudget|undefined,cache:OptimStreamPosteriorCache,
+  decisionDeadline:number):Generator<void,HierarchicalPrediction|undefined>{
+  const seconds=screening.windowSeconds()
+  if(seconds===undefined||!Number.isFinite(seconds)||seconds<=0)return
+  const groups=new Map<string,{quality:HierarchicalRow[];time:HierarchicalRow[]}>(),seen=new Set<string>()
+  const current=(point:CandidateEncodingParameters):SourceCoordinate=>({coordinate:coordinate(point),source:'',logCapRatio:0})
+  let threshold:number|undefined
+  for(const row of screening.observations()){
+    yield
+    const target=screeningSurvivalTarget(row.upperMean,row.upperP5,screening.gates)
+    if(!target||row.durationSeconds!==seconds||!Number.isFinite(row.elapsedMs)||row.elapsedMs<=0)continue
+    const key=candidateEncodingKey(row.point)
+    if(seen.has(key))throw new Error('Duplicate first-window screening observation')
+    seen.add(key);threshold=target.threshold
+    const lane=conditionalModelLaneKey(row.point),group=groups.get(lane)??{quality:[],time:[]},x=current(row.point)
+    group.quality.push({...x,value:target.value});group.time.push({...x,value:Math.log(row.elapsedMs/1000)})
+    groups.set(lane,group)
+  }
+  if(threshold===undefined)return
+  type Models={quality:HierarchicalFit;cost:HierarchicalFit}
+  const fits=new Map<string,Models>()
+  let best: {kind:'probe'; point:CandidateEncodingParameters;costSeconds:number;logGainPerSecond:number;logProbability:number}|undefined
+  for(const point of candidates){
+    yield
+    if(performance.now()>=decisionDeadline)return
+    if(seen.has(candidateEncodingKey(point)))continue
+    const lane=conditionalModelLaneKey(point),group=groups.get(lane)
+    if(!group)continue
+    let fit=fits.get(lane)
+    if(!fit){
+      const prior=titleLaneQualityPrior([...groups].filter(([key])=>key!==lane).map(([,g])=>g.quality.map(row=>row.value)))
+      fit={quality:yield* learnedHierarchicalChannel(group.quality,'quality',cache,prior),cost:yield* learnedHierarchicalChannel(group.time,'time',cache)}
+      fits.set(lane,fit)
+    }
+    const x=current(point),q=fit.quality.predict(x),cost=fit.cost.predict(x)
+    if(![q.mean,q.sd,cost.mean,cost.sd].every(Number.isFinite)||q.sd<0||cost.sd<0)continue
+    const logProbability=q.sd===0?(q.mean>=threshold?0:-Infinity):logNormalCdf((q.mean-threshold)/q.sd)
+    const logCost=cost.mean+cost.sd**2/2,costSeconds=Math.exp(logCost)
+    const remainingMs=Math.min(Math.max(0,decisionDeadline-performance.now()),availableOptimStreamProbeMs(point,budget))
+    if(!Number.isFinite(costSeconds)||costSeconds<=0||costSeconds*1000>remainingMs){budget?.onPredictedNoFit?.();continue}
+    const logGainPerSecond=logProbability-logCost
+    if(!Number.isFinite(logGainPerSecond))continue
+    if(!best||logGainPerSecond>best.logGainPerSecond)best={kind:'probe',point,costSeconds,logGainPerSecond,logProbability}
+  }
+  const selected=selectRecommendationAction({probe:best,remainingSeconds:Math.max(0,(decisionDeadline-performance.now())/1000),allowColdLearning:false})
+  if(selected)return {point:selected.point,expectedProbeMs:selected.costSeconds*1000,screeningAcquisition:{
+    survivalProbability:Math.exp(selected.logProbability),survivalPerSecond:Math.exp(selected.logGainPerSecond),
+    logSurvivalProbability:selected.logProbability,logSurvivalPerSecond:selected.logGainPerSecond}}
+}
 
 function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParameters[],
   measured: readonly Observation[], bounds: readonly OptimStreamSizeLowerBound[],
@@ -2217,7 +2286,7 @@ export function* optimStreamObjectiveSteps(
   posteriorCache = createOptimStreamPosteriorCache(),
   sizeLowerBounds: readonly OptimStreamSizeLowerBound[] = [],
   feasibilityPolicy?: OptimStreamFeasibilityPolicy,
-): Generator<void, { point: CandidateEncodingParameters; gainPerSecond?: number; completionProbability?: number; expectedProbeMs?: number; prediction?: OptimStreamProbePrediction; coverageBootstrap?: true; exploration?: { candidatesEvaluated: number; positiveGainFraction: number; largestExpectedGainPerSecond: number | null } } | undefined> {
+): Generator<void, HierarchicalPrediction | undefined> {
   // Exhausting new coordinates does not exhaust the joint action domain.
   // The coordinator still needs the frozen measured utility and coverage.
   if ((!pending.length && !feasibilityPolicy?.jointActionAcquisition) || budget && !(budget.remainingMs > 0)) return undefined
@@ -2242,6 +2311,8 @@ export function* optimStreamObjectiveSteps(
       categorical: [point.encoder, point.gpuId, point.preset, point.measuredBitDepth, point.measuredRateControlMode],
       controls: new Set(point.measuredEncoderControl?.split('+')) }
   }
+  if(feasibilityPolicy?.screeningDiscovery&&feasibilityPolicy.tuningWindowCosts?.screening)
+    return yield* screeningAcquisitionSteps(candidates,feasibilityPolicy.tuningWindowCosts.screening,coordinate,budget,posteriorCache,decisionDeadline)
   // The production policy uses one hierarchical posterior. Keep the
   // original objective only for explicit comparison/replay callers.
   if (feasibilityPolicy && byteRateCap !== undefined && Number.isFinite(byteRateCap) && byteRateCap > 0) {

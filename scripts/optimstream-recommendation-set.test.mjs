@@ -4004,3 +4004,11 @@ test('prospective expansion preserves a fully cached panel and prices only the n
   assert.equal(prospectiveFinalistReserveAdmission({roles:[cached],prospective:[fresh],windows,
     remainingMs:999,dispatchMs:1_000,retainedMs:0,options}).status,'defer-to-finalists')
 })
+
+
+test('ranks priced log survival tails without converting them to an underflowed zero',()=>{
+  const lower={kind:'probe',costSeconds:1,logGainPerSecond:-1001}
+  const higher={kind:'probe',costSeconds:2,logGainPerSecond:-1000}
+  assert.equal(selectRecommendationAction({probe:lower,refinements:[higher],allowColdLearning:false}),higher)
+  assert.equal(selectRecommendationAction({probe:lower,refinements:[higher],remainingSeconds:1,allowColdLearning:false}),lower)
+})

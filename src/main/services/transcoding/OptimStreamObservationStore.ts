@@ -696,13 +696,14 @@ export function createOptimStreamObservationStore(directory: string, options: Op
   }
   /** Hydrate only one currently prepared physical slot, not unrelated title history. */
   const readTuningWindows = async (identity: string, binding: TuningWindowBinding, metricBasis: OptimizationMetricBasis,
-    timingMode: NonNullable<OptimStreamObservation['timingMode']>, commandFor: (point: CandidateEncodingParameters) => readonly string[] | undefined) => {
+    timingMode: NonNullable<OptimStreamObservation['timingMode']>, commandFor: (point: CandidateEncodingParameters) => readonly string[] | undefined,
+    screeningBound?: (receipt:TuningWindowReceipt)=>{upperMean:number;upperP5:number;qualityRejectedReason?:string}|undefined) => {
     if (!validTuningWindowBinding(binding)) throw new Error('Invalid tuning window binding')
     assertIdentity(identity)
     // Stream only this indexed physical identity/timing. Validate each full
     // receipt once, retain only the immutable timing projection for hydration.
     return withDatabase(db => {
-      const hits: {binding:TuningWindowBinding;candidateKey:string;elapsedMs:number}[] = []
+      const hits: {binding:TuningWindowBinding;candidateKey:string;elapsedMs:number;screening?:{upperMean:number;upperP5:number};rejectedCandidate?:MeasuredCandidate}[] = []
       const rows=db.prepare<[string,string],{payload:string}>(`SELECT payload FROM observations
         WHERE identity=? AND json_extract(payload,'$.timingMode')=? AND json_type(payload,'$.tuningWindow')='object'`).iterate(identity,timingMode)
       for (const {payload} of rows) {
@@ -711,7 +712,11 @@ export function createOptimStreamObservationStore(directory: string, options: Op
         const command=commandFor(row.candidate)
         if(!command||!optimStreamObservationMatches(row.commandFingerprint,command))continue
         const receipt=restoreTuningWindow(row,binding,metricBasis)
-        hits.push({binding:receipt.binding,candidateKey:candidateEncodingKey(row.candidate),elapsedMs:receipt.elapsedMs})
+        const screening=screeningBound?.(receipt)
+        hits.push({binding:receipt.binding,candidateKey:candidateEncodingKey(row.candidate),elapsedMs:receipt.elapsedMs,
+          ...(screening?{screening:{upperMean:screening.upperMean,upperP5:screening.upperP5}}:{}),
+          ...(screening?.qualityRejectedReason?{rejectedCandidate:{...row.candidate,incompleteMeasurement:true,
+            qualityRejectedReason:screening.qualityRejectedReason,stratifiedPanelEvidence:null}}:{})})
       }
       return hits
     })
