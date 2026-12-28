@@ -2780,7 +2780,7 @@ function boundaryFidelityBrackets(rows, options, candidateFamilyKey) {
 /** Select only comparable positive-value discretionary actions. Initial
  * solver/coverage probes are unresolved observations, not a substitute for
  * a priced action. Historical opportunity rates remain diagnostic only. */
-export function selectRecommendationAction({probe, refinements=[], qualification=[], modelRefinement=[], cold=[], remainingSeconds=Infinity, allowColdLearning=true}) {
+export function selectRecommendationAction({probe, refinements=[], qualification=[], modelRefinement=[], cold=[], remainingSeconds=Infinity}) {
   const fits=a=>a&&Number.isFinite(a.costSeconds)&&a.costSeconds>0&&a.costSeconds<=remainingSeconds
   const logRate=a=>Number.isFinite(a?.logGainPerSecond)?a.logGainPerSecond:
     Number.isFinite(a?.gainPerSecond)&&a.gainPerSecond>0?Math.log(a.gainPerSecond):undefined
@@ -2788,7 +2788,6 @@ export function selectRecommendationAction({probe, refinements=[], qualification
   const best=[probe,...refinements,...qualification,...modelRefinement].filter(priced)
     .sort((a,b)=>a.logGainPerSecond!==undefined||b.logGainPerSecond!==undefined?logRate(b)-logRate(a):b.gainPerSecond-a.gainPerSecond)[0]
   if(best)return best
-  if(!allowColdLearning)return undefined
   // An exact observed size bracket defines missing constraint evidence,
   // but cannot displace a priced action. Ordinary uncovered lanes do not
   // override the solver's actual initial nomination on cost alone.

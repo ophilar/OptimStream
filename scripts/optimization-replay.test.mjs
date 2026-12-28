@@ -1267,14 +1267,12 @@ test('audit acquisition progress reports only compact pricing and selection evid
 
 test('completed selector preserves an affordable nomination before any finalist seal',async()=>{
   const {selectRecommendationAction}=await import('../src/main/services/OptimStreamRecommendationSet.mjs')
-  const {finalistReentryAction}=await import('../src/main/services/OptimizationFinalistValidation.mjs')
   const qualificationDomain={pending:1,priced:0}
   const probe={kind:'probe',costSeconds:10}
   const unknownRefinement={kind:'refine',costSeconds:4}
   const selectedProbe=selectRecommendationAction({probe,refinements:[unknownRefinement]})
   const disposition=recommendationDispatchDisposition(selectedProbe,probe)
   assert.equal(disposition,'probe')
-  assert.equal(finalistReentryAction(undefined,disposition,false),'probe')
   assert.equal(auditAcquisitionProgress({qualificationDomain,eligible:0,probe,choice:selectedProbe}).selected.kind,disposition)
   const initial=selectRecommendationAction({probe})
   assert.equal(recommendationDispatchDisposition(initial,probe),'probe')
@@ -3552,7 +3550,6 @@ test('coordinator passes missing costs to the cold selector as absent, not NaN',
   const probe=recommendationProbe(decision,undefined)
   assert.equal(probe.costSeconds,undefined)
   assert.equal(selectRecommendationAction({probe,remainingSeconds:329}),probe)
-  assert.equal(selectRecommendationAction({probe,remainingSeconds:329,allowColdLearning:false}),undefined)
   const priced=recommendationProbe({...decision,expectedProbeMs:7000},.01)
   assert.equal(priced.costSeconds,7)
   assert.equal(selectRecommendationAction({probe:priced,remainingSeconds:329}),priced)
@@ -3565,13 +3562,13 @@ test('historical title rate does not suppress an affordable positive probe',asyn
   const {selectRecommendationAction}=await import('../src/main/services/OptimStreamRecommendationSet.mjs')
   const probe={kind:'probe',costSeconds:8.69,gainPerSecond:.0070698}
   const historicalTitleRate=.0115691
-  const selected=selectRecommendationAction({probe,remainingSeconds:567,allowColdLearning:false})
+  const selected=selectRecommendationAction({probe,remainingSeconds:567})
   assert.equal(selected,probe)
   assert.ok(historicalTitleRate>probe.gainPerSecond)
 })
 
 test('qualified independent staged panel finalizes before optional reserve reentry',async()=>{
-  const {recycleProgressiveAuditReserve,finalistReentryAction,hasSealedFinalistPanel}=await import('../src/main/services/OptimizationFinalistValidation.mjs')
+  const {recycleProgressiveAuditReserve,hasSealedFinalistPanel}=await import('../src/main/services/OptimizationFinalistValidation.mjs')
   const {selectRecommendationAction}=await import('../src/main/services/OptimStreamRecommendationSet.mjs')
   const {evaluateAuditedStagingApproval}=await import('./optimstream-adaptive-calibration.mjs')
   const budget=createOptimizationTimeBudget(600000,{evidenceDrivenReserve:true})
@@ -3615,69 +3612,16 @@ test('qualified independent staged panel finalizes before optional reserve reent
     cachedCycles++
     assert.equal(cached.searchSignal,originalSignal)
     assert.equal(cached.totalDeadline,originalDeadline)
-    assert.equal(selectRecommendationAction({probe,remainingSeconds:581.453,allowColdLearning:!hasSealedFinalistPanel(previous)}),probe)
-    assert.equal(finalistReentryAction(previous,false,false),false)
-    assert.equal(finalistReentryAction(previous,'defer-to-finalists',false),'defer-to-finalists')
+    assert.equal(selectRecommendationAction({probe,remainingSeconds:581.453}),probe)
     return previous // no new audit evidence cannot trigger another cache-only cycle
   })
   assert.equal(cachedCycles,1);assert.equal(cachedResult,rejected)
   const sealed={...state,sealedReceipts:panel.set.keys.map(candidateKey=>({candidateKey}))}
   assert.equal(hasSealedFinalistPanel(sealed),true)
-  assert.equal(finalistReentryAction(sealed,false,false),'return-audited-finalists')
-  assert.equal(finalistReentryAction(sealed,false,true),false)
-  assert.equal(finalistReentryAction(sealed,'defer-to-finalists',false),'return-audited-finalists')
-  assert.equal(finalistReentryAction(sealed,true,false),true)
-  // Actual SEARCH103 Parasite: one sealed lower-tier row; 567.417 s left,
-  // ordinary first-high admission pending quote 3.666488 s, gain/probability
-  // unavailable. Optional comparable recourse has no price, but the regular
-  // engine nomination does. Do not mistake the lower-tier seal for high.
   const lowerOnly={...sealed,panel:{...panel,set:{keys:['candidate-a']}},
     stagingApproval:{...approval,keys:['candidate-a']},
     sealedReceipts:[{candidateKey:'candidate-a',recommendationTier:'space-saver'}]}
-  const firstAdmission={decision:{reason:'objective-coverage',recommendationPhase:{firstAdmissibleDiscovery:{evaluated:0,boundedNumericalOmissions:0,unpriced:3342}}},
-    nomination:{points:[{encoder:'nvenc_h265'}],dispatchEstimates:[3666.488033241724]}}
   assert.equal(hasSealedFinalistPanel(lowerOnly),true)
-  assert.equal(finalistReentryAction(lowerOnly,false,false,firstAdmission),false)
-  assert.equal(finalistReentryAction(lowerOnly,'defer-to-finalists',false,firstAdmission),'return-audited-finalists')
-  assert.equal(finalistReentryAction(sealed,false,false,firstAdmission),'return-audited-finalists')
-  const mixed={...sealed,sealedReceipts:[{candidateKey:'candidate-a',recommendationTier:'space-saver'},{candidateKey:'candidate-b'}]}
-  assert.equal(finalistReentryAction(mixed,false,false,firstAdmission),'return-audited-finalists')
-  for(const input of [
-    {...firstAdmission,decision:{reason:'objective-no-time-fit',recommendationPhase:firstAdmission.decision.recommendationPhase}},
-    {...firstAdmission,decision:{reason:'objective-coverage'}},
-    {...firstAdmission,nomination:{points:[],dispatchEstimates:[]}},
-    {...firstAdmission,nomination:{...firstAdmission.nomination,dispatchEstimates:[undefined]}},
-    {...firstAdmission,nomination:{...firstAdmission.nomination,dispatchEstimates:[]}},
-  ])assert.equal(finalistReentryAction(lowerOnly,false,false,input),'return-audited-finalists')
-  // Actual SEARCH105 warm trace: rejected high remains valid tuning evidence,
-  // so firstAdmissibleDiscovery is absent; lower-only seal, 2/5 observed lanes,
-  // existing selected pending proposal quoted 3.8817345 s. This fixture uses
-  // representative exact candidate identity (the progress trace omits it).
-  const point={encoder:'nvenc_h265',gpuId:'fixture-gpu',preset:'p1',quality:32,measuredBitDepth:8}
-  const coverage={decision:{reason:'objective-coverage',point,acquisitionScope:{stage:'control-contrast',
-    observationalCoverage:{admittedHardwareLanes:5,observedHardwareLanes:2,pendingUnobservedLanes:3,selectedPending:true}}},
-    nomination:{points:[{...point}],dispatchEstimates:[3881.7345103812033]}}
-  const screening={decision:{reason:'objective-improvement',point,acquisitionScope:{stage:'unrestricted'},
-    terminalAcquisitionBound:{gainPerSecondUpper:.02,logGainPerSecondUpper:Math.log(.02),logSurvivalProbability:Math.log(.25),nextActionSeconds:3.8817345103812033,survivalProbability:.25,optimisticGainUpper:.07763469020762407,continuationCostKnown:false}},nomination:{points:[point],dispatchEstimates:[3881.7345103812033]}}
-  assert.equal(finalistReentryAction(lowerOnly,false,false,screening),false)
-  assert.equal(finalistReentryAction(sealed,false,false,screening),false)
-  assert.equal(finalistReentryAction(lowerOnly,false,false,{...screening,nomination:{points:[point],dispatchEstimates:[undefined]}}),'return-audited-finalists')
-  assert.equal(finalistReentryAction(lowerOnly,false,false,coverage),false)
-  assert.equal(finalistReentryAction(lowerOnly,'defer-to-finalists',false,coverage),'return-audited-finalists')
-  assert.equal(finalistReentryAction(sealed,false,false,coverage),'return-audited-finalists')
-  assert.equal(finalistReentryAction(mixed,false,false,coverage),'return-audited-finalists')
-  for(const input of [
-    {...coverage,decision:{...coverage.decision,reason:'objective-no-time-fit'}},
-    {...coverage,decision:{...coverage.decision,reason:'objective-improvement'}},
-    {...coverage,decision:{...coverage.decision,point:undefined}},
-    {...coverage,decision:{...coverage.decision,acquisitionScope:{...coverage.decision.acquisitionScope,
-      observationalCoverage:{...coverage.decision.acquisitionScope.observationalCoverage,selectedPending:undefined}}}},
-    {...coverage,nomination:{points:[{...point,quality:33}],dispatchEstimates:coverage.nomination.dispatchEstimates}},
-    {...coverage,nomination:{points:[],dispatchEstimates:[]}},
-    {...coverage,nomination:{points:coverage.nomination.points,dispatchEstimates:[undefined]}},
-    {...coverage,nomination:{points:coverage.nomination.points,dispatchEstimates:[0]}},
-    {...coverage,nomination:{points:coverage.nomination.points,dispatchEstimates:[]}},
-  ])assert.equal(finalistReentryAction(lowerOnly,false,false,input),'return-audited-finalists')
   const lowerBudget=createOptimizationTimeBudget(600000,{evidenceDrivenReserve:true})
   lowerBudget.reserveForFinalists(38517)
   const lowerDeadline=lowerBudget.totalDeadline
@@ -3686,8 +3630,6 @@ test('qualified independent staged panel finalizes before optional reserve reent
     lowerCycles++
     assert.equal(previous,lowerOnly)
     assert.equal(lowerBudget.totalDeadline,lowerDeadline)
-    assert.equal(finalistReentryAction(previous,false,false,firstAdmission),false)
-    assert.equal(finalistReentryAction(previous,false,false,coverage),false)
     // An operationally interrupted continuation that settled no new audit
     // keeps its previous receipt and cannot recycle the cached panel again.
     return {...previous,blockedByReserve:true,retainedCompletedPanel:true}
@@ -3722,15 +3664,14 @@ test('sealed staged results may resume the original reserve but are not replaced
   }
   const better=state(0.3,{keys:['a','b','c']})
   assert.equal(retainCompletedFinalistPanel(prior,better,3).panel,prior.panel) // no second comparator outside the canonical union
-  // Actual acquisition authority declines unpriced, nonpositive and
-  // unaffordable optional work with cold learning disabled.
+  // The selector admits an unpriced bounded probe; it declines nonpositive
+  // and unaffordable actions without inventing a value or cost.
   const {selectRecommendationAction}=await import('../src/main/services/OptimStreamRecommendationSet.mjs')
-  for(const probe of [{kind:'probe',costSeconds:1},{kind:'probe',costSeconds:1,gainPerSecond:0},
-    {kind:'probe',costSeconds:100,gainPerSecond:2}]){
-    assert.equal(selectRecommendationAction({probe,remainingSeconds:60,allowColdLearning:false}),undefined)
-  }
+  assert.deepEqual(selectRecommendationAction({probe:{kind:'probe',costSeconds:1},remainingSeconds:60}),{kind:'probe',costSeconds:1})
+  assert.equal(selectRecommendationAction({probe:{kind:'probe',costSeconds:1,gainPerSecond:0},remainingSeconds:60}),undefined)
+  assert.equal(selectRecommendationAction({probe:{kind:'probe',costSeconds:100,gainPerSecond:2},remainingSeconds:60}),undefined)
   const priced={kind:'probe',costSeconds:1,gainPerSecond:2}
-  assert.equal(selectRecommendationAction({probe:priced,remainingSeconds:60,allowColdLearning:false}),priced)
+  assert.equal(selectRecommendationAction({probe:priced,remainingSeconds:60}),priced)
   let cycles=0
   const result=await recycleProgressiveAuditReserve(budget,prior,previous=>{
     cycles++
@@ -3771,6 +3712,53 @@ test('same-scope sealed panel union retains exact receipts while canonical selec
         sourceKey,qualificationScope:scope,auditPlan:{independent:true,windows:[{startSeconds:10,durationSeconds:1}]}}))}
   }
   const prior=sealed([oldRow]),successor=sealed([newRow])
+  // A lower-only approval must not veto the actual engine's bounded, unpriced
+  // selected continuation after releasing a fully settled audit reserve.
+  await withPolicy(async(policy,_measurement,_encoder,_native,_solver,engine)=>{
+    const {recycleProgressiveAuditReserve,nextActionFitsRetainedReserve}=await import('../src/main/services/OptimizationFinalistValidation.mjs')
+    const {selectRecommendationAction}=await import('../src/main/services/OptimStreamRecommendationSet.mjs')
+    const {recommendationProbe}=await import('./optimization-measure-synthetic.mjs')
+    const lower={...prior,panel:{...prior.panel,status:'panel-observed'},blockedByReserve:true,settledAudits:1,
+      sealedReceipts:prior.sealedReceipts.map(receipt=>({...receipt,recommendationTier:'space-saver'}))}
+    const budget=createOptimizationTimeBudget(10000,{evidenceDrivenReserve:true})
+    budget.reserveForFinalists(2000)
+    const a={encoder:'nvenc_h265',gpuId:'fixture-gpu',preset:'p4',quality:20},b={...a,quality:21}
+    const observations=[],attempted=new Set(),admission=policy.createOptimStreamControlVerification(
+      async()=>{throw Error('Unexpected native admission')},[],undefined,()=>undefined)
+    const final=await recycleProgressiveAuditReserve(budget,lower,async previous=>{
+      assert.equal(previous,lower)
+      assert.equal(budget.reserveMs,0)
+      const search=engine.createOptimizationEngine(budget.tuningDeadline,'anchored-replacement-experimental')
+      await search.run({catalogue:[a,b],measurements:observations,attempted,admission,profile:'balanced',
+        ordered:false,enforceBudget:true,maximumCandidates:1,maximumOutputBytesPerSecond:900,probeWallMs:new Map(),
+        feasibilityPolicy:{history:[],metricModel:'vmaf_v1.0.16_3d0h',recommendationQualityBasis:'primary-reference',
+          recommendationAcquisition:true,recommendationSource:{sourceRate:1000,retainedRate:10},economics:{sourceDurationSeconds:100},
+          tuningWindowCosts:{observations:()=>[],remainingSeconds:()=>3,isPending:()=>false}},
+        async refineBeforeProbe(decision,nomination){
+          const probe=recommendationProbe(decision,undefined),selected=selectRecommendationAction({probe,remainingSeconds:8})
+          assert.equal(probe.costSeconds,undefined)
+          assert.equal(recommendationDispatchDisposition(selected,probe,undefined,true),'probe')
+          assert.deepEqual(nomination.dispatchEstimates,[undefined])
+          assert.equal(nextActionFitsRetainedReserve(nomination,8000,2000,true),false)
+          assert.equal(nextActionFitsRetainedReserve(nomination,8000,0,false),false)
+          assert.equal(nextActionFitsRetainedReserve(nomination,8000,0,true),true)
+          return false
+        },async measure(point,_time,decision,signal,localTimeout){
+          assert.equal(decision.coldUnpricedAlternativeCount,2)
+          assert.ok(localTimeout);assert.equal(signal.aborted,false)
+          observations.push({...point,outputBytes:2400,sampledDurationSeconds:3,encodingDurationMs:20,
+            vmafMean:99,vmafP5:98,cambiMean:0,incompleteMeasurement:false,sampleResponseFingerprint:'new-audit'})
+        }})
+      assert.equal(observations.length,1)
+      const qualified=sealed(observations),union=selectSealedFinalistUnion(previous,qualified,options)
+      assert.ok(union)
+      return {...previous,panel:{...previous.panel,set:union.set,recommendations:union.recommendations},
+        stagingApproval:{...previous.stagingApproval,keys:union.set.keys},sealedReceipts:union.sealedReceipts,
+        settledAudits:2,blockedByReserve:false}
+    })
+    assert.equal(final.panel.set.keys[0],candidateEncodingKey(observations[0]))
+    assert.ok(final.sealedReceipts.includes(lower.sealedReceipts[0]))
+  },false,null,true)
   const merged=selectSealedFinalistUnion(prior,successor,options)
   assert.ok(merged)
   assert.equal(merged.set.keys[0],candidateEncodingKey(newRow))

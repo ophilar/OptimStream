@@ -777,9 +777,9 @@ test('control contrast prices size-boundary refinement on the actual feasible qu
   assert.deepEqual(controlContrastAuditProgress(decision,false,context.probe,true).blockers,[])
   const cheap={kind:'refine',row:boundary,costSeconds:4}
   const expensive={kind:'refine',row:feasible,costSeconds:46}
-  for(const remaining of [20,60])for(const allowColdLearning of [true,false]){
-    assert.equal(selectRecommendationAction({probe:context.probe,cold:[cheap,expensive],remainingSeconds:remaining,allowColdLearning}),context.probe)
-    assert.equal(selectRecommendationAction({cold:[cheap,expensive],remainingSeconds:remaining,allowColdLearning}),undefined)
+  for(const remaining of [20,60]){
+    assert.equal(selectRecommendationAction({probe:context.probe,cold:[cheap,expensive],remainingSeconds:remaining}),context.probe)
+    assert.equal(selectRecommendationAction({cold:[cheap,expensive],remainingSeconds:remaining}),undefined)
   }
   const pair=(key,ratio)=>({key,qualityBasis:options.qualityBasis,deltaMean:0,deltaP5:0,
     logRateRatio:Math.log(ratio),baselineWallMs:10000,refinedWallMs:10000})
@@ -1456,11 +1456,9 @@ test('unpriced optional actions never displace a priced probe or bypass opportun
  const probe={kind:'probe',costSeconds:10,gainPerSecond:.02}
  for(const kind of ['refine','frozen-slot-pair','model-refinement','qualify'])for(const costSeconds of [4,46]){
    const unknown={kind,costSeconds}
-   for(const allowColdLearning of [true,false]){
-     assert.equal(selectRecommendationAction({probe,refinements:[unknown],cold:[unknown],allowColdLearning,remainingSeconds:60}),probe)
-     assert.equal(selectRecommendationAction({probe,cold:[unknown],allowColdLearning,remainingSeconds:60,opportunityRate:.03}),probe)
-     assert.equal(selectRecommendationAction({cold:[unknown],allowColdLearning,remainingSeconds:60}),undefined)
-   }
+   assert.equal(selectRecommendationAction({probe,refinements:[unknown],cold:[unknown],remainingSeconds:60}),probe)
+   assert.equal(selectRecommendationAction({probe,cold:[unknown],remainingSeconds:60,opportunityRate:.03}),probe)
+   assert.equal(selectRecommendationAction({cold:[unknown],remainingSeconds:60}),undefined)
  }
  const coverage={kind:'coverage-probe',costSeconds:4}
  assert.equal(selectRecommendationAction({probe,cold:[coverage]}),probe)
@@ -1691,10 +1689,10 @@ test('cold quality discovery accounts for resolved zero-gain probes and the firs
  const historical=[{sourceKey:'cold-title',complete:false,receipts:[startup]}]
  assert.equal(estimateTitleMarginalUtilityRate([startup],historical,'quality-discovery'),undefined)
  assert.deepEqual(selectRecommendationAction({probe,remainingSeconds:174.4188828,
-   opportunityRate:estimateTitleMarginalUtilityRate([startup],historical,'quality-discovery')?.rate,allowColdLearning:false}),probe)
- assert.equal(selectRecommendationAction({probe,remainingSeconds:2,allowColdLearning:false}),undefined)
+   opportunityRate:estimateTitleMarginalUtilityRate([startup],historical,'quality-discovery')?.rate}),probe)
+ assert.equal(selectRecommendationAction({probe,remainingSeconds:2}),undefined)
  assert.equal(selectRecommendationAction({probe,remainingSeconds:174.4188828,
-   opportunityRate:startup.gainPerSecond,allowColdLearning:false}),probe)
+   opportunityRate:startup.gainPerSecond}),probe)
  const continuation={phase:'quality-discovery',before:startup.after,after:.9251593294187935,
    costSeconds:4,gain:.02,gainPerSecond:.005}
  assert.deepEqual(estimateMarginalUtilityRate([startup,continuation],'quality-discovery'),{samples:1,rate:.005})
@@ -2102,10 +2100,10 @@ test('historical opportunity cost does not veto comparable selection or cold cov
   const unknown={kind:'probe'}
   assert.equal(selectRecommendationAction({...args,probe:unknown}),unknown)
   assert.equal(selectRecommendationAction({...args,cold:[]}),probe)
-  assert.equal(selectRecommendationAction({...args,probe:unknown,allowColdLearning:false}),undefined)
-  assert.equal(selectRecommendationAction({...args,probe:{...probe,gainPerSecond:0},allowColdLearning:false}),undefined)
-  assert.equal(selectRecommendationAction({...args,refinements:[good],allowColdLearning:false}),good)
-  assert.equal(selectRecommendationAction({...args,refinements:[good],opportunityRate:good.gainPerSecond,allowColdLearning:false}),good)
+ assert.equal(selectRecommendationAction({...args,probe:unknown}),unknown)
+ assert.equal(selectRecommendationAction({...args,probe:{...probe,gainPerSecond:0}}),undefined)
+ assert.equal(selectRecommendationAction({...args,refinements:[good]}),good)
+ assert.equal(selectRecommendationAction({...args,refinements:[good],opportunityRate:good.gainPerSecond}),good)
 
   const warm={kind:'refine',costSeconds:8.69,gainPerSecond:.0070698}
   assert.equal(selectRecommendationAction({refinements:[warm],opportunityRate:.0115691}),warm)
@@ -4030,6 +4028,6 @@ test('prospective expansion preserves a fully cached panel and prices only the n
 test('ranks priced log survival tails without converting them to an underflowed zero',()=>{
   const lower={kind:'probe',costSeconds:1,logGainPerSecond:-1001}
   const higher={kind:'probe',costSeconds:2,logGainPerSecond:-1000}
-  assert.equal(selectRecommendationAction({probe:lower,refinements:[higher],allowColdLearning:false}),higher)
-  assert.equal(selectRecommendationAction({probe:lower,refinements:[higher],remainingSeconds:1,allowColdLearning:false}),lower)
+  assert.equal(selectRecommendationAction({probe:lower,refinements:[higher]}),higher)
+  assert.equal(selectRecommendationAction({probe:lower,refinements:[higher],remainingSeconds:1}),lower)
 })

@@ -778,31 +778,6 @@ export function hasSealedFinalistPanel(state) {
     keys.every(key=>receipts.some(receipt=>receipt.candidateKey===key))
 }
 
-/** Only an actually sealed panel may turn missing optional recourse into a
- * terminal handoff. An exclusively lower-tier seal protects its receipt but
- * does not establish a high-tier incumbent. Keep the ordinary first-admission
- * nomination or the solver's already-selected pending observational coverage
- * when its actual dispatch is priced. This is no inferred gain or convergence;
- * the caller's reserve and engine's deadline remain authoritative. */
-export function finalistReentryAction(state,action,probeSelected,firstAdmission){
-  if(!hasSealedFinalistPanel(state))return action
-  const {decision,nomination}=firstAdmission??{}
-  const selectedCoverage=decision?.reason==='objective-coverage'&&
-    decision.acquisitionScope?.observationalCoverage?.selectedPending===true&&decision.point!==undefined&&
-    nomination?.points?.some(point=>candidateEncodingKey(point)===candidateEncodingKey(decision.point))
-  const bound=decision?.terminalAcquisitionBound
-  const selectedBound=Number.isFinite(bound?.logGainPerSecondUpper)&&
-    Number.isFinite(bound.nextActionSeconds)&&bound.nextActionSeconds>0&&decision.point!==undefined&&
-    nomination?.points?.length===1&&candidateEncodingKey(nomination.points[0])===candidateEncodingKey(decision.point)
-  const priced=nomination?.points?.length>0&&nomination.dispatchEstimates?.length===nomination.points.length&&
-    nomination.dispatchEstimates.every(ms=>Number.isFinite(ms)&&ms>0)
-  const continuation=action===false&&decision?.reason!=='objective-no-time-fit'&&priced&&
-    (selectedBound||state.sealedReceipts.every(receipt=>receipt.recommendationTier==='space-saver')&&
-      (selectedCoverage||Boolean(decision?.recommendationPhase?.firstAdmissibleDiscovery)))
-  return !continuation&&(action==='defer-to-finalists'||!action&&!probeSelected)
-    ?'return-audited-finalists':action
-}
-
 /** Re-select from the union of already independently qualified candidates.
  * Every selected row retains its exact producer receipt; a changed quality
  * anchor or speed role is decided by the existing selector, not a signed
@@ -895,6 +870,17 @@ export function retainCompletedFinalistPanel(previous,next,plannedBlocks) {
   if(complete(previous)&&previous.panel.recommendations?.length&&!complete(next))
     return {...previous,retainedCompletedPanel:true}
   return next
+}
+
+/** Admit the already selected next physical action without repricing its value.
+ * An unidentified cost can use the engine's own bounded dispatch only after
+ * a completed reentry released its reserve; pending audit funds stay protected. */
+export function nextActionFitsRetainedReserve(nomination,remainingMs,retainedMs,releasedAudit){
+  if(nomination.points.length!==1||nomination.dispatchEstimates.length!==1||
+      !Number.isFinite(remainingMs)||remainingMs<=0||!Number.isFinite(retainedMs)||retainedMs<0)return false
+  const estimate=nomination.dispatchEstimates[0]
+  return estimate===undefined?releasedAudit&&retainedMs===0:
+    Number.isFinite(estimate)&&estimate>0&&estimate<=Math.max(0,remainingMs-retainedMs)
 }
 
 /** Price possible expansion of an already committed audit pool before dispatch.
