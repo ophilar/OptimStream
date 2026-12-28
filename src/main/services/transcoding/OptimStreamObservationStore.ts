@@ -705,7 +705,8 @@ export function createOptimStreamObservationStore(directory: string, options: Op
     return withDatabase(db => {
       const hits: {binding:TuningWindowBinding;candidateKey:string;elapsedMs:number;screening?:{upperMean:number;upperP5:number;videoRateLowerBound?:number};rejectedCandidate?:MeasuredCandidate}[] = []
       const rows=db.prepare<[string,string],{payload:string}>(`SELECT payload FROM observations
-        WHERE identity=? AND json_extract(payload,'$.timingMode')=? AND json_type(payload,'$.tuningWindow')='object'`).iterate(identity,timingMode)
+        WHERE identity=? AND json_extract(payload,'$.timingMode')=? AND json_type(payload,'$.tuningWindow')='object'
+        ORDER BY seq`).iterate(identity,timingMode)
       for (const {payload} of rows) {
         const row:unknown=JSON.parse(payload)
         if(!validateObservation(row))throw new Error('Invalid stored tuning window receipt')

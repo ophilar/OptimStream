@@ -382,11 +382,16 @@ describe('OptimStreamObservationStore', () => {
       await expect(reopened.readTuningWindow(identity,altered,sample,candidate.metricBasis,'isolated',command)).rejects.toThrow(/binding/)
     expect(await reopened.readTuningWindow(scopeForWindows([{...window,durationSeconds:2}],'tuning-window-v1'),
       {...binding,durationSeconds:2},sample,candidate.metricBasis,'isolated',command)).toBeUndefined()
+    const laterReceipt = { ...receipt, elapsedMs: 43,
+      sample: { ...sample, quality: sample.quality + 1 } }
+    await reopened.recordTuningWindow(identity, laterReceipt, 'isolated', command)
+    expect((await reopened.readTuningWindows(identity, binding, candidate.metricBasis, 'isolated', () => command))
+      .map(row => row.elapsedMs)).toEqual([42, 43])
     await expect(reopened.recordTuningWindow(identity,{...receipt,sample:{...sample,structuralVmafScores:[80,90]}},'isolated',command)).rejects.toThrow(/Conflicting/)
     await expect(reopened.recordTuningWindow(identity,{...receipt,decodeWallMs:100},'isolated',command)).rejects.toThrow(/Invalid/)
     expect(await reopened.readProgressiveAuditBlock(identity,sample,candidate.metricBasis,'isolated',command)).toBeUndefined()
     expect((await reopened.readExact(identity,[sample],candidate.metricBasis,'isolated',undefined,()=>command)).measurements).toEqual([])
-    expect((await reopened.read(identity))).toHaveLength(1)
+    expect((await reopened.read(identity))).toHaveLength(2)
     // A resumed physical slot enters the canonical local sample order, not its
     // earlier reveal ordinal. Compare the shared aggregators against fresh data.
     const {reindexMeasuredWindowSample,samplePanelResponseFingerprint}=await import('@main/services/transcoding/SamplePanelResponse')
