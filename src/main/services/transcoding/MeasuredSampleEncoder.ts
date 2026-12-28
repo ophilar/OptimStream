@@ -5,6 +5,7 @@ import { getErrorMessage } from '../utils/errorUtils'
 import { MediaProcessExitError, hasMediaInfrastructureFailure } from './OptimStreamMediaProcess'
 import { CandidateMeasurementError, UnsupportedEncoderControlError } from './CandidateMeasurementError'
 import { removeRetainedArtworkMapping } from './StreamSelectionPlan'
+import { GRAIN_REMOVAL_FILTER } from './GrainPolicy'
 
 export interface SampleEncoderRequest {
   readonly binary: string
@@ -13,6 +14,8 @@ export interface SampleEncoderRequest {
   readonly inputPath: string
   readonly window: SampleWindow
   readonly signal?: AbortSignal
+  /** Explicitly prepared physical input; only the canonical grain filter may be stripped. */
+  readonly preparedInput?: { path: string; appliedFilter: typeof GRAIN_REMOVAL_FILTER }
 }
 
 /** Sample-only adapter: the caller owns paths, measurement, qualification and
@@ -24,17 +27,32 @@ export interface MeasuredSampleEncoder {
   encode(request: SampleEncoderRequest & { outputPath: string }): Promise<{ args: string[]; encodingDurationMs: number }>
 }
 
-export function buildMeasuredCandidateArgs(template: string[], inputPath: string, outputPath: string, window: SampleWindow): string[] {
-  const args = template.map(arg => arg === '<input>' ? PathUtils.sanitizeAbsolutePath(inputPath) : arg === '<output>' ? outputPath : arg)
+export function buildMeasuredCandidateArgs(template: string[], inputPath: string, outputPath: string, window: SampleWindow,
+  preparedInput?: { path: string; appliedFilter: typeof GRAIN_REMOVAL_FILTER }): string[] {
+  if (preparedInput && preparedInput.appliedFilter !== GRAIN_REMOVAL_FILTER) throw new Error('Prepared measured input requires the canonical grain filter')
+  if (preparedInput && window.startSeconds !== 0) throw new Error('Prepared measured input requires zero seek')
+  const args = template.map(arg => arg === '<input>' ? PathUtils.sanitizeAbsolutePath(preparedInput?.path ?? inputPath) : arg === '<output>' ? outputPath : arg)
+  if (preparedInput && args.includes('-ss')) throw new Error('Prepared measured input template must not contain a seek')
   removeRetainedArtworkMapping(args)
   for (let index = args.length - 1; index > 0; index--) {
     if (args[index] === '0:t?' && args[index - 1] === '-map') args.splice(index - 1, 2)
   }
   const inputIndex = args.indexOf('-i')
-  args.splice(inputIndex, 0, '-ss', String(window.startSeconds))
+  if (!preparedInput) args.splice(inputIndex, 0, '-ss', String(window.startSeconds))
   const trim = `trim=duration=${window.durationSeconds},setpts=PTS-STARTPTS`
   const filterIndex = args.findIndex(arg=>arg==='-vf'||arg==='-filter:v:0')
-  if (filterIndex >= 0) args[filterIndex + 1] = `${trim},${args[filterIndex + 1]}`
+  if (filterIndex >= 0) {
+    const existing = args[filterIndex + 1]
+    if (preparedInput) {
+      if (!existing.startsWith(preparedInput.appliedFilter)) throw new Error('Prepared measured input is missing the canonical leading grain filter')
+      const remainder = existing.slice(preparedInput.appliedFilter.length)
+      if (remainder.includes('vaguedenoiser=')) throw new Error('Prepared measured input contains a repeated grain filter')
+      if (remainder.startsWith(',')) args[filterIndex + 1] = `${trim}${remainder}`
+      else if (remainder) throw new Error('Prepared measured input has an unsupported grain filter placement')
+      else args[filterIndex + 1] = trim
+    } else args[filterIndex + 1] = `${trim},${existing}`
+  }
+  else if (preparedInput) throw new Error('Prepared measured input is missing the canonical leading grain filter')
   else args.splice(args.length - 1, 0, '-vf', trim)
   args.splice(args.length - 1, 0, '-an', '-sn', '-dn', '-enc_time_base:v:0', 'demux')
   return args
@@ -94,7 +112,7 @@ export class FfmpegMeasuredSampleEncoder implements MeasuredSampleEncoder {
 
   async encode(request: SampleEncoderRequest & { outputPath: string }) {
     request.signal?.throwIfAborted()
-    const args = buildMeasuredCandidateArgs(request.template, request.inputPath, request.outputPath, request.window)
+    const args = buildMeasuredCandidateArgs(request.template, request.inputPath, request.outputPath, request.window, request.preparedInput)
     if (request.candidate.encoder.startsWith('qsv')) args.unshift('-v', 'verbose')
     const encodingStartedAt = performance.now()
     let diagnostics: string

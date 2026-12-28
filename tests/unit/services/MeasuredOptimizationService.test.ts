@@ -251,6 +251,24 @@ it.skipIf(process.env.TOTALITY_FFMPEG_SMOKE !== '1')('reuses a native lossless r
   }
 }, 60_000)
 
+it.skipIf(process.env.TOTALITY_FFMPEG_SMOKE !== '1')('proves a canonical wavelet reference without filtering the prepared artifact again', async () => {
+  const directory = await mkdtemp(resolve(tmpdir(), 'optimstream-wavelet-reference-'))
+  try {
+    const source = resolve(directory, 'source.mkv'), reference = resolve(directory, 'reference.mkv')
+    const runner = new ChildProcessMeasurementRunner()
+    await runner.run('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i',
+      'testsrc2=size=320x240:rate=24:duration=2,format=yuv420p10le,setparams=range=limited:color_primaries=bt709:color_trc=bt709:colorspace=bt709',
+      '-c:v', 'ffv1', '-threads', '1', source])
+    const service = new MeasuredOptimizationService({ getFFmpegPath: () => 'ffmpeg' }, runner)
+    const window = { startSeconds: .5, durationSeconds: 1 }
+    const expected = await service['inspectWindow']('ffmpeg', source, window, undefined, GRAIN_REMOVAL_FILTER)
+    expect(await service.prepareVerifiedReferenceClip('ffmpeg', source, reference, window, expected, undefined, undefined, GRAIN_REMOVAL_FILTER)).toBe(true)
+    const prepared = await service['inspectWindow']('ffmpeg', reference, { startSeconds: 0, durationSeconds: 1 })
+    expect(prepared.frameChecksums).toEqual(expected.frameChecksums)
+    verifyReferenceBoundScoredOutput(expected, prepared, resolveOptimizationMetricBasis(expected))
+  } finally { await rm(directory, { recursive: true, force: true }) }
+}, 60_000)
+
 it.skipIf(process.env.TOTALITY_FFMPEG_SMOKE !== '1')('preserves decoded full-range samples in a native FFV1 reference', async () => {
   const directory = await mkdtemp(resolve(tmpdir(), 'optimstream-full-range-'))
   try {

@@ -956,7 +956,9 @@ export class MeasuredOptimizationService {
    * independently of its container and require matching decoded timing/tags. */
   async prepareVerifiedReferenceClip(binary: string, source: string, file: string, window: SampleWindow,
     expected: SampleTimingEvidence, signal?: AbortSignal,
-    onProgress?: MeasuredSampleRequest['onProgress']): Promise<boolean> {
+    onProgress?: MeasuredSampleRequest['onProgress'], representationFilter?: string): Promise<boolean> {
+    if (representationFilter !== undefined && representationFilter !== GRAIN_REMOVAL_FILTER)
+      throw new Error('Only the canonical grain representation may prepare a transformed reference clip')
     const reject = async (reason: string) => {
       this.environment.log?.info('[MeasuredOptimization]', 'Reference clip equivalence unavailable', reason)
       await onProgress?.('Reference clip equivalence unavailable: ' + reason)
@@ -976,7 +978,7 @@ export class MeasuredOptimizationService {
     await this.processRunner.run(binary, buildMeasuredCandidateArgs([
       '-n', '-v', 'error', '-noauto_conversion_filters', '-i', '<input>', '-map', '0:V:0',
       '-fps_mode', 'passthrough', '-c:v', NATIVE_SCORING_REFERENCE_CODEC, '-threads', '1', '-pix_fmt', pixelFormat,
-      ...(layoutFilter ? ['-vf', layoutFilter, '-color_range', 'pc'] : []), '<output>',
+      ...((representationFilter || layoutFilter) ? ['-vf', [representationFilter, layoutFilter].filter(Boolean).join(','), ...(layoutFilter ? ['-color_range', 'pc'] : [])] : []), '<output>',
     ], source, file, window), signal)
     // Independently decode the prepared artifact and collect native raw hashes.
     const hashes = async (input: string, startSeconds: number, prepared: boolean) => {
@@ -984,7 +986,7 @@ export class MeasuredOptimizationService {
       const output = await this.processRunner.run(binary, [
         ...(inspect ? ['-hide_banner', '-nostats', '-v', 'info', '-xerror'] : ['-v', 'error']),
         '-ss', String(startSeconds), '-i', PathUtils.sanitizeAbsolutePath(input),
-        '-noauto_conversion_filters', '-map', '0:V:0', '-vf', trim + (inspect ? ',showinfo' : ''), '-fps_mode', 'passthrough',
+        '-noauto_conversion_filters', '-map', '0:V:0', '-vf', trim + (!prepared && representationFilter ? ',' + representationFilter : '') + (inspect ? ',showinfo' : ''), '-fps_mode', 'passthrough',
         '-c:v', 'rawvideo', '-threads', '1', ...(prepared || !layoutFilter ? ['-pix_fmt', pixelFormat] : []),
         '-an', '-sn', '-dn', '-f', 'framehash', '-hash', 'sha256', '-',
       ], signal)
@@ -1026,8 +1028,8 @@ export class MeasuredOptimizationService {
 
   /** Only a proved native lossless artifact is eligible as an ordinary score input. */
   private async requireVerifiedReferenceClip(binary:string,source:string,file:string,window:SampleWindow,
-    expected:SampleTimingEvidence,signal?:AbortSignal,onProgress?:MeasuredSampleRequest['onProgress']):Promise<boolean> {
-    if(!await this.prepareVerifiedReferenceClip(binary,source,file,window,expected,signal,onProgress))
+    expected:SampleTimingEvidence,signal?:AbortSignal,onProgress?:MeasuredSampleRequest['onProgress'], representationFilter?: string):Promise<boolean> {
+    if(!await this.prepareVerifiedReferenceClip(binary,source,file,window,expected,signal,onProgress,representationFilter))
       throw new Error('Verified native scoring reference unavailable; refusing unproved source scoring')
     return true
   }
@@ -1592,6 +1594,7 @@ export class MeasuredOptimizationService {
     const sourceCambiMeans: number[] = []
     const grainSources: GrainSourceEvidence[] = []
     const nativeReferenceClips=legacyAudit?undefined:request.referenceClips??createMeasurementReferenceCache(request.outputDirectory)
+    const preparedWavelet = Boolean(nativeReferenceClips && request.referenceFilter === GRAIN_REMOVAL_FILTER)
     if(nativeReferenceClips&&request.referenceClips&&!sourcePreparationKey)throw new Error('Shared scoring reference cache requires an exact source identity')
     if(nativeReferenceClips&&request.referenceInputArgs?.length)throw new Error('Native scoring reference requires unmodified source decoder inputs')
     const ownedPaths = new Set<string>()
@@ -1603,10 +1606,11 @@ export class MeasuredOptimizationService {
       const { providedSourcePreparation, scoringReferences } = await stage('preparation', undefined, async () => {
       const preparationStartedAt = performance.now()
       const scoringReferences: Array<string | undefined> = []
-      const prepareScoringReference=async(index:number,source:SampleTimingEvidence)=>{
+      const prepareScoringReference=async(index:number,source:SampleTimingEvidence,reference:SampleTimingEvidence)=>{
         if(!nativeReferenceClips)return undefined // explicit legacy audit only
-        const clip=await nativeReferenceClips.get(physicalPreparationKeys[index]??'request-local:'+index,async file=>{
-          await this.requireVerifiedReferenceClip(binary,request.inputPath,file,windows[index],source,request.signal,request.onProgress)
+        const physicalKey = physicalPreparationKeys[index]??'request-local:'+index
+        const clip=await nativeReferenceClips.get(preparedWavelet ? physicalKey+':canonical-wavelet-ffv1' : physicalKey,async file=>{
+          await this.requireVerifiedReferenceClip(binary,request.inputPath,file,windows[index],preparedWavelet ? reference : source,request.signal,request.onProgress,preparedWavelet ? GRAIN_REMOVAL_FILTER : undefined)
           return true
         })
         if(!clip)throw new Error('Verified native scoring reference unavailable')
@@ -1632,7 +1636,7 @@ export class MeasuredOptimizationService {
         if(sample){
           establishReferenceBasis(sample.source,sample.reference)
           if (legacyAudit && request.includeSdrV1Diagnostic) assertSdrV1Domain(sample.reference)
-          await prepareScoringReference(index,sample.source)
+          await prepareScoringReference(index,sample.source,sample.reference)
           sourceSamples.push(sample.source)
           referenceSamples.push(sample.reference)
           sourceSelfVmafs.push(sample.sourceSelfVmaf)
@@ -1645,10 +1649,10 @@ export class MeasuredOptimizationService {
         }
         await request.onProgress?.(`Inspecting source frames ${index + 1} of ${starts.length}`)
         const source = await this.inspectWindow(binary, request.inputPath, window, request.signal)
-        const clip=await prepareScoringReference(index,source)
         const reference = request.referenceFilter
           ? await this.inspectWindow(binary, request.inputPath, window, request.signal, request.referenceFilter, request.referenceInputArgs)
           : source
+        const clip=await prepareScoringReference(index,source,reference)
         establishReferenceBasis(source, reference)
         if (legacyAudit && request.includeSdrV1Diagnostic) assertSdrV1Domain(reference)
         if (!sourceReferenceFrameCountsMatch(source, reference)) throw new Error('Reference transform changed the source frame count')
@@ -1678,13 +1682,13 @@ export class MeasuredOptimizationService {
         ownedPaths.add(sourceControlLogPath)
         // Explicit reduction measures the intended reference against itself,
         // rather than mixing an original-grain CAMBI baseline with a denoised target.
-        const controlFilter = request.referenceFilter === GRAIN_REMOVAL_FILTER ? request.referenceFilter : undefined
+        const controlFilter = request.referenceFilter === GRAIN_REMOVAL_FILTER && !preparedWavelet ? request.referenceFilter : undefined
         const controlPath=clip??request.inputPath
         const controlWindow=clip?{startSeconds:0,durationSeconds:length}:window
         const controlInputArgs = clip?[]:controlFilter ? request.referenceInputArgs ?? [] : []
         const control = await this.measureFrameMetrics(binary, controlPath, controlPath, sourceControlLogPath,
           reference.frames, controlWindow, request.signal, undefined, controlWindow.startSeconds, controlFilter, controlInputArgs,
-          fullWindowScorer(metricBasis!, controlFilter ? reference : source,controlFilter ? reference : source), controlInputArgs, controlFilter)
+          fullWindowScorer(metricBasis!, request.referenceFilter === GRAIN_REMOVAL_FILTER ? reference : source,request.referenceFilter === GRAIN_REMOVAL_FILTER ? reference : source), controlInputArgs, controlFilter)
         sourceSelfVmafs.push(control.vmafScores.reduce((sum, score) => sum + score, 0) / control.vmafScores.length)
         sourceCambiMeans.push(control.cambiScores.reduce((sum, score) => sum + score, 0) / control.cambiScores.length)
         this.environment.log?.debug('[MeasuredOptimization]', 'Source sample control', { sampleIndex: index, window, source: sampleTimingSummary(source), reference: sampleTimingSummary(reference), selfVmaf: sourceSelfVmafs[index], cambiMean: sourceCambiMeans[index] })
@@ -1768,9 +1772,11 @@ export class MeasuredOptimizationService {
           if (!sample) {
             await request.onProgress?.(`Encoding sample ${index + 1} of ${starts.length} with ${candidate.encoder} (${candidate.quality})`)
             ownedPaths.add(outputPath)
-            const encoding = { template: candidate.ffmpegArgs, inputPath: request.inputPath, window: windows[index] }
+            const encoding = { template: candidate.ffmpegArgs, inputPath: request.inputPath, window: preparedWavelet ? {startSeconds:0,durationSeconds:windows[index].durationSeconds} : windows[index] }
             const { args, encodingDurationMs } = await stage('encode', candidate.gpuId, () => this.sampleEncoder.encode({
               binary, candidate, ...encoding, outputPath, signal: request.signal,
+              ...(preparedWavelet && scoringReferences[index]
+                ? { preparedInput: { path: scoringReferences[index]!, appliedFilter: GRAIN_REMOVAL_FILTER } } : {}),
             }))
             this.environment.log?.info('[MeasuredOptimization]', `stage=encoding encoder=${candidate.encoder} preset=${candidate.preset} quality=${candidate.quality} sample=${index} durationMs=${Math.round(encodingDurationMs)}`)
             const inspectionStartedAt = performance.now()
@@ -1843,7 +1849,7 @@ export class MeasuredOptimizationService {
               quality: candidate.quality, sampleIndex: index, sampleCount: starts.length, screeningOnly,
             })
             const scoringStartedAt = performance.now()
-            const validationFilter = request.referenceFilter
+            const validationFilter = preparedWavelet ? undefined : request.referenceFilter
             if(nativeReferenceClips&&!scoringReferences[index])throw new Error('Missing proved native scoring reference')
             const scoringReference = scoringReferences[index] ?? request.inputPath
             const scoringWindow = { startSeconds: scoringReferences[index] ? 0 : starts[index], durationSeconds: length }
@@ -1884,7 +1890,7 @@ export class MeasuredOptimizationService {
             // results. Claim both before dispatch, so a follower cannot
             // recompute the structural branch while the producer resumes.
             if (!primary && !legacyAudit && !screeningOnly && grainSource.status === 'measured' &&
-                !validationFilter && !request.referenceInputArgs?.length &&
+                !request.referenceFilter && !request.referenceInputArgs?.length &&
                 (!this.experiment.frameMetricScorer || vmafxBatch) && this.frameMetricScorer instanceof FfmpegFrameMetricScorer) {
               ownedPaths.add(grainLog)
               const scorer = this.frameMetricScorer
