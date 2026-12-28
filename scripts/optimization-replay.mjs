@@ -8,7 +8,7 @@ import { z } from 'zod'
 import { isFinitePanelBounds } from '../src/main/services/transcoding/MeasuredSamplePlan.ts'
 import { isDeepStrictEqual } from 'node:util'
 import { createInterface } from 'node:readline'
-import { candidateEncodingKey, grainRemovalIdentity, sameOptimStreamSourceStat, resolveOptimStreamSourceIdentity } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
+import { candidateEncodingKey, sameOptimStreamSourceStat, resolveOptimStreamSourceIdentity } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
 import { probeSourceMetadata, optimStreamReportBinding, requireConfiguredOutputQuality, calibrateLocalVmaf, compareOptimStreamReplay, replayEconomicStopping, replaySeededSearch, compareSeededSearchPolicies, compareSameFamilyCatalogue, measureLocalFolder, measureLocalVideo, compareLocalSolvers, measureSyntheticCatalogue } from './optimization-measure-synthetic.mjs'
 import { replayJointDecision, replayJointCatalogueTrajectory, assembleJointReferenceCalibration, assembleFullFileCalibration, installFullFileCalibration, registerFullFileCalibrationPlan } from './optimstream-adaptive-calibration.mjs'
 import { benchmarkPrefixScoring } from './optimization-screening-benchmark.mjs'
@@ -31,8 +31,8 @@ export function verifyOutputTerminal({policy, measurement, request, quality, sco
       if(request.minimumSavingsFraction!==policy.SPACE_SAVER_MINIMUM_SAVINGS_FRACTION||limit===undefined||!Number.isSafeInteger(outputBytes)||outputBytes<=0||outputBytes>limit)
         throw new Error('Completed output fails configured minimum total-file space-saver savings')
     }
-    if(JSON.stringify(grainRemovalIdentity(quality?.grainRemoval))!==JSON.stringify(grainRemovalIdentity(request.approvedFinalist.grainRemoval)))
-      throw new Error('Completed output verification changed the approved grain transform')
+    if(Object.hasOwn(request,'grainRemoval')||Object.hasOwn(request.approvedFinalist,'grainRemoval'))
+      throw new Error('Retired GPU grain transform is not supported')
     requireConfiguredOutputQuality(policy,measurement,request.approvedFinalist.measurement,quality,request.qualityProfile,request.recommendationTier)
     return { receipt: { ...receipt, report: scoringBackend ? { ...quality, scoringBackend } : quality }, exitCode: 0 }
   } catch (error) {
@@ -62,19 +62,11 @@ async function verifyRequestedOutput(policy, measurement, modules, request, sign
     const service = new measurement.MeasuredOptimizationService({ getFFmpegPath: () => modules.ffmpeg },
       new measurement.ChildProcessMeasurementRunner(true), { frameMetricScorer: modules.configuredFrameMetricScorer })
     if (modules.scoringBackend) await service.getMeasurementFingerprint(signal)
-    const grainRemoval = request.grainRemoval ? await (async () => {
-      const metadata = await probeSourceMetadata(measurement, modules, request.sourcePath, signal)
-      const analysis = modules.parser.parseFFprobeOutput(request.sourcePath, metadata)
-      const {snapshot} = await modules.capabilities()
-      const resolved = await modules.resolveVulkanGrainRemoval(modules.ffmpeg, request.grainRemoval, snapshot.gpus, analysis.video?.pixelFormat, signal)
-      modules.grain.assertGrainPolicySource({grainPolicy: request.grainPolicy, grainRemoval: resolved}, analysis.video)
-      return resolved
-    })() : undefined
-    if (JSON.stringify(grainRemovalIdentity(grainRemoval)) !== JSON.stringify(grainRemovalIdentity(request.approvedFinalist.grainRemoval)))
-      throw new Error('Approved finalist GPU grain transform differs from the current verified transform')
+    if(Object.hasOwn(request,'grainRemoval')||Object.hasOwn(request.approvedFinalist,'grainRemoval'))
+      throw new Error('Retired GPU grain transform is not supported')
     const { protocolVersion: _version, operation: _operation, measurementVersion: _measurementVersion,
       ffmpegPath: _ffmpeg, ffprobePath: _ffprobe,recommendationTier:_tier,minimumSavingsFraction:_margin, ...verification } = request
-    const result = await service.verifyOutputQuality({ ...verification, grainRemoval, signal, onProgress })
+    const result = await service.verifyOutputQuality({ ...verification, signal, onProgress })
     signal?.throwIfAborted()
     const after = await Promise.all(paths.map(file => stat(file, { bigint: true })))
     if (before.some((file, index) => !sameOptimStreamSourceStat(file, after[index])))
@@ -131,10 +123,9 @@ export async function persistMatchingCapabilitySnapshot(snapshots, value, expect
   return true
 }
 
-/** Explicit software requests skip hardware discovery unless an explicit GPU
- * reference transform independently requires physical-device capability. */
+/** Explicit software requests skip hardware discovery. */
 export function encodingCapabilityScope(localFile) {
-  const softwareOnly = !localFile?.grainRemoval && (localFile?.software === true || localFile?.encoderPolicy === 'software')
+  const softwareOnly = localFile?.software === true || localFile?.encoderPolicy === 'software'
   return { softwareOnly, persistHardwareSnapshot: Boolean(localFile && !softwareOnly && !localFile.experiment) }
 }
 
@@ -150,7 +141,7 @@ export async function withPolicy(run, measure = false, localFile = null, replayE
   })
   try {
     let capabilitySnapshot, capabilityQueries = 0, capabilityRechecks = 0
-    const capability = localFile && (localFile.operation !== 'verify-output' || localFile.grainRemoval) ? await vite.ssrLoadModule('/src/main/services/transcoding/EncoderCapabilityService.ts') : null
+    const capability = localFile && localFile.operation !== 'verify-output' ? await vite.ssrLoadModule('/src/main/services/transcoding/EncoderCapabilityService.ts') : null
     const store = localFile && localFile.operation !== 'verify-output' || storageOnly
       ? await vite.ssrLoadModule('/src/main/services/transcoding/EncoderCapabilitySnapshotStore.ts') : null
     const evidence = localFile && localFile.operation !== 'capabilities' && localFile.operation !== 'verify-output' || storageOnly
@@ -215,11 +206,7 @@ export async function withPolicy(run, measure = false, localFile = null, replayE
     if (localFile?.operation === 'verify-output')
       return await run(await vite.ssrLoadModule('/src/main/services/MeasuredOptimizationPolicy.ts'),
         await vite.ssrLoadModule('/src/main/services/MeasuredOptimizationService.ts'), undefined,
-        { ffmpeg, ffprobe, configuredFrameMetricScorer, scoringBackend: vmafxBackend, ...(localFile.grainRemoval ? {
-          capabilities, parser: await vite.ssrLoadModule('/src/main/services/utils/ffprobeParser.ts'),
-          grain: await vite.ssrLoadModule('/src/main/services/transcoding/GrainPolicy.ts'),
-          resolveVulkanGrainRemoval: (await vite.ssrLoadModule('/src/main/services/transcoding/EncoderCapabilityProbe.ts')).resolveVulkanGrainRemoval
-        } : {}) })
+        { ffmpeg, ffprobe, configuredFrameMetricScorer, scoringBackend: vmafxBackend })
     const scoringResources = localFile && vmafxBackend === 'cuda' && storage ?
       (await vite.ssrLoadModule('/src/main/services/transcoding/EncoderCapabilityProbe.ts')).createScoringResourceOwner(storage.directory) : undefined
     const solver = await vite.ssrLoadModule('/src/main/services/OptimizationSolver.ts')
@@ -228,7 +215,6 @@ export async function withPolicy(run, measure = false, localFile = null, replayE
       await vite.ssrLoadModule('/src/main/services/transcoding/OptimizationEncoderPolicy.ts'), localFile ? {
         solver, engine: await vite.ssrLoadModule('/src/main/services/OptimizationEngine.ts'),
         grain: await vite.ssrLoadModule('/src/main/services/transcoding/GrainPolicy.ts'),
-        resolveVulkanGrainRemoval: (await vite.ssrLoadModule('/src/main/services/transcoding/EncoderCapabilityProbe.ts')).resolveVulkanGrainRemoval,
         noise: localFile.noiseDiagnostics ? await vite.ssrLoadModule('/src/main/services/SourceNoiseDetector.ts') : undefined,
         parser: await vite.ssrLoadModule('/src/main/services/utils/ffprobeParser.ts'),
         packetScanner: await vite.ssrLoadModule('/src/main/services/utils/ffprobePacketScanner.ts'),
@@ -661,7 +647,7 @@ async function main() {
           const result = await withPolicy((policy, measurement, _, modules) =>
             verifyRequestedOutput(policy, measurement, modules, request, supervisor?.signal,
               phase => progress(phase, undefined, 'verification-progress')),
-            true, { operation: 'verify-output', ffmpegPath: request.ffmpegPath, ffprobePath: request.ffprobePath, grainRemoval: request.grainRemoval })
+        true, { operation: 'verify-output', ffmpegPath: request.ffmpegPath, ffprobePath: request.ffprobePath })
           console.log(JSON.stringify(result.receipt))
           process.exitCode = result.exitCode
           errorKind = result.receipt.error?.kind
@@ -674,8 +660,7 @@ async function main() {
           measurementVersion:selection.measurementVersion, searchVersion:selection.searchVersion,
           expectedCapabilityFingerprint:selection.capabilityFingerprint, expectedMeasurementFingerprint:selection.measurementFingerprint,
           targetCodec:selection.targetCodec, encoderPolicy:selection.encoderPolicy, gpuId:selection.gpuId,
-          grainPolicy:selection.grainPolicy, grainRemoval:selection.grainRemoval&&{backend:selection.grainRemoval.backend,gpuId:selection.grainRemoval.gpuId,
-            strength:selection.grainRemoval.strength,patchSize:selection.grainRemoval.patchSize,researchSize:selection.grainRemoval.researchSize,parallelism:selection.grainRemoval.parallelism}, outputContainer:selection.outputContainer, qualityProfile:selection.qualityProfile,
+          grainPolicy:selection.grainPolicy, outputContainer:selection.outputContainer, qualityProfile:selection.qualityProfile,
           samplePositions:selection.samplePositions, sampleDurationSeconds:selection.sampleDurationSeconds,
           selectedExecution:selection,
           encodeTimeoutSeconds:request.encodeTimeoutSeconds, verificationTimeoutSeconds:request.verificationTimeoutSeconds,

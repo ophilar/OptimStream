@@ -12,7 +12,6 @@ import { getErrorMessage } from '../utils/errorUtils'
 import { ENCODER_PROBES, isOptimizationTargetEncoder, encoderDeviceInitializationArgs, type EncoderProbeDefinition, type DeclaredPresetDomains, type DeclaredCqDomains } from '../TranscodingCapabilities'
 import { declaredPresetDomain, usesDeclaredPresetDomain, declaredCqDomain, optimStreamUsesNvenc } from './OptimizationEncoderPolicy'
 import type { EncoderCapabilityEnvironment } from './EncoderCapabilityService'
-import { grainRemovalInputArgs, grainRemovalVideoFilter, type GrainRemovalRequest, type ResolvedGrainRemoval } from './GrainPolicy'
 
 /** The same platform hardware-probe boundary reads live scoring headroom.
  * No background monitor or guessed commit limit. Missing measured demand or
@@ -53,59 +52,6 @@ export function createScoringResourceOwner(directory: string): ScoringBatchResou
     return { status: 'available', demand, headroom: { deviceId: devices[0][0], commitBytes: Number(hostFields[0]),
       physicalBytes: Number(hostFields[1]), videoBytes: Number(devices[0][1]) * 1048576 } }
   }
-}
-
-/** Resolve Vulkan independently of DXGI ordinal order. The full Vulkan name is
- * usable as a stock FFmpeg selector only after the physical identity and unique
- * substring match have been proved. Never use the current default device. */
-export async function resolveVulkanGrainRemoval(
-  ffmpegPath: string, request: GrainRemovalRequest, gpus: readonly GpuInfo[],
-  pixelFormat: string | undefined, signal?: AbortSignal,
-): Promise<ResolvedGrainRemoval> {
-  if (pixelFormat !== 'yuv420p' && pixelFormat !== 'yuv420p10le')
-    throw new Error('GPU grain removal requires native 8-bit or 10-bit planar 4:2:0')
-  const gpu = gpus.find(entry => entry.id === request.gpuId)
-  const selector = gpu?.encoderDeviceSelector
-  if (!gpu || selector?.kind !== 'directx')
-    throw new Error('GPU grain removal has no verified DirectX physical-device identity')
-  const budget = signal ? AbortSignal.any([signal, AbortSignal.timeout(30_000)]) : AbortSignal.timeout(30_000)
-  const binary = PathUtils.resolveExecutablePath(ffmpegPath)
-  const inventory = await runOptimStreamMediaProcess(PathUtils.resolveExecutablePath('vulkaninfo'), ['--summary'], budget)
-  const value = (section: string, key: string) => new RegExp(`^\\s*${key}\\s*=\\s*(.+)$`, 'm').exec(section)?.[1].trim()
-  const devices = inventory.stdout.split(/^GPU\d+:\s*$/m).slice(1).map(section => ({
-    deviceName: value(section, 'deviceName'), deviceUuid: value(section, 'deviceUUID'),
-    vendorId: value(section, 'vendorID')?.replace(/^0x/i, '').toLowerCase(),
-    deviceId: value(section, 'deviceID')?.replace(/^0x/i, '').toLowerCase(),
-    driverVersion: value(section, 'driverVersion'),
-  }))
-  const matches = devices.filter(device => device.vendorId === selector.vendorId.toLowerCase() &&
-    device.deviceId === selector.deviceId.toLowerCase() && device.deviceName === gpu.name)
-  const device = matches[0]
-  if (matches.length !== 1 || !device.deviceName || !device.deviceUuid ||
-      !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(device.deviceUuid) ||
-      !device.vendorId || !device.deviceId || !device.driverVersion || /[,:=\\\x00-\x1f]/.test(device.deviceName) ||
-      devices.filter(entry => entry.deviceName?.includes(device.deviceName!)).length !== 1 ||
-      devices.filter(entry => entry.deviceUuid === device.deviceUuid).length !== 1)
-    throw new Error('GPU grain removal Vulkan device identity is missing or ambiguous')
-  const version = await runOptimStreamMediaProcess(binary, ['-version'], budget)
-  const filterHelp = await runOptimStreamMediaProcess(binary, ['-hide_banner', '-h', 'filter=nlmeans_vulkan'], budget)
-  const transform: ResolvedGrainRemoval = {
-    ...request, deviceName: device.deviceName, deviceUuid: device.deviceUuid,
-    vendorId: device.vendorId, deviceId: device.deviceId, driverVersion: device.driverVersion,
-    pixelFormat, ffmpegFingerprint: createHash('sha256').update(JSON.stringify([version.stdout, filterHelp.stdout])).digest('hex'),
-  }
-  // A bounded native-format capability frame verifies the exact requested
-  // selector and filter parameters, not merely the existence of Vulkan.
-  const probe = await runOptimStreamMediaProcess(binary, [
-    '-hide_banner', '-loglevel', 'verbose', ...grainRemovalInputArgs(transform),
-    '-f', 'lavfi', '-i', `testsrc2=size=${APP_CONFIG.transcoding.encoderProbeWidth}x${APP_CONFIG.transcoding.encoderProbeHeight}:rate=1:duration=1,format=${pixelFormat}`,
-    '-noauto_conversion_filters', '-vf', grainRemovalVideoFilter(transform), '-frames:v', '1',
-    '-c:v', 'wrapped_avframe', '-pix_fmt', pixelFormat, '-f', 'null', '-',
-  ], budget)
-  const selected = /Device \d+ selected: (.+) \([^)]+\) \(0x([0-9a-f]+)\)/i.exec(probe.stderr)
-  if (selected?.[1] !== transform.deviceName || selected?.[2].toLowerCase() !== transform.deviceId)
-    throw new Error('FFmpeg did not prove the selected Vulkan physical device')
-  return transform
 }
 
 export interface EncoderProbeOptions {

@@ -40,20 +40,19 @@ test('production discovery retains supported Totality constraint inputs', () => 
   assert.deepEqual(productionRequest.parse(request), request)
 })
 
-test('GPU denoise is explicit and discovery cannot supply resolved hardware metadata',()=>{
-  const request={...minimal,grainPolicy:'remove',grainRemoval:gpuGrainRequest,encoderPolicy:'software'}
+test('CPU grain removal is accepted and retired GPU transforms are rejected',()=>{
+  const request={...minimal,grainPolicy:'remove',encoderPolicy:'software'}
   assert.deepEqual(productionRequest.parse(request),request)
-  for(const invalid of [{...request,grainPolicy:'preserve'},{...request,grainRemoval:gpuGrainResolved},
-    {...request,grainRemoval:{...gpuGrainRequest,patchSize:8}},{...request,grainRemoval:{...gpuGrainRequest,strength:0}}])
-    assert.equal(productionRequest.safeParse(invalid).success,false)
+  for(const grainRemoval of [gpuGrainRequest,gpuGrainResolved])
+    assert.equal(productionRequest.safeParse({...request,grainRemoval}).success,false)
   const verify={...minimal,operation:'verify-output',measurementVersion:38,outputPath:path.resolve('out.mkv'),
     outputDirectory:path.resolve('scratch'),durationMs:10000,qualityProfile:'balanced',grainPolicy:'remove',
-    grainRemoval:gpuGrainRequest,ffmpegPath:'ffmpeg',ffprobePath:'ffprobe',
-    approvedFinalist:{grainRemoval:gpuGrainResolved,plan:{independent:true,positions:[.5],windows:[{startSeconds:4,durationSeconds:1}],overlaps:[]},
+    ffmpegPath:'ffmpeg',ffprobePath:'ffprobe',
+    approvedFinalist:{plan:{independent:true,positions:[.5],windows:[{startSeconds:4,durationSeconds:1}],overlaps:[]},
       measurement:{vmafMean:98,vmafP5:96,cambiMean:0,metricBasis:{model:'vmaf_v1.0.16_3d0h'}}}}
   assert.deepEqual(productionRequest.parse(verify),verify)
-  assert.equal(productionRequest.safeParse({...verify,referenceFilter:'vaguedenoiser'}).success,false)
-  assert.equal(productionRequest.safeParse({...verify,approvedFinalist:{...verify.approvedFinalist,grainRemoval:undefined}}).success,false)
+  assert.equal(productionRequest.safeParse({...verify,grainRemoval:gpuGrainRequest}).success,false)
+  assert.equal(productionRequest.safeParse({...verify,approvedFinalist:{...verify.approvedFinalist,grainRemoval:gpuGrainResolved}}).success,false)
 })
 
 test('discovery rejects direct output and accepts review without user codec or rate constraints', () => {
@@ -112,10 +111,10 @@ test('selected execution has a strict producer receipt and rejects incompatible 
   const {calibrationFingerprint,...binding}=calibrated
   const staged={...binding,qualification:'audited-staging-recommendation'}
   assert.deepEqual(productionRequest.parse({...request,selection:staged}).selection,staged)
-  const gpuSelected={...staged,grainPolicy:'remove',encoderPolicy:'software',grainRemoval:gpuGrainResolved}
-  assert.deepEqual(productionRequest.parse({...request,selection:gpuSelected}).selection,gpuSelected)
-  assert.equal(productionRequest.safeParse({...request,selection:{...gpuSelected,grainPolicy:'preserve'}}).success,false)
-  assert.equal(productionRequest.safeParse({...request,selection:{...gpuSelected,grainRemoval:gpuGrainRequest}}).success,false)
+  const removed={...staged,grainPolicy:'remove',encoderPolicy:'software'}
+  assert.deepEqual(productionRequest.parse({...request,selection:removed}).selection,removed)
+  for(const grainRemoval of [gpuGrainRequest,gpuGrainResolved])
+    assert.equal(productionRequest.safeParse({...request,selection:{...removed,grainRemoval}}).success,false)
   const sealed={qualification:'audited-staging-recommendation',selectionReceipts:[staged],
     optimalityCertified:false,publicationQualified:false}
   const reviewReceipt={...staged,qualificationTimingMode:'desktop-review'}

@@ -27,9 +27,9 @@ import { buildMeasuredCandidateArgs, FfmpegMeasuredSampleEncoder, type MeasuredS
 import { FfmpegFrameMetricScorer, VmafxFrameMetricScorer, type FrameMetricScorer, type VmafScoringOptions } from './transcoding/FrameMetricScorer'
 
 export { buildMeasuredCandidateArgs, verifyOptimStreamEncoderFrameProduction, verifyQsvQualityMode } from './transcoding/MeasuredSampleEncoder'
-import { sameOptimStreamSourceStat, grainRemovalIdentity } from './transcoding/OptimStreamSourceIdentity.mjs'
+import { sameOptimStreamSourceStat } from './transcoding/OptimStreamSourceIdentity.mjs'
 import { fileStatIdentity } from './utils/FilesystemIdentity.mjs'
-import { GRAIN_REMOVAL_FILTER, GRAIN_REMOVAL_FILTER_NAME, grainRemovalInputArgs, grainRemovalVideoFilter, type ResolvedGrainRemoval } from './transcoding/GrainPolicy'
+import { GRAIN_REMOVAL_FILTER, GRAIN_REMOVAL_FILTER_NAME } from './transcoding/GrainPolicy'
 import { detectSourceNoise } from './SourceNoiseDetector'
 import { isNativeGrainControl } from './transcoding/OptimizationEncoderPolicy'
 import { independentValidationPlan, COMPLETED_OUTPUT_VALIDATION_POSITIONS } from './OptimizationFinalistValidation.mjs'
@@ -179,7 +179,6 @@ export interface MeasuredSampleRequest {
   outputDirectory: string
   durationMs: number
   outputExtension?: string
-  grainRemoval?: ResolvedGrainRemoval
   referenceFilter?: string
   referenceInputArgs?: string[]
   sourcePreparation?: MeasurementSourcePreparation
@@ -218,21 +217,6 @@ export interface MeasuredSampleRequest {
   sampleWindows?: readonly SampleWindow[]
   /** CLI sampled-projection pruning only; must not populate scored caches. */
   maximumSampleOutputBytesPerSecond?: number
-  /**
-   * Candidate templates for encoding from the already verified native scoring
-   * reference. These are deliberately separate from the persisted full-file
-   * templates: GPU grain removal must not be applied a second time.
-   */
-  preparedInputTemplates?: ReadonlyMap<string, readonly string[]>
-}
-/** Bind encoding and scoring to the same verified transformed artifact only
- * for explicit GPU removal; all other samples use their original input. */
-export function resolveMeasuredSampleEncoding(request: Pick<MeasuredSampleRequest, 'inputPath' | 'grainRemoval' | 'preparedInputTemplates'>,
-  candidate: CandidateEncodingParameters & { ffmpegArgs: string[] }, window: SampleWindow, scoringReference?: string) {
-  if (!request.grainRemoval) return { template: candidate.ffmpegArgs, inputPath: request.inputPath, window }
-  const template = request.preparedInputTemplates?.get(candidateEncodingKey(candidate))
-  if (!scoringReference || !template) throw new Error('GPU grain removal requires a verified prepared-input reference and candidate template')
-  return { template: [...template], inputPath: scoringReference, window: { ...window, startSeconds: 0 } }
 }
 
 export interface SampledSavingsRejection extends CandidateEncodingParameters {
@@ -291,7 +275,6 @@ export interface OutputQualityVerificationRequest {
   qualityProfile: OptimizationQualityProfile
   /** Internal only: the encoder produced this path in the owned staging directory. */
   trustedStagedOutput?: true
-  grainRemoval?: ResolvedGrainRemoval
   referenceFilter?: string
   referenceInputArgs?: string[]
   signal?: AbortSignal
@@ -353,7 +336,6 @@ export class FullOutputQualityRegressionError extends Error {
 export class CalibratedOutputQualityIncompleteError extends Error {}
 
 export interface OutputQualityVerificationResult {
-  grainRemoval?: ResolvedGrainRemoval
   vmafModel: OptimizationMetricBasis['model']
   vmafMaximum: typeof VMAF_MAXIMUM
   vmafMean: number
@@ -575,7 +557,6 @@ export function measurementSourcePreparationIdentity(request: {
   measurement: string
   metricMode?: MeasuredSampleRequest['metricMode']
   durationMs: number
-  grainRemoval?: ResolvedGrainRemoval
   referenceFilter?: string
   referenceInputArgs?: string[]
   samplePositions: readonly number[]
@@ -588,7 +569,6 @@ export function measurementSourcePreparationIdentity(request: {
     metricMode: request.metricMode ?? 'automatic',
     grainDiagnosticVersion: 3,
     durationMs: request.durationMs,
-    grainRemoval: grainRemovalIdentity(request.grainRemoval),
     referenceFilter: request.referenceFilter,
     referenceInputArgs: request.referenceInputArgs,
     samplePositions: request.samplePositions,
@@ -974,7 +954,7 @@ export class MeasuredOptimizationService {
    * independently of its container and require matching decoded timing/tags. */
   async prepareVerifiedReferenceClip(binary: string, source: string, file: string, window: SampleWindow,
     expected: SampleTimingEvidence, signal?: AbortSignal,
-    onProgress?: MeasuredSampleRequest['onProgress'], grainRemoval?: ResolvedGrainRemoval): Promise<boolean> {
+    onProgress?: MeasuredSampleRequest['onProgress']): Promise<boolean> {
     const reject = async (reason: string) => {
       this.environment.log?.info('[MeasuredOptimization]', 'Reference clip equivalence unavailable', reason)
       await onProgress?.('Reference clip equivalence unavailable: ' + reason)
@@ -984,28 +964,14 @@ export class MeasuredOptimizationService {
     if (!pixelFormat || !nativeOptimizationBitDepth(pixelFormat)) return reject('unsupported native pixel format')
     // FFV1 accepts the canonical planar layout, not FFmpeg's yuvj spelling.
     // Keep full-range sample values, and prove the decoded bytes below.
-    if (grainRemoval && grainRemoval.pixelFormat !== pixelFormat) return reject('GPU grain transform changed native pixel format')
     const layoutFilter = fullRangePlanar420Filter(pixelFormat, colorRange)
-    const transformFilter = grainRemoval ? grainRemovalVideoFilter(grainRemoval) : layoutFilter
     const trim = 'trim=duration=' + window.durationSeconds + ',setpts=PTS-STARTPTS'
     const hashEvidence = (output: string, inspect: boolean) => {
       const rows = output.split(/\r?\n/).filter(line => inspect ? /^\s*0,/.test(line) : line.trim() && !line.startsWith('#'))
       const digests = rows.map(line => /^\s*0,\s*-?\d+,\s*-?\d+,\s*\d+,\s*\d+,\s*([0-9a-f]{64})\s*$/i.exec(line)?.[1])
       return { output, digests: digests.length === expected.frames && digests.every(Boolean) ? digests : undefined }
     }
-    // For GPU removal, hash the same transform output split before the FFV1
-    // encoder. Independently decode the artifact and prove those exact pixels;
-    // do not repeat expensive NLMeans or hash the untransformed original.
-    const transformed = grainRemoval ? hashEvidence(await this.processRunner.run(binary, [
-      '-n', '-hide_banner', '-nostats', '-v', 'info', '-xerror', '-noauto_conversion_filters',
-      ...grainRemovalInputArgs(grainRemoval), '-ss', String(window.startSeconds), '-i', PathUtils.sanitizeAbsolutePath(source),
-      '-filter_complex', `[0:V:0]${trim},${transformFilter},showinfo,split=2[clip][hash]`,
-      '-map', '[clip]', '-fps_mode', 'passthrough', '-c:v', NATIVE_SCORING_REFERENCE_CODEC,
-      '-threads', '1', '-pix_fmt', pixelFormat, '-an', '-sn', '-dn', '-enc_time_base:v:0', 'demux', file,
-      '-map', '[hash]', '-fps_mode', 'passthrough', '-c:v', 'rawvideo', '-threads', '1', '-pix_fmt', pixelFormat,
-      '-an', '-sn', '-dn', '-f', 'framehash', '-hash', 'sha256', '-',
-    ], signal), true) : undefined
-    if (!grainRemoval) await this.processRunner.run(binary, buildMeasuredCandidateArgs([
+    await this.processRunner.run(binary, buildMeasuredCandidateArgs([
       '-n', '-v', 'error', '-noauto_conversion_filters', '-i', '<input>', '-map', '0:V:0',
       '-fps_mode', 'passthrough', '-c:v', NATIVE_SCORING_REFERENCE_CODEC, '-threads', '1', '-pix_fmt', pixelFormat,
       ...(layoutFilter ? ['-vf', layoutFilter, '-color_range', 'pc'] : []), '<output>',
@@ -1038,8 +1004,8 @@ export class MeasuredOptimizationService {
     } catch (error) {
       return reject(getErrorMessage(error))
     }
-    const originalEvidence = transformed ?? await hashes(source, window.startSeconds, false)
-    if (layoutFilter || grainRemoval) {
+    const originalEvidence = await hashes(source, window.startSeconds, false)
+    if (layoutFilter) {
       try {
         const actual = this.parseWindowInspection(originalEvidence.output, source)
         verifySampleFrameAlignment(expected, actual, false, true)
@@ -1058,8 +1024,8 @@ export class MeasuredOptimizationService {
 
   /** Only a proved native lossless artifact is eligible as an ordinary score input. */
   private async requireVerifiedReferenceClip(binary:string,source:string,file:string,window:SampleWindow,
-    expected:SampleTimingEvidence,signal?:AbortSignal,onProgress?:MeasuredSampleRequest['onProgress'],grainRemoval?:ResolvedGrainRemoval):Promise<boolean> {
-    if(!await this.prepareVerifiedReferenceClip(binary,source,file,window,expected,signal,onProgress,grainRemoval))
+    expected:SampleTimingEvidence,signal?:AbortSignal,onProgress?:MeasuredSampleRequest['onProgress']):Promise<boolean> {
+    if(!await this.prepareVerifiedReferenceClip(binary,source,file,window,expected,signal,onProgress))
       throw new Error('Verified native scoring reference unavailable; refusing unproved source scoring')
     return true
   }
@@ -1298,8 +1264,7 @@ export class MeasuredOptimizationService {
   }
 
   private async assessCompletedOutput(request: OutputQualityVerificationRequest, sampleDurationSeconds: number, structural: boolean, raw: boolean) {
-    if (request.grainRemoval && (request.referenceFilter || request.referenceInputArgs?.length)) throw new Error('GPU removal requires a prepared reference without additional filters')
-    if (structural && (request.grainRemoval || request.referenceFilter || request.referenceInputArgs?.length)) throw new Error('Structural verification requires an untransformed source')
+    if (structural && (request.referenceFilter || request.referenceInputArgs?.length)) throw new Error('Structural verification requires an untransformed source')
     if(request.referenceInputArgs?.length)throw new Error('Native output verification requires unmodified source decoder inputs')
     request.signal?.throwIfAborted()
     const binary = await this.environment.getFFmpegPath()
@@ -1325,9 +1290,8 @@ export class MeasuredOptimizationService {
         await request.onProgress?.(`Assessing completed output window ${index + 1} of ${windows.length}`)
         const nativeReference = await this.inspectWindow(binary, request.sourcePath, window, request.signal)
         const referenceClip=path.join(directory,`reference-${index}.mkv`)
-        await this.requireVerifiedReferenceClip(binary,request.sourcePath,referenceClip,window,nativeReference,request.signal,request.onProgress,request.grainRemoval)
-        const reference = request.grainRemoval ? await this.inspectWindow(binary, referenceClip, {startSeconds:0,durationSeconds:window.durationSeconds}, request.signal)
-          : request.referenceFilter ? await this.inspectWindow(binary, request.sourcePath, window, request.signal, request.referenceFilter, request.referenceInputArgs) : nativeReference
+        await this.requireVerifiedReferenceClip(binary,request.sourcePath,referenceClip,window,nativeReference,request.signal,request.onProgress)
+        const reference = request.referenceFilter ? await this.inspectWindow(binary, request.sourcePath, window, request.signal, request.referenceFilter, request.referenceInputArgs) : nativeReference
         const output = await this.inspectWindow(binary, request.outputPath, window, request.signal)
         const current = resolveOptimizationMetricBasis(reference)
         const allowSdrBitDepthChange = current.domain === 'sdr' && (!request.referenceFilter || request.referenceFilter === GRAIN_REMOVAL_FILTER)
@@ -1368,7 +1332,7 @@ export class MeasuredOptimizationService {
       const pooledStructuralVmaf=structural&&structuralScores.length===alignedFrames&&alignedFrames>0
         ? summarizePooledStructuralScores(structuralScores):undefined
       return {vmaf,cambi,windows:evidence,structuralWindows,assessment:{
-        evidenceKind:'completed-output-assessment' as const,metricBasis:basis!,referenceFilter:request.referenceFilter,...(request.grainRemoval ? {grainRemoval:request.grainRemoval} : {}),
+        evidenceKind:'completed-output-assessment' as const,metricBasis:basis!,referenceFilter:request.referenceFilter,
         sampleCount:windows.length,frameCount:alignedFrames,...(structural?{pooledStructuralVmaf}:{}),
         measurementFingerprint:await this.getMeasurementFingerprint(request.signal),acceptanceEvaluated:false as const,
         publicationQualified:false as const,windowCoverage}}
@@ -1519,7 +1483,6 @@ export class MeasuredOptimizationService {
     if (!sameOptimizationMetricContract(approved.measurement.metricBasis, extra.metricBasis))
       throw new Error('Additional output verification changed metric basis')
     return { vmafModel: extra.metricBasis.model, vmafMaximum: VMAF_MAXIMUM,
-      ...(extra.grainRemoval ? {grainRemoval:extra.grainRemoval} : {}),
       vmafMean: extra.vmafMean, vmafP5: extra.vmafP5, cambiMean: extra.cambiMean,
       sampleCount: extra.sampleCount, frameCount: extra.frameCount,
       ...(extra.pooledStructuralVmaf?{pooledStructuralVmaf:extra.pooledStructuralVmaf}:{}),
@@ -1562,7 +1525,6 @@ export class MeasuredOptimizationService {
       }
     }
     const legacyAudit = request.metricMode === 'legacy-audit'
-    if (request.grainRemoval && (legacyAudit || request.referenceFilter || request.referenceInputArgs?.length)) throw new Error('GPU removal requires ordinary native reference preparation without additional filters')
     let metricBasis: OptimizationMetricBasis | undefined
     const establishReferenceBasis = (source: SampleTimingEvidence, reference: SampleTimingEvidence) => {
       if (legacyAudit) { assertLegacySdrQualityBasis(source, reference); metricBasis = LEGACY_VMAF_AUDIT; return }
@@ -1611,7 +1573,6 @@ export class MeasuredOptimizationService {
       measurement: preparationFingerprint!,
       metricMode: request.metricMode,
       durationMs: request.durationMs,
-      grainRemoval: request.grainRemoval,
       referenceFilter: request.referenceFilter,
       referenceInputArgs: request.referenceInputArgs,
     } : undefined
@@ -1640,19 +1601,10 @@ export class MeasuredOptimizationService {
       const { providedSourcePreparation, scoringReferences } = await stage('preparation', undefined, async () => {
       const preparationStartedAt = performance.now()
       const scoringReferences: Array<string | undefined> = []
-      const prepareScoringReference=async(index:number,source:SampleTimingEvidence,cachedReference?:SampleTimingEvidence)=>{
+      const prepareScoringReference=async(index:number,source:SampleTimingEvidence)=>{
         if(!nativeReferenceClips)return undefined // explicit legacy audit only
         const clip=await nativeReferenceClips.get(physicalPreparationKeys[index]??'request-local:'+index,async file=>{
-          await this.requireVerifiedReferenceClip(binary,request.inputPath,file,windows[index],source,request.signal,request.onProgress,request.grainRemoval)
-          if(request.grainRemoval && cachedReference){
-            // A regenerated GPU artifact must bind the same decoded reference
-            // as cached source-control and tuning evidence, not just its geometry.
-            const actual=await this.inspectWindow(binary,file,{startSeconds:0,durationSeconds:length},request.signal)
-            verifySampleFrameAlignment(cachedReference,actual,false,true)
-            if(cachedReference.frameChecksums?.length!==cachedReference.frames || actual.frameChecksums?.length!==actual.frames ||
-              cachedReference.frameChecksums.some((checksum,i)=>checksum!==actual.frameChecksums![i]))
-              throw new Error('Regenerated GPU scoring reference differs from cached transformed frame identity')
-          }
+          await this.requireVerifiedReferenceClip(binary,request.inputPath,file,windows[index],source,request.signal,request.onProgress)
           return true
         })
         if(!clip)throw new Error('Verified native scoring reference unavailable')
@@ -1678,7 +1630,7 @@ export class MeasuredOptimizationService {
         if(sample){
           establishReferenceBasis(sample.source,sample.reference)
           if (legacyAudit && request.includeSdrV1Diagnostic) assertSdrV1Domain(sample.reference)
-          await prepareScoringReference(index,sample.source,sample.reference)
+          await prepareScoringReference(index,sample.source)
           sourceSamples.push(sample.source)
           referenceSamples.push(sample.reference)
           sourceSelfVmafs.push(sample.sourceSelfVmaf)
@@ -1692,9 +1644,7 @@ export class MeasuredOptimizationService {
         await request.onProgress?.(`Inspecting source frames ${index + 1} of ${starts.length}`)
         const source = await this.inspectWindow(binary, request.inputPath, window, request.signal)
         const clip=await prepareScoringReference(index,source)
-        const reference = request.grainRemoval
-          ? await this.inspectWindow(binary, clip!, {startSeconds:0,durationSeconds:length}, request.signal)
-          : request.referenceFilter
+        const reference = request.referenceFilter
           ? await this.inspectWindow(binary, request.inputPath, window, request.signal, request.referenceFilter, request.referenceInputArgs)
           : source
         establishReferenceBasis(source, reference)
@@ -1708,14 +1658,14 @@ export class MeasuredOptimizationService {
         const grainSource: GrainSourceEvidence = legacyAudit || !metricBasis || !['sdr','hdr10'].includes(metricBasis.domain) ||
             !nativeOptimizationBitDepth(source.pixelFormat)
           ? { status: 'unavailable', reason: 'unsupported-metric' }
-          : request.grainRemoval || request.referenceFilter || request.referenceInputArgs?.length
+          : request.referenceFilter || request.referenceInputArgs?.length
             ? { status: 'unavailable', reason: 'unsupported-reference-transform' }
             : !grainFiltersAvailable ? { status: 'unavailable', reason: 'unsupported-filter' }
               : { status: 'measured', sourceRemoved: await this.measureNativeResidual(binary, request.inputPath, window, source, [], [], GRAIN_REMOVAL_FILTER, request.signal) }
         // Use the same first-video stream and seek as the measured window.
         // The independent native probe is source evidence, never a removal
         // threshold; cache it with the existing preparation and observations.
-        if (!legacyAudit && metricBasis?.domain === 'sdr' && !request.grainRemoval && !request.referenceFilter && !request.referenceInputArgs?.length) {
+        if (!legacyAudit && metricBasis?.domain === 'sdr' && !request.referenceFilter && !request.referenceInputArgs?.length) {
           grainSource.nativeNoise = await detectSourceNoise(this.processRunner, binary, request.inputPath, {
             width: source.width, height: source.height, pixelFormat: source.pixelFormat, colorRange: source.colorRange, durationMs: request.durationMs,
           }, request.signal, undefined, { startsMs: [window.startSeconds * 1000], primaryVideo: true })
@@ -1732,7 +1682,7 @@ export class MeasuredOptimizationService {
         const controlInputArgs = clip?[]:controlFilter ? request.referenceInputArgs ?? [] : []
         const control = await this.measureFrameMetrics(binary, controlPath, controlPath, sourceControlLogPath,
           reference.frames, controlWindow, request.signal, undefined, controlWindow.startSeconds, controlFilter, controlInputArgs,
-          fullWindowScorer(metricBasis!, controlFilter || request.grainRemoval ? reference : source,request.grainRemoval ? reference : source), controlInputArgs, controlFilter)
+          fullWindowScorer(metricBasis!, controlFilter ? reference : source,controlFilter ? reference : source), controlInputArgs, controlFilter)
         sourceSelfVmafs.push(control.vmafScores.reduce((sum, score) => sum + score, 0) / control.vmafScores.length)
         sourceCambiMeans.push(control.cambiScores.reduce((sum, score) => sum + score, 0) / control.cambiScores.length)
         this.environment.log?.debug('[MeasuredOptimization]', 'Source sample control', { sampleIndex: index, window, source: sampleTimingSummary(source), reference: sampleTimingSummary(reference), selfVmaf: sourceSelfVmafs[index], cambiMean: sourceCambiMeans[index] })
@@ -1775,7 +1725,7 @@ export class MeasuredOptimizationService {
           const windowStarted = performance.now()
           const binding = request.tuningWindows && tuningWindowBinding({sourceSha256:request.sourceSha256!,
             measurement:preparationFingerprint!, metricMode:request.metricMode, durationMs:request.durationMs,
-            grainRemoval:request.grainRemoval, referenceFilter:request.referenceFilter, referenceInputArgs:request.referenceInputArgs},
+            referenceFilter:request.referenceFilter, referenceInputArgs:request.referenceInputArgs},
             request.tuningWindows.slots[index], windows[index], sourceSamples[index], referenceSamples[index])
           const cached = binding && await request.tuningWindows!.read(binding, candidate, metricBasis!, candidate.ffmpegArgs)
           if (cached && (!sameTuningWindowBinding(cached.binding, binding!) || cached.sample.sampleIndex !== binding!.slot ||
@@ -1816,7 +1766,7 @@ export class MeasuredOptimizationService {
           if (!sample) {
             await request.onProgress?.(`Encoding sample ${index + 1} of ${starts.length} with ${candidate.encoder} (${candidate.quality})`)
             ownedPaths.add(outputPath)
-            const encoding = resolveMeasuredSampleEncoding(request, candidate, windows[index], scoringReferences[index])
+            const encoding = { template: candidate.ffmpegArgs, inputPath: request.inputPath, window: windows[index] }
             const { args, encodingDurationMs } = await stage('encode', candidate.gpuId, () => this.sampleEncoder.encode({
               binary, candidate, ...encoding, outputPath, signal: request.signal,
             }))

@@ -35,9 +35,9 @@ export const optimStreamMeasurementKey = scope =>
 /** Canonical exact observation scope for desktop and standalone measurement.
  * The actual candidate command is checked separately on every reuse. */
 export const optimStreamMeasurementScope = ({ sourceSha256, measurementVersion, capabilityFingerprint, measurementFingerprint,
-  metricBasis, windows, outputExtension, grainPolicy, referenceFilter, grainRemoval, purpose }) =>
+  metricBasis, windows, outputExtension, grainPolicy, referenceFilter, purpose }) =>
   optimStreamMeasurementKey([sourceSha256, measurementVersion, capabilityFingerprint, measurementFingerprint,
-    metricBasis, windows, outputExtension, ...(grainPolicy === 'remove' ? [grainPolicy, grainRemoval ? grainRemovalIdentity(grainRemoval) : referenceFilter] : []),
+    metricBasis, windows, outputExtension, ...(grainPolicy === 'remove' ? [grainPolicy, referenceFilter] : []),
     ...(purpose === undefined || purpose === 'tuning' ? [] : [{ purpose }])])
 
 export const optimStreamCommandFingerprint = command =>
@@ -73,8 +73,3 @@ const candidateControls = candidate => {
 export const candidateDeviceKey = candidate => JSON.stringify(candidateDevice(candidate))
 export const candidateFamilyKey = candidate => JSON.stringify([...candidateDevice(candidate), candidate.preset, ...candidateControls(candidate)])
 export const candidateEncodingKey = candidate => JSON.stringify([...candidateDevice(candidate), candidate.preset, candidate.quality, ...candidateControls(candidate)])
-
-/** Stable transform identity independent of object key insertion order. */
-export const grainRemovalIdentity = transform => transform && [transform.backend, transform.gpuId, transform.strength,
-  transform.patchSize, transform.researchSize, transform.parallelism, transform.deviceName, transform.deviceUuid,
-  transform.vendorId, transform.deviceId, transform.driverVersion, transform.pixelFormat, transform.ffmpegFingerprint]

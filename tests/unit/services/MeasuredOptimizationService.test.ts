@@ -28,40 +28,13 @@ it('binds a physical tuning window independently of local panel position and rej
   expect(sameTuningWindowBinding(selected,tuningWindowBinding(request,17,window,source,{...source,frameChecksums:['DEADBEEF','1234ABCE']}))).toBe(false)
   expect(() => tuningWindowBinding(request,17,window,source,{...source,frameChecksums:undefined})).toThrow(/frame identities/)
 })
-it('isolates GPU grain transform parameters and physical-device identity in source preparation and tuning bindings', async () => {
-  const { measurementSourcePreparationIdentity, tuningWindowBinding } = await import('@main/services/MeasuredOptimizationService')
-  const transform = { backend:'vulkan-nlmeans' as const, gpuId:'selected-device', strength:1, patchSize:7,
-    researchSize:15, parallelism:8, deviceName:'Vulkan test identity', deviceUuid:'test-uuid',
-    vendorId:'10de', deviceId:'2c05', driverVersion:'test-driver', pixelFormat:'yuv420p10le' as const,
-    ffmpegFingerprint:'a'.repeat(64) }
-  const request={sourceSha256:'b'.repeat(64),measurement:'c'.repeat(64),durationMs:2000,
-    samplePositions:[.5],sampleDurationSeconds:1}
-  const scoped={...request,grainRemoval:transform}
-  const reordered=Object.fromEntries(Object.entries(transform).reverse()) as typeof transform
-  expect(measurementSourcePreparationIdentity({...request,grainRemoval:reordered})).toBe(measurementSourcePreparationIdentity(scoped))
-  expect(measurementSourcePreparationIdentity(scoped)).not.toBe(measurementSourcePreparationIdentity(request))
-  for (const grainRemoval of [{...transform,strength:2},{...transform,deviceUuid:'other-uuid'},
-    {...transform,driverVersion:'changed-driver'},{...transform,ffmpegFingerprint:'d'.repeat(64)}]) {
-    expect(measurementSourcePreparationIdentity({...request,grainRemoval})).not.toBe(measurementSourcePreparationIdentity(scoped))
-  }
-  const timing={frames:2,frameChecksums:['DEADBEEF','1234ABCD'],timestamps:[0,.5],timestampPrecisionSeconds:.001,durationSeconds:1}
-  const window={startSeconds:.5,durationSeconds:1}
-  expect(tuningWindowBinding(scoped,0,window,timing,timing).preparationIdentity)
-    .not.toBe(tuningWindowBinding(request,0,window,timing,timing).preparationIdentity)
-})
 it.skipIf(process.env.TOTALITY_FFMPEG_SMOKE !== '1' || process.platform !== 'win32' ||
   !process.env.OPTIMSTREAM_VMAFX_FFMPEG || process.env.OPTIMSTREAM_VMAFX_BACKEND !== 'cuda')
-  ('proves native Vulkan-denoised FFV1 reference and scores it directly through configured CUDA VMAFx', async () => {
-    const { FfmpegEncoderCapabilityProbe, resolveVulkanGrainRemoval } = await import('@main/services/transcoding/EncoderCapabilityProbe')
+  ('proves native FFV1 reference and reuses existing windows through configured CUDA VMAFx', async () => {
     const directory = await mkdtemp(resolve(tmpdir(), 'optimstream-gpu-reference-'))
     try {
       const runner = new ChildProcessMeasurementRunner()
       const binary = 'ffmpeg'
-      const gpus = await new FfmpegEncoderCapabilityProbe({getFFmpegPath:()=>binary,isFFmpegAvailable:async()=>true}).discover({refresh:true},false)
-      const devices = gpus.filter(gpu=>gpu.vendor==='NVIDIA' && gpu.encoderDeviceSelector?.kind==='directx')
-      expect(devices).toHaveLength(1)
-      const grainRemoval = await resolveVulkanGrainRemoval(binary,{backend:'vulkan-nlmeans',gpuId:devices[0].id,
-        strength:1,patchSize:7,researchSize:15,parallelism:8},gpus,'yuv420p10le')
       const source = resolve(directory,'source.mkv'), reference = resolve(directory,'reference.mkv')
       await runner.run(binary,['-v','error','-f','lavfi','-i',
         'testsrc2=size=256x192:rate=4:duration=1,format=yuv420p10le,setparams=range=limited:color_primaries=bt709:color_trc=bt709:colorspace=bt709',
@@ -70,13 +43,13 @@ it.skipIf(process.env.TOTALITY_FFMPEG_SMOKE !== '1' || process.platform !== 'win
         {frameMetricScorer:new VmafxFrameMetricScorer(runner,'cuda',process.env.OPTIMSTREAM_VMAFX_FFMPEG!)})
       const window={startSeconds:0,durationSeconds:1}
       const timing=await service['inspectWindow'](binary,source,window)
-      expect(await service.prepareVerifiedReferenceClip(binary,source,reference,window,timing,undefined,undefined,grainRemoval)).toBe(true)
+      expect(await service.prepareVerifiedReferenceClip(binary,source,reference,window,timing)).toBe(true)
       const observed=await service['inspectWindow'](binary,reference,window)
       expect(observed).toMatchObject({frames:4,pixelFormat:'yuv420p10le',colorRange:'tv',colorSpace:'bt709'})
-      expect(observed.frameChecksums).not.toEqual(timing.frameChecksums)
+      expect(observed.frameChecksums).toEqual(timing.frameChecksums)
       const assessment=await service.assessOutputQuality({sourcePath:source,outputPath:reference,outputDirectory:directory,
-        durationMs:1000,samplePositions:[.5],qualityProfile:'balanced',grainRemoval},1)
-      expect(assessment).toMatchObject({grainRemoval,frameCount:4,acceptanceEvaluated:false,publicationQualified:false})
+        durationMs:1000,samplePositions:[.5],qualityProfile:'balanced'},1)
+      expect(assessment).toMatchObject({frameCount:4,acceptanceEvaluated:false,publicationQualified:false})
       expect(Number.isFinite(assessment.vmafMean)).toBe(true)
       expect(Number.isFinite(assessment.vmafP5)).toBe(true)
       expect(assessment).not.toHaveProperty('pooledStructuralVmaf')
@@ -88,7 +61,7 @@ it.skipIf(process.env.TOTALITY_FFMPEG_SMOKE !== '1' || process.platform !== 'win
       const progress:string[]=[]
       const first={samples:[]} as import('@main/services/MeasuredOptimizationService').MeasurementSourcePreparation
       const child={samples:[]} as import('@main/services/MeasuredOptimizationService').MeasurementSourcePreparation
-      const request={inputPath:source,outputDirectory:directory,durationMs:1000,sourceSha256,grainRemoval,referenceClips,
+      const request={inputPath:source,outputDirectory:directory,durationMs:1000,sourceSha256,referenceClips,
         candidates:[],prepareOnly:true as const,sampleDurationSeconds:.5,onProgress:(phase:string)=>{progress.push(phase)}}
       try {
         await service.measure({...request,sourcePreparation:first,samplePositions:[.25],

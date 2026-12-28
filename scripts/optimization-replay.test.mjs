@@ -1,5 +1,5 @@
 import { jointAuditContinuationScope, sampleProjectionCutoff, sourceContainerMatchesTarget, readEbmlDocType, selectStandalonePrimaryVideo, buildLocalSearchCatalogue, resolveBenchmarkCapturePoints, packReplayCatalogue, unpackReplayCatalogue, summarizeSolverDomains, summarizeCatalogueFamilies, withComparisonCheckpoint, compactComparisonReport, matchedMuxArms, canPersistComparisonTuning, usesMeasurementObservationScope, marginalUtilityHistoryScope, assertLocalMeasurementMode, readFrozenComparisonEvidence, freezeComparisonEvidence, outputQualityPassesConfiguredGate, requireConfiguredOutputQuality } from './optimization-measure-synthetic.mjs'
-import { candidateDeviceKey, candidateFamilyKey, candidateEncodingKey, optimStreamMeasurementKey, optimStreamMeasurementScope, grainRemovalIdentity, optimStreamCommandFingerprint, optimStreamObservationMatches, hashOptimStreamSourceIdentity, resolveOptimStreamSourceIdentity, optimStreamSourceKey, sameOptimStreamSourceStat } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
+import { candidateDeviceKey, candidateFamilyKey, candidateEncodingKey, optimStreamMeasurementKey, optimStreamMeasurementScope, optimStreamCommandFingerprint, optimStreamObservationMatches, hashOptimStreamSourceIdentity, resolveOptimStreamSourceIdentity, optimStreamSourceKey, sameOptimStreamSourceStat } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
 import { summarizeSoftwareDecodeChecks, auditAcquisitionProgress, recommendationDispatchDisposition, controlContrastAuditProgress, comparableQualityDiscoveryProbe, hasPositiveCompletedSavings, acquisitionCoordinateToken, searchDecisionProgress, continuationEconomicsProgress, preflightOptimStreamOutputDelivery, traceDispatchedTuningForecast, settleDispatchedTuningForecast } from './optimization-measure-synthetic.mjs'
 import { auditRankedFinalists, independentComparisonPlan, independentValidationPlan, createProgressiveAuditReceiptCache, finalistValidationReserveMs, finalistPanelMayStart, createOptimizationTimeBudget, estimateFinalistPanelMs, planActionableFinalistReserve, evaluateFinalistMeasurement, validateSelectionBindings, createIndependentFinalistPanel, selectIndependentPanelFinalist } from '../src/main/services/OptimizationFinalistValidation.mjs'
 import { usesOrdinaryPacketAccounting, optimStreamReportBinding, isTemporalContextPacketStudy, projectedVideoRateCeiling, projectRetainedPacketBudget, retainedStreamAccounting, retainedAttachmentSignature, resolveTargetMuxPacketBudget, estimateIncrementalMuxOverhead, ordinaryStagingSizeAuthorityBlock, ordinaryTerminalActionEconomics, completedNoQualificationEvidence, selectedOutputSizeRejection, matchedOutputQualityRejection, assessmentArtifactReceipt } from './optimization-measure-synthetic.mjs'
@@ -86,11 +86,12 @@ test('ordinary economic history learns from distinct titles with exact transform
     delete process.env.TOTALITY_OPTIMSTREAM_DATA_DIR
     await withPolicy(async (policy,_measurement,_encoders,modules) => {
       const video = {index:0,codec:'h264',width:1920,height:1080,frameRate:24,bitDepth:10}
-      const transform = {backend:'vulkan-nlmeans',gpuId:'device',strength:1,patchSize:7,researchSize:15,parallelism:8,
-        deviceName:'device',deviceUuid:'uuid',vendorId:'vendor',deviceId:'id',driverVersion:'driver',pixelFormat:'yuv420p10le',ffmpegFingerprint:'f'.repeat(64)}
-      const warm = (id,removal) => modules.optimStreamWarmSource(id.repeat(64),video,
-        [policy.MEASUREMENT_VERSION,'capabilities','scorer','metric','.mkv',...(removal?['remove',grainRemovalIdentity(removal)]:[])],500)
-      const donor=warm('a',transform), current=warm('b',transform), preserve=warm('c'), changed=warm('d',{...transform,strength:2})
+      const warm = (id,transform) => modules.optimStreamWarmSource(id.repeat(64),video,
+        [policy.MEASUREMENT_VERSION,'capabilities','scorer','metric','.mkv',...(transform===undefined?[]:['remove',transform])],500)
+      const cpuFilter='vaguedenoiser=threshold=4:method=soft:nsteps=4'
+      // Historical GPU transform identity is a different compatibility scope.
+      const retired=['vulkan-nlmeans','gpu',1,7,15,8,'device','uuid','10de','abcd','driver','yuv420p10le','a'.repeat(64)]
+      const donor=warm('a',cpuFilter), current=warm('b',cpuFilter), preserve=warm('c'), changed=warm('d',retired)
       const input = warmSource => ({warmSource,solverKind:'anchored-replacement-experimental',
         sourceIdentity:{kind:'filesystem-v1',key:warmSource.sourceSha256},sourceKey:warmSource.sourceSha256,
         searchVersion:policy.OPTIMIZATION_SEARCH_VERSION,timingMode:'parallel-source-adaptive-pipeline-v1',
@@ -150,13 +151,6 @@ test('measurement scopes isolate longer windows and revealed holdouts without in
     measurementFingerprint: 'metric', metricBasis: { model: 'vmaf_v1.0.16_3d0h' }, outputExtension: '.mkv',
     grainPolicy: 'preserve', windows: [{ startSeconds: 2, durationSeconds: 1 }] }
   const tuning = optimStreamMeasurementScope(base)
-  const grainRemoval={backend:'vulkan-nlmeans',gpuId:'gpu',strength:1,patchSize:7,researchSize:15,parallelism:8,
-    deviceName:'device',deviceUuid:'uuid',vendorId:'10de',deviceId:'abcd',driverVersion:'driver',pixelFormat:'yuv420p10le',ffmpegFingerprint:'a'.repeat(64)}
-  const gpuScope=optimStreamMeasurementScope({...base,grainPolicy:'remove',grainRemoval})
-  assert.notEqual(gpuScope,tuning)
-  assert.notEqual(gpuScope,optimStreamMeasurementScope({...base,grainPolicy:'remove',referenceFilter:'vaguedenoiser'}))
-  assert.notEqual(gpuScope,optimStreamMeasurementScope({...base,grainPolicy:'remove',grainRemoval:{...grainRemoval,strength:2}}))
-  assert.equal(gpuScope,optimStreamMeasurementScope({...base,grainPolicy:'remove',grainRemoval:Object.fromEntries(Object.entries(grainRemoval).reverse())}))
   assert.equal(optimStreamMeasurementScope({ ...base, purpose: 'tuning' }), tuning)
   const longer = { ...base, windows: [{ startSeconds: 1, durationSeconds: 2 }] }
   assert.notEqual(optimStreamMeasurementScope(longer), tuning)
@@ -331,7 +325,6 @@ test('bounded EBML DocType proof accepts exact header elements and rejects ambig
 test('explicit protocol software encoding skips hardware discovery and shared snapshot scope',()=>{
   const request=encoderPolicy=>productionRequest.parse({protocolVersion:2,sourcePath:path.resolve('source.mkv'),encoderPolicy})
   assert.deepEqual(encodingCapabilityScope(request('software')),{softwareOnly:true,persistHardwareSnapshot:false})
-  assert.deepEqual(encodingCapabilityScope({...request('software'),grainRemoval:{backend:'vulkan-nlmeans'}}),{softwareOnly:false,persistHardwareSnapshot:true})
   for(const mode of ['automatic','hardware'])assert.deepEqual(encodingCapabilityScope(request(mode)),{softwareOnly:false,persistHardwareSnapshot:true})
   assert.deepEqual(encodingCapabilityScope({software:true}),{softwareOnly:true,persistHardwareSnapshot:false})
   assert.deepEqual(encodingCapabilityScope({...request('automatic'),experiment:{}}),{softwareOnly:false,persistHardwareSnapshot:false})
@@ -3052,9 +3045,7 @@ test('selected execution binds source, exact stored outcomes, tools and independ
   const grainRemoval={backend:'vulkan-nlmeans',gpuId:'gpu',strength:1,patchSize:7,researchSize:15,parallelism:8,
     deviceName:'device',deviceUuid:'uuid',vendorId:'10de',deviceId:'abcd',driverVersion:'driver',pixelFormat:'yuv420p10le',ffmpegFingerprint:h}
   const gpuReceipt={...receipt,grainPolicy:'remove',grainRemoval}
-  assert.equal(validateSelectionBindings(gpuReceipt,{...gpuReceipt,grainRemoval:Object.fromEntries(Object.entries(grainRemoval).reverse())}),true)
-  assert.throws(()=>validateSelectionBindings(gpuReceipt,{...gpuReceipt,grainRemoval:{...grainRemoval,driverVersion:'changed'}}),/grainRemoval/)
-  assert.throws(()=>validateSelectionBindings(gpuReceipt,{...gpuReceipt,grainRemoval:undefined}),/grainRemoval/)
+  assert.throws(()=>validateSelectionBindings(gpuReceipt,gpuReceipt),/Retired GPU grain transform/)
   const lower={...receipt,qualification:'audited-staging-recommendation',qualificationScope:h,qualificationObservationFingerprint:h,recommendationTier:'space-saver',minimumSavingsFraction:.1}
   assert.equal(validateSelectionBindings(lower,lower),true)
   assert.throws(()=>validateSelectionBindings(lower,{...lower,minimumSavingsFraction:.09}),/minimumSavingsFraction/)
