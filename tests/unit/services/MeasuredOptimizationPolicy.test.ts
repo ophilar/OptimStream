@@ -202,6 +202,54 @@ describe('OptimStream search catalogue', () => {
     expect(unresolved.stoppingEvidence(1,0,false).reason).not.toBe('catalogue-exhausted')
   })
 
+  it('bounds the first unpriced action with another legal alternative in a cold search', async () => {
+    const a:CandidateEncodingParameters={encoder:'nvenc_h265',gpuId:'gpu',preset:'p4',quality:20}
+    const b={...a,quality:21},catalogue=[a,b]
+    const attempted=new Set<string>(), measurements:MeasuredCandidate[]=[]
+    const admission=createOptimStreamControlVerification(async()=>{throw new Error('Unexpected native admission')},[],undefined,()=>undefined)
+    const engine=createOptimizationEngine(performance.now()+10000,'anchored-replacement-experimental')
+    const observed:CandidateEncodingParameters[]=[]
+    await engine.run({catalogue,measurements,attempted,admission,profile:'balanced',ordered:false,enforceBudget:true,
+      maximumCandidates:1,maximumOutputBytesPerSecond:100,probeWallMs:new Map(),
+      feasibilityPolicy:{history:[],metricModel:'vmaf_v1.0.16_3d0h',recommendationQualityBasis:'primary-reference',
+        recommendationAcquisition:true,recommendationSource:{sourceRate:100,retainedRate:0},economics:{sourceDurationSeconds:180},
+        tuningWindowCosts:{observations:()=>[],remainingSeconds:()=>3,isPending:()=>false}},
+      async measure(point,_,decision,signal,localTimeout){
+        expect(decision?.coldUnpricedAlternativeCount).toBe(2)
+        expect(localTimeout).toBeDefined()
+        expect(signal?.aborted).toBe(false)
+        observed.push(point)
+        measurements.push({...point,outputBytes:60,sampledDurationSeconds:3,encodingDurationMs:20,vmafMean:95,vmafP5:90,cambiMean:0,incompleteMeasurement:false})
+      }})
+    expect(observed).toHaveLength(1)
+  })
+  it('continues to the distinct unpriced alternative on local expiry without parent cancellation', async () => {
+    const a:CandidateEncodingParameters={encoder:'nvenc_h265',gpuId:'gpu',preset:'p4',quality:20}
+    const b={...a,quality:21},catalogue=[a,b]
+    const attempted=new Set<string>(), measurements:MeasuredCandidate[]=[]
+    const admission=createOptimStreamControlVerification(async()=>{throw new Error('Unexpected native admission')},[],undefined,()=>undefined)
+    const parent=new AbortController()
+    const engine=createOptimizationEngine(performance.now()+1200,'anchored-replacement-experimental')
+    const observed:CandidateEncodingParameters[]=[]
+    await engine.run({catalogue,measurements,attempted,admission,profile:'balanced',ordered:false,enforceBudget:true,
+      signal:parent.signal,maximumOutputBytesPerSecond:100,probeWallMs:new Map(),
+      feasibilityPolicy:{history:[],metricModel:'vmaf_v1.0.16_3d0h',recommendationQualityBasis:'primary-reference',
+        recommendationAcquisition:true,recommendationSource:{sourceRate:100,retainedRate:0},economics:{sourceDurationSeconds:180},
+        tuningWindowCosts:{observations:()=>[],remainingSeconds:()=>3,isPending:()=>false}},
+      async measure(point,_,decision,signal,localTimeout){
+        observed.push(point)
+        if(observed.length===1){
+          expect(decision?.coldUnpricedAlternativeCount).toBe(2)
+          expect(localTimeout).toBeDefined()
+          await new Promise<never>((_,reject)=>signal!.addEventListener('abort',()=>reject(signal!.reason),{once:true}))
+        }
+        expect(parent.signal.aborted).toBe(false)
+        measurements.push({...point,outputBytes:60,sampledDurationSeconds:3,encodingDurationMs:20,vmafMean:95,vmafP5:90,cambiMean:0,incompleteMeasurement:false})
+      }})
+    expect(observed).toHaveLength(2)
+    expect(candidateEncodingKey(observed[0])).not.toBe(candidateEncodingKey(observed[1]))
+    expect(measurements).toHaveLength(1)
+  })
   it('resumes only the admitted partial coordinate at the cap and reassembles a committed prefix without price', async () => {
     const a:CandidateEncodingParameters={encoder:'nvenc_h265',gpuId:'gpu',preset:'p4',quality:20}
     const b={...a,quality:21},catalogue=[a,b]

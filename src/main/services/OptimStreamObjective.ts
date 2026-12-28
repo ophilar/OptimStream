@@ -211,6 +211,7 @@ export type OptimStreamFeasibilityPolicy = {
   /** Strict physical-window timing, separate from historic whole-dispatch costs. */
   tuningWindowCosts?: {
     observations(): Iterable<{point: CandidateEncodingParameters; elapsedMs: number; durationSeconds: number}>
+    rightCensoredObservations?(): Iterable<{point: CandidateEncodingParameters; elapsedMs: number; durationSeconds: number}>
     remainingSeconds(key: string): number | undefined
     nextWindowSeconds?(key: string): number | undefined
     isPending(key: string): boolean
@@ -713,6 +714,7 @@ function* learnedHierarchicalChannel(rows: HierarchicalRow[], channel: 'rate' | 
 type HierarchicalPrediction = { point: CandidateEncodingParameters; gainPerSecond?: number; terminalAcquisitionBound?: TerminalAcquisitionBound;
   completionProbability?: number; expectedProbeMs?: number; prediction?: OptimStreamProbePrediction;
   coverageBootstrap?: true;
+  coldUnpricedAlternativeCount?: 2;
   exploration?: { candidatesEvaluated: number; positiveGainFraction: number; largestExpectedGainPerSecond: number | null } }
 
 /** Shift the exact union-of-primary-gates margin into the existing bounded
@@ -913,6 +915,15 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
       timingSupport.set(key, [Math.min(lo, row.point.quality), Math.max(hi, row.point.quality)])
     }
   }
+  const rightCensoredTiming = new Map<string, { point: CandidateEncodingParameters; value: number }>()
+  for (const row of policy.tuningWindowCosts?.rightCensoredObservations?.() ?? []) {
+    const value = Math.log(row.elapsedMs / 1000 / row.durationSeconds)
+    if (!Number.isFinite(value) || !(row.elapsedMs > 0) || !(row.durationSeconds > 0)) continue
+    const key = candidateEncodingKey(row.point), prior = rightCensoredTiming.get(key)
+    if (!prior || value > prior.value) rightCensoredTiming.set(key, { point: row.point, value })
+  }
+  for (const { point, value } of rightCensoredTiming.values())
+    group(conditionalModelLaneKey(point)).time.push({ ...current(point), value, censored: true })
   for (const row of bounds) {
     const ratio = row.prefixOutputBytes / row.plannedSampleDurationSeconds / cap
     if (Number.isFinite(ratio) && ratio > 1) group(conditionalModelLaneKey(row)).rate.push({ ...current(row), revealedAt: policy.liveObservationOrder?.get(candidateEncodingKey(row)), value: Math.log(ratio), censored: true })
@@ -1142,6 +1153,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
   let bestReplacement: HierarchicalPrediction | undefined
   type SurvivalNomination = { nomination: HierarchicalPrediction; logSurvivalProbability: number; candidateKey: string }
   let pricedSurvival: SurvivalNomination | undefined, unpricedSurvival: SurvivalNomination | undefined
+  const coldUnpricedAlternativeKeys = new Set<string>()
   let bestReplacementRate = 0
   let qualityShadow: (() => ReturnType<typeof buildJointPayoffShadow>) | undefined
   let replacementShadow: (() => ReturnType<typeof buildJointPayoffShadow>) | undefined
@@ -1567,6 +1579,8 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
       ? Number(cost.mean + Math.log(sampleSeconds) <= Math.log(available / 1000)) ? 0 : -Infinity
       : logNormalCdf((Math.log(available / 1000 / sampleSeconds) - cost.mean) / cost.sd) : 0
     if (logFinish === -Infinity && nextActionSeconds===undefined) continue
+    if (policy.tuningWindowCosts && nextActionSeconds === undefined && coldUnpricedAlternativeKeys.size < 2)
+      coldUnpricedAlternativeKeys.add(encodingKey)
     // Price only a genuinely unfinished, admitted coverage coordinate using
     // the same remaining-window timing model and dispatch budget as all probes.
     // Its first comparable observation is missing: no quality payoff is claimed.
@@ -2283,9 +2297,13 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
       candidatesEvaluated:candidatesVisited,positiveGainFraction:rates.positive/rates.priced,
       largestExpectedGainPerSecond:rates.largest,
     }:undefined
+    const coldUnpricedAlternativeCount = !qualityChoice && !recommendationChoice && chosen &&
+      chosen.expectedProbeMs === undefined &&
+      coldUnpricedAlternativeKeys.size >= 2 ? 2 as const : undefined
     const explorationOnly=resolution&&chosen?.prediction?.materialImprovementProbability===0&&
       !(Number.isFinite(chosen.gainPerSecond)&&(chosen.gainPerSecond??0)>0)
     return chosen&&{...chosen,...(exploration?{exploration}:{}),
+      ...(coldUnpricedAlternativeCount===2?{coldUnpricedAlternativeCount}:{}),
       ...(explorationOnly?{prediction:{...chosen.prediction!,explorationOnly:true}}:{})}
   }
   return best ?? fallback

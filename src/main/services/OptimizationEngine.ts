@@ -171,6 +171,19 @@ export function createOptimizationDeviceScheduler(maxScoreCapacity = 1, scoringR
 }
 export type OptimizationDeviceScheduler = ReturnType<typeof createOptimizationDeviceScheduler>
 
+/** The only local budget guarantee used when no supported action is preferred.
+ * B is supplied by the caller after independent reserves are removed; this
+ * function deliberately does not invent a reserve or a time default. */
+export function maxMinUnresolvedActionAllowance(availableMs: number, unresolvedAlternativeCount: number): number {
+  if (!Number.isFinite(availableMs) || availableMs < 0) throw new RangeError('Available search time must be finite and non-negative')
+  if (!Number.isSafeInteger(unresolvedAlternativeCount) || unresolvedAlternativeCount < 2)
+    throw new RangeError('The max-min allowance requires at least two unresolved alternatives')
+  const first = availableMs / 2
+  const other = availableMs - first
+  return Math.max(0, Math.min(first, other))
+}
+
+
 
 /** Drain every dispatched action before returning or propagating a failure.
  * Callers reserve distinct coordinates and own evidence admission. */
@@ -229,7 +242,7 @@ export interface OptimizationEngineRun {
   onAdmissionRejected?: (point: CandidateEncodingParameters, status: 'unsupported' | 'unverified') => void
   /** Called for each newly completed, non-reused marginal-utility action. */
   onMarginalUtilityReceipt?: (receipt: MarginalUtilityReceipt) => void | Promise<void>
-  measure: (point: CandidateEncodingParameters, dispatchStartedAt: number, dispatchDecision?: Parameters<NonNullable<OptimStreamProbeOptions['onDecision']>>[0]) => Promise<void | { reusedWindowCount: number; partialTuning?: true }>
+  measure: (point: CandidateEncodingParameters, dispatchStartedAt: number, dispatchDecision?: Parameters<NonNullable<OptimStreamProbeOptions['onDecision']>>[0], actionSignal?: AbortSignal, localTimeout?: AbortSignal) => Promise<void | { reusedWindowCount: number; partialTuning?: true }>
   /** One alternative measurement action, or an explicit end to tuning without a whole-domain stopping claim. */
   refineBeforeProbe?: (decision: Parameters<NonNullable<OptimStreamProbeOptions['onDecision']>>[0] | undefined,
     probeNomination: { points: readonly CandidateEncodingParameters[]; scoreCapacity: number; dispatchEstimates: readonly (number | undefined)[] }) => Promise<boolean | MixedProbeCompanion | 'defer-to-finalists' | 'return-audited-finalists' | 'unresolved-action-selection'>
@@ -567,7 +580,26 @@ export function createOptimizationEngine(deadline: number | (() => number), solv
           }
           attempted.add(candidateEncodingKey(point))
           options.onProbeStart?.(point, Math.max(0, currentDeadline() - performance.now()))
-          if (!await admission.admit(point, signal)) {
+          const unknownAlternatives = (receipt?.decision as { coldUnpricedAlternativeCount?: number } | undefined)?.coldUnpricedAlternativeCount
+          const localAllowanceMs = enforceBudget && Number.isFinite(remainingMs) && estimate === undefined && unknownAlternatives !== undefined && unknownAlternatives >= 2
+            ? maxMinUnresolvedActionAllowance(Math.max(0, remainingMs), unknownAlternatives) : undefined
+          let localTimeout: AbortSignal | undefined
+          let actionSignal = signal
+          try {
+          const actionDeadline = dispatchStartedAt + (localAllowanceMs ?? Number.POSITIVE_INFINITY)
+          const remainingAllowance = actionDeadline - performance.now()
+          if (localAllowanceMs !== undefined && remainingAllowance <= 0) {
+            dispatchDeferred.add(candidateEncodingKey(point))
+            unresolvedReasons.set(candidateEncodingKey(point), 'local-action-expiry')
+            return false
+          }
+          if (localAllowanceMs !== undefined) {
+            localTimeout = AbortSignal.timeout(Math.floor(remainingAllowance))
+            actionSignal = signal ? AbortSignal.any([signal, localTimeout]) : localTimeout
+          }
+          const admitted = await admission.admit(point, actionSignal)
+          actionSignal?.throwIfAborted()
+          if (!admitted) {
             const reason = admission.unsupportedReason(point)
             if (reason && !ordered && !calibrated) {
               // The admission authority scopes explicit negative feature
@@ -579,7 +611,7 @@ export function createOptimizationEngine(deadline: number | (() => number), solv
             return
           }
           const before = measurements.length
-          const evidence=await options.measure(point, dispatchStartedAt, receipt?.decision)
+          const evidence=await options.measure(point, dispatchStartedAt, receipt?.decision, actionSignal, localTimeout)
           const key = candidateEncodingKey(point)
           const actionCostMs = performance.now() - dispatchStartedAt + (receipt?.selectionMs ?? 0)
           if(evidence){
@@ -661,6 +693,16 @@ export function createOptimizationEngine(deadline: number | (() => number), solv
             }
           }
           return true
+          } catch (error) {
+            const localAbort = localTimeout?.aborted && !signal?.aborted &&
+              (error === localTimeout.reason || (error instanceof Error && error.cause === localTimeout.reason))
+            if (localAbort) {
+              dispatchDeferred.add(candidateEncodingKey(point))
+              unresolvedReasons.set(candidateEncodingKey(point), 'local-action-expiry')
+              return false
+            }
+            throw error
+          }
           }
           // The measurement service owns stage leases; never nest a
           // whole-probe lease around preparation, encode or scoring.

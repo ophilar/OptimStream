@@ -206,6 +206,8 @@ export interface MeasuredSampleRequest {
   onSampleMeasured?: (sample: MeasuredCandidateSample) => Promise<void>
   /** Read-only diagnostics, including censored/savings-pruned runs. */
   onSampleScored?: (sample: MeasuredCandidateSample) => void
+  /** Actual lower bound for a fresh strict window interrupted by local/global cancellation. */
+  onTuningWindowRightCensored?: (receipt: { binding: TuningWindowBinding; candidate: CandidateEncodingParameters; command: readonly string[]; elapsedMs: number }) => Promise<void> | void
   allowSdrBitDepthChange?: boolean
   onCandidateMeasured?: (candidates: MeasuredCandidate[], complete: boolean) => Promise<void>
   /** Calibration consumes statistics only; samples may be released after each candidate. */
@@ -1602,6 +1604,11 @@ export class MeasuredOptimizationService {
     let failure: unknown
     let result: MeasuredSampleResult | undefined
     let cleanupFailure: Error | undefined
+    let activeStrictWindow: { binding: TuningWindowBinding; started: number; fresh: boolean; completed: boolean; candidate: CandidateEncodingParameters; command: readonly string[] } | undefined
+    let abortedAt: number | undefined
+    const markAbort = () => { abortedAt = performance.now() }
+    if (request.signal?.aborted) markAbort()
+    else if (request.onTuningWindowRightCensored) request.signal?.addEventListener('abort', markAbort, { once: true })
     try {
       const { providedSourcePreparation, scoringReferences } = await stage('preparation', undefined, async () => {
       const preparationStartedAt = performance.now()
@@ -1733,6 +1740,7 @@ export class MeasuredOptimizationService {
             measurement:preparationFingerprint!, metricMode:request.metricMode, durationMs:request.durationMs,
             referenceFilter:request.referenceFilter, referenceInputArgs:request.referenceInputArgs},
             request.tuningWindows.slots[index], windows[index], sourceSamples[index], referenceSamples[index])
+          activeStrictWindow = binding ? { binding, started: windowStarted, fresh: false, completed: false, candidate, command: candidate.ffmpegArgs } : undefined
           const cached = binding && await request.tuningWindows!.read(binding, candidate, metricBasis!, candidate.ffmpegArgs)
           if (cached && (!sameTuningWindowBinding(cached.binding, binding!) || cached.sample.sampleIndex !== binding!.slot ||
               candidateEncodingKey(cached.sample) !== candidateEncodingKey(candidate) ||
@@ -1773,11 +1781,15 @@ export class MeasuredOptimizationService {
             await request.onProgress?.(`Encoding sample ${index + 1} of ${starts.length} with ${candidate.encoder} (${candidate.quality})`)
             ownedPaths.add(outputPath)
             const encoding = { template: candidate.ffmpegArgs, inputPath: request.inputPath, window: preparedWavelet ? {startSeconds:0,durationSeconds:windows[index].durationSeconds} : windows[index] }
-            const { args, encodingDurationMs } = await stage('encode', candidate.gpuId, () => this.sampleEncoder.encode({
+            const { args, encodingDurationMs } = await stage('encode', candidate.gpuId, () => {
+              request.signal?.throwIfAborted()
+              if (activeStrictWindow) { activeStrictWindow.fresh = true; activeStrictWindow.started = performance.now() }
+              return this.sampleEncoder.encode({
               binary, candidate, ...encoding, outputPath, signal: request.signal,
               ...(preparedWavelet && scoringReferences[index]
                 ? { preparedInput: { path: scoringReferences[index]!, appliedFilter: GRAIN_REMOVAL_FILTER } } : {}),
-            }))
+              })
+            })
             this.environment.log?.info('[MeasuredOptimization]', `stage=encoding encoder=${candidate.encoder} preset=${candidate.preset} quality=${candidate.quality} sample=${index} durationMs=${Math.round(encodingDurationMs)}`)
             const inspectionStartedAt = performance.now()
             const sampleWindow = { startSeconds: 0, durationSeconds: length }
@@ -2021,6 +2033,7 @@ export class MeasuredOptimizationService {
                 if (!sameTuningWindowBinding(receipt.binding, binding)) throw new Error('Published tuning window binding changed')
                 freshRecordedWindows++
                 verifiedStrictWindows++
+                if (activeStrictWindow) activeStrictWindow.completed = true
               }
             }
             if (request.validateSample) for (const blocker of await stage('playback', undefined, () => request.validateSample!(sample!.samplePath))) playbackBlockers.add(blocker)
@@ -2085,8 +2098,14 @@ export class MeasuredOptimizationService {
         ...(legacyAudit && request.includeSdrV1Diagnostic ? { sdrV1Diagnostics } : {}),
         ...(sampledSavingsRejections.length ? { sampledSavingsRejections } : {}) }
     } catch (error) {
+      const active = activeStrictWindow
       failure = error
+      if (active?.fresh && !active.completed && abortedAt !== undefined && abortedAt > active.started && request.signal?.aborted &&
+          (error === request.signal.reason || (error instanceof Error && error.cause === request.signal.reason)) && request.onTuningWindowRightCensored) {
+        await request.onTuningWindowRightCensored({ binding: active.binding, candidate: active.candidate, command: active.command, elapsedMs: abortedAt - active.started })
+      }
     } finally {
+      request.signal?.removeEventListener('abort', markAbort)
       const cleanup = failure instanceof OptimStreamTerminationError ? [] : await Promise.allSettled([...ownedPaths].filter(filePath => !retainedPaths.has(filePath)).map(filePath => fs.rm(filePath, { force: true })))
       if(nativeReferenceClips&&!request.referenceClips&&!(failure instanceof OptimStreamTerminationError))
         cleanup.push(...await Promise.allSettled([nativeReferenceClips.dispose()]))
