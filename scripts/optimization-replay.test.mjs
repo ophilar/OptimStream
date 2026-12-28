@@ -4270,3 +4270,23 @@ test('native constrained-rate capture and replay preserve active targets, legal 
   assert.ok(run.trace.some(row=>row.candidateKey===candidateEncodingKey(higher)))
   assert.equal(run.nativeEvidence.commonEvaluation.utility,result.nativeOracle.commonEvaluation.utility)
 })
+
+
+test('E11 durable physical window coordinates prove all six size impossibilities before completion', async () => {
+  const {weightedPanelRateLowerBound}=await import('./optimization-measure-synthetic.mjs')
+  // Actual SEARCH133 frozen slots/probabilities/durations and first-window bytes.
+  const slots=[4,7,8],durations=[1.001,1.001,1.001],probabilities=[.5,1,1/6]
+  const cap=1849676.8015391792
+  const bytes=[8898301,8798150,8798150,8741820,8508688,8354740]
+  for(const outputBytes of bytes){
+    const receipt=[[4,{outputBytes}]]
+    const rate=weightedPanelRateLowerBound(receipt,slots,durations,probabilities)
+    assert.ok(rate>cap)
+    assert.equal(rate,outputBytes/.5/(1.001/.5+1.001+1.001/(1/6)))
+    assert.equal(weightedPanelRateLowerBound([...receipt,...receipt],slots,durations,probabilities),undefined)
+    assert.ok(weightedPanelRateLowerBound([...receipt,[7,{outputBytes}]],slots,durations,probabilities)>rate)
+  }
+  assert.equal(weightedPanelRateLowerBound([[0,{outputBytes:bytes[0]}]],slots,durations,probabilities),undefined)
+  assert.equal(weightedPanelRateLowerBound([[4,{outputBytes:NaN}]],slots,durations,probabilities),undefined)
+  assert.equal(weightedPanelRateLowerBound([],slots,durations,probabilities),undefined)
+})

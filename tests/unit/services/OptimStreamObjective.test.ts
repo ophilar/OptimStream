@@ -3,7 +3,7 @@ import { gaussianAxisIntegral } from '@fluxcommon/optimization'
 import * as recommendations from '@main/services/OptimStreamRecommendationSet.mjs'
 import { nextOptimStreamProbeAsync, candidateEncodingKey, candidateDeviceKey, candidateFamilyKey, isComparableOptimStreamObservation, sameOptimizationMetricContract, countResolvedOptimizationCoordinates, createOptimStreamRecommendationAdmission } from '@main/services/MeasuredOptimizationPolicy'
 import { logBoundedExpectedImprovement } from '@fluxcommon/optimization'
-import { optimStreamObjectiveSteps, solveOptimStreamProbe, boundedQualityImprovement, createOptimStreamPosteriorCache, softCompressionSlope, logNormalCdf, lowerBoundGaussianUpdate, calibratedAdaptiveParetoGap, titleLaneQualityPrior, strictLogRateFeasibilityProbability, screeningSurvivalTarget, terminalAcquisitionCeiling } from '@main/services/OptimStreamObjective'
+import { optimStreamObjectiveSteps, solveOptimStreamProbe, boundedQualityImprovement, createOptimStreamPosteriorCache, softCompressionSlope, logNormalCdf, lowerBoundGaussianUpdate, calibratedAdaptiveParetoGap, titleLaneQualityPrior, strictLogRateFeasibilityProbability, optimStreamSizeLowerBoundExceedsCap, screeningSurvivalTarget, terminalAcquisitionCeiling } from '@main/services/OptimStreamObjective'
 import { createOptimizationSolver } from '@main/services/OptimizationSolver'
 import type { CandidateEncodingParameters, MeasuredCandidate, MeasuredCandidateSample } from '@main/services/MeasuredOptimizationPolicy'
 import { sameTuningWindowBinding, sameFrozenPanelBase } from '@main/services/transcoding/SamplePanelResponse'
@@ -2383,6 +2383,14 @@ describe('strict ordinary feasibility probability', () => {
   it('uses the continuous CDF at zero mean for positive tiny variance', () => {
     expect(Math.exp(strictLogRateFeasibilityProbability(0, Number.EPSILON / 2))).toBeCloseTo(0.5, 8)
   })
+
+  it('recognizes the exact weighted panel proof without a fabricated raw-byte prefix', () => {
+    const cap=1849676.8015391792
+    const bound={...point('p1',1),weightedPanelRateLowerBound:1953191}
+    expect(optimStreamSizeLowerBoundExceedsCap(bound,cap)).toBe(true)
+    expect(optimStreamSizeLowerBoundExceedsCap({...bound,weightedPanelRateLowerBound:cap},cap)).toBe(false)
+    expect(optimStreamSizeLowerBoundExceedsCap({...bound,weightedPanelRateLowerBound:NaN},cap)).toBe(false)
+  })
 })
 
 
@@ -2414,4 +2422,30 @@ it('uses distinct actual local-censor elapsed exposure only to break unpriced su
   expect(run([other,c1,c1])?.point).toEqual(a(10))
   expect(run([other,c1,c2])?.point).toEqual(b(10))
   expect(run([c1])?.expectedProbeMs).toBeUndefined()
+})
+
+
+it('promotes size-plausible unpriced candidates over equal quality survival after exact rate evidence', () => {
+  const observed:CandidateEncodingParameters={encoder:'x265',preset:'medium',quality:26,measuredBitDepth:8}
+  const a:CandidateEncodingParameters={encoder:'nvenc_av1',gpuId:'device',preset:'p1',quality:1,measuredBitDepth:10}
+  const nextA={...a,quality:1.5}
+  const nextB={...a,preset:'p2',quality:1.5}
+  const eligible=[nextA,nextB],catalogue=[observed,a,...eligible],cap=1849676.8015391792
+  // Controlled equal high-survival support isolates the rate-ranking decision.
+  const gate={vmafMean:93,vmafP5:88}
+  const run=(bounds:import('@main/services/OptimStreamObjective').OptimStreamSizeLowerBound[])=>solveOptimStreamProbe(catalogue,eligible,[],[],
+    cap,{remainingMs:600000,enforceDispatchFit:true},false,createOptimStreamPosteriorCache(),bounds,{
+      history:[],metricModel:'vmaf_v1.0.16_3d0h',recommendationQualityBasis:'primary-reference',
+      recommendationAcquisition:true,primaryQualityGate:gate,recommendationTier:()=>undefined,
+      recommendationSource:{sourceRate:cap,retainedRate:0},economics:{sourceDurationSeconds:2641.408},
+      tuningWindowCosts:{observations:()=>[{point:observed,elapsedMs:785.705,durationSeconds:1.001}],
+        remainingSeconds:()=>3.003,nextWindowSeconds:()=>1.001,isPending:()=>false,
+        screening:{gates:[gate],windowSeconds:()=>1.001,observations:()=>[
+          {point:observed,upperMean:100,upperP5:100,elapsedMs:785.705,durationSeconds:1.001}
+        ]}}
+    })
+  expect(run([])?.point).toEqual(nextA)
+  // CQ1's actual first-window weighted rate lower bound in SEARCH133.
+  const proof={...a,weightedPanelRateLowerBound:8798150/.5/(1.001/.5+1.001+1.001/(1/6))}
+  expect(run([proof])?.point).toEqual(nextB)
 })

@@ -1406,6 +1406,26 @@ export function summarizeSoftwareDecodeChecks(checks) {
   }
 }
 
+/** Minimum possible weighted rate from distinct durable physical slots. */
+export function weightedPanelRateLowerBound(windows, slots, durations, probabilities) {
+  if(!Array.isArray(slots)||!Array.isArray(durations)||!Array.isArray(probabilities)||
+    !slots.length||slots.length!==durations.length||slots.length!==probabilities.length||
+    new Set(slots).size!==slots.length)return undefined
+  if(!durations.every(d=>Number.isFinite(d)&&d>0)||
+    !probabilities.every(p=>Number.isFinite(p)&&p>0&&p<=1))return undefined
+  const denominator=durations.reduce((sum,d,index)=>sum+d/probabilities[index],0)
+  let bytes=0
+  const seen=new Set()
+  for(const [slot,row] of windows){
+    const index=slots.indexOf(slot)
+    if(index<0||seen.has(slot)||!Number.isSafeInteger(row.outputBytes)||row.outputBytes<0)return undefined
+    seen.add(slot)
+    bytes+=row.outputBytes/probabilities[index]
+  }
+  const rate=bytes/denominator
+  return seen.size&&Number.isFinite(denominator)&&denominator>0&&Number.isFinite(rate)?rate:undefined
+}
+
 /** One ordinary strict tuning receipt adapter. The store owns immutable raw
  * evidence; this run-local accounting keeps only timing/reuse flags, not a
  * second sample cache. Scope is the physical window, never its panel order. */
@@ -1427,7 +1447,7 @@ export function createTuningWindowReceiptAuthority({sourceKey,windows,slots,scop
     async read(binding,candidate,metricBasis,command){
       const identity=scope(binding)
       const receipt=await observationStore.readTuningWindow(identity,binding,candidate,metricBasis,timingMode,command)
-      if(receipt) observed.set(binding.slot,{binding:receipt.binding,reused:true,external:!newlyRecordedBindings.has(receiptKey(identity,candidate,command)),elapsedMs:receipt.elapsedMs,screening:screening(receipt)})
+      if(receipt) observed.set(binding.slot,{binding:receipt.binding,reused:true,external:!newlyRecordedBindings.has(receiptKey(identity,candidate,command)),elapsedMs:receipt.elapsedMs,outputBytes:receipt.sample.outputBytes,screening:screening(receipt)})
       return receipt
     },
     async record(receipt,command){
@@ -1436,7 +1456,7 @@ export function createTuningWindowReceiptAuthority({sourceKey,windows,slots,scop
       const saved=await observationStore.recordTuningWindow(identity,receipt,timingMode,command)
       const key=receiptKey(identity,receipt.sample,command)
       if(saved.newlyRecorded)newlyRecordedBindings.add(key)
-      observed.set(receipt.binding.slot,{binding:saved.binding,reused:!saved.newlyRecorded,external:!newlyRecordedBindings.has(key),elapsedMs:saved.elapsedMs,screening:screening(saved)})
+      observed.set(receipt.binding.slot,{binding:saved.binding,reused:!saved.newlyRecorded,external:!newlyRecordedBindings.has(key),elapsedMs:saved.elapsedMs,outputBytes:saved.sample.outputBytes,screening:screening(saved)})
       return saved
     },
     async recordRightCensored(receipt){
@@ -1457,7 +1477,7 @@ export function createTuningWindowReceiptAuthority({sourceKey,windows,slots,scop
         externallyReusedSlots:rows.filter(row=>row.external).length,
         recordedWindowElapsedMs:rows.reduce((sum,row)=>sum+row.elapsedMs,0),
         bindings:slots.flatMap(slot=>observed.has(slot)?[observed.get(slot).binding]:[]),
-        timingRows:rows.map(row=>({slot:row.binding.slot,durationSeconds:row.binding.sampledDurationSeconds,elapsedMs:row.elapsedMs,reused:row.reused,...(row.screening?{screening:row.screening}:{})})),
+        timingRows:rows.map(row=>({slot:row.binding.slot,durationSeconds:row.binding.sampledDurationSeconds,elapsedMs:row.elapsedMs,outputBytes:row.outputBytes,reused:row.reused,...(row.screening?{screening:row.screening}:{})})),
         }
     }
   }
@@ -3354,20 +3374,26 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       if(!screeningEnabled||!costWindowDurations||receipt.binding.slot!==costWindowSlots[0]||receipt.decodeStatus!=='passed'||
         receipt.sample.sampledDurationSeconds!==receipt.binding.sampledDurationSeconds||receipt.sample.vmafScores.length!==receipt.binding.referenceFrames)return undefined
       const upper=selectedPanelPrimaryUpperBound([{...receipt.sample,sampleIndex:0}],costWindowDurations,screeningProbabilities)
-      const validWeights=Array.isArray(screeningProbabilities)&&screeningProbabilities.length===costWindowDurations.length&&
-        screeningProbabilities.every(probability=>Number.isFinite(probability)&&probability>0)&&
-        costWindowDurations.every(duration=>Number.isFinite(duration)&&duration>0)
-      const weightedDuration=validWeights?costWindowDurations.reduce((sum,duration,index)=>sum+duration/screeningProbabilities[index],0):undefined
-      const videoRateLowerBound=weightedDuration!==undefined&&Number.isFinite(receipt.sample.outputBytes)&&receipt.sample.outputBytes>0
-        ? receipt.sample.outputBytes/screeningProbabilities[0]/weightedDuration : undefined
-      return upper?{upperMean:upper.vmafMean,upperP5:upper.vmafP5,qualityRejectedReason:selectedPanelPrimaryRejection(upper,selectedPanelGates),
-        ...(videoRateLowerBound!==undefined?{videoRateLowerBound}:{} )}:undefined
+      return upper?{upperMean:upper.vmafMean,upperP5:upper.vmafP5,qualityRejectedReason:selectedPanelPrimaryRejection(upper,selectedPanelGates)}:undefined
     }
     const rememberWindowTiming=(point,row)=>{
       const key=policy.candidateEncodingKey(point),state=windowCosts.get(key)??{point,windows:new Map(),settled:false}
-      state.windows.set(row.slot,{durationSeconds:row.durationSeconds,elapsedMs:row.elapsedMs,...(row.binding?{binding:row.binding}:{}),
+      state.windows.set(row.slot,{durationSeconds:row.durationSeconds,elapsedMs:row.elapsedMs,...(row.outputBytes!==undefined?{outputBytes:row.outputBytes}:{}),...(row.binding?{binding:row.binding}:{}),
         ...(row.screening?{screening:row.screening}:{})})
       windowCosts.set(key,state)
+    }
+    const resolveWeightedPanelSize=(state)=>{
+      if(!screeningEnabled||!state)return undefined
+      const rate=weightedPanelRateLowerBound(state.windows,costWindowSlots,costWindowDurations,screeningProbabilities)
+      if(rate===undefined||!(rate>maximumOutputBytesPerSecond))return undefined
+      const key=policy.candidateEncodingKey(state.point),proof={...state.point,weightedPanelRateLowerBound:rate}
+      const existing=sampledSavingsRejections.findIndex(row=>policy.candidateEncodingKey(row)===key)
+      if(existing<0)sampledSavingsRejections.push(proof)
+      else if(sampledSavingsRejections[existing].weightedPanelRateLowerBound!==undefined&&
+        sampledSavingsRejections[existing].weightedPanelRateLowerBound<rate)sampledSavingsRejections[existing]=proof
+      state.settled=true
+      attempted.add(key)
+      return proof
     }
     const tuningWindowCosts={
       *observations(){for(const state of windowCosts.values()){
@@ -3386,7 +3412,11 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       ...(screeningEnabled?{screening:{gates:selectedPanelGates,windowSeconds:()=>costWindowDurations?.[0],*observations(){
         for(const state of windowCosts.values()){
           const row=state.windows.get(costWindowSlots[0])
-          if(row?.screening)yield {point:state.point,...row.screening,elapsedMs:row.elapsedMs,durationSeconds:row.durationSeconds}
+          if(row?.screening){
+            const videoRateLowerBound=weightedPanelRateLowerBound(state.windows,costWindowSlots,costWindowDurations,screeningProbabilities)
+            yield {point:state.point,...row.screening,elapsedMs:row.elapsedMs,durationSeconds:row.durationSeconds,
+              ...(videoRateLowerBound!==undefined?{videoRateLowerBound}:{})}
+          }
         }
       }}}:{})
     }
@@ -5304,7 +5334,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         for(const receipt of await authority.hydrate(binding,prepared.metricBasis,point=>{const legal=resolvePoint(policy.candidateEncodingKey(point));return legal&&commandFor(legal)})){
           const point=resolvePoint(receipt.candidateKey)
           if(point){
-            rememberWindowTiming(point,{slot:receipt.binding.slot,durationSeconds:receipt.binding.sampledDurationSeconds,elapsedMs:receipt.elapsedMs,binding:receipt.binding,screening:receipt.screening})
+            rememberWindowTiming(point,{slot:receipt.binding.slot,durationSeconds:receipt.binding.sampledDurationSeconds,elapsedMs:receipt.elapsedMs,outputBytes:receipt.outputBytes,binding:receipt.binding,screening:receipt.screening})
             if(receipt.rejectedCandidate&&!resolved.has(receipt.candidateKey)){
               measured.push(receipt.rejectedCandidate);resolved.add(receipt.candidateKey);attempted.add(receipt.candidateKey)
             }
@@ -5325,7 +5355,11 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         const bindings=costWindowSlots.map(slot=>saved?.get(slot)?.binding)
         if(bindings.every(Boolean))fidelityProgress.recordFrozenPrefix(row,{plannedSlots:costWindowSlots.length,recordedSlots:bindings.length,bindings},probeWallMsByCandidate.get(policy.candidateEncodingKey(row)))
       }
-      for(const [key,state] of windowCosts){state.settled=resolved.has(key);if(!state.settled){attempted.add(key);probeAdmission.restoreStrictWindow(state.point)}}
+      for(const [key,state] of windowCosts){
+        if(!resolved.has(key)&&resolveWeightedPanelSize(state))resolved.add(key)
+        state.settled=resolved.has(key)
+        if(!state.settled){attempted.add(key);probeAdmission.restoreStrictWindow(state.point)}
+      }
       trace?.('strict-window-cost-hydration',{coordinates:windowCosts.size,pending:[...windowCosts.keys()].filter(tuningWindowCosts.isPending).length,
         sharedPreparationMs:coldPreparationMs})
     }
@@ -5676,7 +5710,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
           const result = await measureRows(rows, {
             positions: samplePositions, durationSeconds: sampleDurationSeconds, preparation: sourcePreparation, requestSignal: actionSignal ?? searchSignal, localTimeout,
             maximumSampleRate: !capture && !modules.options.jointPanelCapture ? maximumOutputBytesPerSecond : undefined,
-            pauseAfterFreshWindow:strictWindowCosts&&(Boolean(dispatchDecision?.terminalAcquisitionBound)||
+            pauseAfterFreshWindow:strictWindowCosts&&(screeningEnabled||Boolean(dispatchDecision?.terminalAcquisitionBound)||
               dispatchDecision?.acquisitionScope?.observationalCoverage?.selectedPending===true||
               !Number.isFinite(dispatchDecision?.prediction?.probeWallMs??dispatchDecision?.expectedProbeMs)),
             reassembleOnly:strictWindowCosts&&tuningWindowCosts.isPending(policy.candidateEncodingKey(point))&&tuningWindowCosts.remainingSeconds(policy.candidateEncodingKey(point))===0,
@@ -5695,10 +5729,20 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
           })
           const probeWallMs = performance.now() - probeStarted
           const dispatchWallMs = performance.now() - dispatchStartedAt
+          let weightedSizeRejected
           if(strictWindowCosts&&result.tuningWindowEvidence){
             for(const row of result.tuningWindowEvidence.timingRows)rememberWindowTiming(point,{...row,binding:result.tuningWindowEvidence.bindings.find(b=>b.slot===row.slot)})
             const state=windowCosts.get(policy.candidateEncodingKey(point))
             if(state)state.settled=!result.partialTuning
+            if(result.partialTuning)weightedSizeRejected=resolveWeightedPanelSize(state)
+          }
+          if(weightedSizeRejected){
+            completedProbeWallMs+=dispatchWallMs
+            trace?.('weighted-panel-size-rejected',{point,proof:weightedSizeRejected,windowEvidence:result.tuningWindowEvidence,dispatchWallMs})
+            progress?.('weighted-panel-size-rejected',{coordinate:acquisitionCoordinateToken(policy.candidateEncodingKey(point)),weightedPanelRateLowerBound:weightedSizeRejected.weightedPanelRateLowerBound})
+            if(forecast)trace?.('probe-end',{point,forecastPair:{version:forecast.version,id:forecast.id,status:'size-censored'}})
+            await settleDurable('size-censored',dispatchWallMs,result)
+            return {reusedWindowCount:result.tuningWindowEvidence.externallyReusedSlots}
           }
           if(result.partialTuning){
             completedProbeWallMs+=dispatchWallMs

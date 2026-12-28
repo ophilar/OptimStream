@@ -14,9 +14,31 @@ export function solveOptimStreamProbe(...args: Parameters<typeof optimStreamObje
 
 type Coordinate = { point: CandidateEncodingParameters; numeric: number; logTargetRate?: number; categorical: readonly unknown[]; controls: ReadonlySet<string> }
 type Observation = { point: MeasuredCandidate; probeMs?: number; rankingP5?: number }
-export type OptimStreamSizeLowerBound = CandidateEncodingParameters & {
+export type OptimStreamUnweightedSizeLowerBound = CandidateEncodingParameters & {
   prefixOutputBytes: number
   plannedSampleDurationSeconds: number
+}
+
+export type OptimStreamWeightedSizeLowerBound = CandidateEncodingParameters & {
+  weightedPanelRateLowerBound: number
+}
+
+export type OptimStreamSizeLowerBound = OptimStreamUnweightedSizeLowerBound | OptimStreamWeightedSizeLowerBound
+
+/** Return the one canonical rate proof carried by a size lower bound. */
+export function optimStreamSizeLowerBoundRate(bound: OptimStreamSizeLowerBound): number | undefined {
+  if ('weightedPanelRateLowerBound' in bound)
+    return Number.isFinite(bound.weightedPanelRateLowerBound) && bound.weightedPanelRateLowerBound > 0
+      ? bound.weightedPanelRateLowerBound : undefined
+  if(!Number.isSafeInteger(bound.prefixOutputBytes)||bound.prefixOutputBytes<0||
+    !Number.isFinite(bound.plannedSampleDurationSeconds)||bound.plannedSampleDurationSeconds<=0)return undefined
+  const rate=bound.prefixOutputBytes / bound.plannedSampleDurationSeconds
+  return Number.isFinite(rate)?rate:undefined
+}
+
+export function optimStreamSizeLowerBoundExceedsCap(bound: OptimStreamSizeLowerBound, cap: number | undefined): boolean {
+  const rate = optimStreamSizeLowerBoundRate(bound)
+  return cap !== undefined && Number.isFinite(cap) && cap > 0 && rate !== undefined && rate > cap
 }
 /** Historical evidence influences proposals only, never the incumbent. */
 export type OptimStreamTransferObservation = {
@@ -884,7 +906,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
   // never treating an optimistic bound as an exact terminal score.
   // Data-derived support is an approximation, not an independent likelihood.
   const completeKeys = new Set(measured.map(row => candidateEncodingKey(row.point)))
-  const canonicalRateKeys=new Set(bounds.filter(row=>row.prefixOutputBytes/row.plannedSampleDurationSeconds>cap).map(candidateEncodingKey))
+  const canonicalRateKeys=new Set(bounds.filter(row=>optimStreamSizeLowerBoundExceedsCap(row, cap)).map(candidateEncodingKey))
   if (recommendationBasis === 'primary-reference' || separatePrimary) {
     const seen = new Set<string>()
     for (const row of policy.tuningWindowCosts?.screening?.observations() ?? []) {
@@ -932,7 +954,8 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
     [lane, [...receipts.values()].reduce((sum, value) => sum + value, 0)] as const))
   const unpricedCensorMs = (point: CandidateEncodingParameters) => unpricedCensorTotals.get(conditionalModelLaneKey(point)) ?? 0
   for (const row of bounds) {
-    const ratio = row.prefixOutputBytes / row.plannedSampleDurationSeconds / cap
+    const proofRate = optimStreamSizeLowerBoundRate(row)
+    const ratio = proofRate === undefined ? Number.NaN : proofRate / cap
     if (Number.isFinite(ratio) && ratio > 1) group(conditionalModelLaneKey(row)).rate.push({ ...current(row), revealedAt: policy.liveObservationOrder?.get(candidateEncodingKey(row)), value: Math.log(ratio), censored: true })
   }
   type Fit = { rate: HierarchicalFit; quality?: HierarchicalFit; mean?: HierarchicalFit;
@@ -1790,7 +1813,11 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
       }
     }
     if(terminalContract && firstWindowEvidence && admission && scope && Number.isFinite(admission.logSurvivalProbability)){
-      const logSurvivalProbability=admission.logSurvivalProbability
+      // An unresolved nomination must survive both physical gates.  Keep the
+      // marginals separate: without an identified dependence model, their
+      // joint upper bound is the smaller log marginal, never a product.
+      const logSurvivalProbability=admission.observed
+        ? admission.logSurvivalProbability : Math.min(admission.logSurvivalProbability, logP)
       const expectedProbeMs=nextActionSeconds!==undefined&&nextActionSeconds>0&&Number.isFinite(nextActionSeconds*1000)
         ? nextActionSeconds*1000 : undefined
       const prior=expectedProbeMs===undefined?unpricedSurvival:pricedSurvival
@@ -2451,9 +2478,9 @@ export function* optimStreamObjectiveSteps(
   if (feasibilityPolicy && byteRateCap !== undefined && Number.isFinite(byteRateCap) && byteRateCap > 0) {
     const history = feasibilityPolicy.history.filter(row => range.has(row.point.encoder) &&
       Number.isFinite(row.rateRatio) && row.rateRatio > 0 && Number.isFinite(row.sourceRateRatio) && row.sourceRateRatio > 0)
-    const bounds = sizeLowerBounds.filter(row => range.has(row.encoder) && row.plannedSampleDurationSeconds > 0)
+    const bounds = sizeLowerBounds.filter(row => range.has(row.encoder) && optimStreamSizeLowerBoundRate(row) !== undefined)
     const resolved = new Set(feasibilityPolicy.resolvedCoordinateKeys ?? measured.map(row => candidateEncodingKey(row.point)))
-    for (const row of bounds) if(row.prefixOutputBytes / row.plannedSampleDurationSeconds > byteRateCap) resolved.add(candidateEncodingKey(row))
+    for (const row of bounds) if(optimStreamSizeLowerBoundExceedsCap(row, byteRateCap)) resolved.add(candidateEncodingKey(row))
     const forecastPoints = !feasibilityPolicy.coverageOnly && (feasibilityPolicy.calibration || feasibilityPolicy.onForecast || feasibilityPolicy.economics)
       ? catalogue.filter(point => {
         const key = candidateEncodingKey(point)
@@ -2471,9 +2498,7 @@ export function* optimStreamObjectiveSteps(
   // the ceiling. Never train quality or exact rate regression on that prefix.
   const cap = byteRateCap
   const rejected = cap !== undefined && Number.isFinite(cap) && cap > 0
-    ? sizeLowerBounds.filter(row => range.has(row.encoder) &&
-        Number.isFinite(row.prefixOutputBytes) && Number.isFinite(row.plannedSampleDurationSeconds) &&
-        row.plannedSampleDurationSeconds > 0 && row.prefixOutputBytes / row.plannedSampleDurationSeconds > cap)
+    ? sizeLowerBounds.filter(row => range.has(row.encoder) && optimStreamSizeLowerBoundExceedsCap(row, cap))
       .map(point => coordinate(point)) : []
   const feasibleEvidence = rejected.length ? measured.filter(({ point }) =>
     point.outputBytes / point.sampledDurationSeconds < cap!).map(({ point }) => coordinate(point)) : []

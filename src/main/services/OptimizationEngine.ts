@@ -1,7 +1,7 @@
 import { indexActiveOptimStreamSearchCatalogue, candidateEncodingKey, resolvedOptimizationCoordinateKeys, isComparableOptimStreamObservation, type CandidateEncodingParameters, type MeasuredCandidate, type OptimStreamProbeOptions, type createOptimStreamControlVerification } from './MeasuredOptimizationPolicy'
 import { measureMarginalUtility, measureBatchMarginalUtility, summarizeConcurrentActionDomain, measuredRecommendationPoints, recommendationQuality, recommendationVideoRate, recommendationEncodeEffort, type MarginalUtilityReceipt, type RecommendationPoint } from './OptimStreamRecommendationSet.mjs'
-import { createOptimStreamPosteriorCache, type OptimStreamSizeLowerBound, type OptimStreamForecastResiduals } from './OptimStreamObjective'
-import { runMeasuredSearchRounds, isSampledSavingsImpossible, OptimStreamTerminationError } from './MeasuredOptimizationService'
+import { createOptimStreamPosteriorCache, optimStreamSizeLowerBoundExceedsCap, type OptimStreamSizeLowerBound, type OptimStreamForecastResiduals } from './OptimStreamObjective'
+import { runMeasuredSearchRounds, OptimStreamTerminationError } from './MeasuredOptimizationService'
 import { createOptimizationSolver, type OptimizationSolverContext, type OptimizationSolverKind } from './OptimizationSolver'
 import { decideOptimizationStopping, optimStreamDispatchBudgetBlock } from './OptimizationStoppingDecision'
 import type { OptimizationQualityProfile } from '../../shared/optimizationQualityProfiles'
@@ -375,7 +375,7 @@ export function createOptimizationEngine(deadline: number | (() => number), solv
             lastRecommendationPhase = decision.recommendationPhase
             dispatchEstimateMs = decision.prediction?.probeWallMs ?? decision.expectedProbeMs
             const proofs = (context.probeOptions?.sizeLowerBounds ?? []).filter(row =>
-              isSampledSavingsImpossible(row.prefixOutputBytes, row.plannedSampleDurationSeconds, context.maximumOutputBytesPerSecond))
+              optimStreamSizeLowerBoundExceedsCap(row, context.maximumOutputBytesPerSecond))
             const resolved = resolvedOptimizationCoordinateKeys(context.measurements, proofs, unsupportedKeys)
             const unresolvedAttempted = [...context.attempted].filter(key => !resolved.has(key))
               .map(key => ({ key, reason: unresolvedReasons.get(key) ?? 'no-comparable-measurement-or-size-proof' }))
@@ -634,7 +634,7 @@ export function createOptimizationEngine(deadline: number | (() => number), solv
           pendingMarginalCosts.delete(key)
           if(measurements.slice(before).some(row=>candidateEncodingKey(row)===resolvedKey&&isComparableOptimStreamObservation(row))||
               maximumOutputBytesPerSecond!==undefined&&options.sizeLowerBounds?.some(row=>candidateEncodingKey(row)===resolvedKey&&
-                isSampledSavingsImpossible(row.prefixOutputBytes,row.plannedSampleDurationSeconds,maximumOutputBytesPerSecond)))
+                optimStreamSizeLowerBoundExceedsCap(row, maximumOutputBytesPerSecond)))
             unresolvedReasons.delete(resolvedKey)
           if (solver.kind === 'anchored-replacement-experimental') {
             const key = candidateEncodingKey(point)
@@ -658,7 +658,7 @@ export function createOptimizationEngine(deadline: number | (() => number), solv
             const observed = measurements.slice(before).some(row => candidateEncodingKey(row) === key &&
               isComparableOptimStreamObservation(row) && recommendationQuality(row, qualityBasis))
             const rejected = options.sizeLowerBounds?.some(row => candidateEncodingKey(row) === key &&
-              isSampledSavingsImpossible(row.prefixOutputBytes, row.plannedSampleDurationSeconds, cap))
+              optimStreamSizeLowerBoundExceedsCap(row, cap))
             // A proven sample-size rejection is a zero-gain observation.
             // Unresolved actions are excluded rather than imputed as zero.
             if (!incompatibleMarginalCandidates.has(key) && (observed || rejected)) {
@@ -718,7 +718,7 @@ export function createOptimizationEngine(deadline: number | (() => number), solv
             const observed=measurements.slice(beforeBatch.length).some(row=>candidateEncodingKey(row)===key&&
               isComparableOptimStreamObservation(row)&&recommendationQuality(row,basis))
             const rejected=cap!==undefined&&options.sizeLowerBounds?.some(row=>candidateEncodingKey(row)===key&&
-              isSampledSavingsImpossible(row.prefixOutputBytes,row.plannedSampleDurationSeconds,cap))
+              optimStreamSizeLowerBoundExceedsCap(row, cap))
             await companion.settle({probeResolved:completedKeys.has(key)&&Boolean(observed||rejected),companionCompleted,
               elapsedMs:performance.now()-batchStartedAt})
             completed ||= companionCompleted
@@ -736,7 +736,7 @@ export function createOptimizationEngine(deadline: number | (() => number), solv
                 const observed = measurements.slice(beforeBatch.length).some(row => candidateEncodingKey(row) === key &&
                   isComparableOptimStreamObservation(row) && recommendationQuality(row, qualityBasis))
                 const rejected = options.sizeLowerBounds?.some(row => candidateEncodingKey(row) === key &&
-                  isSampledSavingsImpossible(row.prefixOutputBytes, row.plannedSampleDurationSeconds, cap))
+                  optimStreamSizeLowerBoundExceedsCap(row, cap))
                 return { resolved: !incompatibleMarginalCandidates.has(key) && completedKeys.has(key) && Boolean(observed || rejected),
                   phase: receipt?.decision?.recommendationPhase?.phase,
                   effortReference: receipt?.decision?.prediction?.recommendationAcquisition?.effortReference,

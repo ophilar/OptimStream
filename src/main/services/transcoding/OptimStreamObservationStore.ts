@@ -9,7 +9,7 @@ import path from 'node:path'
 import { candidateEncodingKey, candidateFamilyKey, type CandidateEncodingParameters, type MeasuredCandidate, type MeasuredCandidateSample, VMAF_LOW_PERCENTILE, spaceSaverOutputLimit, SPACE_SAVER_MINIMUM_SAVINGS_FRACTION } from '../MeasuredOptimizationPolicy'
 import type { OptimizationStageTiming } from '../OptimizationEngine'
 import { recommendationQuality, recommendationVideoRate, recommendationEncodeEffort, type MarginalUtilityTrajectory } from '../OptimStreamRecommendationSet.mjs'
-import type { OptimStreamSizeLowerBound, OptimStreamTransferObservation } from '../OptimStreamObjective'
+import type { OptimStreamUnweightedSizeLowerBound as OptimStreamSizeLowerBound, OptimStreamTransferObservation } from '../OptimStreamObjective'
 import type { FileAnalysisResult } from '../MediaFileAnalyzer'
 import { samplePanelResponseFingerprint, summarizeFrameScores, reindexMeasuredWindowSample, poolMeasuredStructuralVmaf, poolProgressiveAuditCandidate, isValidFrameScoreVector, validTuningWindowBinding, sameTuningWindowBinding, type TuningWindowBinding, type TuningWindowReceipt } from './SamplePanelResponse'
 import { validMeasuredRateControl, parseMeasuredEncoderControl } from './OptimizationEncoderPolicy'
@@ -703,7 +703,7 @@ export function createOptimStreamObservationStore(directory: string, options: Op
     // Stream only this indexed physical identity/timing. Validate each full
     // receipt once, retain only the immutable timing projection for hydration.
     return withDatabase(db => {
-      const hits: {binding:TuningWindowBinding;candidateKey:string;elapsedMs:number;screening?:{upperMean:number;upperP5:number;videoRateLowerBound?:number};rejectedCandidate?:MeasuredCandidate}[] = []
+      const hits: {binding:TuningWindowBinding;candidateKey:string;elapsedMs:number;outputBytes:number;screening?:{upperMean:number;upperP5:number;videoRateLowerBound?:number};rejectedCandidate?:MeasuredCandidate}[] = []
       const rows=db.prepare<[string,string],{payload:string}>(`SELECT payload FROM observations
         WHERE identity=? AND json_extract(payload,'$.timingMode')=? AND json_type(payload,'$.tuningWindow')='object'
         ORDER BY seq`).iterate(identity,timingMode)
@@ -714,7 +714,7 @@ export function createOptimStreamObservationStore(directory: string, options: Op
         if(!command||!optimStreamObservationMatches(row.commandFingerprint,command))continue
         const receipt=restoreTuningWindow(row,binding,metricBasis)
         const screening=screeningBound?.(receipt)
-        hits.push({binding:receipt.binding,candidateKey:candidateEncodingKey(row.candidate),elapsedMs:receipt.elapsedMs,
+        hits.push({binding:receipt.binding,candidateKey:candidateEncodingKey(row.candidate),elapsedMs:receipt.elapsedMs,outputBytes:receipt.sample.outputBytes,
           ...(screening?{screening:{upperMean:screening.upperMean,upperP5:screening.upperP5,...(screening.videoRateLowerBound!==undefined&&Number.isFinite(screening.videoRateLowerBound)&&screening.videoRateLowerBound>0?{videoRateLowerBound:screening.videoRateLowerBound}:{})}}:{}),
           ...(screening?.qualityRejectedReason?{rejectedCandidate:{...row.candidate,incompleteMeasurement:true,
             qualityRejectedReason:screening.qualityRejectedReason,stratifiedPanelEvidence:null}}:{})})
