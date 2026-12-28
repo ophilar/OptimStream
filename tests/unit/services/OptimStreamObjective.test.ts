@@ -67,6 +67,27 @@ describe('objective-driven OptimStream proposals', () => {
     expect(run(true,true)).toEqual(run(false,true,createOptimStreamPosteriorCache()))
   })
 
+  it('reuses equivalent reconstructed coordinates but misses after catalogue normalization changes',()=>{
+    const a=point('p1',20), b=point('p1',30), measuredA=measured(a)
+    const forecast=(catalogue:CandidateEncodingParameters[], candidate:CandidateEncodingParameters, cache= createOptimStreamPosteriorCache())=>{
+      let result:import('@main/services/OptimStreamObjective').OptimStreamAdaptiveForecast|undefined
+      solveOptimStreamProbe(catalogue,[candidate],[measuredA], [{point:measuredA,probeMs:1000}],100,undefined,false,cache,[],{
+        history:[],metricModel:'vmaf_v1.0.16_3d0h',recommendationAcquisition:true,
+        recommendationSource:{sourceRate:100,retainedRate:0},economics:{sourceDurationSeconds:180},
+        onForecast:x=>{if(candidateEncodingKey(x.point)===candidateEncodingKey(candidate))result=x},
+      })
+      return result
+    }
+    const cache=createOptimStreamPosteriorCache()
+    const first=forecast([a,b],b,cache), equivalent=forecast([{...a},{...b}],{...b},cache)
+    expect(first).toBeDefined()
+    expect(equivalent).toEqual(first)
+    const changedCatalogue=[a,b,{...a,quality:40}]
+    const normalized=forecast(changedCatalogue,{...b},cache)
+    const fresh=forecast(changedCatalogue,{...b})
+    expect(normalized).toEqual(fresh)
+  })
+
   it('the screening scalar exactly matches the union of primary gates, including equality',()=>{
     for(const gates of [[{vmafMean:97,vmafP5:95}],[{vmafMean:95,vmafP5:92},{vmafMean:93,vmafP5:88}]]){
       for(const mean of [0,88,92,93,95,97,100])for(const p5 of [0,87,88,92,95,100]){

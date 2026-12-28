@@ -448,7 +448,7 @@ type HierarchicalFit = Pick<RawHierarchicalFit, 'predict' | 'posteriorCovariance
 }
 type HierarchicalLaneCache = {
   signatures: Record<keyof HierarchicalChannels, string>
-  predictions: Map<string, Partial<HierarchicalChannels>>
+  predictions: Map<string, { numeric: number; channels: Partial<HierarchicalChannels> }>
   fits?: Partial<Record<keyof HierarchicalChannels, HierarchicalFit | undefined>>
 }
 type TransferKernel = { shared: number; bandwidth: number; contentScales?: number[]; contentBandwidth?: number }
@@ -1294,7 +1294,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
         if (changed.length === channelNames.length) previous.predictions.clear()
         else if (changed.length) {
           for (const prediction of previous.predictions.values()) {
-            for (const channel of changed) delete prediction[channel]
+            for (const channel of changed) delete prediction.channels[channel]
           }
         }
         if (previous.fits) {
@@ -1309,8 +1309,10 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
       cache.hierarchical.set(key, cached)
       laneCache.set(key, cached)
     }
-    const predictionKey = JSON.stringify([encodingKey, numeric])
-    const channels = cached.predictions.get(predictionKey) ?? {}
+    const cachedPrediction = cached.predictions.get(encodingKey)
+    const prediction = cachedPrediction && cachedPrediction.numeric === numeric
+      ? cachedPrediction : { numeric, channels: {} }
+    const channels = prediction.channels
     const missing = channelNames.filter(channel => !Object.hasOwn(channels, channel))
     cachedChannels += channelNames.length - missing.length
     freshChannels += missing.length
@@ -1322,7 +1324,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
       const models = { rate: fit.rate, q: fit.quality, cost: fit.time, mean: fit.mean, banding: fit.banding, encode: fit.encode, primaryMean:fit.primaryMean,primaryP5:fit.primaryP5 }
       const x = current(candidate)
       for (const channel of missing) channels[channel] = models[channel]?.predict(x)
-      cached.predictions.set(predictionKey, channels)
+      cached.predictions.set(encodingKey, prediction)
       predictionMs += performance.now() - predictStart
     } else cachedPredictions++
     const { rate, q, cost, mean, banding, encode, primaryMean, primaryP5 } = channels as HierarchicalChannels
