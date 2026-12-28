@@ -12,6 +12,16 @@ function fixtureDirectory(t) {
   return directory
 }
 
+function writePinnedSource(fixture, label) {
+  const source = path.join(fixture, 'source.mkv')
+  fs.writeFileSync(source, 'source')
+  const stat = fs.statSync(source)
+  const pin = { label, sourcePath: source, bytes: stat.size, modifiedMs: Math.floor(stat.mtimeMs) }
+  const input = path.join(fixture, 'pins.json')
+  fs.writeFileSync(input, JSON.stringify([pin]))
+  return { source, input, pin }
+}
+
 test('qualification paths and selection are required and reject traversal', () => {
   assert.throws(() => requireMatrixPath('ROOT', {}), /explicit absolute/)
   assert.throws(() => requireMatrixPath('ROOT', { ROOT: 'relative' }), /explicit absolute/)
@@ -24,12 +34,7 @@ test('qualification paths and selection are required and reject traversal', () =
 
 test('matrix pins reject changed sources and ambiguous path labels', t => {
   const fixture = fixtureDirectory(t)
-  const source = path.join(fixture, 'source.mkv')
-  const input = path.join(fixture, 'pins.json')
-  fs.writeFileSync(source, 'source')
-  const stat = fs.statSync(source)
-  const pin = { label: 'Pin-1', sourcePath: source, bytes: stat.size, modifiedMs: Math.floor(stat.mtimeMs) }
-  fs.writeFileSync(input, JSON.stringify([pin]))
+  const { source, input, pin } = writePinnedSource(fixture, 'Pin-1')
   assert.deepEqual(loadMatrixSourcePins(input), [pin])
   assert.doesNotThrow(() => assertMatrixSourcePin(pin))
   fs.appendFileSync(source, 'changed')
@@ -42,11 +47,7 @@ test('matrix pins reject changed sources and ambiguous path labels', t => {
 
 test('staging driver stops before touching output for an unqualified or existing attempt', t => {
   const fixture = fixtureDirectory(t)
-  const source = path.join(fixture, 'source.mkv')
-  fs.writeFileSync(source, 'source')
-  const stat = fs.statSync(source)
-  const input = path.join(fixture, 'pins.json')
-  fs.writeFileSync(input, JSON.stringify([{ label: 'Title', sourcePath: source, bytes: stat.size, modifiedMs: Math.floor(stat.mtimeMs) }]))
+  const { source, input } = writePinnedSource(fixture, 'Title')
   const report = 'Title-current-warm.json'
   const output = path.join(fixture, 'output')
   const env = { ...process.env, OPTIMSTREAM_MATRIX_ROOT: fixture, OPTIMSTREAM_MATRIX_INPUTS: input,
@@ -72,11 +73,7 @@ test('staging driver stops before touching output for an unqualified or existing
 
 test('discovery cannot claim a matched matrix without a frozen source plan', t => {
   const fixture = fixtureDirectory(t)
-  const source = path.join(fixture, 'source.mkv')
-  fs.writeFileSync(source, 'source')
-  const stat = fs.statSync(source)
-  const input = path.join(fixture, 'pins.json')
-  fs.writeFileSync(input, JSON.stringify([{ label: 'Title', sourcePath: source, bytes: stat.size, modifiedMs: Math.floor(stat.mtimeMs) }]))
+  const { input } = writePinnedSource(fixture, 'Title')
   const output = path.join(fixture, 'matrix')
   const env = { ...process.env, OPTIMSTREAM_MATRIX_INPUTS: input,
     OPTIMSTREAM_MATRIX_BASELINE: fixture, OPTIMSTREAM_MATRIX_OUTPUT: output }

@@ -11,6 +11,10 @@ import { SDR_VMAF_V1_MODEL } from '@main/services/OptimizationMetricBasis'
 import { parseContentWindowFeatures, selectContentRepresentatives, stratifyContentPanel, summarizeStratifiedPanel, isFinitePanelBounds, EqualGapTuningWindowPlanner, planMeasuredSampleWindows, planTuningWindows, resolveMeasuredSampleWindows } from '@main/services/transcoding/MeasuredSamplePlan'
 import { ChildProcessMeasurementRunner, fullWindowScorer, createMeasurementReferenceCache, matchesMeasurementSourcePreparation, createShowinfoInspection, inspectGrainShowinfo, compareAv1DecodedGrain, FullOutputQualityRegressionError, MeasuredOptimizationService, assertLegacySdrQualityBasis, isSampledSavingsImpossible, buildMeasuredCandidateArgs, findReusableMeasuredSample, measuredSampleStem, poolSourceControlMetrics, runMeasuredSearchRounds, resolveOptimizationMetricBasis, verifyOptimStreamEncoderFrameProduction, verifyQsvQualityMode, verifySampleFrameAlignment, verifyReferenceBoundScoredOutput, type SampleTimingEvidence } from '@main/services/MeasuredOptimizationService'
 
+const measuredVideo = { frames: 2, timestamps: [0, 0.5], timestampPrecisionSeconds: 0.001, durationSeconds: 1,
+  width: 1920, height: 1080, pixelFormat: 'yuv420p', colorRange: 'tv', colorSpace: 'bt709',
+  colorTransfer: 'bt709', colorPrimaries: 'bt709' }
+
 it('binds a physical tuning window independently of local panel position and rejects changed prepared frames', async () => {
   const { physicalWindowPreparationIdentity, tuningWindowBinding } = await import('@main/services/MeasuredOptimizationService')
   const { sameTuningWindowBinding } = await import('@main/services/transcoding/SamplePanelResponse')
@@ -983,9 +987,7 @@ it('refuses incomplete or non-finite timestamp evidence even when declared frame
 
 it('keeps displayed and grain-disabled VMAF diagnostics separate from acceptance', async () => {
   const directory = await mkdtemp(resolve(tmpdir(), 'optimstream-grain-vmaf-'))
-  const video = { frames: 2, timestamps: [0, 0.5], timestampPrecisionSeconds: 0.001, durationSeconds: 1,
-    width: 1920, height: 1080, pixelFormat: 'yuv420p', colorRange: 'tv', colorSpace: 'bt709',
-    colorTransfer: 'bt709', colorPrimaries: 'bt709' }
+  const video = { ...measuredVideo }
   const run = vi.fn(async (_binary: string, _args: string[]) => [0, 1].map(frame =>
     [`frame:${frame} pts:${frame}`, 'lavfi.psnr.mse.y=4', 'lavfi.psnr.mse.u=0', 'lavfi.psnr.mse.v=1'].join('\n')).join('\n'))
   const service = new MeasuredOptimizationService({ getFFmpegPath: () => 'ffmpeg' }, { run })
@@ -1043,9 +1045,7 @@ it('counts only explicit native AV1 grain side data and requires decoded-frame c
 
 it('rejects unproved native reference and overlapping assessment windows before scoring or publication', async () => {
   const directory = await mkdtemp(resolve(tmpdir(), 'optimstream-output-assessment-'))
-  const video = { frames: 2, timestamps: [0, 0.5], timestampPrecisionSeconds: 0.001, durationSeconds: 1,
-    width: 1920, height: 1080, pixelFormat: 'yuv420p', colorRange: 'tv', colorSpace: 'bt709',
-    colorTransfer: 'bt709', colorPrimaries: 'bt709' }
+  const video = { ...measuredVideo }
   const service = new MeasuredOptimizationService({ getFFmpegPath: () => 'ffmpeg' }, { run: async () => '' })
   const internal = service as unknown as {
     getFilterListing: () => Promise<string>
@@ -1067,9 +1067,7 @@ it('rejects unproved native reference and overlapping assessment windows before 
 })
 
 it('binds reusable source preparation to exact measurement identity and window coverage', () => {
-  const video = { frames: 2, timestamps: [0, .5], timestampPrecisionSeconds: .001, durationSeconds: 1,
-    width: 1920, height: 1080, pixelFormat: 'yuv420p', colorRange: 'tv', colorSpace: 'bt709',
-    colorTransfer: 'bt709', colorPrimaries: 'bt709' }
+  const video = { ...measuredVideo }
   const preparation = { identity: 'reference-a', metricBasis: resolveOptimizationMetricBasis(video),
     samples: [{ source: video, reference: video, sourceSelfVmaf: 100, sourceCambiMean: 1 }] }
   expect(matchesMeasurementSourcePreparation(preparation, 'reference-a', 1, false)).toBe(true)
@@ -1116,9 +1114,7 @@ it('binds retained review samples to the exact prepared source control and frame
 
 it('measures symmetric filtered structure for a non-AV1 encode without inventing synthesis evidence', async () => {
   const directory = await mkdtemp(resolve(tmpdir(), 'optimstream-structural-vmaf-'))
-  const video = { frames: 2, timestamps: [0, 0.5], timestampPrecisionSeconds: 0.001, durationSeconds: 1,
-    width: 1920, height: 1080, pixelFormat: 'yuv420p', colorRange: 'tv', colorSpace: 'bt709',
-    colorTransfer: 'bt709', colorPrimaries: 'bt709' }
+  const video = { ...measuredVideo }
   const run = vi.fn(async (_binary: string, _args: string[]) => [0, 1].map(frame =>
     [`frame:${frame} pts:${frame}`, 'lavfi.psnr.mse.y=4', 'lavfi.psnr.mse.u=0', 'lavfi.psnr.mse.v=1'].join('\n')).join('\n'))
   const service = new MeasuredOptimizationService({ getFFmpegPath: () => 'ffmpeg' }, { run })
@@ -1190,9 +1186,7 @@ it('uses one score aggregation rule for full, partial and diagnostic frame evide
 })
 
 it('distinguishes observed AV1 synthesis from no observed pixel change and rejects incomplete evidence', () => {
-  const video = { frames: 2, timestamps: [0, .5], timestampPrecisionSeconds: .001, durationSeconds: 1,
-    width: 1920, height: 1080, pixelFormat: 'yuv420p', colorRange: 'tv', colorSpace: 'bt709',
-    colorTransfer: 'bt709', colorPrimaries: 'bt709' }
+  const video = { ...measuredVideo }
   const displayed = { ...video, grainObservation: { frameChecksums: ['AABBCCDD', '11223344'], observedAv1GrainSideDataRecords: 0 } }
   const base = { ...video, grainObservation: { frameChecksums: ['AABBCCDD', '44332211'], observedAv1GrainSideDataRecords: 2 } }
   expect(compareAv1DecodedGrain(displayed, base)).toEqual({ frames: 2, observedAv1GrainSideDataRecords: 2, differingDecodedFrameChecksums: 1 })
