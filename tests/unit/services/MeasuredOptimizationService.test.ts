@@ -8,7 +8,7 @@ import { createOptimizationDeviceScheduler, runOptimizationProbeBatch } from '@m
 import { FfmpegMeasuredSampleEncoder } from '@main/services/transcoding/MeasuredSampleEncoder'
 import { FfmpegFrameMetricScorer, VmafxFrameMetricScorer } from '@main/services/transcoding/FrameMetricScorer'
 import { SDR_VMAF_V1_MODEL } from '@main/services/OptimizationMetricBasis'
-import { parseContentWindowFeatures, selectContentRepresentatives, stratifyContentPanel, summarizeStratifiedPanel, selectedPanelPrimaryUpperBound, isFinitePanelBounds, EqualGapTuningWindowPlanner, planMeasuredSampleWindows, planTuningWindows, resolveMeasuredSampleWindows } from '@main/services/transcoding/MeasuredSamplePlan'
+import { parseContentWindowFeatures, selectContentRepresentatives, stratifyContentPanel, summarizeStratifiedPanel, selectedPanelPrimaryUpperBound, isFinitePanelBounds, EqualGapTuningWindowPlanner, planMeasuredSampleWindows, planTuningWindows, planNextRefinedTuningWindows, planExpandedTuningWindows, resolveMeasuredSampleWindows } from '@main/services/transcoding/MeasuredSamplePlan'
 import { ChildProcessMeasurementRunner, fullWindowScorer, createMeasurementReferenceCache, matchesMeasurementSourcePreparation, createShowinfoInspection, inspectGrainShowinfo, compareAv1DecodedGrain, FullOutputQualityRegressionError, MeasuredOptimizationService, assertLegacySdrQualityBasis, isSampledSavingsImpossible, buildMeasuredCandidateArgs, findReusableMeasuredSample, measuredSampleStem, poolSourceControlMetrics, runMeasuredSearchRounds, resolveOptimizationMetricBasis, verifyOptimStreamEncoderFrameProduction, verifyQsvQualityMode, verifySampleFrameAlignment, verifyReferenceBoundScoredOutput, type SampleTimingEvidence } from '@main/services/MeasuredOptimizationService'
 
 const measuredVideo = { frames: 2, timestamps: [0, 0.5], timestampPrecisionSeconds: 0.001, durationSeconds: 1,
@@ -1475,29 +1475,27 @@ it('changes score capacity only at idle boundaries',async()=>{
 
 
 it('finds the largest feasible nested context step when doubling would cross reserved windows', () => {
-  const service=new MeasuredOptimizationService({getFFmpegPath:()=> 'ffmpeg'})
   const previous=[{startSeconds:2,durationSeconds:1},{startSeconds:7,durationSeconds:1}]
   const reserved=[{startSeconds:1.5,durationSeconds:.5},{startSeconds:3.5,durationSeconds:3.5}]
   const request={inputPath:'source.mkv',durationMs:10000,positions:[.25,.75],windowSeconds:2,refinement:{previous,reserved}}
-  const result=service.planNextRefinedTuningWindows(request,.25)
+  const result=planNextRefinedTuningWindows(request,.25)
   expect(result).toEqual([{startSeconds:2,durationSeconds:1.5},{startSeconds:7,durationSeconds:1.5}])
-  expect(service.planNextRefinedTuningWindows({...request,refinement:{previous:result!,reserved}},.25)).toBeUndefined()
-  expect(service.planNextRefinedTuningWindows({...request,refinement:{previous,reserved:[]}},.25)?.[0].durationSeconds).toBe(2)
-  expect(service.planNextRefinedTuningWindows({...request,windowSeconds:1.1},.25)).toBeUndefined()
-  expect(()=>service.planNextRefinedTuningWindows(request,0)).toThrow('positive planning resolution')
+  expect(planNextRefinedTuningWindows({...request,refinement:{previous:result!,reserved}},.25)).toBeUndefined()
+  expect(planNextRefinedTuningWindows({...request,refinement:{previous,reserved:[]}},.25)?.[0].durationSeconds).toBe(2)
+  expect(planNextRefinedTuningWindows({...request,windowSeconds:1.1},.25)).toBeUndefined()
+  expect(()=>planNextRefinedTuningWindows(request,0)).toThrow('positive planning resolution')
   const controller=new AbortController();controller.abort()
-  expect(()=>service.planNextRefinedTuningWindows({...request,signal:controller.signal},.25)).toThrow()
+  expect(()=>planNextRefinedTuningWindows({...request,signal:controller.signal},.25)).toThrow()
 })
 
 
 it('expands a common temporal panel into the largest unobserved gap without touching reservations',()=>{
-  const service=new MeasuredOptimizationService({getFFmpegPath:()=> 'ffmpeg'})
   const previous=[{startSeconds:1,durationSeconds:1},{startSeconds:8,durationSeconds:1}]
   const reserved=[{startSeconds:4,durationSeconds:1}]
   const request={inputPath:'source.mkv',durationMs:10000,positions:[.15,.85],windowSeconds:2,refinement:{previous,reserved}}
-  expect(service.planExpandedTuningWindows(request)).toEqual([...previous,{startSeconds:6,durationSeconds:1}])
-  expect(service.planExpandedTuningWindows({...request,refinement:{previous,reserved:[{startSeconds:0,durationSeconds:1},{startSeconds:2,durationSeconds:6},{startSeconds:9,durationSeconds:1}]}})).toBeUndefined()
-  expect(service.planExpandedTuningWindows({...request,refinement:{previous,reserved:[{startSeconds:1.5,durationSeconds:1}]}})).toBeUndefined()
+  expect(planExpandedTuningWindows(request)).toEqual([...previous,{startSeconds:6,durationSeconds:1}])
+  expect(planExpandedTuningWindows({...request,refinement:{previous,reserved:[{startSeconds:0,durationSeconds:1},{startSeconds:2,durationSeconds:6},{startSeconds:9,durationSeconds:1}]}})).toBeUndefined()
+  expect(planExpandedTuningWindows({...request,refinement:{previous,reserved:[{startSeconds:1.5,durationSeconds:1}]}})).toBeUndefined()
 })
 
 it('stratifies every finite panel slot with known positive inclusion probabilities',()=>{

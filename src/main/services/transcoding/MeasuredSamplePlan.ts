@@ -56,16 +56,23 @@ export class EqualGapTuningWindowPlanner implements TuningWindowPlanner {
  * an invalid alternative. The caller passes the resolved windows to scoring. */
 export function resolveMeasuredSampleWindows(durationMs: number, positions: readonly number[],
   requestedWindowSeconds: number, proposed?: readonly SampleWindow[]): SampleWindow[] {
-  const standard = planMeasuredSampleWindows(durationMs, positions, requestedWindowSeconds)
+  return resolvePlannedWindows(planMeasuredSampleWindows(durationMs, positions, requestedWindowSeconds),
+    durationMs / 1000, proposed)
+}
+
+function resolvePlannedWindows(standard: SampleWindow[], sourceSeconds: number,
+  proposed?: readonly SampleWindow[]): SampleWindow[] {
   if (proposed === undefined) return standard
   const duration = standard[0].durationSeconds
   if (proposed.length !== standard.length || Array.from(proposed).some(window =>
     !window || !Number.isFinite(window.startSeconds) || window.startSeconds < 0 ||
-    window.startSeconds > durationMs / 1000 - duration || window.durationSeconds !== duration)) {
+    window.startSeconds > sourceSeconds - duration || window.durationSeconds !== duration)) {
     throw new Error('Alternative tuning windows must stay within the source and match the declared sample count and duration')
   }
   return proposed.map(window => ({ startSeconds: window.startSeconds, durationSeconds: window.durationSeconds }))
 }
+
+class InfeasibleRefinement extends Error {}
 
 /** Find a common longer window length around the prior windows, keeping
  * their entire time intervals and excluding reserved validation intervals.
@@ -103,12 +110,12 @@ export function planRefinedTuningWindows(request: SampleWindowPlanRequest): Samp
     const startSeconds = Math.max(lower, priorEnd - windowSeconds)
     const lastStart = Math.min(window.startSeconds, upper - windowSeconds)
     if (startSeconds > lastStart || startSeconds + windowSeconds < priorEnd)
-      throw new Error('Requested refinement cannot preserve disjoint tuning and reserved windows')
+      throw new InfeasibleRefinement('Requested refinement cannot preserve disjoint tuning and reserved windows')
     result[index] = { startSeconds, durationSeconds: windowSeconds }
     end = startSeconds + windowSeconds
-    if (end > upper) throw new Error('Requested refinement crosses a reserved boundary')
+    if (end > upper) throw new InfeasibleRefinement('Requested refinement crosses a reserved boundary')
   }
-  return resolveMeasuredSampleWindows(durationMs, positions, windowSeconds, result)
+  return resolvePlannedWindows(standard, sourceSeconds, result)
 }
 
 /** Find the largest feasible frame-sized increment up to the requested
@@ -136,7 +143,7 @@ export function planNextRefinedTuningWindows(request: SampleWindowPlanRequest, m
       best = planRefinedTuningWindows({ ...request, windowSeconds })
       low = middle + 1
     } catch (error) {
-      if (!(error instanceof Error) || !/^Requested refinement/.test(error.message)) throw error
+      if (!(error instanceof InfeasibleRefinement)) throw error
       high = middle - 1
     }
   }
@@ -179,11 +186,11 @@ export function planExpandedTuningWindows(request: SampleWindowPlanRequest): Sam
 
 export async function planTuningWindows(request: SampleWindowPlanRequest, planner?: TuningWindowPlanner) {
   request.signal?.throwIfAborted()
-  // Validate budget before a strategy performs source analysis.
-  planMeasuredSampleWindows(request.durationMs, request.positions, request.windowSeconds)
+  // Validate and resolve the canonical budget once before a strategy analyzes source evidence.
+  const standard = planMeasuredSampleWindows(request.durationMs, request.positions, request.windowSeconds)
   const proposed = request.refinement ? planRefinedTuningWindows(request) : planner ? await planner.plan(request) : undefined
   request.signal?.throwIfAborted()
-  const windows = resolveMeasuredSampleWindows(request.durationMs, request.positions, request.windowSeconds, proposed)
+  const windows = resolvePlannedWindows(standard, request.durationMs / 1000, proposed)
   if (planner && !request.refinement) {
     const disjoint = (rows: readonly SampleWindow[]) => {
       const ordered = [...rows].sort((a, b) => a.startSeconds - b.startSeconds)
@@ -192,7 +199,7 @@ export async function planTuningWindows(request: SampleWindowPlanRequest, planne
       return ordered.every((window, index) => !index || window.startSeconds + tolerance >=
         ordered[index - 1].startSeconds + ordered[index - 1].durationSeconds)
     }
-    if (!disjoint(windows) || !disjoint(planMeasuredSampleWindows(request.durationMs, request.positions, request.windowSeconds)))
+    if (!disjoint(windows) || !disjoint(standard))
       throw new Error('Comparative tuning plans require disjoint windows in both native and alternative plans')
   }
   return Object.freeze(windows.map(window => Object.freeze(window)))

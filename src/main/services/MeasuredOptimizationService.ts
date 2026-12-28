@@ -35,8 +35,8 @@ import { isNativeGrainControl } from './transcoding/OptimizationEncoderPolicy'
 import { independentValidationPlan, COMPLETED_OUTPUT_VALIDATION_POSITIONS } from './OptimizationFinalistValidation.mjs'
 import { uncalibratedQualityReviewBand } from './OptimizationMetricContract.mjs'
 import { optimizationQualityReviewPolicyFor } from '../config/OptimizationQualityReviewPolicy.mjs'
-import { planMeasuredSampleWindows, planTuningWindows, planNextRefinedTuningWindows, planExpandedTuningWindows, resolveMeasuredSampleWindows, parseContentWindowFeatures, stratifyContentPanel, summarizeSourceContent, selectedPanelPrimaryUpperBound, selectedPanelPrimaryRejection, type SampleWindow, type SampleWindowPlanRequest, type TuningWindowPlanner } from './transcoding/MeasuredSamplePlan'
-export { planMeasuredSampleWindows, summarizeStratifiedPanel, finitePanelBounds, isFinitePanelBounds, type SampleWindow } from './transcoding/MeasuredSamplePlan'
+import { planMeasuredSampleWindows, planTuningWindows, resolveMeasuredSampleWindows, parseContentWindowFeatures, stratifyContentPanel, summarizeSourceContent, selectedPanelPrimaryUpperBound, selectedPanelPrimaryRejection, type SampleWindow, type SampleWindowPlanRequest, type TuningWindowPlanner } from './transcoding/MeasuredSamplePlan'
+export { planMeasuredSampleWindows, planNextRefinedTuningWindows, planExpandedTuningWindows, summarizeStratifiedPanel, finitePanelBounds, isFinitePanelBounds, type SampleWindow } from './transcoding/MeasuredSamplePlan'
 export { CandidateMeasurementError }
 
 /** The verified native lossless reference consumed by the frame scorer. */
@@ -799,15 +799,6 @@ export class MeasuredOptimizationService {
   /** Resolve once per run; pass the same windows to admission, scoring and identity. */
   planTuningWindows(request: SampleWindowPlanRequest) {
     return planTuningWindows(request, this.experiment.tuningWindowPlanner)
-  }
-
-  /** Resolve the largest admissible next context step at the declared resolution. */
-  planNextRefinedTuningWindows(request: SampleWindowPlanRequest, minimumIncrementSeconds: number) {
-    return planNextRefinedTuningWindows(request, minimumIncrementSeconds)
-  }
-
-  planExpandedTuningWindows(request: SampleWindowPlanRequest) {
-    return planExpandedTuningWindows(request)
   }
 
   /** Reuse the ordinary planner's window contract. Only decode the supplied

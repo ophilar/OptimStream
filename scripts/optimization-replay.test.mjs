@@ -6,7 +6,6 @@ import { usesOrdinaryPacketAccounting, optimStreamReportBinding, isTemporalConte
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { StreamByteAccumulator } from '../src/main/services/transcoding/StreamByteAccounting.ts'
-import { planNextRefinedTuningWindows, planExpandedTuningWindows } from '../src/main/services/transcoding/MeasuredSamplePlan.ts'
 import { createNestedFidelityProgression, measuredRecommendationSet, evaluateJointActionEconomics, jointSearchCompletion } from '../src/main/services/OptimStreamRecommendationSet.mjs'
 import { requestErrorEnvelope, productionRequest, validateAnchoredDiscoveryReport } from '../src/shared/optimstream-protocol.mjs'
 import { nativeOptimStreamCacheDirectory, resolveOptimStreamStorage } from '../src/main/services/transcoding/OptimStreamDataDirectory.mjs'
@@ -2342,8 +2341,8 @@ test('ordinary exact terminal inventory derives exhaustion without forecasting o
       baseScope:optimStreamMeasurementKey(baseWindows),async planNext(previous){
         const request={inputPath:path.resolve('synthetic.mkv'),durationMs,positions:[.5],
           windowSeconds:2*previous[0].durationSeconds,signal,refinement:{previous,reserved:auditPlan.windows}}
-        const context=planNextRefinedTuningWindows(request,1/30)
-        const expanded=planExpandedTuningWindows(request)
+        const context=measurement.planNextRefinedTuningWindows(request,1/30)
+        const expanded=measurement.planExpandedTuningWindows(request)
         return [[context,'context-extension'],[expanded,'temporal-expansion']].flatMap(([windows,kind])=>
           windows?[{windows,kind,scope:optimStreamMeasurementKey([kind,windows])}]:[])
       }})

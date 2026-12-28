@@ -4051,11 +4051,11 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
           windowSeconds,signal:searchSignal,refinement:{previous,reserved}}
         let windows
         try{
-          windows=service.planNextRefinedTuningWindows(request,1/analysis.video.frameRate)
+          windows=measurement.planNextRefinedTuningWindows(request,1/analysis.video.frameRate)
         }catch(error){
           if(!/^(Refinement requires|Previous tuning window overlaps|Requested refinement)/.test(error.message))throw error
         }
-        const expanded=service.planExpandedTuningWindows(request)
+        const expanded=measurement.planExpandedTuningWindows(request)
         return [[windows,'context-extension'],[expanded,'temporal-expansion']].flatMap(([panel,kind])=>
           panel?[{windows:panel,kind,scope:scopeForWindows(panel,'refinement')}]:[])
       }
