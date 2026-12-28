@@ -2384,3 +2384,34 @@ describe('strict ordinary feasibility probability', () => {
     expect(Math.exp(strictLogRateFeasibilityProbability(0, Number.EPSILON / 2))).toBeCloseTo(0.5, 8)
   })
 })
+
+
+it('uses distinct actual local-censor elapsed exposure only to break unpriced survival ties', () => {
+  // Retained E11 SEARCH132 elapsed receipts; a reduced catalogue isolates the
+  // nomination rule, not a full native search replay.
+  const a = (quality:number):CandidateEncodingParameters => ({encoder:'libaom_av1',preset:'0',quality,measuredBitDepth:8})
+  const b = (quality:number):CandidateEncodingParameters => ({encoder:'nvenc_av1',gpuId:'device',preset:'p1',quality,measuredBitDepth:8})
+  const observed:CandidateEncodingParameters={encoder:'libx265',preset:'medium',quality:24,measuredBitDepth:8}
+  const candidates=[a(10),b(10)], catalogue=[observed,a(1),a(11),b(1),...candidates]
+  const gate={vmafMean:93,vmafP5:88}
+  const c1={point:a(1),elapsedMs:282101,durationSeconds:1,receiptIdentity:'physical-a1'}
+  const c2={point:a(11),elapsedMs:129960,durationSeconds:1,receiptIdentity:'physical-a2'}
+  const other={point:b(1),elapsedMs:400000,durationSeconds:1,receiptIdentity:'comparison-b1'}
+  const run=(censors:typeof c1[],eligible=candidates)=>solveOptimStreamProbe(catalogue,eligible,[],[],
+    2000000,{remainingMs:600000,enforceDispatchFit:true},false,createOptimStreamPosteriorCache(),[],{
+      history:[],metricModel:'vmaf_v1.0.16_3d0h',recommendationQualityBasis:'primary-reference',
+      recommendationAcquisition:true,primaryQualityGate:gate,recommendationTier:()=>undefined,
+      recommendationSource:{sourceRate:2000000,retainedRate:0},economics:{sourceDurationSeconds:2400},
+      tuningWindowCosts:{observations:()=>[{point:observed,elapsedMs:785.705,durationSeconds:1}],
+        rightCensoredObservations:()=>censors,remainingSeconds:()=>3,nextWindowSeconds:()=>1,isPending:()=>false,
+        screening:{gates:[gate],windowSeconds:()=>1,observations:()=>[
+          {point:observed,upperMean:74.620549,upperP5:71.683878,elapsedMs:785.705,durationSeconds:1}
+        ]}}
+    })
+  expect(run([])?.point).toEqual(a(10))
+  expect(run([c1])?.point).toEqual(b(10))
+  expect(run([c1],[...candidates].reverse())?.point).toEqual(b(10))
+  expect(run([other,c1,c1])?.point).toEqual(a(10))
+  expect(run([other,c1,c2])?.point).toEqual(b(10))
+  expect(run([c1])?.expectedProbeMs).toBeUndefined()
+})

@@ -1442,7 +1442,7 @@ export function createTuningWindowReceiptAuthority({sourceKey,windows,slots,scop
     async recordRightCensored(receipt){
       const identity=scope(receipt.binding)
       if(!await sourceUnchanged())throw new Error('Source changed before recording censored strict tuning window')
-      await observationStore.recordTuningWindowRightCensored(identity,{sourceKey, candidateKey:candidateEncodingKey(receipt.candidate), commandFingerprint:optimStreamCommandFingerprint(receipt.command), timingMode, binding:receipt.binding, elapsedMs:receipt.elapsedMs, reason:receipt.reason})
+      return observationStore.recordTuningWindowRightCensored(identity,{sourceKey, candidateKey:candidateEncodingKey(receipt.candidate), commandFingerprint:optimStreamCommandFingerprint(receipt.command), timingMode, binding:receipt.binding, elapsedMs:receipt.elapsedMs, reason:receipt.reason})
     },
     wasReused(localIndex){return observed.get(slots[localIndex])?.reused===true},
     async hydrate(binding,metricBasis,commandFor){
@@ -3131,11 +3131,10 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
           onTuningWindowRightCensored: tuningWindowAuthority ? async receipt => {
             const reason = parentSignal?.aborted ? undefined : localTimeout?.aborted && requestSignal?.reason===localTimeout.reason ? 'local-action-expiry' : searchSignal.aborted && requestSignal?.reason===searchSignal.reason ? 'global-deadline' : undefined
             if (!reason) return
-            await tuningWindowAuthority.recordRightCensored({...receipt,reason})
+            const receiptIdentity=await tuningWindowAuthority.recordRightCensored({...receipt,reason})
             if (strictWindowCosts && rows.length === 1) {
               const key=policy.candidateEncodingKey(rows[0]), state=censoredWindowCosts.get(key)??{point:rows[0],rows:new Map()}
-              const slotKey=JSON.stringify([receipt.binding.slot,receipt.binding.preparationIdentity,receipt.binding.startSeconds,receipt.binding.durationSeconds])
-              const prior=state.rows.get(slotKey); if(!prior||receipt.elapsedMs>prior.elapsedMs) state.rows.set(slotKey,{...receipt})
+              const prior=state.rows.get(receiptIdentity); if(!prior||receipt.elapsedMs>prior.elapsedMs) state.rows.set(receiptIdentity,{...receipt,receiptIdentity})
               censoredWindowCosts.set(key,state)
             }
           } : undefined,
@@ -3377,7 +3376,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
           durationSeconds:values.reduce((sum,row)=>sum+row.durationSeconds,0)}
       }},
       *rightCensoredObservations(){for(const [key,state] of censoredWindowCosts)for(const row of state.rows.values())
-        if(!windowCosts.get(key)?.windows.has(row.binding.slot))yield {point:state.point,elapsedMs:row.elapsedMs,durationSeconds:row.binding.sampledDurationSeconds}},
+        if(!windowCosts.get(key)?.windows.has(row.binding.slot))yield {point:state.point,elapsedMs:row.elapsedMs,durationSeconds:row.binding.sampledDurationSeconds,receiptIdentity:row.receiptIdentity}},
       remainingSeconds(key){const present=windowCosts.get(key)?.windows
         return costWindowDurations?.reduce((sum,duration,index)=>sum+(present?.has(costWindowSlots[index])?0:duration),0)},
       nextWindowSeconds(key){const present=windowCosts.get(key)?.windows
@@ -5315,9 +5314,8 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
           const point=resolvePoint(row.candidateKey)
           if(!point || windowCosts.get(row.candidateKey)?.windows.has(binding.slot))continue
           const state=censoredWindowCosts.get(row.candidateKey)??{point,rows:new Map()}
-          const slotKey=JSON.stringify([binding.slot,binding.preparationIdentity,binding.startSeconds,binding.durationSeconds])
-          const prior=state.rows.get(slotKey)
-          if(!prior||row.elapsedMs>prior.elapsedMs)state.rows.set(slotKey,{...row,binding})
+          const prior=state.rows.get(row.receiptIdentity)
+          if(!prior||row.elapsedMs>prior.elapsedMs)state.rows.set(row.receiptIdentity,{...row,binding})
           censoredWindowCosts.set(row.candidateKey,state)
         }
       }

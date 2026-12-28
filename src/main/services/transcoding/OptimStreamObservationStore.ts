@@ -779,9 +779,9 @@ export function createOptimStreamObservationStore(directory: string, options: Op
     assertIdentity(scope)
     if(!validTuningWindowBinding(binding))throw new Error('Invalid censored tuning window binding')
     return withDatabase(db=>{
-      const results:TuningWindowRightCensored[]=[]
+      const results:(TuningWindowRightCensored & {receiptIdentity:string})[]=[]
       const completed=db.prepare<[string,string],{payload:string}>('SELECT payload FROM observations WHERE identity=? AND candidate_key=?')
-      for(const {payload} of db.prepare<[string,string],{payload:string}>('SELECT payload FROM fidelity_transition_receipts WHERE scope=? AND source_key=? ORDER BY rowid').iterate(scope,binding.sourceKey)){
+      for(const {identity,payload} of db.prepare<[string,string],{identity:string;payload:string}>('SELECT identity,payload FROM fidelity_transition_receipts WHERE scope=? AND source_key=? ORDER BY rowid').iterate(scope,binding.sourceKey)){
         const row=JSON.parse(payload) as TuningWindowRightCensored
         if(row.kind!=='tuning-window-right-censored'||row.timingMode!==timingMode||!sameTuningWindowBinding({...row.binding,slot:binding.slot},binding)||
           row.sourceKey!==binding.sourceKey||!isFinitePositive(row.elapsedMs)||!['local-action-expiry','global-deadline'].includes(row.reason))continue
@@ -794,7 +794,7 @@ export function createOptimStreamObservationStore(directory: string, options: Op
             throw new Error('Conflicting completed tuning window receipt')
           continue
         }
-        results.push({...row,binding})
+        results.push({...row,binding,receiptIdentity:identity})
       }
       return results
     })

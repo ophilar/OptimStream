@@ -211,7 +211,7 @@ export type OptimStreamFeasibilityPolicy = {
   /** Strict physical-window timing, separate from historic whole-dispatch costs. */
   tuningWindowCosts?: {
     observations(): Iterable<{point: CandidateEncodingParameters; elapsedMs: number; durationSeconds: number}>
-    rightCensoredObservations?(): Iterable<{point: CandidateEncodingParameters; elapsedMs: number; durationSeconds: number}>
+    rightCensoredObservations?(): Iterable<{point: CandidateEncodingParameters; elapsedMs: number; durationSeconds: number; receiptIdentity: string}>
     remainingSeconds(key: string): number | undefined
     nextWindowSeconds?(key: string): number | undefined
     isPending(key: string): boolean
@@ -916,14 +916,21 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
     }
   }
   const rightCensoredTiming = new Map<string, { point: CandidateEncodingParameters; value: number }>()
+  const unpricedCensorCost = new Map<string, Map<string, number>>()
   for (const row of policy.tuningWindowCosts?.rightCensoredObservations?.() ?? []) {
     const value = Math.log(row.elapsedMs / 1000 / row.durationSeconds)
     if (!Number.isFinite(value) || !(row.elapsedMs > 0) || !(row.durationSeconds > 0)) continue
     const key = candidateEncodingKey(row.point), prior = rightCensoredTiming.get(key)
     if (!prior || value > prior.value) rightCensoredTiming.set(key, { point: row.point, value })
+    const lane = conditionalModelLaneKey(row.point), receipts = unpricedCensorCost.get(lane) ?? new Map<string, number>()
+    receipts.set(row.receiptIdentity, Math.max(receipts.get(row.receiptIdentity) ?? 0, row.elapsedMs))
+    unpricedCensorCost.set(lane, receipts)
   }
   for (const { point, value } of rightCensoredTiming.values())
     group(conditionalModelLaneKey(point)).time.push({ ...current(point), value, censored: true })
+  const unpricedCensorTotals = new Map(Array.from(unpricedCensorCost, ([lane, receipts]) =>
+    [lane, [...receipts.values()].reduce((sum, value) => sum + value, 0)] as const))
+  const unpricedCensorMs = (point: CandidateEncodingParameters) => unpricedCensorTotals.get(conditionalModelLaneKey(point)) ?? 0
   for (const row of bounds) {
     const ratio = row.prefixOutputBytes / row.plannedSampleDurationSeconds / cap
     if (Number.isFinite(ratio) && ratio > 1) group(conditionalModelLaneKey(row)).rate.push({ ...current(row), revealedAt: policy.liveObservationOrder?.get(candidateEncodingKey(row)), value: Math.log(ratio), censored: true })
@@ -1788,8 +1795,11 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
         ? nextActionSeconds*1000 : undefined
       const prior=expectedProbeMs===undefined?unpricedSurvival:pricedSurvival
       const priorCost=prior?.nomination.expectedProbeMs
+      const censorMs=expectedProbeMs===undefined ? unpricedCensorMs(candidate) : undefined
+      const priorCensorMs=prior?.nomination.point ? unpricedCensorMs(prior.nomination.point) : undefined
       const tie=prior&&expectedProbeMs!==undefined&&priorCost!==undefined&&expectedProbeMs!==priorCost
-        ? expectedProbeMs<priorCost : prior!==undefined&&encodingKey<prior.candidateKey
+        ? expectedProbeMs<priorCost : prior&&expectedProbeMs===undefined&&censorMs!==undefined&&priorCensorMs!==undefined&&censorMs!==priorCensorMs
+          ? censorMs<priorCensorMs : prior!==undefined&&encodingKey<prior.candidateKey
       if(!prior||logSurvivalProbability>prior.logSurvivalProbability||
         logSurvivalProbability===prior.logSurvivalProbability&&tie){
         let nomination:HierarchicalPrediction={point:candidate,coverageBootstrap:true}
