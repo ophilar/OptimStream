@@ -1291,7 +1291,7 @@ test('search diagnostics expose acquisition time and coverage without serializin
     selectionTiming: { preparationMs: 3, objectiveMs: 16 }, recommendationPhase: { phase: 'recommendation-search', coverage: 'model-uncovered' },
     acquisitionScope: { stage: 'control-contrast', eligible: 8, pending: 27 }, expectedProbeMs: 1500,
   }, { catalogue: 30, attempted: 3, measured: 2 })
-  assert.deepEqual(evidence, { reason: 'objective-improvement', phase: 'recommendation-search', coverage: 'model-uncovered',
+  assert.deepEqual(evidence, { reason: 'objective-improvement', recommendationPhase: 'recommendation-search', coverage: 'model-uncovered',
     catalogue: 30, attempted: 3, measured: 2, unresolvedAttempted: 1, acquisitionScope: 'control-contrast',
     eligibleCoordinates: 8, pendingCoordinates: 27, proposalCostSeconds: 1.5, preparationMs: 3, objectiveMs: 16, selectorMs: 21 })
   assert.doesNotMatch(JSON.stringify(evidence), /private/)
@@ -3651,10 +3651,10 @@ test('qualified independent staged panel finalizes before optional reserve reent
   const coverage={decision:{reason:'objective-coverage',point,acquisitionScope:{stage:'control-contrast',
     observationalCoverage:{admittedHardwareLanes:5,observedHardwareLanes:2,pendingUnobservedLanes:3,selectedPending:true}}},
     nomination:{points:[{...point}],dispatchEstimates:[3881.7345103812033]}}
-  const screening={decision:{reason:'objective-coverage',point,acquisitionScope:{stage:'screening'},
-    screeningAcquisition:{logSurvivalPerSecond:-2}},nomination:{points:[point],dispatchEstimates:[3881.7345103812033]}}
+  const screening={decision:{reason:'objective-improvement',point,acquisitionScope:{stage:'unrestricted'},
+    terminalAcquisitionBound:{gainPerSecondUpper:.02,logGainPerSecondUpper:Math.log(.02),logSurvivalProbability:Math.log(.25),nextActionSeconds:3.8817345103812033,survivalProbability:.25,optimisticGainUpper:.07763469020762407,continuationCostKnown:false}},nomination:{points:[point],dispatchEstimates:[3881.7345103812033]}}
   assert.equal(finalistReentryAction(lowerOnly,false,false,screening),false)
-  assert.equal(finalistReentryAction(sealed,false,false,screening),'return-audited-finalists')
+  assert.equal(finalistReentryAction(sealed,false,false,screening),false)
   assert.equal(finalistReentryAction(lowerOnly,false,false,{...screening,nomination:{points:[point],dispatchEstimates:[undefined]}}),'return-audited-finalists')
   assert.equal(finalistReentryAction(lowerOnly,false,false,coverage),false)
   assert.equal(finalistReentryAction(lowerOnly,'defer-to-finalists',false,coverage),'return-audited-finalists')

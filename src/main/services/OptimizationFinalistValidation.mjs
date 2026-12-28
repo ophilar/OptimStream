@@ -790,14 +790,16 @@ export function finalistReentryAction(state,action,probeSelected,firstAdmission)
   const selectedCoverage=decision?.reason==='objective-coverage'&&
     decision.acquisitionScope?.observationalCoverage?.selectedPending===true&&decision.point!==undefined&&
     nomination?.points?.some(point=>candidateEncodingKey(point)===candidateEncodingKey(decision.point))
-  const selectedScreening=decision?.reason==='objective-coverage'&&decision.acquisitionScope?.stage==='screening'&&
-    Number.isFinite(decision.screeningAcquisition?.logSurvivalPerSecond)&&decision.point!==undefined&&
-    nomination?.points?.some(point=>candidateEncodingKey(point)===candidateEncodingKey(decision.point))
-  const unresolvedHigh=action===false&&state.sealedReceipts.every(receipt=>receipt.recommendationTier==='space-saver')&&
-    decision?.reason!=='objective-no-time-fit'&&(Boolean(decision?.recommendationPhase?.firstAdmissibleDiscovery)||selectedCoverage||selectedScreening)&&
-    nomination?.points?.length>0&&nomination.dispatchEstimates?.length===nomination.points.length&&
+  const bound=decision?.terminalAcquisitionBound
+  const selectedBound=Number.isFinite(bound?.logGainPerSecondUpper)&&
+    Number.isFinite(bound.nextActionSeconds)&&bound.nextActionSeconds>0&&decision.point!==undefined&&
+    nomination?.points?.length===1&&candidateEncodingKey(nomination.points[0])===candidateEncodingKey(decision.point)
+  const priced=nomination?.points?.length>0&&nomination.dispatchEstimates?.length===nomination.points.length&&
     nomination.dispatchEstimates.every(ms=>Number.isFinite(ms)&&ms>0)
-  return !unresolvedHigh&&(action==='defer-to-finalists'||!action&&!probeSelected)
+  const continuation=action===false&&decision?.reason!=='objective-no-time-fit'&&priced&&
+    (selectedBound||state.sealedReceipts.every(receipt=>receipt.recommendationTier==='space-saver')&&
+      (selectedCoverage||Boolean(decision?.recommendationPhase?.firstAdmissibleDiscovery)))
+  return !continuation&&(action==='defer-to-finalists'||!action&&!probeSelected)
     ?'return-audited-finalists':action
 }
 

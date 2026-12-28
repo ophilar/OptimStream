@@ -2,7 +2,7 @@ import { selectWarmStart } from '@fluxcommon/optimization'
 import { CandidateMeasurementError, UnsupportedEncoderControlError } from './transcoding/CandidateMeasurementError'
 import type { OptimizationStoppingDecision } from './OptimizationStoppingDecision'
 import { setImmediate } from 'node:timers/promises'
-import { availableOptimStreamProbeMs, hasOptimStreamObjective, optimStreamObjectiveSteps, type OptimStreamTimeBudget, type OptimStreamProbePrediction, type OptimStreamPosteriorCache, type OptimStreamSizeLowerBound, type OptimStreamFeasibilityPolicy, type OptimStreamEconomicStop, type OptimStreamEconomicAssessment, type OptimStreamRecommendationPhase } from './OptimStreamObjective'
+import { availableOptimStreamProbeMs, hasOptimStreamObjective, optimStreamObjectiveSteps, type OptimStreamTimeBudget, type OptimStreamProbePrediction, type OptimStreamPosteriorCache, type OptimStreamSizeLowerBound, type OptimStreamFeasibilityPolicy, type OptimStreamEconomicStop, type OptimStreamEconomicAssessment, type OptimStreamRecommendationPhase, type TerminalAcquisitionBound } from './OptimStreamObjective'
 import { vmafIncludesCambi } from './OptimizationMetricContract.mjs'
 import { isComparableOptimStreamObservation, isOptimizationMetricBasis, sameOptimizationMetricContract, LEGACY_VMAF_MODEL, type OptimizationMetricBasis } from './OptimizationMetricBasis'
 import { isSdrVmafV1Model, type CambiEncoding } from './OptimizationMetricContract.mjs'
@@ -35,7 +35,7 @@ export { OPTIMIZATION_QUALITY_PROFILES, type OptimizationQualityProfile } from '
 // Version 39 binds GPU sample encoding to the exact verified transformed reference.
 export const MEASUREMENT_VERSION = 39
 // Search 125 removes the retired GPU creative transform contract; CPU sample identities remain valid.
-export const OPTIMIZATION_SEARCH_VERSION = 128
+export const OPTIMIZATION_SEARCH_VERSION = 129
 export const OPTIMSTREAM_DEFAULT_SEARCH_BUDGET_MS = 5 * 60 * 1000
 /** Hard bound on expensive full-sample evaluations in each encoder/preset domain. */
 export const MAX_MEASURED_CANDIDATES_PER_PRESET = 5
@@ -918,7 +918,7 @@ type OptimStreamProbeDecision = {
   priority?: number
   completionProbability?: number
   expectedProbeMs?: number
-  screeningAcquisition?: { survivalProbability: number; survivalPerSecond: number; logSurvivalProbability:number; logSurvivalPerSecond:number }
+  terminalAcquisitionBound?: TerminalAcquisitionBound
   prediction?: OptimStreamProbePrediction
   calibratedOptimalityGapUpperBound?: number
   optimalityGapTolerance?: number
@@ -937,7 +937,7 @@ type OptimStreamProbeDecision = {
   hybridNominations?: Array<{ strategy: 'lexicographic' | 'size-bracket'; point?: CandidateEncodingParameters; wallMs: number;
     reason?: OptimStreamProbeDecision['reason']; allocation?: OptimStreamProbeDecision['lexicographicAllocation'] }>
   monotonicity?: ReturnType<typeof import('./OptimizationSolver').summarizeLocalMonotonicity>
-  acquisitionScope?: { stage: 'hardware-seed' | 'hardware-preset' | 'control-contrast' | 'software-reserve' | 'unrestricted' | 'screening'; eligible: number; pending: number; retriedUnrestricted: boolean; retriedSeedDomain?: boolean; hardwarePresets?: { total: number; attempted: number; pendingUnattempted: number };
+  acquisitionScope?: { stage: 'hardware-seed' | 'hardware-preset' | 'control-contrast' | 'software-reserve' | 'unrestricted'; eligible: number; pending: number; retriedUnrestricted: boolean; retriedSeedDomain?: boolean; hardwarePresets?: { total: number; attempted: number; pendingUnattempted: number };
     observationalCoverage?: { admittedHardwareLanes: number; observedHardwareLanes: number; pendingUnobservedLanes: number; selectedPending?: true };
     controlContrast?: { stage: 'awaiting-coverage' | 'evaluated'; ready: number; deferred: number } }
 }
@@ -998,13 +998,13 @@ export async function nextOptimStreamProbeAsync(
   let recommendationPhase: OptimStreamRecommendationPhase | undefined
   let acquisitionScope: OptimStreamProbeDecision['acquisitionScope']
   const choose = (reason: OptimStreamProbeDecision['reason'], point?: CandidateEncodingParameters,
-    model?: { gainPerSecond?: number; completionProbability?: number; expectedProbeMs?: number; screeningAcquisition?: OptimStreamProbeDecision['screeningAcquisition']; prediction?: OptimStreamProbePrediction; exploration?: OptimStreamProbeDecision['exploration'] }) => {
+    model?: { gainPerSecond?: number; completionProbability?: number; expectedProbeMs?: number; terminalAcquisitionBound?: TerminalAcquisitionBound; prediction?: OptimStreamProbePrediction; exploration?: OptimStreamProbeDecision['exploration'] }) => {
     const totalMs = performance.now() - selectionStartedAt
     const objectiveMs = objectiveStartedAt === undefined ? 0 : performance.now() - objectiveStartedAt
     options.onDecision?.({ reason, point, pending: pending.length, observations: observations.length,
       selectionTiming: { preparationMs: Math.max(0, totalMs - objectiveMs), objectiveMs, totalMs, cooperativeYields, predictedNoFit },
       priority: model?.gainPerSecond, completionProbability: model?.completionProbability, expectedProbeMs: model?.expectedProbeMs,
-      screeningAcquisition: model?.screeningAcquisition,
+      terminalAcquisitionBound: model?.terminalAcquisitionBound,
       prediction: model?.prediction, exploration: model?.exploration, economicAssessment, recommendationPhase, acquisitionScope, ...(reason === 'objective-economic-stop' ? { economicStop } : {}),
       ...(reason === 'objective-certified-gap' ? {
         calibratedOptimalityGapUpperBound: calibratedGap,
@@ -1073,12 +1073,8 @@ export async function nextOptimStreamProbeAsync(
   }
   // Admission is not observed coverage. A pending coordinate can finish the
   // first comparable hardware depth-lane observation without a new seed.
-  const screening = options.feasibilityPolicy?.tuningWindowCosts?.screening
-  const highTierComparable = comparable.some(row => options.feasibilityPolicy?.recommendationTier?.(row) === 'high')
-  const highTierOnly = screening?.highTierOnly === true && !highTierComparable
   const observedHardwareLanes = new Set(comparable.filter(point=>point.gpuId!==undefined).map(candidateDepthLaneKey))
-  const survivingHighKeys = new Set(highTierOnly ? [...screening!.observations()].filter(row => screening!.gates.some(gate => row.upperMean >= gate.vmafMean && row.upperP5 >= gate.vmafP5)).map(row=>candidateEncodingKey(row.point)) : [])
-  const pendingCoverage = pendingAdmitted.filter(point=>point.gpuId!==undefined && (!observedHardwareLanes.has(candidateDepthLaneKey(point)) || survivingHighKeys.has(candidateEncodingKey(point))))
+  const pendingCoverage = pendingAdmitted.filter(point=>point.gpuId!==undefined && !observedHardwareLanes.has(candidateDepthLaneKey(point)))
   const pendingLaneCoverage = new Set(pendingCoverage.map(candidateEncodingKey))
   const observationalCoverage = {admittedHardwareLanes:attemptsByDevice.size,observedHardwareLanes:observedHardwareLanes.size,
     pendingUnobservedLanes:new Set(pendingCoverage.map(candidateDepthLaneKey)).size}
@@ -1115,19 +1111,14 @@ export async function nextOptimStreamProbeAsync(
     !reservedSoftware.length
     ? pending.filter(point => point.gpuId !== undefined && !point.measuredEncoderControl && !point.measuredRateControlMode && timeAllowed(point)) : []
   const virginLanes = eligibleSeedCoordinates.filter(point => !attemptsByDevice.has(candidateDepthLaneKey(point)))
-  const screeningAvailable=Boolean(screening && screening.gates.length && !pendingCoverage.length &&
-    !virginLanes.length && !reservedSoftware.length && [...screening.observations()].length)
-  let screeningDiscovery=screeningAvailable && !comparable.length
-  const highScreeningAvailable=screeningAvailable && highTierOnly
-  const screeningChoices=()=>eligibleSeedCoordinates.filter(point=>!attempted.has(candidateEncodingKey(point)))
   // Exact rejected seeds resolve coordinates, not their lanes' quality models.
   // If there is no comparable or pending first observation, keep the existing
   // cold seed domain available over other eligible, unattempted coordinates.
-  const unseededLanes = screeningDiscovery ? [] : !virginLanes.length && options.feasibilityPolicy?.tuningWindowCosts &&
+  const unseededLanes = !virginLanes.length && options.feasibilityPolicy?.tuningWindowCosts &&
     !comparable.length && !pendingCoverage.length && observations.some(row => row.qualityRejectedReason)
     ? eligibleSeedCoordinates.filter(point => !attempted.has(candidateEncodingKey(point))) : virginLanes
   const attemptedHardwareFamilies = new Set(explored.filter(baselineHardware).map(candidateFamilyKey))
-  const unseededPresets = hybrid && !screeningDiscovery && !reservedSoftware.length && !unseededLanes.length
+  const unseededPresets = hybrid && !reservedSoftware.length && !unseededLanes.length
     ? pending.filter(point => baselineHardware(point) && isPresetCoverageSeed(point.encoder, point.preset) &&
       !attemptedHardwareFamilies.has(candidateFamilyKey(point)) && timeAllowed(point)) : []
   const unseeded = unseededLanes.length ? unseededLanes : unseededPresets
@@ -1162,7 +1153,7 @@ export async function nextOptimStreamProbeAsync(
     }
   }
   const controlReady = new Map<string, boolean>()
-  const staged = !screeningDiscovery && options.feasibilityPolicy?.economics && !options.feasibilityPolicy.calibration &&
+  const staged = options.feasibilityPolicy?.economics && !options.feasibilityPolicy.calibration &&
     !reservedSoftware.length && !seedChoices.length ? pending.filter(point => {
       if (!point.measuredEncoderControl) return true
       const family = candidateFamilyKey(point)
@@ -1177,17 +1168,16 @@ export async function nextOptimStreamProbeAsync(
       }
       return ready
     }) : pending
-  const choices = screeningDiscovery ? screeningChoices() :
-    reservedSoftware.length ? reservedSoftware : seedChoices.length ? seedChoices : staged.length ? staged : pending
+  const choices = reservedSoftware.length ? reservedSoftware : seedChoices.length ? seedChoices : staged.length ? staged : pending
   let restricted = choices.length !== pending.length
-  acquisitionScope = { stage: screeningDiscovery ? 'screening' : reservedSoftware.length ? 'software-reserve' : seedChoices.length ? seedStage :
+  acquisitionScope = { stage: reservedSoftware.length ? 'software-reserve' : seedChoices.length ? seedStage :
     restricted ? 'control-contrast' : 'unrestricted', eligible: choices.length, pending: pending.length, retriedUnrestricted: false,
     ...(options.feasibilityPolicy?.tuningWindowCosts ? {observationalCoverage} : {}),
     ...(hybrid ? { hardwarePresets, controlContrast: {
-      stage: screeningDiscovery || seedChoices.length || reservedSoftware.length ? 'awaiting-coverage' : 'evaluated',
-      ready: screeningDiscovery || seedChoices.length || reservedSoftware.length ? 0 : staged.filter(point => point.measuredEncoderControl).length,
+      stage: seedChoices.length || reservedSoftware.length ? 'awaiting-coverage' : 'evaluated',
+      ready: seedChoices.length || reservedSoftware.length ? 0 : staged.filter(point => point.measuredEncoderControl).length,
       deferred: pending.filter(point => point.measuredEncoderControl).length -
-        (screeningDiscovery || seedChoices.length || reservedSoftware.length ? 0 : staged.filter(point => point.measuredEncoderControl).length) } } : {}) }
+        (seedChoices.length || reservedSoftware.length ? 0 : staged.filter(point => point.measuredEncoderControl).length) } } : {}) }
   const feasibilityPolicy = options.feasibilityPolicy && {
     ...options.feasibilityPolicy, resolvedCoordinateKeys: resolvedOptimizationCoordinateKeys(observations), unsupportedKeys: options.unsupportedKeys, acquisitionNominations: options.acquisitionNominations, onConvergenceBound: (gap: number) => {
       calibratedGap = gap
@@ -1216,7 +1206,7 @@ export async function nextOptimStreamProbeAsync(
     return optimStreamObjectiveSteps(catalogue, choices, explored, evidence, options.maximumOutputBytesPerSecond,
       budget && { ...budget, remainingMs: Math.max(0, deadline - performance.now()),
         onPredictedNoFit: () => { predictedNoFit++; budget.onPredictedNoFit?.() } },
-      firstProbe, options.posteriorCache, sizeLowerBounds, feasibilityPolicy && { ...feasibilityPolicy, coverageOnly, screeningDiscovery,
+      firstProbe, options.posteriorCache, sizeLowerBounds, feasibilityPolicy && { ...feasibilityPolicy, coverageOnly,
         ...(coverageOnly || reservedSoftware.length ? {} : {pendingLaneCoverage}),
         deferRestrictedForecasts: !coverageOnly && acquisitionScope?.stage === 'control-contrast' })
   }
@@ -1227,16 +1217,6 @@ export async function nextOptimStreamProbeAsync(
     if (now >= deadline) return choose('objective-no-time-fit')
     if (step.done) {
       const model = step.value
-      // Positive comparable replacement value takes precedence; unknown value is not a stop proof.
-      if(!screeningDiscovery && highScreeningAvailable && !(model?.prediction?.recommendationAcquisition && (model.gainPerSecond??0)>0) && !model?.coverageBootstrap){
-        screeningDiscovery=true
-        const candidates=screeningChoices()
-        acquisitionScope={...acquisitionScope,stage:'screening',eligible:candidates.length,pending:pending.length,retriedUnrestricted:false}
-        recommendationPhase=undefined; economicAssessment=undefined; economicStop=undefined; calibratedGap=undefined
-        steps=objective(candidates)
-        continue
-      }
-      if(screeningDiscovery&&!model)return choose(predictedNoFit>0?'objective-no-time-fit':'objective-no-safe-coordinate')
       if (!model && feasibilityPolicy?.activateStopping === true && calibratedGap !== undefined && feasibilityPolicy?.calibration &&
         calibratedGap <= feasibilityPolicy.calibration.toleranceParetoPercent) return choose('objective-certified-gap')
       if (!model && feasibilityPolicy?.activateStopping === true && economicStop) return choose('objective-economic-stop')
@@ -1268,8 +1248,7 @@ export async function nextOptimStreamProbeAsync(
       if (!model && !pending.length) return choose('no-eligible-coordinate')
       if (!model && options.feasibilityPolicy && (!budget || pending.some(timeAllowed))) return choose('objective-no-safe-coordinate')
       if (!model && budget) return choose('objective-no-time-fit')
-      if((model?.coverageBootstrap||model&&highTierOnly&&pendingLaneCoverage.has(candidateEncodingKey(model.point))&&
-          survivingHighKeys.has(candidateEncodingKey(model.point))&&!(model.gainPerSecond!==undefined&&model.gainPerSecond>0))&&acquisitionScope?.observationalCoverage)
+      if(model?.coverageBootstrap&&acquisitionScope?.observationalCoverage)
         acquisitionScope={...acquisitionScope,observationalCoverage:{...observationalCoverage,selectedPending:true}}
       return choose(model?.gainPerSecond === undefined ? 'objective-coverage' : 'objective-improvement', model?.point, model)
     }

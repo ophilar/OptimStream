@@ -2145,9 +2145,10 @@ export function searchDecisionProgress(decision, { catalogue, attempted, measure
   const phase = decision?.recommendationPhase
   const scope = decision?.acquisitionScope
   const timing = decision?.selectionTiming
-  return { reason: decision?.reason ?? null, phase: phase?.phase ?? null, coverage: phase?.coverage ?? null,
+  return { reason: decision?.reason ?? null, recommendationPhase: phase?.phase ?? null, coverage: phase?.coverage ?? null,
     catalogue, attempted, measured, unresolvedAttempted: decision?.resolution?.unresolvedAttempted.length ?? null,
     acquisitionScope: scope?.stage ?? null, eligibleCoordinates: scope?.eligible ?? null, pendingCoordinates: scope?.pending ?? null,
+    ...(decision?.terminalAcquisitionBound?{terminalAcquisitionBound:decision.terminalAcquisitionBound}:{}),
     ...(scope?.observationalCoverage ? {observationalCoverage:scope.observationalCoverage} : {}),
     ...(phase?.boundaryCoverage?{boundaryCoverage:phase.boundaryCoverage}:{}),
     ...(phase?.firstAdmissibleDiscovery?{firstAdmissibleDiscovery:{...phase.firstAdmissibleDiscovery,
@@ -3334,7 +3335,14 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       if(!screeningEnabled||!costWindowDurations||receipt.binding.slot!==costWindowSlots[0]||receipt.decodeStatus!=='passed'||
         receipt.sample.sampledDurationSeconds!==receipt.binding.sampledDurationSeconds||receipt.sample.vmafScores.length!==receipt.binding.referenceFrames)return undefined
       const upper=selectedPanelPrimaryUpperBound([{...receipt.sample,sampleIndex:0}],costWindowDurations,screeningProbabilities)
-      return upper?{upperMean:upper.vmafMean,upperP5:upper.vmafP5,qualityRejectedReason:selectedPanelPrimaryRejection(upper,selectedPanelGates)}:undefined
+      const validWeights=Array.isArray(screeningProbabilities)&&screeningProbabilities.length===costWindowDurations.length&&
+        screeningProbabilities.every(probability=>Number.isFinite(probability)&&probability>0)&&
+        costWindowDurations.every(duration=>Number.isFinite(duration)&&duration>0)
+      const weightedDuration=validWeights?costWindowDurations.reduce((sum,duration,index)=>sum+duration/screeningProbabilities[index],0):undefined
+      const videoRateLowerBound=weightedDuration!==undefined&&Number.isFinite(receipt.sample.outputBytes)&&receipt.sample.outputBytes>0
+        ? receipt.sample.outputBytes/screeningProbabilities[0]/weightedDuration : undefined
+      return upper?{upperMean:upper.vmafMean,upperP5:upper.vmafP5,qualityRejectedReason:selectedPanelPrimaryRejection(upper,selectedPanelGates),
+        ...(videoRateLowerBound!==undefined?{videoRateLowerBound}:{} )}:undefined
     }
     const rememberWindowTiming=(point,row)=>{
       const key=policy.candidateEncodingKey(point),state=windowCosts.get(key)??{point,windows:new Map(),settled:false}
@@ -3350,8 +3358,11 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       }},
       remainingSeconds(key){const present=windowCosts.get(key)?.windows
         return costWindowDurations?.reduce((sum,duration,index)=>sum+(present?.has(costWindowSlots[index])?0:duration),0)},
+      nextWindowSeconds(key){const present=windowCosts.get(key)?.windows
+        const index=costWindowSlots.findIndex(slot=>!present?.has(slot))
+        return index<0?undefined:costWindowDurations?.[index]},
       isPending(key){const state=windowCosts.get(key);return Boolean(state?.windows.size&&!state.settled)},
-      ...(screeningEnabled?{screening:{get highTierOnly(){return hasSealedFinalistPanel(reentryState)&&reentryState.sealedReceipts.every(receipt=>receipt.recommendationTier==='space-saver')},get gates(){return this.highTierOnly?selectedPanelGates.slice(0,1):selectedPanelGates},windowSeconds:()=>costWindowDurations?.[0],*observations(){
+      ...(screeningEnabled?{screening:{gates:selectedPanelGates,windowSeconds:()=>costWindowDurations?.[0],*observations(){
         for(const state of windowCosts.values()){
           const row=state.windows.get(costWindowSlots[0])
           if(row?.screening)yield {point:state.point,...row.screening,elapsedMs:row.elapsedMs,durationSeconds:row.durationSeconds}
@@ -4049,13 +4060,14 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       latestJointEconomics=undefined
       latestJointPanelDecision=undefined
       if (decision?.reason === 'objective-no-time-fit') return contextGate('new-coordinate-time-boundary')
+      if(decision?.terminalAcquisitionBound)return contextGate('terminal-optimistic-bound-not-expected-utility')
       // A raw structural frontier cannot price recourse on the empty
       // first-admissible gate projection. Retain the existing audit reserve
       // and wait for comparable action value rather than mixing objectives.
       if (decision?.recommendationPhase?.firstAdmissibleDiscovery && decision?.recommendationPhase?.phase !== 'recommendation-search')
         return contextGate('unpriced-first-admissible-recourse')
       if (decision?.acquisitionScope?.observationalCoverage?.selectedPending&&
-          (!terminalPolicy||tuningWindowCosts.screening?.highTierOnly)) return contextGate('unpriced-observational-coverage')
+          (!terminalPolicy)) return contextGate('unpriced-observational-coverage')
       const stage = decision?.acquisitionScope?.stage
       const controlContrast = stage === 'control-contrast'
       if (stage && stage !== 'unrestricted' && !controlContrast) return contextGate('restricted-'+stage)
@@ -5283,6 +5295,15 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     await reconcileFinalistReserve('initial-evidence')
     const admitProspectiveAuditExpansion = (decision,nomination) => {
       if(!stagingDiscovery||!evidenceDrivenReserve||searchBudgetMs===undefined||!committedAuditPanel||!nomination.points.length)return true
+      // A nominal ceiling prices only the next physical action, not a
+      // hypothetical full-panel/audit cost. Preserve the current reserve.
+      if(decision?.terminalAcquisitionBound){
+        const estimate=nomination.dispatchEstimates[0],remainingMs=Math.max(0,budget.totalDeadline-performance.now())
+        const admitted=nomination.points.length===1&&Number.isFinite(estimate)&&estimate>0&&estimate<=Math.max(0,remainingMs-budget.reserveMs)
+        if(!admitted)prospectiveAuditDeferralReason='next-action-does-not-fit-retained-reserve'
+        trace?.('prospective-finalist-reserve-admission',{status:admitted?'admitted':'deferred',reason:'retained-reserve-next-action-only',reserveMs:budget.reserveMs,dispatchMs:estimate,remainingMs})
+        return admitted
+      }
       const prospective=nomination.points.map((candidate,index)=>({key:policy.candidateEncodingKey(candidate),candidate,nextBlock:0,
         probeMs:strictWindowCosts?strictWindowFullPanelMs(policy.candidateEncodingKey(candidate),nomination.dispatchEstimates[index]):nomination.dispatchEstimates[index],tuningWindows:searchWindows}))
       const estimates=nomination.dispatchEstimates
@@ -5609,7 +5630,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
           const result = await measureRows(rows, {
             positions: samplePositions, durationSeconds: sampleDurationSeconds, preparation: sourcePreparation, requestSignal: searchSignal,
             maximumSampleRate: !capture && !modules.options.jointPanelCapture ? maximumOutputBytesPerSecond : undefined,
-            pauseAfterFreshWindow:strictWindowCosts&&(Boolean(dispatchDecision?.screeningAcquisition)||!Number.isFinite(dispatchDecision?.prediction?.probeWallMs??dispatchDecision?.expectedProbeMs)||tuningWindowCosts.isPending(policy.candidateEncodingKey(point))),
+            pauseAfterFreshWindow:strictWindowCosts&&(Boolean(dispatchDecision?.terminalAcquisitionBound)||!Number.isFinite(dispatchDecision?.prediction?.probeWallMs??dispatchDecision?.expectedProbeMs)||tuningWindowCosts.isPending(policy.candidateEncodingKey(point))),
             reassembleOnly:strictWindowCosts&&tuningWindowCosts.isPending(policy.candidateEncodingKey(point))&&tuningWindowCosts.remainingSeconds(policy.candidateEncodingKey(point))===0,
             onFidelityFrames: collectFidelityFrames ? (index, row) => { frames[index] = row } : undefined,
             onScoredSample: forecast?.status === 'available' ? (sample, window) => scored.push({

@@ -332,14 +332,14 @@ describe('OptimStreamObservationStore', () => {
     const {selectedPanelPrimaryUpperBound,selectedPanelPrimaryRejection}=await import('@main/services/transcoding/MeasuredSamplePlan')
     const screeningBound=(saved:typeof receipt)=>{
       const upper=selectedPanelPrimaryUpperBound([{...saved.sample,sampleIndex:0}],[1,1],[1,1])!
-      return {upperMean:upper.vmafMean,upperP5:upper.vmafP5}
+      return {upperMean:upper.vmafMean,upperP5:upper.vmafP5,videoRateLowerBound:saved.sample.outputBytes/2}
     }
     const screened=createTuningWindowReceiptAuthority({sourceKey:binding.sourceKey,windows:[window],slots:[2],scopeForWindows,
       timingMode:'isolated',observationStore:reopened,sourceUnchanged:async()=>unchanged,screeningBound})
     const hydrated=await screened.hydrate(binding,candidate.metricBasis,()=>command)
-    expect(hydrated).toEqual([{binding,candidateKey:candidateEncodingKey(candidate),elapsedMs:42,screening:{upperMean:98.5,upperP5:94}}])
+    expect(hydrated).toEqual([{binding,candidateKey:candidateEncodingKey(candidate),elapsedMs:42,screening:{upperMean:98.5,upperP5:94,videoRateLowerBound:50}}])
     await screened.read(binding,sample,candidate.metricBasis,command)
-    expect(screened.summary().timingRows).toEqual([{slot:2,durationSeconds:1,elapsedMs:42,reused:true,screening:{upperMean:98.5,upperP5:94}}])
+    expect(screened.summary().timingRows).toEqual([{slot:2,durationSeconds:1,elapsedMs:42,reused:true,screening:{upperMean:98.5,upperP5:94,videoRateLowerBound:50}}])
     const rejected=await reopened.readTuningWindows(identity,binding,candidate.metricBasis,'isolated',()=>command,saved=>{
       const upper=selectedPanelPrimaryUpperBound([{...saved.sample,sampleIndex:0}],[1,1],[1,1])!
       return {upperMean:upper.vmafMean,upperP5:upper.vmafP5,qualityRejectedReason:selectedPanelPrimaryRejection(upper,[{vmafMean:97,vmafP5:95}])}

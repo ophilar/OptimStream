@@ -259,7 +259,7 @@ describe('OptimStream search catalogue', () => {
       expect(pending.size).toBe(0)
     }
   })
-  it('uses observed screening quality rather than timing-only midpoint selection and keeps final utility separate',async()=>{
+  it('uses observed screening evidence in one nominal terminal acquisition',async()=>{
     const lane=(gpuId:string,quality:number):CandidateEncodingParameters=>({encoder:'nvenc_av1',gpuId,preset:'p1',quality,measuredBitDepth:10})
     const a=[lane('gpu-a',20),lane('gpu-a',40)],b=[lane('gpu-b',20),lane('gpu-b',40)],seeds=[...a,...b]
     const candidates=[lane('gpu-a',15),lane('gpu-b',15)]
@@ -271,19 +271,19 @@ describe('OptimStream search catalogue', () => {
       let decision:Parameters<NonNullable<NonNullable<Parameters<typeof nextOptimStreamProbeAsync>[4]>['onDecision']>>[0]|undefined
       const point=await nextOptimStreamProbeAsync(undefined,[...seeds,...candidates],rejected,attempted,{
         maximumOutputBytesPerSecond:100,...(bounded?{timeBudget:{remainingMs:300000,enforceDispatchFit:true}}:{}),onDecision:x=>{decision=x},
-        feasibilityPolicy:{history:[],recommendationAcquisition:true,recommendationSource:{sourceRate:100,retainedRate:0},
-          economics:{sourceDurationSeconds:180},tuningWindowCosts:{observations:()=>seeds.map(point=>({point,elapsedMs:1000,durationSeconds:1})),
+        feasibilityPolicy:{history:[],metricModel:'vmaf_v1.0.16_3d0h',recommendationQualityBasis:'primary-reference',primaryQualityGate:{vmafMean:95,vmafP5:92},recommendationAcquisition:true,recommendationSource:{sourceRate:100,retainedRate:0},
+          recommendationTier:()=>undefined,economics:{sourceDurationSeconds:180},tuningWindowCosts:{observations:()=>seeds.map(point=>({point,elapsedMs:1000,durationSeconds:1})),
             remainingSeconds:()=>3,isPending:()=>false,screening:{gates,windowSeconds:()=>1,observations:()=>seeds.map(point=>({point,
               upperMean:point.gpuId===preferred?92:82,upperP5:(point.gpuId===preferred?86:72)-(point.quality-20)/10,elapsedMs:1000,durationSeconds:1}))}}}})
-      expect(decision?.acquisitionScope?.stage).toBe('screening')
-      expect(decision?.screeningAcquisition?.logSurvivalPerSecond).toBeTypeOf('number')
-      expect(decision?.priority).toBeUndefined();expect(decision?.prediction).toBeUndefined();expect(decision?.economicStop).toBeUndefined()
+      expect(decision?.terminalAcquisitionBound?.gainPerSecondUpper).toBeGreaterThan(0)
+      expect(decision?.priority).toBe(decision?.terminalAcquisitionBound?.gainPerSecondUpper)
+      expect(decision?.prediction?.recommendationAcquisition).toBeUndefined();expect(decision?.economicStop).toBeUndefined()
       return point
     }
     for(const bounded of [true,false]){expect(await run('gpu-a',bounded)).toEqual(candidates[0]);expect(await run('gpu-b',bounded)).toEqual(candidates[1])}
   })
 
-  it('keeps screening active after a sealed Space Saver until a high-tier observation exists', async () => {
+  it('retains terminal acquisition and the next pending window after a sealed Space Saver', async () => {
     const lane = (quality:number):CandidateEncodingParameters => ({encoder:'nvenc_av1',gpuId:'gpu',preset:'p1',quality,measuredBitDepth:10})
     const seed = lane(20), candidate = lane(15)
     const lower: MeasuredCandidate = {...seed,outputBytes:50,sampledDurationSeconds:1,encodingDurationMs:1000,
@@ -291,20 +291,19 @@ describe('OptimStream search catalogue', () => {
     const receipts:OptimStreamProbeDecision[]=[]
     const decision = await nextOptimStreamProbeAsync(undefined,[seed,candidate],[lower],new Set([candidateEncodingKey(seed)]),{
       maximumOutputBytesPerSecond:100,onDecision:receipt=>receipts.push(receipt),
-      feasibilityPolicy:{history:[],recommendationAcquisition:true,recommendationSource:{sourceRate:100,retainedRate:0},
+      feasibilityPolicy:{history:[],metricModel:'vmaf_v1.0.16_3d0h',recommendationQualityBasis:'primary-reference',primaryQualityGate:{vmafMean:95,vmafP5:92},recommendationAcquisition:true,recommendationSource:{sourceRate:100,retainedRate:0},
         recommendationTier:()=> 'space-saver',economics:{sourceDurationSeconds:180},
         tuningWindowCosts:{
           observations:()=>[{point:seed,elapsedMs:1000,durationSeconds:1}],remainingSeconds:()=>3,isPending:()=>false,
           screening:{
-            highTierOnly:true,gates:[{vmafMean:95,vmafP5:92}],windowSeconds:()=>1,
+            gates:[{vmafMean:95,vmafP5:92},{vmafMean:93,vmafP5:88}],windowSeconds:()=>1,
             observations:()=>[{point:seed,upperMean:98,upperP5:91.88,elapsedMs:1000,durationSeconds:1}]
           }
         }
       }
     })
     expect(decision).toEqual(candidate)
-    expect(receipts[0].acquisitionScope?.stage).toBe('screening')
-    expect(Number.isFinite(receipts[0].screeningAcquisition?.logSurvivalPerSecond)).toBe(true)
+    expect(receipts[0].terminalAcquisitionBound?.gainPerSecondUpper).toBeGreaterThan(0)
     expect(receipts[0].prediction?.recommendationAcquisition).toBeUndefined()
     const candidateKey=candidateEncodingKey(candidate)
     const nextReceipts:OptimStreamProbeDecision[]=[]
@@ -312,14 +311,33 @@ describe('OptimStream search catalogue', () => {
       {point:candidate,upperMean:98.667489,upperP5:92.785069,elapsedMs:3596.674,durationSeconds:1}]
     const continued=await nextOptimStreamProbeAsync(undefined,[seed,candidate],[lower],new Set([candidateEncodingKey(seed),candidateKey]),{
       maximumOutputBytesPerSecond:100,onDecision:receipt=>nextReceipts.push(receipt),
-      feasibilityPolicy:{history:[],recommendationAcquisition:true,recommendationSource:{sourceRate:100,retainedRate:0},
+      feasibilityPolicy:{history:[],metricModel:'vmaf_v1.0.16_3d0h',recommendationQualityBasis:'primary-reference',primaryQualityGate:{vmafMean:95,vmafP5:92},recommendationAcquisition:true,recommendationSource:{sourceRate:100,retainedRate:0},
         recommendationTier:()=> 'space-saver',economics:{sourceDurationSeconds:180},tuningWindowCosts:{
-          observations:()=>bounds,remainingSeconds:key=>key===candidateKey?2:undefined,isPending:key=>key===candidateKey,
-          screening:{highTierOnly:true,gates:[{vmafMean:95,vmafP5:92}],windowSeconds:()=>1,observations:()=>bounds}
+          observations:()=>bounds,remainingSeconds:key=>key===candidateKey?2:undefined,nextWindowSeconds:key=>key===candidateKey?1:undefined,isPending:key=>key===candidateKey,
+          screening:{gates:[{vmafMean:95,vmafP5:92},{vmafMean:93,vmafP5:88}],windowSeconds:()=>1,observations:()=>bounds}
         }}
     })
     expect(continued).toEqual(candidate)
-    expect(nextReceipts[0].acquisitionScope?.observationalCoverage?.selectedPending).toBe(true)
+    expect(nextReceipts[0].terminalAcquisitionBound?.survivalProbability).toBe(1)
+    expect(nextReceipts[0].expectedProbeMs).toBeGreaterThan(0)
+  })
+
+  it('keeps virgin hardware coverage eligible when first-window evidence exists only in another lane',async()=>{
+    const seed:CandidateEncodingParameters={encoder:'nvenc_av1',gpuId:'a',preset:'p1',quality:30,measuredBitDepth:10}
+    const virgin:CandidateEncodingParameters={...seed,gpuId:'b',quality:24}
+    const rejected:MeasuredCandidate={...seed,outputBytes:50,sampledDurationSeconds:1,encodingDurationMs:1000,vmafMean:75,vmafP5:70,cambiMean:0,incompleteMeasurement:true,qualityRejectedReason:'exact physical rejection'}
+    const gates=[{vmafMean:95,vmafP5:92},{vmafMean:93,vmafP5:88}]
+    const receipts:OptimStreamProbeDecision[]=[]
+    const result=await nextOptimStreamProbeAsync(undefined,[seed,virgin],[rejected],new Set([candidateEncodingKey(seed)]),{
+      maximumOutputBytesPerSecond:100,timeBudget:{remainingMs:300000,enforceDispatchFit:true},onDecision:x=>receipts.push(x),
+      feasibilityPolicy:{history:[],metricModel:'vmaf_v1.0.16_3d0h',recommendationQualityBasis:'primary-reference',recommendationAcquisition:true,primaryQualityGate:gates[0],
+        recommendationTier:()=>undefined,recommendationSource:{sourceRate:100,retainedRate:0},economics:{sourceDurationSeconds:180},
+        tuningWindowCosts:{observations:()=>[{point:seed,elapsedMs:1000,durationSeconds:1}],remainingSeconds:()=>3,nextWindowSeconds:()=>1,isPending:()=>false,
+          screening:{gates,windowSeconds:()=>1,observations:()=>[{point:seed,upperMean:80,upperP5:70,elapsedMs:1000,durationSeconds:1}]}}}
+    })
+    expect(result).toEqual(virgin)
+    expect(receipts[0].terminalAcquisitionBound).toBeUndefined()
+    expect(receipts[0].economicStop).toBeUndefined()
   })
 
   it('continues cold acquisition after every initial weighted-panel seed is definitively rejected', async () => {

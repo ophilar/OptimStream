@@ -3,7 +3,7 @@ import { gaussianAxisIntegral } from '@fluxcommon/optimization'
 import * as recommendations from '@main/services/OptimStreamRecommendationSet.mjs'
 import { nextOptimStreamProbeAsync, candidateEncodingKey, candidateDeviceKey, candidateFamilyKey, isComparableOptimStreamObservation, sameOptimizationMetricContract, countResolvedOptimizationCoordinates, createOptimStreamRecommendationAdmission } from '@main/services/MeasuredOptimizationPolicy'
 import { logBoundedExpectedImprovement } from '@fluxcommon/optimization'
-import { optimStreamObjectiveSteps, solveOptimStreamProbe, boundedQualityImprovement, createOptimStreamPosteriorCache, softCompressionSlope, logNormalCdf, lowerBoundGaussianUpdate, calibratedAdaptiveParetoGap, titleLaneQualityPrior, strictLogRateFeasibilityProbability, screeningSurvivalTarget } from '@main/services/OptimStreamObjective'
+import { optimStreamObjectiveSteps, solveOptimStreamProbe, boundedQualityImprovement, createOptimStreamPosteriorCache, softCompressionSlope, logNormalCdf, lowerBoundGaussianUpdate, calibratedAdaptiveParetoGap, titleLaneQualityPrior, strictLogRateFeasibilityProbability, screeningSurvivalTarget, terminalAcquisitionCeiling } from '@main/services/OptimStreamObjective'
 import { createOptimizationSolver } from '@main/services/OptimizationSolver'
 import type { CandidateEncodingParameters, MeasuredCandidate, MeasuredCandidateSample } from '@main/services/MeasuredOptimizationPolicy'
 import { sameTuningWindowBinding, sameFrozenPanelBase } from '@main/services/transcoding/SamplePanelResponse'
@@ -18,6 +18,55 @@ const measured = (p: CandidateEncodingParameters, overrides: Partial<MeasuredCan
 })
 
 describe('objective-driven OptimStream proposals', () => {
+  it('constrains terminal acquisition by partial survival without double-discounting expected gain',()=>{
+    expect(terminalAcquisitionCeiling(.8,Math.log(.25),2)?.optimisticGainUpper).toBeCloseTo(.2)
+    expect(terminalAcquisitionCeiling(.8,Math.log(.25),2,.1)?.optimisticGainUpper).toBeCloseTo(.1)
+    expect(terminalAcquisitionCeiling(.8,Math.log(.25),2,.5)?.optimisticGainUpper).toBeCloseTo(.2)
+    expect(terminalAcquisitionCeiling(.8,-Infinity,2,.5)?.gainPerSecondUpper).toBe(0)
+    expect(terminalAcquisitionCeiling(.8,Math.log(.25),0)).toBeUndefined()
+    expect(terminalAcquisitionCeiling(.8,Math.log(.25),2)?.continuationCostKnown).toBe(false)
+    const rare=terminalAcquisitionCeiling(.8,-1000,2)!
+    expect(rare.gainPerSecondUpper).toBe(0)
+    expect(rare.logGainPerSecondUpper).toBeCloseTo(Math.log(.8)-1000-Math.log(2))
+    expect(terminalAcquisitionCeiling(.8,-Infinity,2)?.logGainPerSecondUpper).toBe(-Infinity)
+    const probe={kind:'probe',costSeconds:rare.nextActionSeconds,gainPerSecond:rare.gainPerSecondUpper,logGainPerSecond:rare.logGainPerSecondUpper}
+    const coverage={kind:'coverage-probe',costSeconds:1}
+    expect(recommendations.selectRecommendationAction({probe,cold:[coverage],remainingSeconds:3})).toBe(probe)
+  })
+  it.each(['primary-reference','symmetric-filtered'] as const)('conditions partial primary support, not structural observations, and invalidates shared cache (%s)',basis=>{
+    const a={...point('p1',20),encoder:'nvenc_h265'}, b={...a,quality:30}, c={...a,quality:31}
+    const catalogue=[a,b,c],cache=createOptimStreamPosteriorCache()
+    const exact=(x:CandidateEncodingParameters)=>measured(x,{vmafMean:97,vmafP5:95,
+      pooledStructuralVmaf:{vmafMean:98,vmafP5:96,frames:24}})
+    const seen=(complete:boolean)=>[a,...(complete?[b]:[])].map(x=>({point:exact(x),probeMs:1000}))
+    const gate={vmafMean:95,vmafP5:92}
+    const run=(partial:boolean,complete=false,posteriorCache=cache)=>{
+      let target:import('@main/services/OptimStreamObjective').OptimStreamAdaptiveForecast|undefined
+      const rows=seen(complete)
+      solveOptimStreamProbe(catalogue,[c],rows.map(r=>r.point),rows,100,undefined,false,posteriorCache,[],
+        {history:[],metricModel:'vmaf_v1.0.16_3d0h',recommendationQualityBasis:basis,recommendationAcquisition:true,
+          primaryQualityGate:gate,recommendationTier:()=> 'high',
+          recommendationSource:{sourceRate:100,retainedRate:0},economics:{sourceDurationSeconds:180},
+          collectForecastMarginals:true,onForecast:x=>{if(candidateEncodingKey(x.point)===candidateEncodingKey(c))target=x},
+          tuningWindowCosts:{observations:()=>[{point:a,elapsedMs:1000,durationSeconds:1}],
+            remainingSeconds:()=>3,nextWindowSeconds:()=>1,isPending:()=>false,
+            screening:{gates:[gate,{vmafMean:93,vmafP5:88}],windowSeconds:()=>1,
+              observations:()=>partial?[{point:b,upperMean:65,upperP5:60,elapsedMs:1000,durationSeconds:1}]:[]}}})
+      return target?.jointMarginals
+    }
+    const initial=run(false),conditioned=run(true)
+    expect(initial).toBeDefined();expect(conditioned).toBeDefined()
+    if(basis==='primary-reference')expect(conditioned!.p5!.mean).toBeLessThan(initial!.p5!.mean)
+    else{
+      expect(conditioned!.primaryP5!.mean).toBeLessThan(initial!.primaryP5!.mean)
+      expect(conditioned!.p5).toEqual(initial!.p5)
+    }
+    expect(conditioned!.logRate).toEqual(initial!.logRate)
+    expect(run(true,false,createOptimStreamPosteriorCache())).toEqual(conditioned)
+    expect(run(false)).toEqual(initial)
+    expect(run(true,true)).toEqual(run(false,true,createOptimStreamPosteriorCache()))
+  })
+
   it('the screening scalar exactly matches the union of primary gates, including equality',()=>{
     for(const gates of [[{vmafMean:97,vmafP5:95}],[{vmafMean:95,vmafP5:92},{vmafMean:93,vmafP5:88}]]){
       for(const mean of [0,88,92,93,95,97,100])for(const p5 of [0,87,88,92,95,100]){

@@ -212,8 +212,9 @@ export type OptimStreamFeasibilityPolicy = {
   tuningWindowCosts?: {
     observations(): Iterable<{point: CandidateEncodingParameters; elapsedMs: number; durationSeconds: number}>
     remainingSeconds(key: string): number | undefined
+    nextWindowSeconds?(key: string): number | undefined
     isPending(key: string): boolean
-    screening?: { gates: readonly PrimaryQualityGate[]; highTierOnly?: boolean; windowSeconds(): number | undefined; observations(): Iterable<{point: CandidateEncodingParameters; upperMean: number; upperP5: number; elapsedMs: number; durationSeconds: number}> }
+    screening?: { gates: readonly PrimaryQualityGate[]; windowSeconds(): number | undefined; observations(): Iterable<{point: CandidateEncodingParameters; upperMean: number; upperP5: number; elapsedMs: number; durationSeconds: number; videoRateLowerBound?: number}> }
   }
   /** Actual matched same-family unresolved size brackets; only for ordinary first-admission coverage. */
   boundaryCoverageBrackets?: (rows:readonly MeasuredCandidate[])=>readonly MeasuredBoundaryCoverageBracket[]
@@ -223,7 +224,6 @@ export type OptimStreamFeasibilityPolicy = {
   /** Exact resolved coordinates, including partial quality rejection proofs; not comparable observations. */
   resolvedCoordinateKeys?: ReadonlySet<string>
   /** Explicit primary-quality screening discovery; never compare its acquisition with terminal utility. */
-  screeningDiscovery?: boolean
   /** Initial hardware coverage: rank the restricted seed domain, never stop globally. */
   coverageOnly?: boolean
   /** A restricted nomination can defer out-of-scope forecasts after finding a real quality blocker. */
@@ -437,7 +437,7 @@ export function boundedQualityImprovement(incumbent: number, mean: number, sd: n
 }
 
 type SourceCoordinate = { coordinate: Coordinate; source: string; logCapRatio: number; sourceContent?: SourceContentDescriptor }
-type HierarchicalRow = SourceCoordinate & { value: number; censored?: true; revealedAt?: number }
+type HierarchicalRow = SourceCoordinate & { value: number; censored?: true; upperCensored?: true; revealedAt?: number }
 type Gaussian = { mean: number; sd: number }
 // The existing cold log-rate prior: unit scale in natural-log rate/cap.
 const weakLogRatePrior: Gaussian = { mean: 0, sd: 1 }
@@ -494,7 +494,10 @@ function hierarchicalCovariance(a: SourceCoordinate, b: SourceCoordinate, p: Tra
  * filtering (Gaussian moment projection), not fabricated measurements. */
 function* fitHierarchicalChannel(rows: HierarchicalRow[], channel: 'rate' | 'quality' | 'mean' | 'banding' | 'time' | 'encode' | 'primaryMean' | 'primaryP5',
   parameters: TransferKernel, prior?: Gaussian) {
-  const exact = rows.filter(row => !row.censored)
+  const hasUpperSupport = rows.some(row => row.upperCensored)
+  if (hasUpperSupport && rows.some(row => row.censored && !row.upperCensored))
+    throw new Error('Mixed lower- and upper-censored sites are unsupported in one hierarchical channel')
+  const exact = rows.filter(row => !row.censored && !row.upperCensored)
   const center = exact.length ? exact.reduce((sum, row) => sum + row.coordinate.numeric, 0) / exact.length : 0.5
   const intercept = exact.length ? exact.reduce((sum, row) => sum + row.value, 0) / exact.length :
     prior?.mean ?? (channel === 'quality' || channel === 'mean' || channel === 'primaryMean' || channel === 'primaryP5' ? 0.5 : 0)
@@ -520,8 +523,13 @@ function* fitHierarchicalChannel(rows: HierarchicalRow[], channel: 'rate' | 'qua
     channel === 'quality' || channel === 'mean' || channel === 'primaryMean' || channel === 'primaryP5' ? 1 / Math.sqrt(12) : channel === 'rate' ? weakLogRatePrior.sd : 1
   const covariance = (a: SourceCoordinate, b: SourceCoordinate) => scale ** 2 * hierarchicalCovariance(a, b, parameters)
   const noiseVariance = scale ** 2 * 1e-6
-  const fit = yield* fitCensoredGaussianSteps<SourceCoordinate>(rows, meanAt, covariance, noiseVariance)
-  return { ...fit, noiseVariance }
+  if (!hasUpperSupport) {
+    const fit = yield* fitCensoredGaussianSteps<SourceCoordinate>(rows, meanAt, covariance, noiseVariance)
+    return { ...fit, noiseVariance }
+  }
+  const reflected = rows.map(row => ({ ...row, value: -row.value, censored: row.upperCensored ? true : undefined, upperCensored: undefined }))
+  const fit = yield* fitCensoredGaussianSteps<SourceCoordinate>(reflected, point => -meanAt(point), covariance, noiseVariance)
+  return { ...fit, predict: (point: SourceCoordinate) => { const prediction = fit.predict(point); return { mean: -prediction.mean, sd: prediction.sd } }, noiseVariance }
 }
 
 /** Exact observations use predictive density; a censored lower bound uses
@@ -584,7 +592,7 @@ export function mixTransferPrediction(target: Gaussian, transfer: Gaussian, weig
 
 function transferRowSignature(row: HierarchicalRow) {
   return JSON.stringify([row.source,row.logCapRatio,row.sourceContent,row.coordinate.numeric, row.coordinate.logTargetRate,
-    row.coordinate.categorical,[...row.coordinate.controls].sort(),row.value,Boolean(row.censored),row.revealedAt])
+    row.coordinate.categorical,[...row.coordinate.controls].sort(),row.value,Boolean(row.censored),Boolean(row.upperCensored),row.revealedAt])
 }
 
 function* guardedHierarchicalChannel(rows: HierarchicalRow[], channel: Parameters<typeof fitHierarchicalChannel>[1],
@@ -633,7 +641,7 @@ function* guardedHierarchicalChannel(rows: HierarchicalRow[], channel: Parameter
     const group=live.slice(i,end)
     // The scheduler admits at most two simultaneous probes. Larger groups
     // and unsupported correlated censoring remain conditioning-only.
-    if(group.length<=2){
+    if(group.length<=2 && !group.some(row=>row.upperCensored)){
       const {targetFit,transferFit}=yield* fitPair(i)
       const score=(fit:RawHierarchicalFit)=>{
         const [first,second]=group
@@ -667,7 +675,7 @@ function* guardedHierarchicalChannel(rows: HierarchicalRow[], channel: Parameter
 
 function* learnedHierarchicalChannel(rows: HierarchicalRow[], channel: 'rate' | 'quality' | 'mean' | 'banding' | 'time' | 'encode' | 'primaryMean' | 'primaryP5',
   cache: OptimStreamPosteriorCache, prior?: Gaussian, targetContent?: SourceContentDescriptor, guarded = false): Generator<void, HierarchicalFit> {
-  const history = rows.filter(row => row.source !== '' && !row.censored)
+  const history = rows.filter(row => row.source !== '' && !row.censored && !row.upperCensored)
   // Fit a content kernel only within one versioned descriptor contract.
   // When history is sparse or incompatible, retain the existing rate-only model.
   const byTitle = new Map(history.filter(row=>row.sourceContent?.contract===targetContent?.contract && row.sourceContent)
@@ -702,7 +710,7 @@ function* learnedHierarchicalChannel(rows: HierarchicalRow[], channel: 'rate' | 
   return yield* fitHierarchicalChannel(rows, channel, parameters, prior)
 }
 
-type HierarchicalPrediction = { point: CandidateEncodingParameters; gainPerSecond?: number; screeningAcquisition?: ScreeningAcquisition;
+type HierarchicalPrediction = { point: CandidateEncodingParameters; gainPerSecond?: number; terminalAcquisitionBound?: TerminalAcquisitionBound;
   completionProbability?: number; expectedProbeMs?: number; prediction?: OptimStreamProbePrediction;
   coverageBootstrap?: true;
   exploration?: { candidatesEvaluated: number; positiveGainFraction: number; largestExpectedGainPerSecond: number | null } }
@@ -717,17 +725,29 @@ export function screeningSurvivalTarget(upperMean:number,upperP5:number,gates:re
   return {value:(M+B)/100,threshold:B/100}
 }
 
-type ScreeningAcquisition={survivalProbability:number;survivalPerSecond:number;logSurvivalProbability:number;logSurvivalPerSecond:number}
+export type TerminalAcquisitionBound = {
+  optimisticGainUpper:number; gainPerSecondUpper:number; survivalProbability:number; logSurvivalProbability:number; logGainPerSecondUpper:number
+  nextActionSeconds:number; continuationCostKnown:boolean; estimatedGain?:number
+}
+/** Nominal model-consistency ceiling, not calibrated expected improvement. */
+export function terminalAcquisitionCeiling(headroom:number,logSurvivalProbability:number,nextActionSeconds:number,estimatedGain?:number):TerminalAcquisitionBound|undefined {
+  if(!Number.isFinite(headroom)||headroom<0||(!Number.isFinite(logSurvivalProbability)&&logSurvivalProbability!==-Infinity)||logSurvivalProbability>0||
+    !Number.isFinite(nextActionSeconds)||nextActionSeconds<=0||estimatedGain!==undefined&&(!Number.isFinite(estimatedGain)||estimatedGain<0))return undefined
+  const logUpper=Math.log(headroom)+logSurvivalProbability
+  const logGain=estimatedGain===undefined?logUpper:Math.min(logUpper,Math.log(estimatedGain))
+  const logGainPerSecondUpper=logGain-Math.log(nextActionSeconds)
+  return {optimisticGainUpper:Math.exp(logGain),gainPerSecondUpper:Math.exp(logGainPerSecondUpper),survivalProbability:Math.exp(logSurvivalProbability),logSurvivalProbability,logGainPerSecondUpper,nextActionSeconds,
+    continuationCostKnown:false,...(estimatedGain===undefined?{}:{estimatedGain})}
+}
 type ScreeningEvidence=NonNullable<NonNullable<OptimStreamFeasibilityPolicy['tuningWindowCosts']>['screening']>
 
-/** For unresolved admission, price a first-window examination using
- * the existing bounded quality and log-time hierarchical channels. */
-function* screeningAcquisitionSteps(candidates:readonly CandidateEncodingParameters[],screening:ScreeningEvidence,
-  coordinate:(point:CandidateEncodingParameters)=>Coordinate,budget:OptimStreamTimeBudget|undefined,cache:OptimStreamPosteriorCache,
-  decisionDeadline:number):Generator<void,HierarchicalPrediction|undefined>{
+/** First-window evidence provider, not a second acquisition objective.
+ * Probability concerns physical survival, not eventual terminal eligibility. */
+function* firstWindowEvidenceSteps(screening:ScreeningEvidence,
+  coordinate:(point:CandidateEncodingParameters)=>Coordinate,cache:OptimStreamPosteriorCache) {
   const seconds=screening.windowSeconds()
   if(seconds===undefined||!Number.isFinite(seconds)||seconds<=0)return
-  const groups=new Map<string,{quality:HierarchicalRow[];time:HierarchicalRow[]}>(),seen=new Set<string>()
+  const groups=new Map<string,{quality:HierarchicalRow[];time:HierarchicalRow[]}>(),seen=new Map<string,boolean>()
   const current=(point:CandidateEncodingParameters):SourceCoordinate=>({coordinate:coordinate(point),source:'',logCapRatio:0})
   let threshold:number|undefined
   for(const row of screening.observations()){
@@ -736,21 +756,18 @@ function* screeningAcquisitionSteps(candidates:readonly CandidateEncodingParamet
     if(!target||row.durationSeconds!==seconds||!Number.isFinite(row.elapsedMs)||row.elapsedMs<=0)continue
     const key=candidateEncodingKey(row.point)
     if(seen.has(key))throw new Error('Duplicate first-window screening observation')
-    seen.add(key);threshold=target.threshold
+    seen.set(key,target.value>=target.threshold);threshold=target.threshold
     const lane=conditionalModelLaneKey(row.point),group=groups.get(lane)??{quality:[],time:[]},x=current(row.point)
     group.quality.push({...x,value:target.value});group.time.push({...x,value:Math.log(row.elapsedMs/1000)})
     groups.set(lane,group)
   }
   if(threshold===undefined)return
-  type Models={quality:HierarchicalFit;cost:HierarchicalFit}
-  const fits=new Map<string,Models>()
-  let best: {kind:'probe'; point:CandidateEncodingParameters;costSeconds:number;logGainPerSecond:number;logProbability:number}|undefined
-  for(const point of candidates){
-    yield
-    if(performance.now()>=decisionDeadline)return
-    if(seen.has(candidateEncodingKey(point)))continue
+  const fits=new Map<string,{quality:HierarchicalFit;cost:HierarchicalFit}>()
+  return function* (point:CandidateEncodingParameters) {
+    const known=seen.get(candidateEncodingKey(point))
+    if(known!==undefined)return {logSurvivalProbability:known?0:-Infinity,firstWindowSeconds:undefined}
     const lane=conditionalModelLaneKey(point),group=groups.get(lane)
-    if(!group)continue
+    if(!group)return
     let fit=fits.get(lane)
     if(!fit){
       const prior=titleLaneQualityPrior([...groups].filter(([key])=>key!==lane).map(([,g])=>g.quality.map(row=>row.value)))
@@ -758,19 +775,12 @@ function* screeningAcquisitionSteps(candidates:readonly CandidateEncodingParamet
       fits.set(lane,fit)
     }
     const x=current(point),q=fit.quality.predict(x),cost=fit.cost.predict(x)
-    if(![q.mean,q.sd,cost.mean,cost.sd].every(Number.isFinite)||q.sd<0||cost.sd<0)continue
-    const logProbability=q.sd===0?(q.mean>=threshold?0:-Infinity):logNormalCdf((q.mean-threshold)/q.sd)
-    const logCost=cost.mean+cost.sd**2/2,costSeconds=Math.exp(logCost)
-    const remainingMs=Math.min(Math.max(0,decisionDeadline-performance.now()),availableOptimStreamProbeMs(point,budget))
-    if(!Number.isFinite(costSeconds)||costSeconds<=0||costSeconds*1000>remainingMs){budget?.onPredictedNoFit?.();continue}
-    const logGainPerSecond=logProbability-logCost
-    if(!Number.isFinite(logGainPerSecond))continue
-    if(!best||logGainPerSecond>best.logGainPerSecond)best={kind:'probe',point,costSeconds,logGainPerSecond,logProbability}
+    if(![q.mean,q.sd,cost.mean,cost.sd].every(Number.isFinite)||q.sd<0||cost.sd<0)return
+    const logProbability=q.sd===0?(q.mean>=threshold!?0:-Infinity):logNormalCdf((q.mean-threshold!)/q.sd)
+    const firstWindowSeconds=Math.exp(cost.mean+cost.sd**2/2)
+    if(!Number.isFinite(firstWindowSeconds)||firstWindowSeconds<=0)return
+    return {logSurvivalProbability:logProbability,firstWindowSeconds}
   }
-  const selected=selectRecommendationAction({probe:best,remainingSeconds:Math.max(0,(decisionDeadline-performance.now())/1000),allowColdLearning:false})
-  if(selected)return {point:selected.point,expectedProbeMs:selected.costSeconds*1000,screeningAcquisition:{
-    survivalProbability:Math.exp(selected.logProbability),survivalPerSecond:Math.exp(selected.logGainPerSecond),
-    logSurvivalProbability:selected.logProbability,logSurvivalPerSecond:selected.logGainPerSecond}}
 }
 
 function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParameters[],
@@ -859,6 +869,28 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
     }
     if (!policy.tuningWindowCosts && Number.isFinite(probeMs) && probeMs! > 0)
       g.time.push({ ...x, value: Math.log(probeMs! / 1000 / point.sampledDurationSeconds) })
+  }
+  // Incomplete primary-panel support conditions the matched channels,
+  // never treating an optimistic bound as an exact terminal score.
+  // Data-derived support is an approximation, not an independent likelihood.
+  const completeKeys = new Set(measured.map(row => candidateEncodingKey(row.point)))
+  const canonicalRateKeys=new Set(bounds.filter(row=>row.prefixOutputBytes/row.plannedSampleDurationSeconds>cap).map(candidateEncodingKey))
+  if (recommendationBasis === 'primary-reference' || separatePrimary) {
+    const seen = new Set<string>()
+    for (const row of policy.tuningWindowCosts?.screening?.observations() ?? []) {
+      const key = candidateEncodingKey(row.point)
+      if (completeKeys.has(key)) continue
+      if (seen.has(key)) throw new Error('Duplicate partial support coordinate')
+      seen.add(key)
+      const g = group(conditionalModelLaneKey(row.point)), x = { ...current(row.point), revealedAt: policy.liveObservationOrder?.get(key) }
+      if (Number.isFinite(row.upperP5) && row.upperP5 >= 0 && row.upperP5 <= 100)
+        (separatePrimary ? g.primaryP5 : g.quality).push({ ...x, value: row.upperP5 / 100, upperCensored: true })
+      if ((separatePrimary || policy.economics) && Number.isFinite(row.upperMean) && row.upperMean >= 0 && row.upperMean <= 100)
+        (separatePrimary ? g.primaryMean : g.mean).push({ ...x, value: row.upperMean / 100, upperCensored: true })
+      if (!canonicalRateKeys.has(key) && row.videoRateLowerBound !== undefined && Number.isFinite(row.videoRateLowerBound) && row.videoRateLowerBound > 0) {
+        g.rate.push({...x, value: Math.log(row.videoRateLowerBound / cap), censored: true})
+      }
+    }
   }
   // Only observed strict window wall time prices ordinary missing windows.
   // Each coordinate contributes one aggregate, never independent copies per slot.
@@ -977,6 +1009,8 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
     ?minimumMeaningfulEncodeSeconds(incumbentEffort*resolution.sourceDurationSeconds,resolution):undefined
   const rawReference=scope?.effortReference ?? (payoffResolution&&decisionResolvedPoints.length!==decisionRecommendationPoints.length
     ?selectAnchoredRecommendationSet(decisionRecommendationPoints).effortReference:undefined)
+  const firstWindowEvidence = terminalContract && policy.tuningWindowCosts?.screening
+    ? yield* firstWindowEvidenceSteps(policy.tuningWindowCosts.screening,coordinate,cache) : undefined
   const terminalSelection=terminalContract?selectAnchoredRecommendationSet(
     decisionResolvedPoints.map(point=>({...point,savings:point.savings*cap/scope!.sourceRate})),
     {effortReference:rawReference}):undefined
@@ -1090,7 +1124,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
   let qualityForecasts = 0, qualityBlockers = 0, pricedRecommendationForecasts = 0
   let minimumRecommendationProbeSeconds = Infinity
   const concurrentDevicePrices = new Map<string | null, { gpuId: string | null; pending: number; priced: number; minimumCostSeconds?: number }>()
-  let bestReplacement: HierarchicalPrediction | undefined, bestReplacementRate = 0
+  let bestReplacement: HierarchicalPrediction | undefined, bestReplacementRate = 0, bestTerminalBoundLogRate = -Infinity
   let qualityShadow: (() => ReturnType<typeof buildJointPayoffShadow>) | undefined
   let replacementShadow: (() => ReturnType<typeof buildJointPayoffShadow>) | undefined
   const economicValue = economic && (economic.bytesPerComputeSecond ?? observedComputeOpportunity(measured.map(row => row.point), history, cap))
@@ -1116,7 +1150,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
     if (!priors) {
       const other = [...groups].filter(([lane]) => lane !== key).map(([, group]) => group)
       const values = (channel: 'quality' | 'mean' | 'primaryMean' | 'primaryP5') => other.map(group => group[channel]
-        .filter(row => row.source === '' && !row.censored && row.value >= 0 && row.value <= 1).map(row => row.value))
+        .filter(row => row.source === '' && !row.censored && !row.upperCensored && row.value >= 0 && row.value <= 1).map(row => row.value))
       priors = modelEconomics ? { rate: weakLogRatePrior, quality: titleLaneQualityPrior(values('quality')), mean: titleLaneQualityPrior(values('mean')),
         ...(separatePrimary?{primaryMean:titleLaneQualityPrior(values('primaryMean')),primaryP5:titleLaneQualityPrior(values('primaryP5'))}:{}) } : {}
       channelPriors.set(key, priors)
@@ -1249,7 +1283,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
       // change this channel's fitted posterior.
       const signature = (rows: HierarchicalRow[], prior?: Gaussian) => JSON.stringify([
         rows.map(row => [row.source, row.logCapRatio, row.sourceContent, row.coordinate.numeric, row.coordinate.logTargetRate,
-          row.coordinate.categorical, [...row.coordinate.controls].sort(), row.value, Boolean(row.censored), row.revealedAt]), prior, useContentHistory ? targetContent : undefined, Boolean(policy.recommendationAcquisition),
+          row.coordinate.categorical, [...row.coordinate.controls].sort(), row.value, Boolean(row.censored), Boolean(row.upperCensored), row.revealedAt]), prior, useContentHistory ? targetContent : undefined, Boolean(policy.recommendationAcquisition),
       ])
       const signatures = { rate: signature(g.rate, priors.rate), q: signature(g.quality, priors.quality),
         cost: signature(g.time), mean: signature(g.mean, priors.mean), banding: signature(g.banding), encode: signature(g.encode, effortPrior),
@@ -1491,16 +1525,21 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
     const upperLogRate = rate.mean + 1.6448536269514722 * rate.sd
     const logSeconds = cost && sampleSeconds ? cost.mean + cost.sd ** 2 / 2 + Math.log(sampleSeconds) : undefined
     const seconds = logSeconds === undefined ? Infinity : Math.exp(logSeconds)
+    const admission = firstWindowEvidence ? yield* firstWindowEvidence(candidate) : undefined
+    const nextDuration = policy.tuningWindowCosts?.nextWindowSeconds?.(encodingKey)
+    const nextActionSeconds = admission?.firstWindowSeconds ?? (admission && cost && nextDuration && nextDuration>0
+      ? Math.exp(cost.mean+cost.sd**2/2)*nextDuration : undefined)
+    const dispatchSeconds = nextActionSeconds ?? seconds
     // Keep the complete economic forecast above, including coordinates that
     // cannot fit today. Only dispatch eligibility uses the shared time gate.
-    if (budget?.enforceDispatchFit && optimStreamDispatchBudgetBlock(available, seconds * 1000)) {
+    if (budget?.enforceDispatchFit && optimStreamDispatchBudgetBlock(available, dispatchSeconds * 1000)) {
       budget.onPredictedNoFit?.()
       continue
     }
     const logFinish = budget && cost && sampleSeconds ? cost.sd < Number.EPSILON
       ? Number(cost.mean + Math.log(sampleSeconds) <= Math.log(available / 1000)) ? 0 : -Infinity
       : logNormalCdf((Math.log(available / 1000 / sampleSeconds) - cost.mean) / cost.sd) : 0
-    if (logFinish === -Infinity) continue
+    if (logFinish === -Infinity && nextActionSeconds===undefined) continue
     // Price only a genuinely unfinished, admitted coverage coordinate using
     // the same remaining-window timing model and dispatch budget as all probes.
     // Its first comparable observation is missing: no quality payoff is claimed.
@@ -1650,6 +1689,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
     const terminalReference = terminalContract?terminalSelection!.effortReference:replacement?.effortReference
     const terminalAxes = terminalContract?terminalSelection!.axes:replacement?.axes
     const terminalKeys = terminalContract?terminalSelection!.keys:replacement?.keys
+    let terminalEstimatedGain:number|undefined
     if ((replacement || terminalContract) && scope && q && mean && (terminalReference === undefined || encode)) {
       const probeSeconds = Number.isFinite(seconds) && seconds > 0 ? seconds : undefined
       if (probeSeconds !== undefined && probeSeconds > 0) {
@@ -1681,7 +1721,8 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
         const perSecond = gain===undefined?undefined:terminalContract ? gain / probeSeconds :
           gain * (jointGain === undefined ? materialPayoffFactor : 1) * Math.exp(logFinish) / probeSeconds
         if(materialImprovementProbability!==undefined&&perSecond!==undefined)observeMaterialRate(replacementMaterialRates,perSecond)
-        if (gain!==undefined&&perSecond!==undefined&&perSecond > bestReplacementRate) {
+        if(terminalContract)terminalEstimatedGain=gain
+        if ((!firstWindowEvidence || !terminalContract) && gain!==undefined&&perSecond!==undefined&&perSecond > bestReplacementRate) {
           const choice = proposal()
           if (!useJointReplacementPayoff) replacementShadow = () => buildJointPayoffShadow(encodingKey, acquisitionChannels, probeSeconds, 'anchored-replacement', terminalReference,primaryChannels)
           bestReplacementRate = perSecond
@@ -1694,6 +1735,17 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
               ...(policy.concurrentAcquisition ? { channels: acquisitionChannels } : {}) },
           } }
         }
+      }
+    }
+    if(terminalContract && firstWindowEvidence && admission && scope && nextActionSeconds!==undefined){
+      const headroom=Math.max(0,cap/scope.sourceRate-(terminalSelection!.bounds.at(-1)?.lower??0))
+      const quote=terminalAcquisitionCeiling(headroom,admission.logSurvivalProbability,nextActionSeconds,terminalEstimatedGain)
+      if(quote&&quote.logGainPerSecondUpper>bestTerminalBoundLogRate){
+        const choice=proposal()
+        bestTerminalBoundLogRate=quote.logGainPerSecondUpper
+        bestReplacementRate=quote.gainPerSecondUpper
+        bestReplacement={...choice,gainPerSecond:quote.gainPerSecondUpper,terminalAcquisitionBound:quote,
+          expectedProbeMs:nextActionSeconds*1000,prediction:choice.prediction&&{...choice.prediction,probeWallMs:nextActionSeconds*1000}}
       }
     }
     if (lookaheadEntry) lookaheadEntry.proposal = proposal
@@ -2058,7 +2110,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
     const qualityChoice = !covered && !recommendationChoice && bestQualityRate > 0 ? bestQuality : undefined
     let chosen = recommendationChoice ?? qualityChoice ?? bestQuality ?? best ?? fallback
     if (terminalActive && !recommendationChoice) {
-      const unresolved = best ?? fallback ?? bestQuality
+      const unresolved = firstWindowEvidence && !policy.coverageOnly ? pendingCoverage : pendingCoverage ?? best ?? fallback ?? bestQuality
       chosen = unresolved && { ...unresolved, gainPerSecond: undefined }
     }
     // If the gated numerical model has no positive priced action, keep the
@@ -2084,13 +2136,15 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
       other.vector.every((value,i)=>value<=action.vector[i])&&other.vector.slice(0,3).some((value,i)=>
         value<action.vector[i]&&action.vector[i]-value>=margins[i])))
       .sort((a,b)=>a.candidateKey<b.candidateKey?-1:a.candidateKey>b.candidateKey?1:0)
-    const pendingChoice=pendingCoverage&&(!terminalActive||!((chosen?.gainPerSecond??0)>0))&&(!chosen||candidateEncodingKey(chosen.point)!==candidateEncodingKey(pendingCoverage.point))?pendingCoverage:undefined
+    const logBound=chosen?.terminalAcquisitionBound?.logGainPerSecondUpper
+    const pricedNomination=Number.isFinite(logBound)||Number.isFinite(chosen?.gainPerSecond)&&chosen!.gainPerSecond!>0
+    const pendingChoice=pendingCoverage&&(!terminalActive||!pricedNomination)&&(!chosen||candidateEncodingKey(chosen.point)!==candidateEncodingKey(pendingCoverage.point))?pendingCoverage:undefined
     if(pendingChoice||nondominated.length){
-      type ColdAction = BoundaryNomination | {kind:'coverage-probe'|'probe';costSeconds?:number;gainPerSecond?:number}
+      type ColdAction = BoundaryNomination | {kind:'coverage-probe'|'probe';costSeconds?:number;gainPerSecond?:number;logGainPerSecond?:number}
       const coverage:ColdAction|undefined=pendingChoice?{kind:'coverage-probe',costSeconds:pendingChoice.expectedProbeMs!/1000}:undefined
-      const priced:ColdAction|undefined=chosen&&Number.isFinite(chosen.gainPerSecond)&&chosen.gainPerSecond!>0&&
-        Number.isFinite(chosen.expectedProbeMs)&&chosen.expectedProbeMs!>0
-        ?{kind:'probe',costSeconds:chosen.expectedProbeMs!/1000,gainPerSecond:chosen.gainPerSecond}:undefined
+      const priced:ColdAction|undefined=chosen&&pricedNomination&&Number.isFinite(chosen.expectedProbeMs)&&chosen.expectedProbeMs!>0
+        ?{kind:'probe',costSeconds:chosen.expectedProbeMs!/1000,gainPerSecond:chosen.gainPerSecond,
+          ...(Number.isFinite(logBound)?{logGainPerSecond:logBound}:{} )}:undefined
       const ordinary=priced??(firstAdmissibleDiscovery&&chosen&&Number.isFinite(chosen.expectedProbeMs)&&chosen.expectedProbeMs!>0
         ?{kind:'probe' as const,costSeconds:chosen.expectedProbeMs!/1000}:undefined)
       const selected=selectRecommendationAction<ColdAction>({probe:ordinary,cold:[...nondominated,...(coverage?[coverage]:[])],
@@ -2311,8 +2365,6 @@ export function* optimStreamObjectiveSteps(
       categorical: [point.encoder, point.gpuId, point.preset, point.measuredBitDepth, point.measuredRateControlMode],
       controls: new Set(point.measuredEncoderControl?.split('+')) }
   }
-  if(feasibilityPolicy?.screeningDiscovery&&feasibilityPolicy.tuningWindowCosts?.screening)
-    return yield* screeningAcquisitionSteps(candidates,feasibilityPolicy.tuningWindowCosts.screening,coordinate,budget,posteriorCache,decisionDeadline)
   // The production policy uses one hierarchical posterior. Keep the
   // original objective only for explicit comparison/replay callers.
   if (feasibilityPolicy && byteRateCap !== undefined && Number.isFinite(byteRateCap) && byteRateCap > 0) {
