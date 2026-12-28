@@ -17,6 +17,22 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { withPolicy, replayOptimizationEvidence, replayOptimizationFixture, replayOptimStreamBenchmark, replayOptimStreamCapture, replaySingleFamilyBenchmark, replayOptimStreamStopping, replayOptimStreamSeed, compareOptimStreamSeedPolicies, optimizationResultExitCode, verifyOutputTerminal, encodingCapabilityScope } from './optimization-replay.mjs'
 
+test('review retains ordinary packet accounting', () => {
+  assert.equal(usesOrdinaryPacketAccounting({
+    sourceIdentity: { kind: 'filesystem-v1' }, capture: false, session: false,
+    reviewDirectory: 'review', experimentalMeasurement: false, qualification: false,
+    calibrationPath: undefined, anchoredSelection: false, knownRetainedRates: false,
+    options: { solverKind: 'anchored-replacement-experimental' },
+  }), true)
+})
+
+test('historical full-file calibration remains explicitly insufficient', () => {
+  const source = readFileSync(new URL('./optimization-measure-synthetic.mjs', import.meta.url), 'utf8')
+  assert.match(source, /status:'insufficient-calibration'/)
+  assert.match(source, /historical-content-qualification-not-compatible-with-filesystem-identity/)
+  assert.doesNotMatch(source, /fullFileCalibration\?\.status==='available'/)
+})
+
 test('built-in CUDA scorer preserves ordinary packet accounting and observation scope, explicit sampling experiments do not', async () => {
   const previous = process.env.OPTIMSTREAM_VMAFX_BACKEND
   process.env.OPTIMSTREAM_VMAFX_BACKEND = 'cuda'
