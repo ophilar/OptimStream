@@ -333,6 +333,24 @@ function weightedPanelDistribution(rows: readonly (readonly number[])[], duratio
   return { mean, percentile }
 }
 
+/** Optimistic upper quality of the selected tuning panel, not the title.
+ * Prepared source durations and frozen stratum inclusion probabilities define
+ * its weights. Missing scores take their upper support solely for this bound. */
+export function selectedPanelPrimaryUpperBound(samples: readonly (Pick<WeightedPanelSample, 'sampledDurationSeconds' | 'vmafScores' | 'screeningOnly'> & {sampleIndex: number})[],
+  preparedDurations: readonly number[], inclusionProbabilities: readonly number[]) {
+  if (!samples.length || samples.length > preparedDurations.length || preparedDurations.length !== inclusionProbabilities.length ||
+    Array.from(preparedDurations).some(d => !Number.isFinite(d) || d <= 0) ||
+    Array.from(inclusionProbabilities).some(p => !Number.isFinite(p) || p <= 0 || p > 1) ||
+    Array.from(samples).some((sample,i) => !sample || sample.sampleIndex !== i || sample.screeningOnly ||
+      sample.sampledDurationSeconds !== preparedDurations[i] || !validPanelScores(sample.vmafScores,100))) return undefined
+  const weights = preparedDurations.map((d,i) => d / inclusionProbabilities[i])
+  const total = weights.reduce((sum,w) => sum+w,0)
+  if (!Number.isFinite(total) || total <= 0) return undefined
+  const scores = weights.map((_,i) => i < samples.length ? samples[i].vmafScores : [100])
+  const optimistic = weightedPanelDistribution(scores,weights,total)
+  return { vmafMean: Math.min(100,optimistic.mean), vmafP5: optimistic.percentile() }
+}
+
 /** Deterministic missing-mass envelope for the declared planned-duration
  * slot population. It does not bound a whole title or the unknown actual
  * duration-weighted population. Never assume the unobserved slots are IID. */

@@ -3083,9 +3083,14 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       const probeDirectory = concurrentProbes ? await mkdtemp(path.join(directory,'probe-')) : undefined
       let preserveProbeDirectory=false
       try {
+        const selectedPanelQuality=tuningWindowAuthority&&weightedPanel&&samplingPlanKey&&stagingDiscovery&&!selection
+          ?{inclusionProbabilities:contentSampling.strata.map(row=>row.inclusionProbability),gates:[
+            policy.optimStreamRecommendationPrimaryGate(qualityProfile),
+            ...(spaceSaverProjection?[policy.optimStreamSpaceSaverAdmission(qualityProfile,spaceSaverProjection.sourceBytes)?.qualityGate].filter(Boolean):[])
+          ]}:undefined
         const result = await service.measure({
           metricMode, referenceFilter, sourceSha256: sourceKey, stageScheduler: measurementStageScheduler,
-          ...(tuningWindowAuthority?{tuningWindows:{...tuningWindowAuthority,...(pauseAfterFreshWindow?{pauseAfterFreshWindow:true}:{}),...(reassembleOnly?{reassembleOnly:true}:{})}}:{}),
+          ...(tuningWindowAuthority?{tuningWindows:{...tuningWindowAuthority,...(selectedPanelQuality?{selectedPanelQuality}:{}),...(pauseAfterFreshWindow?{pauseAfterFreshWindow:true}:{}),...(reassembleOnly?{reassembleOnly:true}:{})}}:{}),
           ...(prepareOnly?{prepareOnly:true}:{}),
           onStageTiming: receipt => { stageTimings.push(receipt); trace?.('stage-timing',{phase,...(rows.length?{point:policy.candidateEncodingKey(rows[0])}:{}),...receipt}) },
           inputPath: sourcePath, outputDirectory: contextDirectory??(retainReview ? reviewDirectory : reviewDirectory ? path.join(reviewDirectory, 'audit') : probeDirectory ?? directory), durationMs: analysis.durationMs,

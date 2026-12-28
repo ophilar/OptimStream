@@ -219,6 +219,8 @@ export type OptimStreamFeasibilityPolicy = {
   /** Exact admitted pending coordinates whose hardware depth lane has no comparable complete observation. */
   pendingLaneCoverage?: ReadonlySet<string>
   unsupportedKeys?: ReadonlySet<string>
+  /** Exact resolved coordinates, including partial quality rejection proofs; not comparable observations. */
+  resolvedCoordinateKeys?: ReadonlySet<string>
   /** Initial hardware coverage: rank the restricted seed domain, never stop globally. */
   coverageOnly?: boolean
   /** A restricted nomination can defer out-of-scope forecasts after finding a real quality blocker. */
@@ -2246,8 +2248,8 @@ export function* optimStreamObjectiveSteps(
     const history = feasibilityPolicy.history.filter(row => range.has(row.point.encoder) &&
       Number.isFinite(row.rateRatio) && row.rateRatio > 0 && Number.isFinite(row.sourceRateRatio) && row.sourceRateRatio > 0)
     const bounds = sizeLowerBounds.filter(row => range.has(row.encoder) && row.plannedSampleDurationSeconds > 0)
-    const resolved = new Set([...measured.map(row => candidateEncodingKey(row.point)),
-      ...bounds.filter(row => row.prefixOutputBytes / row.plannedSampleDurationSeconds > byteRateCap).map(candidateEncodingKey)])
+    const resolved = new Set(feasibilityPolicy.resolvedCoordinateKeys ?? measured.map(row => candidateEncodingKey(row.point)))
+    for (const row of bounds) if(row.prefixOutputBytes / row.plannedSampleDurationSeconds > byteRateCap) resolved.add(candidateEncodingKey(row))
     const forecastPoints = !feasibilityPolicy.coverageOnly && (feasibilityPolicy.calibration || feasibilityPolicy.onForecast || feasibilityPolicy.economics)
       ? catalogue.filter(point => {
         const key = candidateEncodingKey(point)

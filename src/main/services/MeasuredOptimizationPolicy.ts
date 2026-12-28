@@ -35,7 +35,7 @@ export { OPTIMIZATION_QUALITY_PROFILES, type OptimizationQualityProfile } from '
 // Version 39 binds GPU sample encoding to the exact verified transformed reference.
 export const MEASUREMENT_VERSION = 39
 // Search 125 removes the retired GPU creative transform contract; CPU sample identities remain valid.
-export const OPTIMIZATION_SEARCH_VERSION = 125
+export const OPTIMIZATION_SEARCH_VERSION = 126
 export const OPTIMSTREAM_DEFAULT_SEARCH_BUDGET_MS = 5 * 60 * 1000
 /** Hard bound on expensive full-sample evaluations in each encoder/preset domain. */
 export const MAX_MEASURED_CANDIDATES_PER_PRESET = 5
@@ -1105,10 +1105,16 @@ export async function nextOptimStreamProbeAsync(
   }
   // Coverage is an acquisition restriction, not a bypass of the size model.
   // Try a fresh encoder/device/depth lane before refining seeded lanes.
-  const unseededLanes = options.feasibilityPolicy && !options.feasibilityPolicy.calibration &&
+  const eligibleSeedCoordinates = options.feasibilityPolicy && !options.feasibilityPolicy.calibration &&
     !reservedSoftware.length
-    ? pending.filter(point => point.gpuId !== undefined && !attemptsByDevice.has(candidateDepthLaneKey(point)) &&
-        !point.measuredEncoderControl && !point.measuredRateControlMode && timeAllowed(point)) : []
+    ? pending.filter(point => point.gpuId !== undefined && !point.measuredEncoderControl && !point.measuredRateControlMode && timeAllowed(point)) : []
+  const virginLanes = eligibleSeedCoordinates.filter(point => !attemptsByDevice.has(candidateDepthLaneKey(point)))
+  // Exact rejected seeds resolve coordinates, not their lanes' quality models.
+  // If there is no comparable or pending first observation, keep the existing
+  // cold seed domain available over other eligible, unattempted coordinates.
+  const unseededLanes = !virginLanes.length && options.feasibilityPolicy?.tuningWindowCosts &&
+    !comparable.length && !pendingCoverage.length && observations.some(row => row.qualityRejectedReason)
+    ? eligibleSeedCoordinates.filter(point => !attempted.has(candidateEncodingKey(point))) : virginLanes
   const attemptedHardwareFamilies = new Set(explored.filter(baselineHardware).map(candidateFamilyKey))
   const unseededPresets = hybrid && !reservedSoftware.length && !unseededLanes.length
     ? pending.filter(point => baselineHardware(point) && isPresetCoverageSeed(point.encoder, point.preset) &&
@@ -1172,7 +1178,7 @@ export async function nextOptimStreamProbeAsync(
       deferred: pending.filter(point => point.measuredEncoderControl).length -
         (seedChoices.length || reservedSoftware.length ? 0 : staged.filter(point => point.measuredEncoderControl).length) } } : {}) }
   const feasibilityPolicy = options.feasibilityPolicy && {
-    ...options.feasibilityPolicy, unsupportedKeys: options.unsupportedKeys, acquisitionNominations: options.acquisitionNominations, onConvergenceBound: (gap: number) => {
+    ...options.feasibilityPolicy, resolvedCoordinateKeys: resolvedOptimizationCoordinateKeys(observations), unsupportedKeys: options.unsupportedKeys, acquisitionNominations: options.acquisitionNominations, onConvergenceBound: (gap: number) => {
       calibratedGap = gap
       options.feasibilityPolicy?.onConvergenceBound?.(gap)
     },

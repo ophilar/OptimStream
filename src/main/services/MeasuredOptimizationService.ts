@@ -35,7 +35,7 @@ import { isNativeGrainControl } from './transcoding/OptimizationEncoderPolicy'
 import { independentValidationPlan, COMPLETED_OUTPUT_VALIDATION_POSITIONS } from './OptimizationFinalistValidation.mjs'
 import { uncalibratedQualityReviewBand } from './OptimizationMetricContract.mjs'
 import { optimizationQualityReviewPolicyFor } from '../config/OptimizationQualityReviewPolicy.mjs'
-import { planMeasuredSampleWindows, planTuningWindows, planNextRefinedTuningWindows, planExpandedTuningWindows, resolveMeasuredSampleWindows, parseContentWindowFeatures, stratifyContentPanel, summarizeSourceContent, type SampleWindow, type SampleWindowPlanRequest, type TuningWindowPlanner } from './transcoding/MeasuredSamplePlan'
+import { planMeasuredSampleWindows, planTuningWindows, planNextRefinedTuningWindows, planExpandedTuningWindows, resolveMeasuredSampleWindows, parseContentWindowFeatures, stratifyContentPanel, summarizeSourceContent, selectedPanelPrimaryUpperBound, type SampleWindow, type SampleWindowPlanRequest, type TuningWindowPlanner } from './transcoding/MeasuredSamplePlan'
 export { planMeasuredSampleWindows, summarizeStratifiedPanel, finitePanelBounds, isFinitePanelBounds, type SampleWindow } from './transcoding/MeasuredSamplePlan'
 export { CandidateMeasurementError }
 
@@ -193,6 +193,8 @@ export interface MeasuredSampleRequest {
   tuningWindows?: {
     /** Stable frozen pool ordinals, in local sample-window order. */
     slots: readonly number[]
+    /** Exact selected tuning geometry and authorized primary gates for ordinary discovery. */
+    selectedPanelQuality?: { inclusionProbabilities: readonly number[]; gates: readonly {vmafMean: number; vmafP5: number}[] }
     /** An explicitly unpriced cold action may acquire one fresh strict window before repricing. */
     pauseAfterFreshWindow?: true
     /** All exact slots already exist; any missing receipt is an integrity failure, never a new encode. */
@@ -1718,7 +1720,7 @@ export class MeasuredOptimizationService {
         let qualityRejectedReason: string | undefined
         let savingsRejected = false
         let observedSampleBytes = 0
-        let freshRecordedWindows = 0
+        let freshRecordedWindows = 0, verifiedStrictWindows = 0
         for (const index of starts.keys()) {
           request.signal?.throwIfAborted()
           tuningStageTimings = request.tuningWindows ? [] : undefined
@@ -1991,6 +1993,7 @@ export class MeasuredOptimizationService {
             if (request.onSampleMeasured && request.retainSamples !== false) retainedPaths.add(outputPath)
           }
           if (cached) {
+            verifiedStrictWindows++
             request.onSampleScored?.(structuredClone(sample))
             request.onSampleSoftwareDecode?.({ sampleIndex: index, status: 'passed', wallMs: cached.decodeWallMs, reused: true })
           }
@@ -2011,10 +2014,18 @@ export class MeasuredOptimizationService {
                   elapsedMs: performance.now() - windowStarted, decodeStatus: status, decodeWallMs: wallMs, stageTimings: tuningStageTimings! }, candidate.ffmpegArgs)
                 if (!sameTuningWindowBinding(receipt.binding, binding)) throw new Error('Published tuning window binding changed')
                 freshRecordedWindows++
+                verifiedStrictWindows++
               }
             }
             if (request.validateSample) for (const blocker of await stage('playback', undefined, () => request.validateSample!(sample!.samplePath))) playbackBlockers.add(blocker)
             this.environment.log?.info('[MeasuredOptimization]', `stage=playback-validation encoder=${candidate.encoder} preset=${candidate.preset} quality=${candidate.quality} sample=${index} durationMs=${Math.round(performance.now() - validationStartedAt)}`)
+          }
+          const selectedPanelQuality = request.tuningWindows?.selectedPanelQuality
+          if (!qualityRejectedReason && !playbackBlockers.size && selectedPanelQuality && selectedPanelQuality.gates.length &&
+              verifiedStrictWindows === candidateSamples.length && candidateSamples.length < starts.length) {
+            const upper = selectedPanelPrimaryUpperBound(candidateSamples,sourceSamples.map(s => s.durationSeconds),selectedPanelQuality.inclusionProbabilities)
+            if (upper && selectedPanelQuality.gates.every(gate => upper.vmafMean < gate.vmafMean || upper.vmafP5 < gate.vmafP5))
+              qualityRejectedReason = 'Selected tuning panel cannot reach any configured primary quality gate even with perfect remaining scores'
           }
           if (playbackBlockers.size || qualityRejectedReason) {
             this.environment.log?.info('[MeasuredOptimization]', `stage=candidate-rejected encoder=${candidate.encoder} preset=${candidate.preset} quality=${candidate.quality} measuredSamples=${candidateSamples.length}/${starts.length} reason=${qualityRejectedReason ?? [...playbackBlockers].join('; ')}`)

@@ -259,6 +259,31 @@ describe('OptimStream search catalogue', () => {
       expect(pending.size).toBe(0)
     }
   })
+  it('continues cold acquisition after every initial weighted-panel seed is definitively rejected', async () => {
+    const seeds: CandidateEncodingParameters[] = [
+      {encoder:'qsv_h265',gpuId:'gpu-a',preset:'veryfast',quality:16,measuredBitDepth:8},
+      ...([8,10] as const).flatMap(measuredBitDepth=>(['nvenc_av1','nvenc_h265'] as const).map(encoder=>
+        ({encoder,gpuId:'gpu-b',preset:'p1',quality:32,measuredBitDepth})))
+    ]
+    const remaining = seeds.map(seed=>({...seed,quality:seed.quality-2}))
+    const rejected: MeasuredCandidate[] = seeds.map(point=>({...point,outputBytes:50,sampledDurationSeconds:1,encodingDurationMs:1000,
+      vmafMean:85,vmafP5:78,cambiMean:0,incompleteMeasurement:true,qualityRejectedReason:'selected-panel impossible'}))
+    const attempted = new Set(seeds.map(candidateEncodingKey))
+    let decision: Parameters<NonNullable<NonNullable<Parameters<typeof nextOptimStreamProbeAsync>[4]>['onDecision']>>[0] | undefined
+    const point=await nextOptimStreamProbeAsync(undefined,[...seeds,...remaining],rejected,attempted,{
+      maximumOutputBytesPerSecond:100,timeBudget:{remainingMs:300000,enforceDispatchFit:true},onDecision:value=>{decision=value},
+      feasibilityPolicy:{history:[],metricModel:'vmaf_v1.0.16_3d0h',recommendationQualityBasis:'primary-reference',
+        recommendationAcquisition:true,primaryQualityGate:{vmafMean:95,vmafP5:92},recommendationSource:{sourceRate:100,retainedRate:0},
+        economics:{sourceDurationSeconds:180},tuningWindowCosts:{observations:()=>seeds.map(point=>({point,elapsedMs:1000,durationSeconds:1})),
+          remainingSeconds:()=>3,isPending:()=>false}}})
+    expect(remaining.map(candidateEncodingKey)).toContain(candidateEncodingKey(point!))
+    expect(attempted.has(candidateEncodingKey(point!))).toBe(false)
+    expect(rejected.every(row=>!isComparableOptimStreamObservation(row))).toBe(true)
+    expect(decision?.acquisitionScope?.observationalCoverage).toMatchObject({admittedHardwareLanes:5,observedHardwareLanes:0,pendingUnobservedLanes:0})
+    expect(decision?.economicStop).toBeUndefined()
+    expect(decision?.calibratedOptimalityGapUpperBound).toBeUndefined()
+  })
+
   it('distinguishes BSG pending HEVC lane coverage from completed observations and respects remaining cost', async () => {
     // The BSG v97 first completed AV1 seed and pending HEVC10 slot were
     // actual observations; only full AV1 scores enter the comparable panel.

@@ -8,7 +8,7 @@ import { createOptimizationDeviceScheduler, runOptimizationProbeBatch } from '@m
 import { FfmpegMeasuredSampleEncoder } from '@main/services/transcoding/MeasuredSampleEncoder'
 import { FfmpegFrameMetricScorer, VmafxFrameMetricScorer } from '@main/services/transcoding/FrameMetricScorer'
 import { SDR_VMAF_V1_MODEL } from '@main/services/OptimizationMetricBasis'
-import { parseContentWindowFeatures, selectContentRepresentatives, stratifyContentPanel, summarizeStratifiedPanel, isFinitePanelBounds, EqualGapTuningWindowPlanner, planMeasuredSampleWindows, planTuningWindows, resolveMeasuredSampleWindows } from '@main/services/transcoding/MeasuredSamplePlan'
+import { parseContentWindowFeatures, selectContentRepresentatives, stratifyContentPanel, summarizeStratifiedPanel, selectedPanelPrimaryUpperBound, isFinitePanelBounds, EqualGapTuningWindowPlanner, planMeasuredSampleWindows, planTuningWindows, resolveMeasuredSampleWindows } from '@main/services/transcoding/MeasuredSamplePlan'
 import { ChildProcessMeasurementRunner, fullWindowScorer, createMeasurementReferenceCache, matchesMeasurementSourcePreparation, createShowinfoInspection, inspectGrainShowinfo, compareAv1DecodedGrain, FullOutputQualityRegressionError, MeasuredOptimizationService, assertLegacySdrQualityBasis, isSampledSavingsImpossible, buildMeasuredCandidateArgs, findReusableMeasuredSample, measuredSampleStem, poolSourceControlMetrics, runMeasuredSearchRounds, resolveOptimizationMetricBasis, verifyOptimStreamEncoderFrameProduction, verifyQsvQualityMode, verifySampleFrameAlignment, verifyReferenceBoundScoredOutput, type SampleTimingEvidence } from '@main/services/MeasuredOptimizationService'
 
 const measuredVideo = { frames: 2, timestamps: [0, 0.5], timestampPrecisionSeconds: 0.001, durationSeconds: 1,
@@ -1527,6 +1527,26 @@ it('weights pooled frame quality, rate and effort without changing raw receipts'
   expect(summarizeStratifiedPanel([{...samples[0],screeningOnly:true},samples[1]],[1,1])).toBeUndefined()
 })
 
+
+it('bounds selected weighted tuning quality using exact prepared durations and optimistic missing scores',()=>{
+  const sample=(sampleIndex:number,seconds:number,values:number[])=>({sampleIndex,sampledDurationSeconds:seconds,
+    outputBytes:100,encodingDurationMs:1000,vmafScores:values,cambiScores:values.map(()=>1)})
+  const first=sample(0,1,[70,71,72,73,74,75,...Array(18).fill(95)])
+  const durations=[1,1,1], probabilities=[1/2,1,1/6]
+  expect(selectedPanelPrimaryUpperBound([first],durations,probabilities)?.vmafP5).toBe(75)
+  const completed=[first,sample(1,1,[98]),sample(2,1,[99])]
+  const aggregate=summarizeStratifiedPanel(completed,probabilities)!
+  const bound=selectedPanelPrimaryUpperBound(completed,durations,probabilities)!
+  expect(bound.vmafMean).toBeCloseTo(aggregate.vmafMean,12)
+  expect(bound.vmafP5).toBe(aggregate.vmafP5)
+  expect(selectedPanelPrimaryUpperBound([sample(0,1,[10])],[1,19],[1,1])?.vmafP5).toBe(100)
+  expect(selectedPanelPrimaryUpperBound([sample(0,1,[10])],[1,20],[1,1])?.vmafP5).toBe(100)
+  expect(selectedPanelPrimaryUpperBound([sample(0,2,[10])],[2,18],[1,1])?.vmafP5).toBe(10)
+  expect(selectedPanelPrimaryUpperBound([first],[2,1,1],probabilities)).toBeUndefined()
+  expect(selectedPanelPrimaryUpperBound([first],durations,[1,0,1])).toBeUndefined()
+  expect(selectedPanelPrimaryUpperBound([{...first,vmafScores:[NaN]}],durations,probabilities)).toBeUndefined()
+  expect(selectedPanelPrimaryUpperBound([{...first,sampleIndex:1}],durations,probabilities)).toBeUndefined()
+})
 
 it('bounds only the declared planned-duration finite panel at every observed prefix',()=>{
   const windows=[{startSeconds:0,durationSeconds:1},{startSeconds:2,durationSeconds:2},{startSeconds:5,durationSeconds:1}]
