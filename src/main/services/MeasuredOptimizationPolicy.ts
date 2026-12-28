@@ -35,7 +35,7 @@ export { OPTIMIZATION_QUALITY_PROFILES, type OptimizationQualityProfile } from '
 // Version 39 binds GPU sample encoding to the exact verified transformed reference.
 export const MEASUREMENT_VERSION = 39
 // Search 125 removes the retired GPU creative transform contract; CPU sample identities remain valid.
-export const OPTIMIZATION_SEARCH_VERSION = 127
+export const OPTIMIZATION_SEARCH_VERSION = 128
 export const OPTIMSTREAM_DEFAULT_SEARCH_BUDGET_MS = 5 * 60 * 1000
 /** Hard bound on expensive full-sample evaluations in each encoder/preset domain. */
 export const MAX_MEASURED_CANDIDATES_PER_PRESET = 5
@@ -1073,8 +1073,12 @@ export async function nextOptimStreamProbeAsync(
   }
   // Admission is not observed coverage. A pending coordinate can finish the
   // first comparable hardware depth-lane observation without a new seed.
+  const screening = options.feasibilityPolicy?.tuningWindowCosts?.screening
+  const highTierComparable = comparable.some(row => options.feasibilityPolicy?.recommendationTier?.(row) === 'high')
+  const highTierOnly = screening?.highTierOnly === true && !highTierComparable
   const observedHardwareLanes = new Set(comparable.filter(point=>point.gpuId!==undefined).map(candidateDepthLaneKey))
-  const pendingCoverage = pendingAdmitted.filter(point=>point.gpuId!==undefined && !observedHardwareLanes.has(candidateDepthLaneKey(point)))
+  const survivingHighKeys = new Set(highTierOnly ? [...screening!.observations()].filter(row => screening!.gates.some(gate => row.upperMean >= gate.vmafMean && row.upperP5 >= gate.vmafP5)).map(row=>candidateEncodingKey(row.point)) : [])
+  const pendingCoverage = pendingAdmitted.filter(point=>point.gpuId!==undefined && (!observedHardwareLanes.has(candidateDepthLaneKey(point)) || survivingHighKeys.has(candidateEncodingKey(point))))
   const pendingLaneCoverage = new Set(pendingCoverage.map(candidateEncodingKey))
   const observationalCoverage = {admittedHardwareLanes:attemptsByDevice.size,observedHardwareLanes:observedHardwareLanes.size,
     pendingUnobservedLanes:new Set(pendingCoverage.map(candidateDepthLaneKey)).size}
@@ -1111,9 +1115,11 @@ export async function nextOptimStreamProbeAsync(
     !reservedSoftware.length
     ? pending.filter(point => point.gpuId !== undefined && !point.measuredEncoderControl && !point.measuredRateControlMode && timeAllowed(point)) : []
   const virginLanes = eligibleSeedCoordinates.filter(point => !attemptsByDevice.has(candidateDepthLaneKey(point)))
-  const screening = options.feasibilityPolicy?.tuningWindowCosts?.screening
-  const screeningDiscovery=Boolean(screening && screening.gates.length && !comparable.length && !pendingCoverage.length &&
+  const screeningAvailable=Boolean(screening && screening.gates.length && !pendingCoverage.length &&
     !virginLanes.length && !reservedSoftware.length && [...screening.observations()].length)
+  let screeningDiscovery=screeningAvailable && !comparable.length
+  const highScreeningAvailable=screeningAvailable && highTierOnly
+  const screeningChoices=()=>eligibleSeedCoordinates.filter(point=>!attempted.has(candidateEncodingKey(point)))
   // Exact rejected seeds resolve coordinates, not their lanes' quality models.
   // If there is no comparable or pending first observation, keep the existing
   // cold seed domain available over other eligible, unattempted coordinates.
@@ -1171,7 +1177,7 @@ export async function nextOptimStreamProbeAsync(
       }
       return ready
     }) : pending
-  const choices = screeningDiscovery ? eligibleSeedCoordinates.filter(point=>!attempted.has(candidateEncodingKey(point))) :
+  const choices = screeningDiscovery ? screeningChoices() :
     reservedSoftware.length ? reservedSoftware : seedChoices.length ? seedChoices : staged.length ? staged : pending
   let restricted = choices.length !== pending.length
   acquisitionScope = { stage: screeningDiscovery ? 'screening' : reservedSoftware.length ? 'software-reserve' : seedChoices.length ? seedStage :
@@ -1221,6 +1227,15 @@ export async function nextOptimStreamProbeAsync(
     if (now >= deadline) return choose('objective-no-time-fit')
     if (step.done) {
       const model = step.value
+      // Positive comparable replacement value takes precedence; unknown value is not a stop proof.
+      if(!screeningDiscovery && highScreeningAvailable && !(model?.prediction?.recommendationAcquisition && (model.gainPerSecond??0)>0) && !model?.coverageBootstrap){
+        screeningDiscovery=true
+        const candidates=screeningChoices()
+        acquisitionScope={...acquisitionScope,stage:'screening',eligible:candidates.length,pending:pending.length,retriedUnrestricted:false}
+        recommendationPhase=undefined; economicAssessment=undefined; economicStop=undefined; calibratedGap=undefined
+        steps=objective(candidates)
+        continue
+      }
       if(screeningDiscovery&&!model)return choose(predictedNoFit>0?'objective-no-time-fit':'objective-no-safe-coordinate')
       if (!model && feasibilityPolicy?.activateStopping === true && calibratedGap !== undefined && feasibilityPolicy?.calibration &&
         calibratedGap <= feasibilityPolicy.calibration.toleranceParetoPercent) return choose('objective-certified-gap')
@@ -1253,7 +1268,8 @@ export async function nextOptimStreamProbeAsync(
       if (!model && !pending.length) return choose('no-eligible-coordinate')
       if (!model && options.feasibilityPolicy && (!budget || pending.some(timeAllowed))) return choose('objective-no-safe-coordinate')
       if (!model && budget) return choose('objective-no-time-fit')
-      if(model?.coverageBootstrap&&acquisitionScope?.observationalCoverage)
+      if((model?.coverageBootstrap||model&&highTierOnly&&pendingLaneCoverage.has(candidateEncodingKey(model.point))&&
+          survivingHighKeys.has(candidateEncodingKey(model.point))&&!(model.gainPerSecond!==undefined&&model.gainPerSecond>0))&&acquisitionScope?.observationalCoverage)
         acquisitionScope={...acquisitionScope,observationalCoverage:{...observationalCoverage,selectedPending:true}}
       return choose(model?.gainPerSecond === undefined ? 'objective-coverage' : 'objective-improvement', model?.point, model)
     }

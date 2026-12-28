@@ -3351,7 +3351,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       remainingSeconds(key){const present=windowCosts.get(key)?.windows
         return costWindowDurations?.reduce((sum,duration,index)=>sum+(present?.has(costWindowSlots[index])?0:duration),0)},
       isPending(key){const state=windowCosts.get(key);return Boolean(state?.windows.size&&!state.settled)},
-      ...(screeningEnabled?{screening:{gates:selectedPanelGates,windowSeconds:()=>costWindowDurations?.[0],*observations(){
+      ...(screeningEnabled?{screening:{get highTierOnly(){return hasSealedFinalistPanel(reentryState)&&reentryState.sealedReceipts.every(receipt=>receipt.recommendationTier==='space-saver')},get gates(){return this.highTierOnly?selectedPanelGates.slice(0,1):selectedPanelGates},windowSeconds:()=>costWindowDurations?.[0],*observations(){
         for(const state of windowCosts.values()){
           const row=state.windows.get(costWindowSlots[0])
           if(row?.screening)yield {point:state.point,...row.screening,elapsedMs:row.elapsedMs,durationSeconds:row.durationSeconds}
@@ -4054,7 +4054,8 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       // and wait for comparable action value rather than mixing objectives.
       if (decision?.recommendationPhase?.firstAdmissibleDiscovery && decision?.recommendationPhase?.phase !== 'recommendation-search')
         return contextGate('unpriced-first-admissible-recourse')
-      if (!terminalPolicy&&decision?.acquisitionScope?.observationalCoverage?.selectedPending) return contextGate('unpriced-observational-coverage')
+      if (decision?.acquisitionScope?.observationalCoverage?.selectedPending&&
+          (!terminalPolicy||tuningWindowCosts.screening?.highTierOnly)) return contextGate('unpriced-observational-coverage')
       const stage = decision?.acquisitionScope?.stage
       const controlContrast = stage === 'control-contrast'
       if (stage && stage !== 'unrestricted' && !controlContrast) return contextGate('restricted-'+stage)
@@ -5528,7 +5529,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         }
         if (action==='return-audited-finalists') {
           reentryStoppedForValue=true
-          trace?.('finalist-reserve-reentry-end',{reason:'no-worthwhile-comparable-action'})
+          trace?.('finalist-reserve-reentry-end',{reason:'continuation-valuation-unresolved'})
           return 'return-audited-finalists'
         }
         // A mixed companion has no complete prospective dispatch price here.
@@ -6005,7 +6006,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     const qualifiedPanelHandoff=!selection&&hasSealedFinalistPanel({panel:recommendationPanel,stagingApproval:panelApproval.stagingApproval,sealedReceipts})
     if(qualifiedPanelHandoff){
       const evidence={reason:'qualified-panel-handoff',qualifiedCandidates:panelApproval.stagingApproval.keys.length,
-        continuationReason:reentryStoppedForValue?'no-worthwhile-comparable-action':retainedCompletedPanel?'retained-sealed-panel':
+        continuationReason:reentryStoppedForValue?'continuation-valuation-unresolved':retainedCompletedPanel?'retained-sealed-panel':
           budget.validationSignal.aborted||reachedTuningDeadline?'operational-budget':search.noProbeFits?'no-affordable-action':'existing-search-stop',
         optimalityCertified:false,publicationQualified:false}
       progress?.('qualified-panel-handoff',evidence)

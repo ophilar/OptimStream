@@ -7,7 +7,7 @@ import { optimStreamGrainRankingBasis, rankAlternativeMeasuredFinalists, summari
 import { isComparableOptimStreamObservation } from '@main/services/OptimizationMetricBasis'
 import { createOptimizationEngine, recordCompatibleConcurrentProbeTiming } from '@main/services/OptimizationEngine'
 import { createOptimizationSolver, optimizationSolverKinds, LexicographicOptimizationSolver, CurrentAdaptiveOptimizationSolver, ConstrainedParetoOptimizationSolver, HierarchicalFamilyOptimizationSolver } from '@main/services/OptimizationSolver'
-import { activeOptimStreamSearchCatalogue, indexActiveOptimStreamSearchCatalogue, buildOptimStreamControlCatalogue, createOptimStreamControlVerification, bestInBudgetOptimStreamObservation, inBudgetOptimStreamTradeoffs, inBudgetOptimStreamChoices, buildMeasuredSearchCatalogue, nextOptimStreamProbeAsync, buildJointComparisonLadder, eligibleCalibrationSeeds, buildAvailableCandidateLadder, buildCandidateLadder, isCompleteCalibrationObservation, calibrationInventoryKey, candidateDeviceKey, candidateFamilyKey, candidateEncodingKey, buildValidatedCalibrationEntries, summarizeCalibrationCoverage, findLongestContinuousLowVmafRun, getImpossibleQualityReason, getNonDominatedMeasuredCandidates, isMeasuredCandidateValidForCalibration, meetsConfiguredQualityGate, isEligibleOptimStreamRecommendation, createOptimStreamRecommendationAdmission, optimStreamRecommendationTier, spaceSaverOutputLimit, SPACE_SAVER_MINIMUM_SAVINGS_FRACTION, isValidOptimizationCalibrationEntry, nextCandidateSearch, scopedCalibrationEntries, selectCalibrationRepresentatives, selectMeasuredCandidate, type CalibrationCandidateEvidence, type CandidateEncodingParameters, type MeasuredCandidate, type OptimizationCalibrationEntry } from '@main/services/MeasuredOptimizationPolicy'
+import { activeOptimStreamSearchCatalogue, indexActiveOptimStreamSearchCatalogue, buildOptimStreamControlCatalogue, createOptimStreamControlVerification, bestInBudgetOptimStreamObservation, inBudgetOptimStreamTradeoffs, inBudgetOptimStreamChoices, buildMeasuredSearchCatalogue, nextOptimStreamProbeAsync, buildJointComparisonLadder, eligibleCalibrationSeeds, buildAvailableCandidateLadder, buildCandidateLadder, isCompleteCalibrationObservation, calibrationInventoryKey, candidateDeviceKey, candidateFamilyKey, candidateEncodingKey, buildValidatedCalibrationEntries, summarizeCalibrationCoverage, findLongestContinuousLowVmafRun, getImpossibleQualityReason, getNonDominatedMeasuredCandidates, isMeasuredCandidateValidForCalibration, meetsConfiguredQualityGate, isEligibleOptimStreamRecommendation, createOptimStreamRecommendationAdmission, optimStreamRecommendationTier, spaceSaverOutputLimit, SPACE_SAVER_MINIMUM_SAVINGS_FRACTION, isValidOptimizationCalibrationEntry, nextCandidateSearch, scopedCalibrationEntries, selectCalibrationRepresentatives, selectMeasuredCandidate, type CalibrationCandidateEvidence, type CandidateEncodingParameters, type MeasuredCandidate, type OptimizationCalibrationEntry, type OptimStreamProbeDecision } from '@main/services/MeasuredOptimizationPolicy'
 
 describe('measurement cache scope', () => {
   const cacheKey = 'a'.repeat(64), sourceSha256 = 'b'.repeat(64)
@@ -281,6 +281,45 @@ describe('OptimStream search catalogue', () => {
       return point
     }
     for(const bounded of [true,false]){expect(await run('gpu-a',bounded)).toEqual(candidates[0]);expect(await run('gpu-b',bounded)).toEqual(candidates[1])}
+  })
+
+  it('keeps screening active after a sealed Space Saver until a high-tier observation exists', async () => {
+    const lane = (quality:number):CandidateEncodingParameters => ({encoder:'nvenc_av1',gpuId:'gpu',preset:'p1',quality,measuredBitDepth:10})
+    const seed = lane(20), candidate = lane(15)
+    const lower: MeasuredCandidate = {...seed,outputBytes:50,sampledDurationSeconds:1,encodingDurationMs:1000,
+      vmafMean:94,vmafP5:90,cambiMean:0,incompleteMeasurement:false}
+    const receipts:OptimStreamProbeDecision[]=[]
+    const decision = await nextOptimStreamProbeAsync(undefined,[seed,candidate],[lower],new Set([candidateEncodingKey(seed)]),{
+      maximumOutputBytesPerSecond:100,onDecision:receipt=>receipts.push(receipt),
+      feasibilityPolicy:{history:[],recommendationAcquisition:true,recommendationSource:{sourceRate:100,retainedRate:0},
+        recommendationTier:()=> 'space-saver',economics:{sourceDurationSeconds:180},
+        tuningWindowCosts:{
+          observations:()=>[{point:seed,elapsedMs:1000,durationSeconds:1}],remainingSeconds:()=>3,isPending:()=>false,
+          screening:{
+            highTierOnly:true,gates:[{vmafMean:95,vmafP5:92}],windowSeconds:()=>1,
+            observations:()=>[{point:seed,upperMean:98,upperP5:91.88,elapsedMs:1000,durationSeconds:1}]
+          }
+        }
+      }
+    })
+    expect(decision).toEqual(candidate)
+    expect(receipts[0].acquisitionScope?.stage).toBe('screening')
+    expect(Number.isFinite(receipts[0].screeningAcquisition?.logSurvivalPerSecond)).toBe(true)
+    expect(receipts[0].prediction?.recommendationAcquisition).toBeUndefined()
+    const candidateKey=candidateEncodingKey(candidate)
+    const nextReceipts:OptimStreamProbeDecision[]=[]
+    const bounds=[{point:seed,upperMean:98,upperP5:91.88,elapsedMs:1000,durationSeconds:1},
+      {point:candidate,upperMean:98.667489,upperP5:92.785069,elapsedMs:3596.674,durationSeconds:1}]
+    const continued=await nextOptimStreamProbeAsync(undefined,[seed,candidate],[lower],new Set([candidateEncodingKey(seed),candidateKey]),{
+      maximumOutputBytesPerSecond:100,onDecision:receipt=>nextReceipts.push(receipt),
+      feasibilityPolicy:{history:[],recommendationAcquisition:true,recommendationSource:{sourceRate:100,retainedRate:0},
+        recommendationTier:()=> 'space-saver',economics:{sourceDurationSeconds:180},tuningWindowCosts:{
+          observations:()=>bounds,remainingSeconds:key=>key===candidateKey?2:undefined,isPending:key=>key===candidateKey,
+          screening:{highTierOnly:true,gates:[{vmafMean:95,vmafP5:92}],windowSeconds:()=>1,observations:()=>bounds}
+        }}
+    })
+    expect(continued).toEqual(candidate)
+    expect(nextReceipts[0].acquisitionScope?.observationalCoverage?.selectedPending).toBe(true)
   })
 
   it('continues cold acquisition after every initial weighted-panel seed is definitively rejected', async () => {

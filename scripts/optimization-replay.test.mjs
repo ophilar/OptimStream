@@ -3651,6 +3651,11 @@ test('qualified independent staged panel finalizes before optional reserve reent
   const coverage={decision:{reason:'objective-coverage',point,acquisitionScope:{stage:'control-contrast',
     observationalCoverage:{admittedHardwareLanes:5,observedHardwareLanes:2,pendingUnobservedLanes:3,selectedPending:true}}},
     nomination:{points:[{...point}],dispatchEstimates:[3881.7345103812033]}}
+  const screening={decision:{reason:'objective-coverage',point,acquisitionScope:{stage:'screening'},
+    screeningAcquisition:{logSurvivalPerSecond:-2}},nomination:{points:[point],dispatchEstimates:[3881.7345103812033]}}
+  assert.equal(finalistReentryAction(lowerOnly,false,false,screening),false)
+  assert.equal(finalistReentryAction(sealed,false,false,screening),'return-audited-finalists')
+  assert.equal(finalistReentryAction(lowerOnly,false,false,{...screening,nomination:{points:[point],dispatchEstimates:[undefined]}}),'return-audited-finalists')
   assert.equal(finalistReentryAction(lowerOnly,false,false,coverage),false)
   assert.equal(finalistReentryAction(lowerOnly,'defer-to-finalists',false,coverage),'return-audited-finalists')
   assert.equal(finalistReentryAction(sealed,false,false,coverage),'return-audited-finalists')

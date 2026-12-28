@@ -213,7 +213,7 @@ export type OptimStreamFeasibilityPolicy = {
     observations(): Iterable<{point: CandidateEncodingParameters; elapsedMs: number; durationSeconds: number}>
     remainingSeconds(key: string): number | undefined
     isPending(key: string): boolean
-    screening?: { gates: readonly PrimaryQualityGate[]; windowSeconds(): number | undefined; observations(): Iterable<{point: CandidateEncodingParameters; upperMean: number; upperP5: number; elapsedMs: number; durationSeconds: number}> }
+    screening?: { gates: readonly PrimaryQualityGate[]; highTierOnly?: boolean; windowSeconds(): number | undefined; observations(): Iterable<{point: CandidateEncodingParameters; upperMean: number; upperP5: number; elapsedMs: number; durationSeconds: number}> }
   }
   /** Actual matched same-family unresolved size brackets; only for ordinary first-admission coverage. */
   boundaryCoverageBrackets?: (rows:readonly MeasuredCandidate[])=>readonly MeasuredBoundaryCoverageBracket[]
@@ -720,7 +720,7 @@ export function screeningSurvivalTarget(upperMean:number,upperP5:number,gates:re
 type ScreeningAcquisition={survivalProbability:number;survivalPerSecond:number;logSurvivalProbability:number;logSurvivalPerSecond:number}
 type ScreeningEvidence=NonNullable<NonNullable<OptimStreamFeasibilityPolicy['tuningWindowCosts']>['screening']>
 
-/** In the pre-admission phase only, price a first-window examination using
+/** For unresolved admission, price a first-window examination using
  * the existing bounded quality and log-time hierarchical channels. */
 function* screeningAcquisitionSteps(candidates:readonly CandidateEncodingParameters[],screening:ScreeningEvidence,
   coordinate:(point:CandidateEncodingParameters)=>Coordinate,budget:OptimStreamTimeBudget|undefined,cache:OptimStreamPosteriorCache,
