@@ -34,7 +34,7 @@ export { OPTIMIZATION_QUALITY_PROFILES, type OptimizationQualityProfile } from '
 // Version 39 binds GPU sample encoding to the exact verified transformed reference.
 export const MEASUREMENT_VERSION = 39
 // Search 125 removes the retired GPU creative transform contract; CPU sample identities remain valid.
-export const OPTIMIZATION_SEARCH_VERSION = 130
+export const OPTIMIZATION_SEARCH_VERSION = 131
 export const OPTIMSTREAM_DEFAULT_SEARCH_BUDGET_MS = 5 * 60 * 1000
 /** Hard bound on expensive full-sample evaluations in each encoder/preset domain. */
 export const MAX_MEASURED_CANDIDATES_PER_PRESET = 5
@@ -891,7 +891,7 @@ type OptimStreamProbeDecision = {
     reason?: OptimStreamProbeDecision['reason']; allocation?: OptimStreamProbeDecision['lexicographicAllocation'] }>
   monotonicity?: ReturnType<typeof import('./OptimizationSolver').summarizeLocalMonotonicity>
   acquisitionScope?: { stage: 'hardware-seed' | 'hardware-preset' | 'control-contrast' | 'software-reserve' | 'unrestricted'; eligible: number; pending: number; retriedUnrestricted: boolean; retriedSeedDomain?: boolean; hardwarePresets?: { total: number; attempted: number; pendingUnattempted: number };
-    observationalCoverage?: { admittedHardwareLanes: number; observedHardwareLanes: number; pendingUnobservedLanes: number; selectedPending?: true };
+    observationalCoverage?: { admittedHardwareLanes: number; screenedHardwareLanes?: number; observedHardwareLanes: number; pendingUnobservedLanes: number; selectedPending?: true };
     controlContrast?: { stage: 'awaiting-coverage' | 'evaluated'; ready: number; deferred: number } }
 }
 
@@ -1008,12 +1008,15 @@ export async function nextOptimStreamProbeAsync(
   const sizeLowerBounds = options.sizeLowerBounds?.filter(row => activeKeys.has(candidateEncodingKey(row)))
   const budget = options.timeBudget && { ...options.timeBudget, remainingMs: Math.max(0, deadline - performance.now()) }
   const admittedHardwareLanes = new Set(explored.filter(point => point.gpuId !== undefined).map(candidateDepthLaneKey))
+  const screenedHardwareLanes = new Set((options.feasibilityPolicy?.tuningWindowCosts?.screening?.observations() ?? [])
+    .filter(row => row.point.gpuId !== undefined).map(row => candidateDepthLaneKey(row.point)))
   const observedHardwareLanes = new Set(comparable.filter(point => point.gpuId !== undefined).map(candidateDepthLaneKey))
-  const observationalCoverage = { admittedHardwareLanes: admittedHardwareLanes.size, observedHardwareLanes: observedHardwareLanes.size,
+  const observationalCoverage = { admittedHardwareLanes: admittedHardwareLanes.size, screenedHardwareLanes: screenedHardwareLanes.size,
+    observedHardwareLanes: observedHardwareLanes.size,
     pendingUnobservedLanes: new Set(pendingAdmitted.filter(point => point.gpuId !== undefined &&
       !observedHardwareLanes.has(candidateDepthLaneKey(point))).map(candidateDepthLaneKey)).size }
   const pendingLaneCoverage = new Set(pending.filter(point => point.gpuId !== undefined &&
-    !observedHardwareLanes.has(candidateDepthLaneKey(point))).map(candidateEncodingKey))
+    !screenedHardwareLanes.has(candidateDepthLaneKey(point)) && !observedHardwareLanes.has(candidateDepthLaneKey(point))).map(candidateEncodingKey))
   const timeAllowed = (point: CandidateEncodingParameters) => availableOptimStreamProbeMs(point, budget) > 0
   const choices = pending
   acquisitionScope = { stage: 'unrestricted', eligible: choices.length, pending: pending.length, retriedUnrestricted: false,

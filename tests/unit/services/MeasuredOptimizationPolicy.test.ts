@@ -5,6 +5,7 @@ import { CandidateMeasurementError } from '@main/services/transcoding/CandidateM
 import { applyMeasuredEncoderControl, isPresetCoverageSeed, verifiedOptimizationDevices, declaredCqDomain, hasDeclaredCqDomains } from '@main/services/transcoding/OptimizationEncoderPolicy'
 import { optimStreamGrainRankingBasis, rankAlternativeMeasuredFinalists, summarizeMeasuredOptimizationQualityChoices, matchesCurrentMeasurementCacheScope, MEASUREMENT_VERSION, OPTIMIZATION_SEARCH_VERSION } from '@main/services/MeasuredOptimizationPolicy'
 import { isComparableOptimStreamObservation } from '@main/services/OptimizationMetricBasis'
+import { selectedPanelPrimaryUpperBound } from '@main/services/transcoding/MeasuredSamplePlan'
 import { createOptimizationEngine, recordCompatibleConcurrentProbeTiming } from '@main/services/OptimizationEngine'
 import { createOptimizationSolver, optimizationSolverKinds, LexicographicOptimizationSolver, CurrentAdaptiveOptimizationSolver, ConstrainedParetoOptimizationSolver, HierarchicalFamilyOptimizationSolver } from '@main/services/OptimizationSolver'
 import { indexActiveOptimStreamSearchCatalogue, buildOptimStreamControlCatalogue, createOptimStreamControlVerification, bestInBudgetOptimStreamObservation, inBudgetOptimStreamTradeoffs, inBudgetOptimStreamChoices, buildMeasuredSearchCatalogue, nextOptimStreamProbeAsync, buildJointComparisonLadder, eligibleCalibrationSeeds, buildAvailableCandidateLadder, buildCandidateLadder, isCompleteCalibrationObservation, calibrationInventoryKey, candidateDeviceKey, candidateFamilyKey, candidateEncodingKey, buildValidatedCalibrationEntries, summarizeCalibrationCoverage, findLongestContinuousLowVmafRun, getImpossibleQualityReason, getNonDominatedMeasuredCandidates, isMeasuredCandidateValidForCalibration, meetsConfiguredQualityGate, isEligibleOptimStreamRecommendation, createOptimStreamRecommendationAdmission, optimStreamRecommendationTier, spaceSaverOutputLimit, SPACE_SAVER_MINIMUM_SAVINGS_FRACTION, isValidOptimizationCalibrationEntry, nextCandidateSearch, scopedCalibrationEntries, selectCalibrationRepresentatives, selectMeasuredCandidate, type CalibrationCandidateEvidence, type CandidateEncodingParameters, type MeasuredCandidate, type OptimizationCalibrationEntry, type OptimStreamProbeDecision } from '@main/services/MeasuredOptimizationPolicy'
@@ -315,6 +316,43 @@ describe('OptimStream search catalogue', () => {
     expect(result).toEqual(virgin)
     expect(receipts[0].terminalAcquisitionBound).toBeUndefined()
     expect(receipts[0].economicStop).toBeUndefined()
+  })
+
+  it('uses rejected SEARCH130 first-window survival without inventing price or comparable coverage', async () => {
+    const rejected:CandidateEncodingParameters={encoder:'qsv_h265',gpuId:'intel',preset:'veryfast',quality:6,measuredBitDepth:8}
+    const alternative:CandidateEncodingParameters={encoder:'nvenc_h265',gpuId:'nvidia',preset:'p1',quality:6,measuredBitDepth:8}
+    const other:CandidateEncodingParameters={encoder:'libaom_av1',preset:'4',quality:32,measuredBitDepth:8}
+    const values=[98.670335,87.341725,92.651837,87.864854,94.956335,86.539503,93.307361,86.759909,94.945802,87.44363,92.066929,85.019921,94.964238,86.073298,92.318237,87.184662,94.925827,85.74966,93.082589,87.126556,95.112411,88.387843,92.64443,94.774874]
+    const wallMs=[2402.225,2141.633,2151.392,2272.837,2357.387,2350.594,2166.119,1880.621,2374.287,1762.828]
+    const controls=[undefined,'qsv-lookahead-16','qsv-lookahead-16+qsv-adaptive-b-on','qsv-lookahead-16+qsv-rdo-on',
+      'qsv-lookahead-32','qsv-lookahead-32+qsv-adaptive-b-on','qsv-lookahead-32+qsv-rdo-on','qsv-adaptive-b-on','qsv-adaptive-b-on+qsv-rdo-on','qsv-rdo-on']
+    const encodeMs=[973.0699,923.1674,916.085,924.5515,992.8855,1128.5261,897.5355,741.8169,855.0545,730.956]
+    const rows:MeasuredCandidate[]=controls.map((measuredEncoderControl,i)=>({...rejected,measuredEncoderControl,outputBytes:2674360,
+      sampledDurationSeconds:1.001,encodingDurationMs:encodeMs[i],vmafMean:values.reduce((a,b)=>a+b,0)/values.length,vmafP5:85.74966,
+      cambiMean:6.906235125,incompleteMeasurement:true,qualityRejectedReason:'Selected tuning panel cannot reach any configured primary quality gate even with perfect remaining scores'}))
+    const attempted=new Set(rows.map(candidateEncodingKey))
+    const upper=selectedPanelPrimaryUpperBound([{sampleIndex:0,sampledDurationSeconds:1.001,vmafScores:values,screeningOnly:false}],[1.001,1.001,1.001],[.5,1,1/6])!
+    const gates=[{vmafMean:95,vmafP5:92},{vmafMean:93,vmafP5:88}]
+    expect(gates.every(g=>upper.vmafMean<g.vmafMean||upper.vmafP5<g.vmafP5)).toBe(true)
+    const qsvPending={...rejected,quality:6.5}
+    const decisions:OptimStreamProbeDecision[]=[]
+    const options={maximumOutputBytesPerSecond:1900000,timeBudget:{remainingMs:300000,enforceDispatchFit:true},onDecision:(value:OptimStreamProbeDecision)=>decisions.push(value),
+      feasibilityPolicy:{history:[],metricModel:'vmaf_v1.0.16_3d0h',recommendationQualityBasis:'primary-reference' as const,
+        recommendationAcquisition:true,primaryQualityGate:gates[0],recommendationTier:()=>undefined,recommendationSource:{sourceRate:2000000,retainedRate:100000},economics:{sourceDurationSeconds:180},
+        tuningWindowCosts:{observations:()=>rows.map((point,i)=>({point,elapsedMs:wallMs[i],durationSeconds:1.001})),remainingSeconds:()=>3.003,nextWindowSeconds:()=>undefined,isPending:()=>false,
+          screening:{gates,windowSeconds:()=>1.001,observations:()=>rows.map((point,i)=>({point,upperMean:upper.vmafMean,upperP5:upper.vmafP5,elapsedMs:wallMs[i],durationSeconds:1.001}))}}}}
+    const catalogue=[...rows,qsvPending,alternative,other]
+    const first=await nextOptimStreamProbeAsync(undefined,catalogue,rows,attempted,options)
+    const reversed=await nextOptimStreamProbeAsync(undefined,[...catalogue].reverse(),rows,attempted,options)
+    expect(first).toEqual(other)
+    expect(reversed).toEqual(first)
+    expect(decisions).toHaveLength(2)
+    for(const decision of decisions){
+      expect(decision.expectedProbeMs).toBeUndefined()
+      expect(decision.priority).toBeUndefined()
+      expect(decision.acquisitionScope?.observationalCoverage).toMatchObject({screenedHardwareLanes:1,observedHardwareLanes:0,selectedPending:true})
+      expect(decision.economicStop).toBeUndefined()
+    }
   })
 
   it('continues cold acquisition after every initial weighted-panel seed is definitively rejected', async () => {

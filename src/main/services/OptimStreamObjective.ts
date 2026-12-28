@@ -762,12 +762,22 @@ function* firstWindowEvidenceSteps(screening:ScreeningEvidence,
     groups.set(lane,group)
   }
   if(threshold===undefined)return
+  // Transfer the same title-lane prior to an unobserved conditional lane.
+  // This is a physical-survival diagnostic only; observed lanes still use
+  // their own fitted posterior below.
+  const globalPrior=titleLaneQualityPrior([...groups.values()].map(g=>g.map(row=>row.value)))
+  const globalLogSurvivalProbability=globalPrior&&[globalPrior.mean,globalPrior.sd].every(Number.isFinite)&&globalPrior.sd>=0
+    ? globalPrior.sd===0 ? (globalPrior.mean>=threshold!?0:-Infinity) : logNormalCdf((globalPrior.mean-threshold!)/globalPrior.sd)
+    : undefined
   const fits=new Map<string,HierarchicalFit>()
   return function* (point:CandidateEncodingParameters) {
     const known=seen.get(candidateEncodingKey(point))
     if(known!==undefined)return {logSurvivalProbability:known?0:-Infinity,observed:true}
     const lane=conditionalModelLaneKey(point),group=groups.get(lane)
-    if(!group)return
+    if(!group){
+      if(globalLogSurvivalProbability===undefined)return
+      return {logSurvivalProbability:globalLogSurvivalProbability,observed:false,conditionalTransfer:'global-title-lane-prior' as const}
+    }
     let fit=fits.get(lane)
     if(!fit){
       const prior=titleLaneQualityPrior([...groups].filter(([key])=>key!==lane).map(([,g])=>g.map(row=>row.value)))
@@ -1129,8 +1139,10 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
   let qualityForecasts = 0, qualityBlockers = 0, pricedRecommendationForecasts = 0
   let minimumRecommendationProbeSeconds = Infinity
   const concurrentDevicePrices = new Map<string | null, { gpuId: string | null; pending: number; priced: number; minimumCostSeconds?: number }>()
-  let bestReplacement: HierarchicalPrediction | undefined, bestTerminalBound: HierarchicalPrediction | undefined
-  let bestReplacementRate = 0, bestTerminalBoundLogRate = -Infinity
+  let bestReplacement: HierarchicalPrediction | undefined
+  type SurvivalNomination = { nomination: HierarchicalPrediction; logSurvivalProbability: number; candidateKey: string }
+  let pricedSurvival: SurvivalNomination | undefined, unpricedSurvival: SurvivalNomination | undefined
+  let bestReplacementRate = 0
   let qualityShadow: (() => ReturnType<typeof buildJointPayoffShadow>) | undefined
   let replacementShadow: (() => ReturnType<typeof buildJointPayoffShadow>) | undefined
   const economicValue = economic && (economic.bytesPerComputeSecond ?? observedComputeOpportunity(measured.map(row => row.point), history, cap))
@@ -1756,17 +1768,27 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
         }
       }
     }
-    if(terminalContract && firstWindowEvidence && admission && scope && nextActionSeconds!==undefined){
-      const headroom=Math.max(0,cap/scope.sourceRate-(terminalSelection!.bounds.at(-1)?.lower??0))
-      const quote=terminalAcquisitionCeiling(headroom,admission.logSurvivalProbability,nextActionSeconds,terminalEstimatedGain)
-      if(quote&&quote.logGainPerSecondUpper>bestTerminalBoundLogRate){
-        const choice=proposal()
-        bestTerminalBoundLogRate=quote.logGainPerSecondUpper
-        // The terminal ceiling is an optimistic bound, not an estimated gain.
-        // Keep it solely as unresolved decision evidence; dispatch selection
-        // must not treat the bound as a priced action.
-        bestTerminalBound={...choice,terminalAcquisitionBound:quote,
-          expectedProbeMs:nextActionSeconds*1000,prediction:choice.prediction&&{...choice.prediction,probeWallMs:nextActionSeconds*1000}}
+    if(terminalContract && firstWindowEvidence && admission && scope && Number.isFinite(admission.logSurvivalProbability)){
+      const logSurvivalProbability=admission.logSurvivalProbability
+      const expectedProbeMs=nextActionSeconds!==undefined&&nextActionSeconds>0&&Number.isFinite(nextActionSeconds*1000)
+        ? nextActionSeconds*1000 : undefined
+      const prior=expectedProbeMs===undefined?unpricedSurvival:pricedSurvival
+      const priorCost=prior?.nomination.expectedProbeMs
+      const tie=prior&&expectedProbeMs!==undefined&&priorCost!==undefined&&expectedProbeMs!==priorCost
+        ? expectedProbeMs<priorCost : prior!==undefined&&encodingKey<prior.candidateKey
+      if(!prior||logSurvivalProbability>prior.logSurvivalProbability||
+        logSurvivalProbability===prior.logSurvivalProbability&&tie){
+        let nomination:HierarchicalPrediction={point:candidate,coverageBootstrap:true}
+        if(nextActionSeconds!==undefined&&expectedProbeMs!==undefined){
+          const choice=proposal()
+          const headroom=Math.max(0,cap/scope.sourceRate-(terminalSelection!.bounds.at(-1)?.lower??0))
+          const quote=terminalAcquisitionCeiling(headroom,logSurvivalProbability,nextActionSeconds,terminalEstimatedGain)
+          nomination={...choice,coverageBootstrap:true,expectedProbeMs,terminalAcquisitionBound:quote,
+            prediction:choice.prediction&&{...choice.prediction,probeWallMs:expectedProbeMs}}
+        }
+        const selected={nomination,logSurvivalProbability,candidateKey:encodingKey}
+        if(expectedProbeMs===undefined)unpricedSurvival=selected
+        else pricedSurvival=selected
       }
     }
     if (lookaheadEntry) lookaheadEntry.proposal = proposal
@@ -2132,10 +2154,17 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
     // Terminal quality discovery has lexicographic priority when its joint
     // high-admission/meaningful-improvement quote is identified. A lower-role
     // replacement bound must not eclipse that supported quality action.
+    // Compare like timing support within each exact survival stratum. With
+    // mixed support an unknown cost cannot win or lose a cost comparison;
+    // use the stable identity between the two representatives.
+    const survivalChoice=(!pricedSurvival?unpricedSurvival:!unpricedSurvival?pricedSurvival:
+      pricedSurvival.logSurvivalProbability>unpricedSurvival.logSurvivalProbability||
+      pricedSurvival.logSurvivalProbability===unpricedSurvival.logSurvivalProbability&&
+        pricedSurvival.candidateKey<unpricedSurvival.candidateKey?pricedSurvival:unpricedSurvival)?.nomination
     let chosen = terminalActive && qualityChoice
-      ? qualityChoice : recommendationChoice ?? qualityChoice ?? bestQuality ?? best ?? fallback ?? bestTerminalBound
+      ? qualityChoice : recommendationChoice ?? qualityChoice ?? survivalChoice ?? bestQuality ?? best ?? fallback
     if (terminalActive && !recommendationChoice && !qualityChoice) {
-      const unresolved = bestTerminalBound ?? pendingCoverage ?? best ?? fallback ?? bestQuality
+      const unresolved = survivalChoice ?? best ?? fallback ?? bestQuality ?? pendingCoverage
       chosen = unresolved && { ...unresolved, gainPerSecond: undefined }
     }
     // If the gated numerical model has no positive priced action, keep the
@@ -2162,7 +2191,9 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
         value<action.vector[i]&&action.vector[i]-value>=margins[i])))
       .sort((a,b)=>a.candidateKey<b.candidateKey?-1:a.candidateKey>b.candidateKey?1:0)
     const pricedNomination=Number.isFinite(chosen?.gainPerSecond)&&chosen!.gainPerSecond!>0
-    const pendingChoice=pendingCoverage&&(!terminalActive||!pricedNomination&&!chosen?.terminalAcquisitionBound)&&(!chosen||candidateEncodingKey(chosen.point)!==candidateEncodingKey(pendingCoverage.point))?pendingCoverage:undefined
+    // Pending coverage is only a fallback; it must not outrank any supported
+    // nomination or the best unpriced log-survival nomination.
+    const pendingChoice=!chosen&&pendingCoverage?pendingCoverage:undefined
     if(pendingChoice||nondominated.length){
       type ColdAction = BoundaryNomination | {kind:'coverage-probe'|'probe';costSeconds?:number;gainPerSecond?:number;logGainPerSecond?:number}
       const coverage:ColdAction|undefined=pendingChoice?.expectedProbeMs!==undefined
