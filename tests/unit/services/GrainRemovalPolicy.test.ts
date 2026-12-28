@@ -50,6 +50,26 @@ describe('CPU wavelet grain removal', () => {
     expect(args[args.indexOf('-c:v') + 1]).toBe('hevc_nvenc')
     expect(TranscodeCommandFactory.buildMeasuredAdmissionTemplate(nvidia, source)).toEqual(args)
   })
+  it.runIf(process.platform === 'win32')('rebases a prepared QSV sample to its only video and preserves the original full-output mapping', () => {
+    const analysis:FileAnalysisResult={...source,video:{...source.video!,index:1,codec:'h264',pixelFormat:'yuv420p',bitDepth:8},
+      audioTracks:[{index:0,codec:'eac3',channels:6,isDefault:true,hasObjectAudio:false}],
+      subtitleTracks:[{index:2,codec:'subrip',isDefault:false,isForced:false}]}
+    const qsv:TranscodeOptions={...software,encoder:'qsv_h265',preset:'medium',useGpu:true,gpuId:'intel',
+      gpuDeviceSelector:{kind:'directx',vendorId:'8086',deviceId:'4680',index:0},measuredBitDepth:8}
+    const template=TranscodeCommandFactory.buildMeasuredCandidateTemplate(qsv,analysis,'.mkv')
+    const maps=(args:string[])=>args.flatMap((arg,i)=>arg==='-map'?[args[i+1]]:[])
+    expect(maps(template)).toEqual(['0:1','0:0','0:2','0:t?'])
+    const prepared=buildMeasuredCandidateArgs(template,'C:/original.mkv','sample.mkv',
+      {startSeconds:0,durationSeconds:1},{path:'C:/prepared/reference.mkv',appliedFilter:GRAIN_REMOVAL_FILTER})
+    expect(maps(prepared)).toEqual(['0:v:0'])
+    expect(prepared).not.toContain('-c:a')
+    expect(prepared).not.toContain('-c:s')
+    expect(prepared).not.toContain('-disposition:s:0')
+    expect(prepared).toContain('hevc_qsv')
+    expect(filter(prepared)).toBe('trim=duration=1,setpts=PTS-STARTPTS,format=nv12,hwupload')
+    expect(maps(template)).toEqual(['0:1','0:0','0:2','0:t?'])
+    expect(filter(template)).toContain(GRAIN_REMOVAL_FILTER)
+  })
   it('retains supported encoders and rejects unsupported source color domains', () => {
     for(const encoder of ['x265','nvenc_h265','qsv_h265']) expect(supportsGrainPolicyEncoder(encoder, 'remove')).toBe(true)
     expect(() => TranscodeCommandFactory.buildMeasuredCandidateTemplate(software, { ...source, video: { ...source.video!, hdrFormat: 'HDR10' } }, '.mkv')).toThrow(/SDR video/)

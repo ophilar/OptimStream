@@ -34,8 +34,19 @@ export function buildMeasuredCandidateArgs(template: string[], inputPath: string
   const args = template.map(arg => arg === '<input>' ? PathUtils.sanitizeAbsolutePath(preparedInput?.path ?? inputPath) : arg === '<output>' ? outputPath : arg)
   if (preparedInput && args.includes('-ss')) throw new Error('Prepared measured input template must not contain a seek')
   removeRetainedArtworkMapping(args)
-  for (let index = args.length - 1; index > 0; index--) {
-    if (args[index] === '0:t?' && args[index - 1] === '-map') args.splice(index - 1, 2)
+  // The verified prepared input contains a single video stream. Original
+  // stream indices belong to the source container, not the prepared clip.
+  const primaryMap = preparedInput ? args.indexOf('-map') : -1
+  if (preparedInput) {
+    if (primaryMap < 0 || !/^0:\d+$/.test(args[primaryMap + 1])) throw new Error('Prepared measured input requires a canonical primary video mapping')
+    args[primaryMap + 1] = '0:v:0'
+  }
+  for (let index = args.length - 2; index >= 0; index--) {
+    const flag = args[index]
+    if (flag === '-map' && (preparedInput ? index !== primaryMap : args[index + 1] === '0:t?') ||
+        preparedInput && /^-(?:c:[as](?::\d+)?|b:a(?::\d+)?|disposition:s(?::\d+)?)$/.test(flag)) {
+      args.splice(index, 2)
+    }
   }
   const inputIndex = args.indexOf('-i')
   if (!preparedInput) args.splice(inputIndex, 0, '-ss', String(window.startSeconds))
