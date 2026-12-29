@@ -58,8 +58,7 @@ export function createOptimizationTimeBudget(totalMs, { reserveFinalist = true, 
   const startedAt = performance.now()
   let reserveMs = reserveFinalist && !evidenceDrivenReserve ? finalistValidationReserveMs(totalMs) : 0
   const totalTimeout = AbortSignal.timeout(totalMs)
-  const combine = timeout => parentSignal && timeout ? AbortSignal.any([parentSignal, timeout]) : timeout ?? parentSignal
-  const validationSignal = combine(totalTimeout)
+  const validationSignal = parentSignal ? AbortSignal.any([parentSignal, totalTimeout]) : totalTimeout
   // Capture and unbounded paths retain their existing single deadline.
   let tuningController = enforceTuning && reserveFinalist ? new AbortController() : undefined
   let tuningTimeout = enforceTuning ? tuningController?.signal ?? totalTimeout : undefined
@@ -82,7 +81,6 @@ export function createOptimizationTimeBudget(totalMs, { reserveFinalist = true, 
   }
   if (tuningController) {
     searchSignal.addEventListener('abort', clear, { once: true })
-    validationSignal.addEventListener('abort', clear, { once: true })
     arm()
   }
   return {

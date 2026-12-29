@@ -46,10 +46,10 @@ export function createOptimizationDeviceScheduler(maxScoreCapacity = 1, scoringR
   type Pending = { gpuId: Lane; signal?: AbortSignal; start: () => void; cancel: () => void }
   const waiting: Pending[] = []
   const pump = () => {
+    let hostBlocked = false
     for (let index = 0; index < waiting.length;) {
       const job = waiting[index]
       if (job.signal?.aborted) { waiting.splice(index, 1); job.cancel(); continue }
-      const hostBlocked = job.gpuId === scoreLane && waiting.slice(0,index).some(row => row.gpuId === hostLane)
       const available = !scoringBatchLease && (job.gpuId === undefined ? active.size === 0 && activeScores === 0 :
         !active.has(undefined) && (job.gpuId === scoreLane
           ? !hostBlocked && !active.has(hostLane) && activeScores < scoreCapacity
@@ -57,6 +57,7 @@ export function createOptimizationDeviceScheduler(maxScoreCapacity = 1, scoringR
       if (!available) {
         // Do not starve a CPU-only probe by admitting more GPU work ahead of it.
         if (job.gpuId === undefined) break
+        if (job.gpuId === hostLane) hostBlocked = true
         index++
         continue
       }
