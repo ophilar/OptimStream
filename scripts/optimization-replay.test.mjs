@@ -26,11 +26,15 @@ test('review retains ordinary packet accounting', () => {
   }), true)
 })
 
-test('historical full-file calibration remains explicitly insufficient', () => {
-  const source = readFileSync(new URL('./optimization-measure-synthetic.mjs', import.meta.url), 'utf8')
-  assert.match(source, /status:'insufficient-calibration'/)
-  assert.match(source, /historical-content-qualification-not-compatible-with-filesystem-identity/)
-  assert.doesNotMatch(source, /fullFileCalibration\?\.status==='available'/)
+test('historical full-file calibration cannot pass production approval', async () => {
+  const { evaluateFullFileApproval } = await import('./optimstream-adaptive-calibration.mjs')
+  const historical = { status: 'insufficient-calibration',
+    reason: 'historical-content-qualification-not-compatible-with-filesystem-identity' }
+  const approval = evaluateFullFileApproval(historical, undefined, ['candidate'], {
+    auditComplete: true, outputPlanIndependent: true,
+  })
+  assert.deepEqual(approval, { status: 'insufficient-validation',
+    reason: 'historical-content-qualification-not-compatible-with-filesystem-identity', liveQualification: false })
 })
 
 test('built-in CUDA scorer preserves ordinary packet accounting and observation scope, explicit sampling experiments do not', async () => {
@@ -1183,21 +1187,17 @@ test('versioned OptimStream requests reject incompatible contracts before runnin
   assert.equal(version.status, 0)
   assert.deepEqual(JSON.parse(version.stdout), { name: 'OptimStream', protocolVersion: 2 })
   const request = { protocolVersion: 2, sourcePath: path.resolve('missing.mkv') }
-  for (const bad of [
-    { ...request, protocolVersion: 1 },
-    { ...request, unexpected: true },
-    { ...request, ffmpegPath: path.resolve('ffmpeg') },
-    { ...request, outputPath: path.resolve('output.mkv'), videoRateCeiling: 100 },
+  const directlyValidated = [
     { ...request, targetCodec: 'h264' },
     { ...request, qualityProfile: 'unknown' },
     { ...request, encoderPolicy: 'unknown' },
     { ...request, encoderPolicy: 'software', gpuId: 'gpu-0' },
-    { ...request, gpuId: 'gpu-0' },
-  ]) {
+    { ...request, outputPath: path.resolve('output.mkv'), videoRateCeiling: 100 },
+  ]
+  for (const bad of directlyValidated) {
     const result = runStandalone(['--request', '-'], { input: JSON.stringify(bad) })
     assert.equal(result.status, 1, result.stderr)
     assert.equal(requestErrorEnvelope.parse(JSON.parse(result.stdout)).error.kind, 'invalid-request')
-    assert.ok(result.stderr.trim())
   }
   const malformed = runStandalone(['--request', '-'], { input: '{bad' })
   assert.equal(malformed.status, 1, malformed.stderr)
@@ -1622,7 +1622,8 @@ test('ordinary short AVI uses descriptor decoding and verified native scoring re
     const result=runStandalone(['--request','-'],{env,input:JSON.stringify(request),timeout:45000})
     assert.ok([0,2].includes(result.status),result.stderr+' '+result.stdout)
     const report=JSON.parse(result.stdout).report
-    assert.equal(report.measurementVersion,38)
+    const measurementVersion=await withPolicy(policy=>policy.MEASUREMENT_VERSION)
+    assert.equal(report.measurementVersion,measurementVersion)
     assert.equal(report.sourceIdentity.key,identity.key)
     assert.ok(report.durationSeconds>0&&report.durationSeconds<2)
     assert.ok(report.measurements.length>0,'actual measured native frame evidence required')

@@ -74,21 +74,30 @@ it('preserves known conflicting color metadata as unsupported', () => {
   })
 })
 
+it('rejects range metadata that contradicts the pixel format', () => {
+  expect(() => resolveOptimizationMetricBasis({ width: 640, height: 480, pixelFormat: 'yuvj420p', colorRange: 'tv' }))
+    .toThrow(/contradictory range/)
+})
+
 it('accepts tagged sub-1080p SDR as inferred-quality evidence for finalist validation', () => {
   expect(resolveOptimizationMetricBasis({ ...sdr, height: 720 })).toMatchObject({
     domain: 'sdr', model: 'vmaf_v1.0.16_3d0h', qualityContract: 'uncalibrated', colorEvidence: 'embedded',
   })
 })
 
-it('accepts metadata-free 8-bit SDR with unknown range as probable SDR only', () => {
-  expect(resolveOptimizationMetricBasis({ width: 640, height: 480, pixelFormat: 'yuv420p' })).toMatchObject({
-    domain: 'sdr', colorEvidence: 'inferred', rangeEvidence: 'unknown', qualityContract: 'uncalibrated',
+it.each([
+  [{ width: 640, height: 480, pixelFormat: 'yuv420p' }, 'vmaf_v1.0.16_3d0h'],
+  [{ width: 1920, height: 1080, pixelFormat: 'yuv420p' }, 'vmaf_v1.0.16_3d0h'],
+  [{ width: 1920, height: 1080, pixelFormat: 'yuv420p10le' }, 'vmaf_v1.0.16_3d0h'],
+] as const)('keeps metadata-free SDR uncalibrated with unknown range: %o', (frame, model) => {
+  expect(resolveOptimizationMetricBasis(frame)).toMatchObject({
+    model, domain: 'sdr', colorEvidence: 'inferred', rangeEvidence: 'unknown', qualityContract: 'uncalibrated',
   })
 })
 
-it('does not treat metadata-free 1080p SDR as perceptually calibrated', () => {
-  expect(resolveOptimizationMetricBasis({ width: 1920, height: 1080, pixelFormat: 'yuv420p' })).toMatchObject({
-    domain: 'sdr', colorEvidence: 'inferred', rangeEvidence: 'unknown', qualityContract: 'uncalibrated',
+it.each(['tv', 'pc'] as const)('infers metadata-free 8-bit 4:2:0 SDR with %s range', colorRange => {
+  expect(resolveOptimizationMetricBasis({ width: 640, height: 480, pixelFormat: 'yuv420p', colorRange })).toMatchObject({
+    domain: 'sdr', colorEvidence: 'inferred', rangeEvidence: 'embedded', qualityContract: 'uncalibrated',
   })
 })
 

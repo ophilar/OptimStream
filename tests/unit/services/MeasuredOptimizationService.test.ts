@@ -53,9 +53,12 @@ it.skipIf(process.env.TOTALITY_FFMPEG_SMOKE !== '1' || process.platform !== 'win
       expect(observed.frameChecksums).toEqual(timing.frameChecksums)
       const assessment=await service.assessOutputQuality({sourcePath:source,outputPath:reference,outputDirectory:directory,
         durationMs:1000,samplePositions:[.5],qualityProfile:'balanced'},1)
-      expect(assessment).toMatchObject({frameCount:4,acceptanceEvaluated:false,publicationQualified:false})
-      expect(Number.isFinite(assessment.vmafMean)).toBe(true)
-      expect(Number.isFinite(assessment.vmafP5)).toBe(true)
+      expect(assessment).toMatchObject({frameCount:4,sampleCount:1,acceptanceEvaluated:false,publicationQualified:false,
+        metricBasis:{model:'vmaf_v1.0.16_3d0h',domain:'sdr',qualityContract:'uncalibrated'},
+        windows:[{startSeconds:0,durationSeconds:1,frames:4}]})
+      expect(assessment.vmafMean).toBeCloseTo(100,5)
+      expect(assessment.vmafP5).toBeCloseTo(100,5)
+      expect(assessment.cambiMean).toBeCloseTo(0.41626425,7)
       expect(assessment).not.toHaveProperty('pooledStructuralVmaf')
       // The same service and verified physical reference cache serve an enlarged
       // panel; only the newly added window may inspect/prepare source evidence.
@@ -933,12 +936,6 @@ describe('automatic decoded VMAF basis', () => {
   const hdr = { ...sdr, pixelFormat: 'yuv420p10le', colorTransfer: 'smpte2084',
     colorPrimaries: 'bt2020', colorSpace: 'bt2020nc' }
 
-  it('selects distinct SDR v1 and HDR models with explicit contracts', () => {
-    expect(resolveOptimizationMetricBasis(sdr)).toMatchObject({ model: 'vmaf_v1.0.16_3d0h', domain: 'sdr', qualityContract: 'uncalibrated', colorEvidence: 'embedded', rangeEvidence: 'embedded', vmafMaximum: 100 })
-    expect(resolveOptimizationMetricBasis({ ...sdr, pixelFormat: 'yuv420p10le' }).domain).toBe('sdr')
-    expect(resolveOptimizationMetricBasis(hdr)).toMatchObject({ model: 'hdr_vmaf_v1.1.8_3d0h', domain: 'hdr10', qualityContract: 'uncalibrated' })
-  })
-
   it('does not relabel an HDR reference/output mismatch as SDR', () => {
     const source = { frames: 2, timestamps: [0, .5], timestampPrecisionSeconds: .001,
       ...hdr, colorRange: 'tv' }
@@ -954,13 +951,6 @@ describe('automatic decoded VMAF basis', () => {
     expect(() => resolveOptimizationMetricBasis({ ...hdr, pixelFormat: 'yuv420p' })).toThrow('outside the SDR')
     expect(() => resolveOptimizationMetricBasis({ ...hdr, colorTransfer: 'arib-std-b67' })).toThrow()
     expect(() => resolveOptimizationMetricBasis({ ...hdr, unsupportedHdrMetadata: true })).toThrow('Dolby Vision')
-  })
-
-  it('accepts metadata-free 10-bit SDR and preserves unknown range evidence', () => {
-    const metadataFree10Bit = { ...sdr, pixelFormat: 'yuv420p10le', colorTransfer: undefined,
-      colorPrimaries: undefined, colorSpace: undefined, colorRange: undefined }
-    expect(resolveOptimizationMetricBasis(metadataFree10Bit)).toMatchObject({
-      domain: 'sdr', colorEvidence: 'inferred', rangeEvidence: 'unknown' })
   })
 
   it('accepts partial BT.709 metadata without changing decoded evidence', () => {
@@ -1034,14 +1024,6 @@ describe('SDR classification evidence', () => {
     expect(() => verifyReferenceBoundScoredOutput(reference, { ...reference, colorRange: 'tv' }, basis)).not.toThrow()
   })
 
-  it('infers metadata-free 8-bit 4:2:0 SDR for both legal ranges', () => {
-    for (const colorRange of ['tv', 'pc']) {
-      expect(resolveOptimizationMetricBasis({ width: 640, height: 480, pixelFormat: 'yuv420p', colorRange })).toMatchObject({
-        domain: 'sdr', colorEvidence: 'inferred', qualityContract: 'uncalibrated',
-      })
-    }
-  })
-
   it('uses FFmpeg full-range layout evidence without accepting limited or contradictory output', () => {
     const source = { frames: 2, timestamps: [0, .5], timestampPrecisionSeconds: .001,
       width: 640, height: 480, pixelFormat: 'yuvj420p', colorRange: 'pc' }
@@ -1055,20 +1037,6 @@ describe('SDR classification evidence', () => {
     expect(() => resolveOptimizationMetricBasis({ ...source, colorRange: 'tv' })).toThrow(/contradictory range/)
   })
 
-  it('does not treat metadata-free 1080p SDR as perceptually calibrated', () => {
-    expect(resolveOptimizationMetricBasis({ width: 1920, height: 1080, pixelFormat: 'yuv420p' })).toMatchObject({
-      domain: 'sdr', colorEvidence: 'inferred', rangeEvidence: 'unknown', qualityContract: 'uncalibrated',
-    })
-  })
-
-  it('rejects unsupported HLG transfer', () => {
-    const colorTransfer = 'arib-std-b67'
-    expect(() => resolveOptimizationMetricBasis({ width: 1920, height: 1080, pixelFormat: 'yuv420p10le', colorRange: 'tv', colorTransfer, colorPrimaries: 'bt2020', colorSpace: 'bt2020nc' })).toThrow('outside the SDR')
-  })
-
-  it('rejects contradictory color metadata', () => {
-    expect(() => resolveOptimizationMetricBasis({ width: 1920, height: 1080, pixelFormat: 'yuv420p', colorRange: 'tv', colorTransfer: 'bt709', colorPrimaries: 'bt2020', colorSpace: 'bt709' })).toThrow('Contradictory')
-  })
 })
 it('refuses incomplete or non-finite timestamp evidence even when declared frame counts match', () => {
   const source = { frames: 2, timestamps: [0, .25], timestampPrecisionSeconds: .001 }
@@ -1077,7 +1045,8 @@ it('refuses incomplete or non-finite timestamp evidence even when declared frame
   expect(() => verifySampleFrameAlignment(source, { ...source, timestampPrecisionSeconds: Number.NaN })).toThrow(/timestamp evidence/)
 })
 
-it('keeps displayed and grain-disabled VMAF diagnostics separate from acceptance', async () => {
+it('checks AV1 branch sequencing with injected decoder and score receipts (unit fixtures only)', async () => {
+  // Fabricated AV1 protocol receipts cover branch ordering and input flags; these are not native scoring or decoder qualification.
   const directory = await mkdtemp(resolve(tmpdir(), 'optimstream-grain-vmaf-'))
   const video = { ...measuredVideo }
   const run = vi.fn(async (_binary: string, _args: string[]) => [0, 1].map(frame =>
@@ -1123,7 +1092,7 @@ it('keeps displayed and grain-disabled VMAF diagnostics separate from acceptance
   } finally { await rm(directory, { recursive: true, force: true }) }
 })
 
-it('counts only explicit native AV1 grain side data and requires decoded-frame checksums', () => {
+it('parses native AV1 grain side data receipts and requires decoded-frame checksums', () => {
   const first = '[Parsed_showinfo_0] n: 0 pts: 0 checksum:abcd1234'
   const second = '[Parsed_showinfo_0] n: 1 pts: 42 checksum:1234ABCD'
   const grain = '[Parsed_showinfo_0] side data - Film grain parameters: type av1; seed=123'
@@ -1135,7 +1104,7 @@ it('counts only explicit native AV1 grain side data and requires decoded-frame c
   expect(() => inspectGrainShowinfo([grain, grain, grain].join('\n'), [first, second])).toThrow('ambiguous')
 })
 
-it('rejects unproved native reference and overlapping assessment windows before scoring or publication', async () => {
+it('rejects unavailable reference and overlapping windows before scoring or publication gates', async () => {
   const directory = await mkdtemp(resolve(tmpdir(), 'optimstream-output-assessment-'))
   const video = { ...measuredVideo }
   const service = new MeasuredOptimizationService({ getFFmpegPath: () => 'ffmpeg' }, { run: async () => '' })
@@ -1204,44 +1173,35 @@ it('binds retained review samples to the exact prepared source control and frame
   }
 })
 
-it('measures symmetric filtered structure for a non-AV1 encode without inventing synthesis evidence', async () => {
+it.skipIf(process.env.TOTALITY_FFMPEG_SMOKE !== '1')('scores a generated clip through the native symmetric grain diagnostic route', async () => {
   const directory = await mkdtemp(resolve(tmpdir(), 'optimstream-structural-vmaf-'))
-  const video = { ...measuredVideo }
-  const run = vi.fn(async (_binary: string, _args: string[]) => [0, 1].map(frame =>
-    [`frame:${frame} pts:${frame}`, 'lavfi.psnr.mse.y=4', 'lavfi.psnr.mse.u=0', 'lavfi.psnr.mse.v=1'].join('\n')).join('\n'))
-  const service = new MeasuredOptimizationService({ getFFmpegPath: () => 'ffmpeg' }, { run })
-  const internal = service as unknown as {
-    getFilterListing: () => Promise<string>
-    inspectWindow: (...args: unknown[]) => Promise<typeof video>
-    measureFrameMetrics: (...args: unknown[]) => Promise<{ vmafScores: number[]; cambiScores: number[] }>
-  }
-  vi.spyOn(internal, 'getFilterListing').mockResolvedValue(' ... libvmaf VV->V\n T.. vaguedenoiser V->V\n ... psnr VV->V\n ... metadata V->V')
-  const inspect = vi.spyOn(internal, 'inspectWindow').mockResolvedValue(video)
-  const score = vi.spyOn(internal, 'measureFrameMetrics').mockResolvedValue({ vmafScores: [98, 100], cambiScores: [1, 2] })
   try {
-    const result = await service.compareGrainVmaf('ffmpeg', 'source.mkv', 'hevc.mkv', directory, 0, undefined, false)
-    expect(result.evidenceKind).toBe('grain-vmaf-diagnostic')
-    expect(result.acceptanceEvaluated).toBe(false)
-    expect(result.grainEvidence).toBeUndefined()
+    const runner = new ChildProcessMeasurementRunner()
+    const source = resolve(directory, 'source.mkv'), distorted = resolve(directory, 'distorted.mkv'), shifted = resolve(directory, 'shifted.mkv')
+    await runner.run('ffmpeg', ['-v','error','-f','lavfi','-i',
+      'testsrc2=size=320x240:rate=4:duration=1,format=yuv420p,setparams=range=limited:color_primaries=bt709:color_trc=bt709:colorspace=bt709',
+      '-c:v','ffv1','-threads','1',source])
+    await runner.run('ffmpeg', ['-v','error','-i',source,'-c:v','libx264','-crf','30','-threads','1',distorted])
+    const service = new MeasuredOptimizationService({ getFFmpegPath: () => 'ffmpeg' }, runner,
+      { frameMetricScorer: new FfmpegFrameMetricScorer(runner) })
+    const result = await service.compareGrainVmaf('ffmpeg', source, distorted, directory, 0, undefined, false, 1)
+    expect(result).toMatchObject({ evidenceKind:'grain-vmaf-diagnostic',frames:4,acceptanceEvaluated:false,
+      metricBasis:{model:'vmaf_v1.0.16_3d0h',domain:'sdr',qualityContract:'uncalibrated',
+        viewingGeometry:{sourceWidth:320,sourceHeight:240,width:1440,height:1080,displayWidth:1920,displayHeight:1080,
+          sarNumerator:1,sarDenominator:1,transform:'active-picture-fit'}},
+      scorer:{model:'vmaf_v1.0.16_3d0h',preprocessing:'format=yuv420p10le'},
+      residualEnergy:{estimator:'ffmpeg-psnr-native-plane-mse'} })
+    expect(result.scores.map(row => row.comparison)).toEqual([
+      'displayed-vs-original','displayed-vs-denoised-reference','denoised-vs-denoised',
+    ])
+    expect(result.scores.every(row => Number.isFinite(row.vmafMean) && Number.isFinite(row.vmafP5) &&
+      Number.isFinite(row.cambiMean))).toBe(true)
     expect(result.residualEnergy.synthesized).toBeUndefined()
-    expect(result.scores.map(row => row.comparison)).toEqual(['displayed-vs-original', 'displayed-vs-denoised-reference', 'denoised-vs-denoised'])
-    expect(score.mock.calls[2].slice(12)).toEqual([[], GRAIN_REMOVAL_FILTER])
-    expect(inspect.mock.calls.map(args => args[4])).toEqual([undefined, GRAIN_REMOVAL_FILTER, undefined, GRAIN_REMOVAL_FILTER])
-    expect(run).toHaveBeenCalledTimes(2)
-    const lowResolution = { ...video, width: 640, height: 480 }
-    inspect.mockResolvedValue(lowResolution)
-    const low = await service.compareGrainVmaf('ffmpeg', 'source.mkv', 'hevc.mkv', directory, 0, undefined, false)
-    expect(low.metricBasis.qualityContract).toBe('uncalibrated')
-    expect(low.acceptanceEvaluated).toBe(false)
-    expect(low.scorer).toMatchObject({ model: 'vmaf_v1.0.16_3d0h', preprocessing: 'format=yuv420p10le' })
-    inspect.mockReset().mockResolvedValueOnce(video).mockResolvedValueOnce(video).mockResolvedValueOnce(video)
-      .mockResolvedValueOnce({ ...video, timestamps: [0, 0.75] })
-    score.mockClear()
-    await expect(service.compareGrainVmaf('ffmpeg', 'source.mkv', 'hevc.mkv', directory, 0, undefined, false))
-      .rejects.toThrow('frame timing')
-    expect(score).not.toHaveBeenCalled()
+    await runner.run('ffmpeg', ['-v','error','-i',source,'-frames:v','3','-c:v','ffv1','-threads','1',shifted])
+    await expect(service.compareGrainVmaf('ffmpeg', source, shifted, directory, 0, undefined, false, 1))
+      .rejects.toThrow('frame count')
   } finally { await rm(directory, { recursive: true, force: true }) }
-})
+}, 60_000)
 
 it('pools disjoint grain windows by frame count and retains the worst window percentile', async () => {
   const service = new MeasuredOptimizationService({ getFFmpegPath: () => 'ffmpeg' }, { run: async () => '' })
@@ -1288,7 +1248,7 @@ it('distinguishes observed AV1 synthesis from no observed pixel change and rejec
 })
 
 
-it('verifies actual output against the approved finalist on matched scenes without a calibration threshold', async () => {
+it('applies finalist review gates to injected output assessment receipts', async () => {
   const error = vi.fn()
   const log = { debug: vi.fn(), info: vi.fn(), error }
   const service = new MeasuredOptimizationService({ getFFmpegPath: () => 'ffmpeg', log }, { run: async () => '' })
@@ -1370,7 +1330,7 @@ it('verifies actual output against the approved finalist on matched scenes witho
   await expect(contractFailure).rejects.toThrow('scoring contract mismatch')
 })
 
-it('replaces the fixed comparison only with calibrated, complete and adequate whole-file evidence', async () => {
+it('applies calibrated comparison gates to injected assessment receipts', async () => {
   const service = new MeasuredOptimizationService({ getFFmpegPath: () => 'ffmpeg' }, { run: async () => '' })
   const basis = { model:'vmaf_v1.0.16_3d0h',domain:'sdr',vmafMaximum:100,qualityContract:'uncalibrated',
     colorEvidence:'embedded',rangeEvidence:'embedded' } as const
@@ -1808,7 +1768,7 @@ it('preserves the ordinary media cap and error tail when native diagnostics stre
   expect(chunks).toBeGreaterThan(5 * 1024 * 1024)
 })
 
-it('checks exact configured VMAFx decoder listing without implying bitstream qualification', async () => {
+it('parses decoder listing fixtures without implying native decoder availability or bitstream qualification', async () => {
   const { parseFfmpegVideoDecoderCodecs, requireFfmpegVideoDecoders } = await import('@main/services/transcoding/FfmpegFilterCapabilities')
   const hevcOnly = 'Decoders:\n V..... hevc HEVC (High Efficiency Video Coding)\n A..... av1 Audio decoy\n'
   const mixed = hevcOnly + ' V....D libdav1d dav1d AV1 decoder (codec av1)\n'
@@ -1834,6 +1794,15 @@ it('checks exact configured VMAFx decoder listing without implying bitstream qua
     ['configured-scorer', ['-hide_banner', '-decoders'], signal],
   ])
 })
+
+it.skipIf(!process.env.OPTIMSTREAM_VMAFX_FFMPEG || process.env.OPTIMSTREAM_VMAFX_BACKEND !== 'cuda')
+  ('checks decoder availability from the configured native VMAFx binary', async () => {
+    const { NATIVE_SCORING_REFERENCE_CODEC } = await import('@main/services/MeasuredOptimizationService')
+    const runner = new ChildProcessMeasurementRunner()
+    const scorer = new VmafxFrameMetricScorer(runner, 'cuda', process.env.OPTIMSTREAM_VMAFX_FFMPEG!)
+    await expect(scorer.requireVideoDecoders('ffmpeg', [NATIVE_SCORING_REFERENCE_CODEC, 'hevc', 'av1'],
+      new AbortController().signal)).resolves.toBeUndefined()
+  })
 
 
 it('uses one no-padding SDR active geometry and leaves native HDR model conversion intact',()=>{
