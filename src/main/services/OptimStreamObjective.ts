@@ -195,6 +195,8 @@ export type OptimStreamRecommendationPhase = {
   }
 }
 export type OptimStreamFeasibilityPolicy = {
+  /** Coordinator permits one timing-only observation before priced work resumes. */
+  allowBoundedUnknownObservation?: boolean
   /** Explicit deactivation switch for shadow mode. Production supplies false. */
   activateStopping?: boolean
   /** Explicit current scoring model, including on a cold start. */
@@ -738,6 +740,8 @@ function* learnedHierarchicalChannel(rows: HierarchicalRow[], channel: 'rate' | 
 
 type HierarchicalPrediction = { point: CandidateEncodingParameters; gainPerSecond?: number; terminalAcquisitionBound?: TerminalAcquisitionBound;
   completionProbability?: number; expectedProbeMs?: number; prediction?: OptimStreamProbePrediction;
+  boundedUnknownTiming?: { protectedAction: { kind: 'probe'; candidateKey: string; costSeconds: number; gainPerSecond?: number;
+    logGainPerSecond?: number; qualityGainPerSecond?: QualityAnchorValue } }
   coverageBootstrap?: true;
   coldUnpricedAlternativeCount?: 2;
   exploration?: { candidatesEvaluated: number; positiveGainFraction: number; largestExpectedGainPerSecond: number | null } }
@@ -1851,12 +1855,14 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
     // until coverage and pricing determine the active phase.
     // A later quality winner takes priority. Otherwise the priced anchored
     // replacement precedes survival even when coverage remains incomplete.
-    if(firstWindowEvidence && scope && bestQualityGainPerSecond===undefined &&
-      !(highTierAnchor && bestReplacement && pricedRecommendationForecasts>0)){
+    const pricedRecommendationSupersedesSurvival=Boolean(highTierAnchor&&bestReplacement&&pricedRecommendationForecasts>0)
+    const pricedWinner=bestQualityGainPerSecond!==undefined||pricedRecommendationSupersedesSurvival
+    const expectedProbeMs=nextActionSeconds!==undefined&&nextActionSeconds>0&&Number.isFinite(nextActionSeconds*1000)
+      ? nextActionSeconds*1000 : undefined
+    if(firstWindowEvidence && scope &&
+      (!pricedWinner||policy.allowBoundedUnknownObservation===true&&expectedProbeMs===undefined)){
       let x:SourceCoordinate|undefined
       const screeningCoordinate=()=>x??=current(candidate)
-      const expectedProbeMs=nextActionSeconds!==undefined&&nextActionSeconds>0&&Number.isFinite(nextActionSeconds*1000)
-        ? nextActionSeconds*1000 : undefined
       for(const channel of firstWindowEvidence.channels){
         const survival=yield* channel.predict(encodingKey,key,screeningCoordinate)
         if(survival===undefined||!Number.isFinite(survival))continue
@@ -2300,22 +2306,31 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
     // Pending coverage is only a fallback; it must not outrank any supported
     // nomination or the best unpriced log-survival nomination.
     const pendingChoice=!chosen&&pendingCoverage?pendingCoverage:undefined
-    if(pendingChoice||nondominated.length){
-      type ColdAction = BoundaryNomination | {kind:'coverage-probe'|'probe';costSeconds?:number;gainPerSecond?:number;logGainPerSecond?:number;qualityGainPerSecond?:QualityAnchorValue}
+    const unresolvedPrediction=unpricedSurvival?.nomination
+    const unresolvedTiming=policy.allowBoundedUnknownObservation===true&&policy.tuningWindowCosts&&Number.isFinite(decisionDeadline)&&
+      unresolvedPrediction&&unresolvedPrediction.expectedProbeMs===undefined&&unresolvedPrediction.point
+        ?{kind:'unresolved-timing' as const,candidateKey:candidateEncodingKey(unresolvedPrediction.point)}:undefined
+    if(pendingChoice||nondominated.length||pricedNomination&&unresolvedTiming){
+      type ColdAction = BoundaryNomination | {kind:'coverage-probe'|'probe';candidateKey?:string;costSeconds?:number;gainPerSecond?:number;logGainPerSecond?:number;qualityGainPerSecond?:QualityAnchorValue}
       const coverage:ColdAction|undefined=pendingChoice?.expectedProbeMs!==undefined
         ?{kind:'coverage-probe',costSeconds:pendingChoice.expectedProbeMs/1000}:undefined
       const priced:ColdAction|undefined=chosen&&pricedNomination&&Number.isFinite(chosen.expectedProbeMs)&&chosen.expectedProbeMs!>0
-        ?{kind:'probe',costSeconds:chosen.expectedProbeMs!/1000,gainPerSecond:chosen.gainPerSecond,
+        ?{kind:'probe',candidateKey:candidateEncodingKey(chosen.point),costSeconds:chosen.expectedProbeMs!/1000,gainPerSecond:chosen.gainPerSecond,
           ...(terminalQualityPhase&&chosenQualityRate?{qualityGainPerSecond:chosenQualityRate}:{})}:undefined
       const ordinary=priced??(firstAdmissibleDiscovery&&chosen&&Number.isFinite(chosen.expectedProbeMs)&&chosen.expectedProbeMs!>0
-        ?{kind:'probe' as const,costSeconds:chosen.expectedProbeMs!/1000}:undefined)
+        ?{kind:'probe' as const,candidateKey:candidateEncodingKey(chosen.point),costSeconds:chosen.expectedProbeMs!/1000}:undefined)
       const selected=selectRecommendationAction<ColdAction>({probe:ordinary,cold:[...nondominated,...(coverage?[coverage]:[])],
+        ...(unresolvedTiming?{unresolvedTiming,allowUnpricedObservation:true}:{}),
         ...(terminalQualityPhase?{phase:'quality-discovery' as const}:{}),
         remainingSeconds:Math.max(0,(decisionDeadline-performance.now())/1000)})
       if(selected?.kind==='boundary-probe'){
         const {kind,proposal,...quote}=selected
         selectedBoundary=quote
         chosen=proposal
+      }else if(selected?.kind==='unresolved-timing'&&unresolvedPrediction?.point){
+        chosen={...unresolvedPrediction,boundedUnknownTiming:{
+          protectedAction:selected.protectedAction as NonNullable<HierarchicalPrediction['boundedUnknownTiming']>['protectedAction'],
+        }}
       }else if(coverage&&selected===coverage)chosen=pendingChoice
     }
     const fullProbeDomain = candidateKeys.size === forecastPoints.length &&

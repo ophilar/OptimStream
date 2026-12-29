@@ -34,7 +34,7 @@ export { OPTIMIZATION_QUALITY_PROFILES, type OptimizationQualityProfile } from '
 // Version 39 binds GPU sample encoding to the exact verified transformed reference.
 export const MEASUREMENT_VERSION = 39
 // Search 137 restores quality-first discovery followed by equal-axis recommendation search; physical measurement is unchanged.
-export const OPTIMIZATION_SEARCH_VERSION = 139
+export const OPTIMIZATION_SEARCH_VERSION = 140
 export const OPTIMSTREAM_DEFAULT_SEARCH_BUDGET_MS = 5 * 60 * 1000
 /** Hard bound on expensive full-sample evaluations in each encoder/preset domain. */
 export const MAX_MEASURED_CANDIDATES_PER_PRESET = 5
@@ -873,6 +873,9 @@ type OptimStreamProbeDecision = {
   expectedProbeMs?: number
   terminalAcquisitionBound?: TerminalAcquisitionBound
   coldUnpricedAlternativeCount?: 2
+  boundedUnknownTiming?: { protectedAction: { kind: 'probe'; candidateKey: string; costSeconds: number; gainPerSecond?: number;
+    logGainPerSecond?: number; qualityGainPerSecond?: import('./OptimStreamRecommendationSet.mjs').QualityAnchorValue } }
+  unresolvedObservationAllowanceMs?: number
   prediction?: OptimStreamProbePrediction
   calibratedOptimalityGapUpperBound?: number
   optimalityGapTolerance?: number
@@ -947,7 +950,8 @@ export async function nextOptimStreamProbeAsync(
   let recommendationPhase: OptimStreamRecommendationPhase | undefined
   let acquisitionScope: OptimStreamProbeDecision['acquisitionScope']
   const choose = (reason: OptimStreamProbeDecision['reason'], point?: CandidateEncodingParameters,
-    model?: { gainPerSecond?: number; completionProbability?: number; expectedProbeMs?: number; terminalAcquisitionBound?: TerminalAcquisitionBound; coldUnpricedAlternativeCount?: 2; prediction?: OptimStreamProbePrediction; exploration?: OptimStreamProbeDecision['exploration'] }) => {
+    model?: { gainPerSecond?: number; completionProbability?: number; expectedProbeMs?: number; terminalAcquisitionBound?: TerminalAcquisitionBound; coldUnpricedAlternativeCount?: 2;
+      boundedUnknownTiming?: OptimStreamProbeDecision['boundedUnknownTiming']; prediction?: OptimStreamProbePrediction; exploration?: OptimStreamProbeDecision['exploration'] }) => {
     const totalMs = performance.now() - selectionStartedAt
     const objectiveMs = objectiveStartedAt === undefined ? 0 : performance.now() - objectiveStartedAt
     options.onDecision?.({ reason, point, pending: pending.length, observations: observations.length,
@@ -955,6 +959,7 @@ export async function nextOptimStreamProbeAsync(
       priority: model?.gainPerSecond, completionProbability: model?.completionProbability, expectedProbeMs: model?.expectedProbeMs,
       terminalAcquisitionBound: model?.terminalAcquisitionBound,
       coldUnpricedAlternativeCount: model?.coldUnpricedAlternativeCount,
+      boundedUnknownTiming: model?.boundedUnknownTiming,
       prediction: model?.prediction, exploration: model?.exploration, economicAssessment, recommendationPhase, acquisitionScope, ...(reason === 'objective-economic-stop' ? { economicStop } : {}),
       ...(reason === 'objective-certified-gap' ? {
         calibratedOptimalityGapUpperBound: calibratedGap,

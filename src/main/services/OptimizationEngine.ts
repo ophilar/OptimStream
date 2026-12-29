@@ -246,7 +246,7 @@ export interface OptimizationEngineRun {
   measure: (point: CandidateEncodingParameters, dispatchStartedAt: number, dispatchDecision?: Parameters<NonNullable<OptimStreamProbeOptions['onDecision']>>[0], actionSignal?: AbortSignal, localTimeout?: AbortSignal) => Promise<void | { reusedWindowCount: number; partialTuning?: true }>
   /** One alternative measurement action, or an explicit end to tuning without a whole-domain stopping claim. */
   refineBeforeProbe?: (decision: Parameters<NonNullable<OptimStreamProbeOptions['onDecision']>>[0] | undefined,
-    probeNomination: { points: readonly CandidateEncodingParameters[]; scoreCapacity: number; dispatchEstimates: readonly (number | undefined)[] }) => Promise<boolean | MixedProbeCompanion | 'defer-to-finalists' | 'unresolved-action-selection'>
+    probeNomination: { points: readonly CandidateEncodingParameters[]; scoreCapacity: number; dispatchEstimates: readonly (number | undefined)[] }) => Promise<boolean | MixedProbeCompanion | 'defer-to-finalists' | 'unresolved-action-selection' | 'reselect-probe'>
   /** Whole-action-domain economic receipt from the current decision epoch. */
   jointEconomicStop?: () => NonNullable<Parameters<NonNullable<OptimStreamProbeOptions['onDecision']>>[0]['economicStop']> | undefined
   initialConcurrentBatchCosts?: ReadonlyMap<string, readonly { elapsedMs: number; predictedMaxMs: number; scoreCapacity: number }[]>
@@ -285,6 +285,7 @@ export function createOptimizationEngine(deadline: number | (() => number), solv
   let previousLookahead: { candidates: number; fantasies: number; wallMs: number } | undefined
   const observedResiduals: OptimStreamForecastResiduals = { logRate: 0, p5: 0, mean: 0, logCambi: 0 }
   const dispatchDeferred = new Set<string>()
+  let boundedUnknownObservationAttempted = false
   // Partial tuning may re-enter the same coordinate. Keep only measured,
   // non-overlapping action time until the candidate resolves; never price an
   // unresolved prefix as zero or charge the same prefix twice.
@@ -357,6 +358,7 @@ export function createOptimizationEngine(deadline: number | (() => number), solv
           posteriorCache,
           feasibilityPolicy: context.probeOptions?.feasibilityPolicy?.economics ? {
             ...context.probeOptions.feasibilityPolicy,
+            allowBoundedUnknownObservation: !boundedUnknownObservationAttempted,
             ...(solver.kind === 'anchored-replacement-experimental' ? { marginalUtilityReceipts, liveObservationOrder } : {}),
             ...(context.probeOptions.feasibilityPolicy.concurrentAcquisition ? { concurrentAcquisition: true } : {}),
             economics: { ...context.probeOptions.feasibilityPolicy.economics, observedResiduals: { ...observedResiduals }, observedForecasts,
@@ -501,7 +503,13 @@ export function createOptimizationEngine(deadline: number | (() => number), solv
                 !admission.hasMeasurementSlot(maximumCandidates - 1),
               probeWallMs, warmStarts, stratifiedExploration: options.stratifiedExploration,
               sizeLowerBounds: options.sizeLowerBounds, feasibilityPolicy, onDecision: decision => {
-                latestDecision = { ...decision, concurrentPricing: summarizeConcurrentActionDomain(
+                const bounded=decision.boundedUnknownTiming
+                const protectedCostMs=bounded ? bounded.protectedAction.costSeconds*1000 : undefined
+                const allowanceRemaining=currentDeadline()-performance.now()
+                const unresolvedObservationAllowanceMs=!boundedUnknownObservationAttempted&&protectedCostMs!==undefined&&Number.isFinite(allowanceRemaining)&&
+                  allowanceRemaining>protectedCostMs
+                    ?maxMinUnresolvedActionAllowance(Math.max(0,allowanceRemaining-protectedCostMs),2):undefined
+                latestDecision = { ...decision, ...(unresolvedObservationAllowanceMs===undefined?{}:{unresolvedObservationAllowanceMs}), concurrentPricing: summarizeConcurrentActionDomain(
                   decision.recommendationPhase?.probePricing?.devices, batchCosts,
                   options.deviceScheduler?.maxScoreCapacity ?? 1, concurrent,false,pipelinedPairs) }
                 options.onDecision?.(latestDecision)
@@ -521,6 +529,11 @@ export function createOptimizationEngine(deadline: number | (() => number), solv
           const alternative=solver.kind==='anchored-replacement-experimental'&&options.refineBeforeProbe?
             await options.refineBeforeProbe(latestDecision,{points:dispatchPoints,scoreCapacity:nextScoreCapacity,
               dispatchEstimates:dispatchPoints.map(point=>batchDecisions.get(candidateEncodingKey(point))?.estimateMs)}):false
+          if (alternative === 'reselect-probe') {
+            if (boundedUnknownObservationAttempted) return []
+            boundedUnknownObservationAttempted = true
+            continue
+          }
           if(typeof alternative==='object'){
             if(!concurrent||!proposed[0]||alternative.probeKey!==candidateEncodingKey(proposed[0]))
               throw new Error('Mixed action lost its admitted probe nomination')
@@ -579,11 +592,32 @@ export function createOptimizationEngine(deadline: number | (() => number), solv
             options.onDispatchBlocked?.(point, block, remainingMs, estimate)
             return
           }
+          const boundedUnknown=(receipt?.decision as {boundedUnknownTiming?:{protectedAction:{kind:'probe';candidateKey:string;costSeconds:number}}}|undefined)?.boundedUnknownTiming
+          const selectedAllowance=(receipt?.decision as {unresolvedObservationAllowanceMs?:number}|undefined)?.unresolvedObservationAllowanceMs
+          const protectedAction=boundedUnknown?.protectedAction
+          const protectedCostMs=protectedAction?protectedAction.costSeconds*1000:undefined
+          const protectedExists=Boolean(protectedAction?.kind==='probe'&&protectedAction.candidateKey!==candidateEncodingKey(point)&&
+            Number.isFinite(protectedCostMs)&&protectedCostMs!>0&&
+            catalogue.some(candidate=>candidateEncodingKey(candidate)===protectedAction.candidateKey))
+          if(boundedUnknown){
+            if(estimate!==undefined||!Number.isFinite(selectedAllowance)||selectedAllowance<=0||!enforceBudget||
+              !Number.isFinite(remainingMs)||!protectedExists||remainingMs<=protectedCostMs!){
+              dispatchDeferred.add(candidateEncodingKey(point))
+              unresolvedReasons.set(candidateEncodingKey(point),'protected-priced-action-no-fit')
+              boundedUnknownObservationAttempted=true
+              return false
+            }
+          }
           attempted.add(candidateEncodingKey(point))
           options.onProbeStart?.(point, Math.max(0, currentDeadline() - performance.now()))
           const unknownAlternatives = (receipt?.decision as { coldUnpricedAlternativeCount?: number } | undefined)?.coldUnpricedAlternativeCount
-          const localAllowanceMs = enforceBudget && Number.isFinite(remainingMs) && estimate === undefined && unknownAlternatives !== undefined && unknownAlternatives >= 2
-            ? maxMinUnresolvedActionAllowance(Math.max(0, remainingMs), unknownAlternatives) : undefined
+          const localAllowanceMs = enforceBudget && Number.isFinite(remainingMs) && estimate === undefined
+            ? boundedUnknown&&protectedExists&&remainingMs>protectedCostMs!
+              ? Math.min(selectedAllowance!,maxMinUnresolvedActionAllowance(Math.max(0,remainingMs-protectedCostMs!),2))
+              : unknownAlternatives!==undefined&&unknownAlternatives>=2
+                ?maxMinUnresolvedActionAllowance(Math.max(0,remainingMs),unknownAlternatives):undefined
+            :undefined
+          if(protectedExists&&localAllowanceMs!==undefined)boundedUnknownObservationAttempted=true
           let localTimeout: AbortSignal | undefined
           let actionSignal = signal
           try {
@@ -637,6 +671,7 @@ export function createOptimizationEngine(deadline: number | (() => number), solv
               maximumOutputBytesPerSecond!==undefined&&options.sizeLowerBounds?.some(row=>candidateEncodingKey(row)===resolvedKey&&
                 optimStreamSizeLowerBoundExceedsCap(row, maximumOutputBytesPerSecond)))
             unresolvedReasons.delete(resolvedKey)
+          if(estimate!==undefined)boundedUnknownObservationAttempted=false
           if (solver.kind === 'anchored-replacement-experimental') {
             const key = candidateEncodingKey(point)
             if (!liveObservationOrder.has(key)) liveObservationOrder.set(key, epoch)

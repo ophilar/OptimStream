@@ -35,6 +35,18 @@ describe('objective-driven OptimStream proposals', () => {
     expect(recommendations.selectRecommendationAction({probe,cold:[coverage],remainingSeconds:3})).toBe(probe)
     expect(recommendations.selectRecommendationAction({probe,qualification:[supported],cold:[coverage],remainingSeconds:3})).toBe(supported)
   })
+  it('admits one unresolved timing observation only alongside a protected priced action',()=>{
+    const supported={kind:'probe',candidateKey:'supported',costSeconds:2,gainPerSecond:.01}
+    const unresolved={kind:'unresolved-timing',candidateKey:'unknown'}
+    expect(recommendations.selectRecommendationAction({probe:supported,unresolvedTiming:unresolved,
+      allowUnpricedObservation:true,remainingSeconds:3})).toEqual({...unresolved,protectedAction:supported})
+    expect(recommendations.selectRecommendationAction({probe:supported,unresolvedTiming:unresolved,
+      allowUnpricedObservation:false,remainingSeconds:3})).toBe(supported)
+    expect(recommendations.selectRecommendationAction({probe:supported,unresolvedTiming:unresolved,
+      allowUnpricedObservation:true,remainingSeconds:2})).toBe(supported)
+    expect(recommendations.selectRecommendationAction({unresolvedTiming:unresolved,allowUnpricedObservation:true,
+      remainingSeconds:3})).toBeUndefined()
+  })
   it.each(['primary-reference','symmetric-filtered'] as const)('conditions partial primary support, not structural observations, and invalidates shared cache (%s)',basis=>{
     const a={...point('p1',20),encoder:'nvenc_h265'}, b={...a,quality:30}, c={...a,quality:31}
     const catalogue=[a,b,c],cache=createOptimStreamPosteriorCache()
@@ -2448,19 +2460,20 @@ it('ranks first-window nominations by the active phase even with a high anchor',
     {point:saver,upperMean:97.83,upperP5:89.32,elapsedMs:1000,durationSeconds:1},
     {point:high,upperMean:98.46,upperP5:92.21,elapsedMs:1000,durationSeconds:1},
   ]
-  const run=(priced:boolean,remainingMs:number,eligible=[saver,high],prefix=windows)=>{
+  const run=(priced:boolean,remainingMs:number,eligible=[saver,high],prefix=windows,allowBounded=false)=>{
     let phase:string|undefined
     const result=solveOptimStreamProbe([...seeds,saver,high],eligible,[...rows,...prefix.map(row=>row.point)],rows.map(point=>({point,probeMs:1000})),
       80,{remainingMs,enforceDispatchFit:true},false,createOptimStreamPosteriorCache(),[],{
         history:[],metricModel:'vmaf_v1.0.16_3d0h',recommendationQualityBasis:'primary-reference',
         recommendationAcquisition:true,recommendationTier,primaryQualityGate,spaceSaverAdmission,
         recommendationSource:{sourceRate:100,retainedRate:20,sourceBytes:1000},economics:{sourceDurationSeconds:10},
+        allowBoundedUnknownObservation:allowBounded,
         onRecommendationPhase:value=>{phase=value.phase},pendingLaneCoverage:new Set([candidateEncodingKey(saver)]),
         tuningWindowCosts:{observations:()=>priced?prefix:[{point:seeds[0],elapsedMs:1000,durationSeconds:1}],
           remainingSeconds:()=>10,nextWindowSeconds:()=>1,isPending:key=>prefix.some(row=>candidateEncodingKey(row.point)===key),
           screening:{gates:[spaceSaverAdmission.qualityGate,primaryQualityGate],windowSeconds:()=>1,observations:()=>prefix}}
       })
-    return {phase,point:result?.point,cost:result?.expectedProbeMs,coverage:result?.coverageBootstrap,
+    return {phase,point:result?.point,cost:result?.expectedProbeMs,coverage:result?.coverageBootstrap,result,
       gain:result?.prediction?.qualityDiscoveryAcquisition?.qualityGainPerSecond}
   }
   expect(run(true,3000)).toMatchObject({phase:'recommendation-search',point:saver,coverage:true})
@@ -2472,6 +2485,29 @@ it('ranks first-window nominations by the active phase even with a high anchor',
   const supported=run(true,60000,[saver,high],[{...windows[1],upperP5:98}])
   expect(supported).toMatchObject({phase:'quality-discovery',point:high})
   expect(supported.gain?.[1]).toBeGreaterThan(0)
+  const mixed=run(true,60000,[saver,high],[{...windows[1],upperP5:98}],true)
+  const unbounded=supported
+  expect(mixed.phase).toBe('quality-discovery')
+  expect(mixed.point).toEqual(saver)
+  const protectedAction=mixed.result?.boundedUnknownTiming?.protectedAction
+  expect(unbounded.point).toEqual(high)
+  expect(protectedAction).toMatchObject({kind:'probe',candidateKey:candidateEncodingKey(unbounded.point!),
+    qualityGainPerSecond:unbounded.result?.prediction?.qualityDiscoveryAcquisition?.qualityGainPerSecond})
+  expect(protectedAction?.costSeconds).toBeCloseTo(10,4)
+  const reversed=run(true,60000,[high,saver],[{...windows[1],upperP5:98}],true)
+  expect(reversed.point).toEqual(mixed.point)
+  expect(reversed.result?.boundedUnknownTiming?.protectedAction).toEqual(protectedAction)
+  // Enabling unknown-timing exploration must not displace a genuinely priced
+  // quality action when every candidate already has timing support.
+  const pricedPrefix=[windows[0],{...windows[1],upperP5:98}]
+  const ordinary=run(true,60000,[saver,high],pricedPrefix)
+  const noUnpriced=run(true,60000,[saver,high],pricedPrefix,true)
+  expect(ordinary.point).toBeDefined()
+  expect(ordinary.cost).toBeGreaterThan(0)
+  expect(noUnpriced.point).toEqual(ordinary.point)
+  expect(noUnpriced.cost).toEqual(ordinary.cost)
+  expect(noUnpriced.gain).toEqual(ordinary.gain)
+  expect(noUnpriced.result?.boundedUnknownTiming).toBeUndefined()
 })
 
 it('uses distinct actual local-censor elapsed exposure only to break unpriced survival ties', () => {

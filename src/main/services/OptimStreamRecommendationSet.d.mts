@@ -273,10 +273,11 @@ export function createNestedFidelityProgression(options: {
   },candidateFamilyKey:(row:import('./MeasuredOptimizationPolicy').CandidateEncodingParameters)=>string):
     import('./OptimStreamObjective').MeasuredBoundaryCoverageBracket[]
 }
-export function selectRecommendationAction<T extends {kind:string;costSeconds?:number;gainPerSecond?:number;logGainPerSecond?:number;pairSupport?:number;qualityGainPerSecond?:QualityAnchorValue}>(options: {
+export function selectRecommendationAction<T extends {kind:string;candidateKey?:string;costSeconds?:number;gainPerSecond?:number;logGainPerSecond?:number;pairSupport?:number;qualityGainPerSecond?:QualityAnchorValue}>(options: {
   probe?: T; refinements?: readonly T[]; qualification?: readonly T[]; modelRefinement?: readonly T[];
-  cold?: readonly T[]; remainingSeconds?:number; phase?:'quality-discovery' | 'recommendation-search'
-}): T | undefined
+  cold?: readonly T[]; unresolvedTiming?: {kind:'unresolved-timing';candidateKey:string}; allowUnpricedObservation?:boolean;
+  remainingSeconds?:number; phase?:'quality-discovery' | 'recommendation-search'
+}): T | (T & {kind:'unresolved-timing';candidateKey:string;protectedAction:T}) | undefined
 export function preferredProbeAcquisition<T extends { costSeconds?: number; gainPerSecond?: number }>(
   single: T | undefined, pair: { costSeconds: number; gainPerSecond: number } | undefined): T | (T & {concurrent: true}) | undefined
 export function jointSearchCompletion(options: {

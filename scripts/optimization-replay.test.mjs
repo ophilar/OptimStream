@@ -3560,6 +3560,37 @@ test('coordinator passes missing costs to the cold selector as absent, not NaN',
   }
 })
 
+test('coordinator preserves the original priced probe and dispatches the canonical winner under a bounded unknown timing nomination',async()=>{
+  const {selectBoundedUnknownTimingAction}=await import('./optimization-measure-synthetic.mjs')
+  const key=row=>candidateEncodingKey(row)
+  const nominated={encoder:'nvenc_h265',preset:'p2',quality:19}
+  const protectedRow={encoder:'nvenc_h265',preset:'p2',quality:20}
+  const decision={point:nominated,reason:'objective-no-time-fit',boundedUnknownTiming:{
+    protectedAction:{kind:'probe',candidateKey:key(protectedRow),costSeconds:1.2,gainPerSecond:.4}},
+    unresolvedObservationAllowanceMs:900,
+    recommendationPhase:{phase:'recommendation-search'}}
+  const quote=decision.boundedUnknownTiming.protectedAction
+  const selected=selectBoundedUnknownTimingAction({decision,probeNomination:{points:[nominated]},
+    refinements:[],remainingSeconds:8,candidateKey:key})
+  assert.equal(selected?.kind,'unresolved-timing')
+  assert.equal(selected?.candidateKey,key(nominated))
+  assert.equal(selected?.protectedAction,quote)
+  const competing={kind:'refine',candidateKey:key(protectedRow),costSeconds:1.2,gainPerSecond:.8}
+  assert.equal(selectBoundedUnknownTimingAction({decision,probeNomination:{points:[nominated]},
+    refinements:[competing],remainingSeconds:8,candidateKey:key}),competing)
+  assert.equal(selectBoundedUnknownTimingAction({decision,probeNomination:{points:[nominated]},
+    refinements:[],remainingSeconds:1.1,candidateKey:key}),undefined)
+  assert.equal(selectBoundedUnknownTimingAction({decision,probeNomination:{points:[nominated]},
+    refinements:[],remainingSeconds:1.2,candidateKey:key}),'reselect-probe')
+  const cheaper={kind:'refine',candidateKey:key(protectedRow),costSeconds:.6,gainPerSecond:.8}
+  assert.equal(selectBoundedUnknownTimingAction({decision:{...decision,unresolvedObservationAllowanceMs:0},
+    probeNomination:{points:[nominated]},refinements:[cheaper],remainingSeconds:1.2,candidateKey:key}),cheaper)
+  assert.equal(selectBoundedUnknownTimingAction({decision:{...decision,unresolvedObservationAllowanceMs:undefined},
+    probeNomination:{points:[nominated]},refinements:[],remainingSeconds:8,candidateKey:key}),'reselect-probe')
+  assert.equal(selectBoundedUnknownTimingAction({decision,probeNomination:{points:[protectedRow]},
+    refinements:[],remainingSeconds:8,candidateKey:key}),undefined)
+})
+
 test('historical title rate does not suppress an affordable positive probe',async()=>{
   const {selectRecommendationAction}=await import('../src/main/services/OptimStreamRecommendationSet.mjs')
   const probe={kind:'probe',costSeconds:8.69,gainPerSecond:.0070698}

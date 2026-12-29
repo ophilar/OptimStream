@@ -2113,6 +2113,37 @@ export function recommendationProbe(decision, gainPerSecond) {
   return { kind: 'probe', costSeconds: costMs === undefined ? undefined : costMs / 1000, gainPerSecond }
 }
 
+/** Ask the canonical selector whether this exact engine nomination may use its
+ * bounded unresolved-timing allowance. The engine remains the authority for
+ * protected-candidate existence, the deadline and the local censor. */
+export function selectBoundedUnknownTimingAction({decision,probeNomination,refinements=[],qualification=[],
+  modelRefinement=[],cold=[],remainingSeconds,candidateKey}) {
+  const timing=decision?.boundedUnknownTiming
+  const nominated=decision?.point
+  const keyOf=typeof candidateKey==='function'?candidateKey:undefined
+  const protectedProbe=timing?.protectedAction
+  const hasPositiveValue=Number.isFinite(protectedProbe?.gainPerSecond)&&protectedProbe.gainPerSecond>0||
+    decision?.recommendationPhase?.phase==='quality-discovery'&&
+      compareQualityAnchorValues(protectedProbe?.qualityGainPerSecond,[0,0,0])>0
+  if(!timing||!nominated||!keyOf||protectedProbe?.kind!=='probe'||
+     !Array.isArray(probeNomination?.points)||probeNomination.points.length!==1||
+     keyOf(probeNomination.points[0])!==keyOf(nominated)||
+     typeof protectedProbe.candidateKey!=='string'||protectedProbe.candidateKey===keyOf(nominated)||
+     !Number.isFinite(protectedProbe.costSeconds)||protectedProbe.costSeconds<=0||
+     !hasPositiveValue||!Number.isFinite(remainingSeconds))return undefined
+  const selectionProbe=protectedProbe
+  const actions=[...refinements,...qualification,...modelRefinement]
+  const allowUnpricedObservation=Number.isFinite(decision.unresolvedObservationAllowanceMs)&&
+    decision.unresolvedObservationAllowanceMs>0&&remainingSeconds>protectedProbe.costSeconds
+  const choice=selectRecommendationAction({probe:selectionProbe,refinements,qualification,modelRefinement,cold,
+    unresolvedTiming:{kind:'unresolved-timing',candidateKey:keyOf(nominated)},allowUnpricedObservation,remainingSeconds,
+    ...(decision.recommendationPhase?.phase==='quality-discovery'?{phase:'quality-discovery'}:{})})
+  if(choice===selectionProbe)return 'reselect-probe'
+  if(choice?.kind!=='unresolved-timing'||choice.candidateKey!==keyOf(nominated))return choice
+  if(choice.protectedAction===selectionProbe)return choice
+  return actions.includes(choice.protectedAction)?choice.protectedAction:undefined
+}
+
 export function comparableQualityDiscoveryProbe(decision, points, qualityBasis) {
   const receipt = decision?.prediction?.qualityDiscoveryAcquisition
   if (decision?.recommendationPhase?.phase !== 'quality-discovery' || decision.reason !== 'objective-improvement' ||
@@ -4138,17 +4169,18 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       continuationProjection=undefined
       latestJointEconomics=undefined
       latestJointPanelDecision=undefined
-      if (decision?.reason === 'objective-no-time-fit') return contextGate('new-coordinate-time-boundary')
+      const boundedTiming=decision?.boundedUnknownTiming
+      if (decision?.reason === 'objective-no-time-fit'&&!boundedTiming) return contextGate('new-coordinate-time-boundary')
       // An optimistic terminal bound is an unpriced nomination, not a
       // supported payoff. The common selector can consider it only after
       // comparable priced actions, subject to independent audit reserves.
       // A raw structural frontier cannot price recourse on the empty
       // first-admissible gate projection. Retain the existing audit reserve
       // and wait for comparable action value rather than mixing objectives.
-      if (decision?.recommendationPhase?.firstAdmissibleDiscovery && decision?.recommendationPhase?.phase !== 'recommendation-search')
+      if (decision?.recommendationPhase?.firstAdmissibleDiscovery && decision?.recommendationPhase?.phase !== 'recommendation-search'&&!boundedTiming)
         return contextGate('unpriced-first-admissible-recourse')
       if (decision?.acquisitionScope?.observationalCoverage?.selectedPending&&
-          (!terminalPolicy)) return contextGate('unpriced-observational-coverage')
+          (!terminalPolicy&&!boundedTiming)) return contextGate('unpriced-observational-coverage')
       const stage = decision?.acquisitionScope?.stage
       const controlContrast = stage === 'control-contrast'
       if (stage && stage !== 'unrestricted' && !controlContrast) return contextGate('restricted-'+stage)
@@ -4162,7 +4194,19 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       const decisionRows=qualityRows.filter(row=>acquisitionTier(row)!==undefined)
       const rawPoints=measuredRecommendationPoints(decisionRows,options)
       const initialSet=projectionRun.select(decisionRows,options)
-      if(!initialSet||!rawPoints||!measured.length)return contextGate('missing-comparable-measured-projection')
+      if(!initialSet||!rawPoints||!measured.length){
+        if(boundedTiming){
+          const choice=selectBoundedUnknownTimingAction({decision,probeNomination,remainingSeconds:
+            Math.max(0,(budget.tuningDeadline-performance.now())/1000),candidateKey:policy.candidateEncodingKey})
+          if(choice?.kind==='unresolved-timing'){
+            contextGate('selected-bounded-unknown-timing')
+            return false
+          }
+          if(choice==='reselect-probe')return choice
+          return finalistAvailable()?'defer-to-finalists':'unresolved-action-selection'
+        }
+        return contextGate('missing-comparable-measured-projection')
+      }
       const points=collapseEquivalentRecommendationPoints(rawPoints,options)
       const coldQualityDiscovery=initialSet.keys.length===0
       const signature=JSON.stringify(points)
@@ -4255,7 +4299,9 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       const projectionMatches=projection&&JSON.stringify(projection.axes)===JSON.stringify(set.axes)&&projection.effortReference===set.effortReference
       const probe=qualityProbe??recommendationProbe(decision,
         comparablePhase&&projectionMatches&&prediction?prediction.gainPerSecond:undefined)
-      const proposedAcquisition=qualityOnlyProbe??probe
+      const rawProposedAcquisition=qualityOnlyProbe??probe
+      const proposedAcquisition=rawProposedAcquisition&&decision?.point
+        ?{...rawProposedAcquisition,candidateKey:policy.candidateEncodingKey(decision.point)}:rawProposedAcquisition
       // Restricted probing must not imply evidence that the whole domain is
       // exhausted. It may compete with an already measured candidate's
       // independent audit using the same comparable utility and elapsed cost.
@@ -4558,12 +4604,19 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       // A quality-only quote and a different recourse payoff cannot be
       // compared. All supported comparable actions use the same selector;
       // an optimistic bound enters as an unpriced ordinary nomination.
-      const choice=selectRecommendationAction({probe:proposedAcquisition,
+      const selectionOptions={probe:proposedAcquisition,
         ...(terminalQualityPhase?{phase:'quality-discovery'}:{}),
         refinements:qualityOnlyProbe?[]:[...estimates,...concurrentMeasured],
         qualification:qualityOnlyProbe?[]:qualificationEstimates,
         modelRefinement:qualityOnlyProbe?[]:modelPriced,cold:coldActions,
-        remainingSeconds:searchBudgetMs===undefined?Infinity:Math.max(0,(budget.tuningDeadline-performance.now())/1000)})
+        remainingSeconds:searchBudgetMs===undefined?Infinity:Math.max(0,(budget.tuningDeadline-performance.now())/1000)}
+      const choice=boundedTiming
+        ?selectBoundedUnknownTimingAction({decision,probeNomination,
+          refinements:selectionOptions.refinements,qualification:selectionOptions.qualification,
+          modelRefinement:selectionOptions.modelRefinement,cold:coldActions,
+          remainingSeconds:selectionOptions.remainingSeconds,candidateKey:policy.candidateEncodingKey})
+        :selectRecommendationAction(selectionOptions)
+      if(choice==='reselect-probe')return choice
       const dispatch=recommendationDispatchDisposition(choice,proposedAcquisition,undefined,finalistAvailable())
       shadowConcurrentQualificationEpoch(probeNomination,qualificationCandidates,
         concurrentMeasured.find(row=>row.actionKind==='qualify'),set,phase,pricing?.total)
@@ -4575,6 +4628,10 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         qualificationDomain, eligible: qualificationCandidates.length, unpricedReasons: unpricedAuditReasons, opportunityRate, probe: proposedAcquisition, qualification:qualificationEstimates, choice, finalistAvailable:finalistAvailable(),
       }))
       if(dispatch==='defer-to-finalists'||dispatch==='unresolved-action-selection')return dispatch
+      if(dispatch==='unresolved-timing'){
+        contextGate('selected-bounded-unknown-timing')
+        return false
+      }
       if(choice?.kind==='model-refinement'){
         const started=performance.now()
         subsetState??=createMeasuredSubsetRefinement(points,{effortReference:set.effortReference})
@@ -5648,6 +5705,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
           return 'defer-to-finalists'
         }
         const learned = await learnFidelity(decision,probeNomination)
+        if(learned==='reselect-probe')return learned
         if (learned === true) await reconcileFinalistReserve('measured-fidelity-or-qualification')
         if(learned==='unresolved-action-selection'){
           unresolvedActionSelection=true
