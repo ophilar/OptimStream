@@ -720,7 +720,7 @@ export function nextCandidateSearch(
   return []
 }
 
-export function buildCandidateLadder(targetCodec: OptimizationVideoCodec, encoderPolicy: OptimizationEncoderPolicy, hardwareEncoder?: string, hardwareCandidates?: Array<OptimizationDevice & { gpuId: string }>, automaticPrior?: { entries: readonly OptimizationCalibrationEntry[]; profile: OptimizationQualityProfile; maximumOutputBytesPerSecond: number }, declaredPresets?: readonly string[], declaredCq?: readonly [number, number]): CandidateEncodingParameters[] {
+export function buildCandidateLadder(targetCodec: OptimizationVideoCodec, encoderPolicy: OptimizationEncoderPolicy, hardwareEncoder?: string, hardwareCandidates?: Array<OptimizationDevice & { gpuId: string }>, declaredPresets?: readonly string[], declaredCq?: readonly [number, number]): CandidateEncodingParameters[] {
   const softwareEncoder = getOptimizationVideoCodec(targetCodec).softwareEncoder
   const hardware = hardwareEncoder ?? ''
   const encoders: OptimizationDevice[] = encoderPolicy === 'hardware' ? [{ encoder: hardware, declaredPresets, declaredCq }]
@@ -773,6 +773,8 @@ export function buildOptimStreamControlCatalogue(
     const wanted = requestedByBase?.get(candidateEncodingKey(point))
     if (requestedByBase && !wanted) continue
     const wantedKeys = wanted && new Set(wanted.map(candidateEncodingKey))
+    const wantedControls = wanted && new Set(wanted.flatMap(row =>
+      row.measuredEncoderControl === undefined ? [] : [row.measuredEncoderControl]))
     const emit = (variant: CandidateEncodingParameters) => {
       if (!wantedKeys || wantedKeys.has(candidateEncodingKey(variant))) result.push(variant)
     }
@@ -780,7 +782,7 @@ export function buildOptimStreamControlCatalogue(
     if (point.measuredRateControlMode) continue
     const encoder = point.encoder
     let controls: MeasuredEncoderControl[] = []
-    if (!wanted || wanted.some(row => row.measuredEncoderControl !== undefined)) {
+    if (!wantedControls || wantedControls.size) {
       controls = controlsByEncoder.get(encoder) ?? []
       if (!controlsByEncoder.has(encoder)) {
         const singles = candidateControlApplies(encoder).filter(control => grain === 'preserve' || !isNativeGrainControl(control))
@@ -789,8 +791,11 @@ export function buildOptimStreamControlCatalogue(
         controlsByEncoder.set(encoder, controls)
       }
     }
+    // A fixed capture needs only its explicitly requested controls. Preserve
+    // registry ordering and the final exact encoding-key membership check.
+    if (wantedControls) controls = controls.filter(control => wantedControls.has(control))
     for (const measuredEncoderControl of controls) emit({ ...point, measuredBitDepth: nativeBitDepth, measuredEncoderControl })
-    if (allowSdrDepthChange && (['nvenc_h265', 'nvenc_av1'].includes(encoder) || isMeasuredSoftwareEncoder(encoder))) {
+    if (allowSdrDepthChange && (optimStreamUsesNvenc(encoder) || isMeasuredSoftwareEncoder(encoder))) {
       const measuredBitDepth = nativeBitDepth === 8 ? 10 : 8
       emit({ ...point, measuredBitDepth })
       for (const measuredEncoderControl of controls) emit({ ...point, measuredBitDepth, measuredEncoderControl })
@@ -1109,20 +1114,19 @@ export function buildAvailableCandidateLadder(
   encoderPolicy: OptimizationEncoderPolicy,
   devices: readonly OptimizationDevice[],
   selectedGpuId?: string | null,
-  prior?: { entries: readonly OptimizationCalibrationEntry[]; profile: OptimizationQualityProfile; maximumOutputBytesPerSecond: number },
 ): CandidateEncodingParameters[] {
   const software = devices.filter(device => device.gpuId === undefined)
   const hardware = devices.filter((device): device is OptimizationDevice & { gpuId: string } => device.gpuId !== undefined)
   if (encoderPolicy === 'automatic') {
     return [
-      ...(hardware.length ? buildCandidateLadder(targetCodec, 'automatic', undefined, hardware, prior) : []),
-      ...software.flatMap(device => buildCandidateLadder(targetCodec, 'automatic', device.encoder, undefined, prior, device.declaredPresets, device.declaredCq)),
+      ...(hardware.length ? buildCandidateLadder(targetCodec, 'automatic', undefined, hardware) : []),
+      ...software.flatMap(device => buildCandidateLadder(targetCodec, 'automatic', device.encoder, undefined, device.declaredPresets, device.declaredCq)),
     ]
   }
-  if (encoderPolicy === 'software') return software.flatMap(device => buildCandidateLadder(targetCodec, 'software', device.encoder, undefined, undefined, device.declaredPresets, device.declaredCq))
+  if (encoderPolicy === 'software') return software.flatMap(device => buildCandidateLadder(targetCodec, 'software', device.encoder, undefined, device.declaredPresets, device.declaredCq))
   const selectedHardware = hardware.find(device => device.gpuId === selectedGpuId)
   if (!selectedHardware) return []
-  return buildCandidateLadder(targetCodec, 'hardware', selectedHardware.encoder, undefined, undefined, selectedHardware.declaredPresets, selectedHardware.declaredCq)
+  return buildCandidateLadder(targetCodec, 'hardware', selectedHardware.encoder, undefined, selectedHardware.declaredPresets, selectedHardware.declaredCq)
     .map(candidate => ({ ...candidate, gpuId: selectedHardware.gpuId }))
 }
 interface QualityGates {

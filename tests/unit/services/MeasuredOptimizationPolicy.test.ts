@@ -1300,17 +1300,14 @@ describe('selectMeasuredCandidate', () => {
     expect(nextCandidateSearch(domain, measured, 'balanced')).toEqual([{ ...device, quality: 21 }])
   })
 
-  it('chooses one calibrated preset per verified device without expanding automatic search', () => {
+  it('uses eligible calibrated search seeds without narrowing the verified device and preset domain', () => {
     const devices = [{ encoder: 'nvenc_h265', gpuId: 'nvidia-a' }, { encoder: 'nvenc_h265', gpuId: 'nvidia-b' }]
     const prior = { scopeKey: 'scope', sourceCodec: 'H.264', targetCodec: 'hevc' as const, encoder: 'nvenc_h265', gpuId: 'nvidia-a',
       preset: 'p7', quality: 24, outputBytesPerSecond: 2, vmafMean: 95, vmafP5: 92, cambiMean: 0,
       trainingCount: 2, holdoutCount: 1, measuredAt: '2026-11-29' }
-    const domain = (entries: typeof prior[], profile: 'balanced' | 'transparent' = 'balanced', ceiling = 3) =>
-      buildCandidateLadder('hevc', 'automatic', undefined, devices, { entries, profile, maximumOutputBytesPerSecond: ceiling })
-    const selected = domain([prior])
+    const selected = buildCandidateLadder('hevc', 'automatic', undefined, devices)
     expect(new Set(selected.filter(item => item.gpuId === 'nvidia-a').map(item => item.preset))).toEqual(new Set(['p5', 'p6', 'p7']))
     expect(new Set(selected.filter(item => item.gpuId === 'nvidia-b').map(item => item.preset))).toEqual(new Set(['p5', 'p6', 'p7']))
-    expect(selected).toHaveLength(domain([]).length)
     expect(eligibleCalibrationSeeds(selected, [prior], 'balanced', 'hevc', 3)).toEqual([{ encoder: 'nvenc_h265', gpuId: 'nvidia-a', preset: 'p7', quality: 24 }])
     const nativeLane = selected.map(point => ({ ...point, measuredBitDepth: 8 as const }))
     const alternate = selected.map(point => ({ ...point, measuredBitDepth: 10 as const }))
@@ -1319,15 +1316,9 @@ describe('selectMeasuredCandidate', () => {
       .toEqual([{ encoder: 'nvenc_h265', gpuId: 'nvidia-a', preset: 'p7', quality: 24, measuredBitDepth: 8 }])
     expect(eligibleCalibrationSeeds(selected, [prior], 'balanced', 'hevc', 2)).toEqual([])
     expect(eligibleCalibrationSeeds(selected, [prior], 'transparent', 'hevc', 3)).toEqual([])
-    expect(eligibleCalibrationSeeds(domain([]), [prior], 'balanced', 'hevc', 3)).toHaveLength(1)
     expect(nextCandidateSearch(selected, [], 'balanced', 5, { entries: [prior], targetCodec: 'hevc', maximumOutputBytesPerSecond: 3 })[0]).toMatchObject({ gpuId: 'nvidia-a' })
-    expect(domain([prior], 'transparent')).toEqual(domain([]))
-    expect(domain([prior], 'balanced', 2)).toEqual(domain([]))
-    expect(domain([{ ...prior, preset: 'unsupported' }])).toEqual(domain([]))
-    expect(domain([{ ...prior, gpuId: 'other-device' }])).toEqual(domain([]))
-    const baseline = domain([])
     const seed = (entries: OptimizationCalibrationEntry[], maximumOutputBytesPerSecond = 3) =>
-      nextCandidateSearch(baseline, [], 'balanced', 5, { entries, targetCodec: 'hevc', maximumOutputBytesPerSecond })
+      nextCandidateSearch(selected, [], 'balanced', 5, { entries, targetCodec: 'hevc', maximumOutputBytesPerSecond })
     const middlePresetPrior = { ...prior, preset: 'p6', quality: 23 }
     expect(seed([middlePresetPrior])[0]).toMatchObject({ gpuId: 'nvidia-a' })
     for (const rejected of [
@@ -1338,9 +1329,8 @@ describe('selectMeasuredCandidate', () => {
       { ...middlePresetPrior, quality: 999 },
       { ...middlePresetPrior, vmafP5: 91 },
       { ...middlePresetPrior, gpuId: 'other-device' },
+      { ...middlePresetPrior, preset: 'unsupported' },
     ]) expect(seed([rejected])).toEqual(seed([]))
-    expect(buildCandidateLadder('hevc', 'hardware', 'nvenc_h265', undefined, { entries: [prior], profile: 'balanced', maximumOutputBytesPerSecond: 3 }))
-      .toEqual(buildCandidateLadder('hevc', 'hardware', 'nvenc_h265'))
   })
 
   it('replays per-device calibration across inventory changes but quarantines unverifiable legacy runtime scopes', () => {

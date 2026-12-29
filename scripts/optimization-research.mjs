@@ -103,17 +103,15 @@ function replayWithPolicy(policy, encoderPolicy, raw) {
   const rateLimits = input.currentRateLimits ?? {}
   const entries = policy.scopedCalibrationEntries(policy.buildValidatedCalibrationEntries(input.calibrationEvidence, input.measuredAt), input.scopeKey, rateLimits)
 
+  // One identical verified domain for both arms; only search receives prior evidence.
+  const ladder = snapshot ? devices.flatMap(device => device.gpuId === undefined
+    ? policy.buildCandidateLadder(targetCodec, 'automatic', device.encoder, undefined, device.declaredPresets)
+    : policy.buildCandidateLadder(targetCodec, 'automatic', undefined, [device]))
+    : policy.buildCandidateLadder(targetCodec, 'automatic', undefined, devices)
+  const groups = Map.groupBy(ladder, policy.candidateFamilyKey)
+  const budget = groups.size * policy.MAX_MEASURED_CANDIDATES_PER_PRESET
   function run(entriesForArm) {
     const prior = { entries: entriesForArm, targetCodec, maximumOutputBytesPerSecond }
-    const options = { ...prior, profile: qualityProfile }
-    // The optional snapshot includes software as well as all verified hardware.
-    // Use the canonical automatic domain per device; priors cannot delete a device.
-    const ladder = snapshot ? devices.flatMap(device => device.gpuId === undefined
-      ? policy.buildCandidateLadder(targetCodec, 'automatic', device.encoder, undefined, options, device.declaredPresets)
-      : policy.buildCandidateLadder(targetCodec, 'automatic', undefined, [device], options))
-      : policy.buildCandidateLadder(targetCodec, 'automatic', undefined, devices, options)
-    const groups = Map.groupBy(ladder, policy.candidateFamilyKey)
-    const budget = groups.size * policy.MAX_MEASURED_CANDIDATES_PER_PRESET
     const measured = []
     const seededFamilies = new Set()
     const report = missing => ({
