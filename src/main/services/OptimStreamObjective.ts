@@ -1,6 +1,6 @@
 import { dispatchBudgetBlock as optimStreamDispatchBudgetBlock, paretoEnvelope as sharedParetoEnvelope, paretoCoverGap, normalizedParetoGap, normalCdf, logNormalCdf, conditionalGaussian, boundedExpectedImprovement, softWithinGroupSlope, createCovarianceFactor, fitCensoredGaussianSteps, logCostAwareImprovement, prefersAcquisition, type CovarianceFactor, uncoveredParetoBoxes, prepareParetoGain, bayesianProbeValue, twoStepNetUpperBound, positiveGainUpperBound, preparePositiveParetoPayoffBound, twoStepParetoValuesSteps, twoStepParetoRefinementSteps, type ParetoRefinementOptions, type ParetoRefinementResult, type GaussianUtilityAxis, covarianceToCorrelation, estimateConditionalJointOutcomeCovariance, type ConditionalJointOutcomeCovariance } from '@fluxcommon/optimization'
 export { logNormalCdf, lowerBoundGaussianUpdate } from '@fluxcommon/optimization'
-import { selectRecommendationAction, prepareAnchoredReplacementGain, selectAnchoredRecommendationSet, prepareJointQualityDiscovery, prepareJointPosteriorHypervolumePayoff, estimateTitleMarginalUtilityRate, widenWithPairedDiscrepancy, expectedGainWithMatchedOutputErrors, type MatchedOutputErrorModel, meetsPrimaryQualityGate, recommendationQuality, recommendationVideoRate, recommendationEncodeEffort, collapseEquivalentRecommendationPoints, type PairedDiscrepancy, type RecommendationRefinementReceipt, type RecommendationQualityBasis, type PrimaryQualityGate, type MarginalUtilityReceipt, type MarginalUtilityTrajectory } from './OptimStreamRecommendationSet.mjs'
+import { selectRecommendationAction, prepareAnchoredReplacementGain, selectAnchoredRecommendationSet, prepareJointQualityDiscovery, prepareJointPosteriorHypervolumePayoff, compareQualityAnchorValues, estimateTitleMarginalUtilityRate, widenWithPairedDiscrepancy, expectedGainWithMatchedOutputErrors, type MatchedOutputErrorModel, meetsPrimaryQualityGate, recommendationQuality, recommendationVideoRate, recommendationEncodeEffort, collapseEquivalentRecommendationPoints, type PairedDiscrepancy, type RecommendationRefinementReceipt, type RecommendationQualityBasis, type PrimaryQualityGate, type MarginalUtilityReceipt, type MarginalUtilityTrajectory, type QualityAnchorValue } from './OptimStreamRecommendationSet.mjs'
 import { vmafIncludesCambi, isComparableOptimStreamObservation } from './OptimizationMetricContract.mjs'
 import { minimumMeaningfulSavingsBytes, minimumMeaningfulEncodeSeconds, type OptimizationOutcomeResolution } from './OptimizationOutcomeResolution.mjs'
 import { isSourceContentDescriptor, type SourceContentDescriptor } from './transcoding/MeasuredSamplePlan.ts'
@@ -288,7 +288,7 @@ export type OptimStreamProbePrediction = {
   meanUpper?: number
   cambiLower?: number
   encodeEffortLower?: number
-  qualityDiscoveryAcquisition?: { qualityBasis: RecommendationQualityBasis; frontierKey: string; costSeconds: number; gainPerSecond: number; expectedGain?: number; jointPayoffShadow?: OptimStreamProbePrediction['jointPayoffShadow'] }
+  qualityDiscoveryAcquisition?: { qualityBasis: RecommendationQualityBasis; frontierKey: string; costSeconds: number; gainPerSecond: number; expectedGain?: number; qualityGainPerSecond?: QualityAnchorValue; baselineQualityAnchor?: QualityAnchorValue; jointPayoffShadow?: OptimStreamProbePrediction['jointPayoffShadow'] }
   recommendationAcquisition?: { axes: readonly string[]; effortReference?: number; incumbentKeys: readonly string[]; expectedGainLower: number; gainPerSecond: number;
     channels?: readonly GaussianUtilityAxis[]; jointPayoffShadow?: OptimStreamProbePrediction['jointPayoffShadow']
     jointPayoffFallbackReason?: 'no-scored-outcomes' | 'missing-or-unqualified-encode-effort' | 'joint-covariance-unavailable' | 'joint-payoff-unavailable' | Extract<ConditionalJointOutcomeCovariance, {status:'unidentifiable'}>['reason'] }
@@ -309,6 +309,9 @@ export type OptimStreamProbePrediction = {
     expectedSignedRawGain?: number
     expectedSignedRawGainUnavailableReason?: 'materiality-uses-second-joint-aggregate'
     expectedMeaningfulGain?: number
+    qualityGain?: QualityAnchorValue
+    qualityGainPerSecond?: QualityAnchorValue
+    baselineQualityAnchor?: QualityAnchorValue
     meaningfulProbability?: number
     feasibleProbability: number
     scenarios: number
@@ -1002,9 +1005,11 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
       return rate > 0 && rate < cap && quality
         ? (() => {
           const tier = policy.recommendationTier?.(point)
+          const primary = recommendationQuality(point,'primary-reference')
           return [{ row: point, projection: {
             key: candidateEncodingKey(point), mean: quality.mean / 100, p5: quality.p5 / 100,
             savings: 1 - rate / cap, effort: measuredEncodeEffort(point),
+            ...(primary ? {primaryMean:primary.mean/100,primaryP5:primary.p5/100} : {}),
             ...(tier === 'space-saver' ? { spaceSaverOnly: true } : {})
           } }]
         })() : []
@@ -1175,6 +1180,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
   const boundaryNominations=new Map<MeasuredBoundaryCoverageBracket,BoundaryNomination>()
   let selectedBoundary:BoundaryCoverageQuote|undefined
   let bestQuality: HierarchicalPrediction | undefined, bestQualityRate = -Infinity
+  let bestQualityGainPerSecond: QualityAnchorValue | undefined
   const firstAdmissionPricing={evaluated:0,boundedNumericalOmissions:0,unpriced:0}
   let pendingCoverage: HierarchicalPrediction | undefined
   let qualityForecasts = 0, qualityBlockers = 0, pricedRecommendationForecasts = 0
@@ -1704,7 +1710,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
           ?incumbentPayoff.scenarios*incumbentPayoff.replayInputs.axes.length+
             incumbentPayoff.quadratureOrder**3*3:undefined
         const gamma=terms===undefined?undefined:terms*Number.EPSILON/(1-terms*Number.EPSILON)
-        const omit=firstAdmissibleDiscovery&&upperRate!==undefined&&Number.isFinite(bestQualityRate)&&bestQualityRate>0&&
+        const omit=!terminalContract&&firstAdmissibleDiscovery&&upperRate!==undefined&&Number.isFinite(bestQualityRate)&&bestQualityRate>0&&
           gamma!==undefined&&gamma>=0&&upperRate*(1+gamma)<bestQualityRate*(1-gamma)
         if(omit)firstAdmissionPricing.boundedNumericalOmissions++
         const jointPayoffShadow = !omit&&(useJointPayoff||firstAdmissibleDiscovery||terminalContract)
@@ -1725,8 +1731,18 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
         if (gain !== undefined) {
           const perSecond = gain * (jointGain === undefined ? materialPayoffFactor : 1) * Math.exp(logFinish) / probeSeconds
           if(materialImprovementProbability!==undefined)observeMaterialRate(qualityMaterialRates,perSecond)
-          if (perSecond > bestQualityRate) {
+          const rateVector=jointPayoffShadow?.qualityGainPerSecond
+          const finishProbability=Math.exp(logFinish)
+          const qualityGainPerSecond: QualityAnchorValue | undefined=rateVector&&[rateVector[0]*finishProbability,rateVector[1]*finishProbability,rateVector[2]*finishProbability]
+          const qualityImproves=terminalContract
+            ? qualityGainPerSecond!==undefined &&
+              (compareQualityAnchorValues(qualityGainPerSecond,[0,0,0]) ?? -1)>0 &&
+              (bestQualityGainPerSecond===undefined ||
+              (compareQualityAnchorValues(qualityGainPerSecond,bestQualityGainPerSecond) ?? -1)>0)
+            : perSecond > bestQualityRate
+          if (qualityImproves) {
             bestQualityRate = perSecond
+            bestQualityGainPerSecond=qualityGainPerSecond
             const candidateProposal = proposal()
             if (!useJointPayoff&&!firstAdmissibleDiscovery) qualityShadow = () => buildJointPayoffShadow(encodingKey, discoveryChannels, probeSeconds, 'quality-discovery',undefined,primaryChannels)
             bestQuality = { ...candidateProposal, gainPerSecond: perSecond,
@@ -1734,6 +1750,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
                 prediction: { ...candidateProposal.prediction, qualityDiscoveryAcquisition: {
                   qualityBasis: recommendationBasis, frontierKey: qualityFrontierKey,
                   costSeconds: probeSeconds, gainPerSecond: perSecond, expectedGain: gain,
+                  ...(qualityGainPerSecond?{qualityGainPerSecond,baselineQualityAnchor:jointPayoffShadow?.baselineQualityAnchor}:{}),
                   ...(jointPayoffShadow ? { jointPayoffShadow } : {}),
                 } },
               } : {}) }
@@ -2194,14 +2211,20 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
     const full = resolvedTrajectory && !policy.coverageOnly && missingMeasuredQuality === 0 && qualityForecasts === forecastPoints.length
     const covered = Boolean(jointQuality && decisionRecommendationPoints.length && full && qualityBlockers === 0)
     const terminalActive = terminalContract
+    const highTierAnchor = terminalContract && jointAdmittedPoints.some(point=>!point.spaceSaverOnly)
+    const recommendationPhaseEligible = Boolean(highTierAnchor &&
+      bestQualityGainPerSecond === undefined &&
+      (covered || pricedRecommendationForecasts > 0))
     // Coverage is a statement about unresolved quality space, not an action
     // admission gate. Only supported full-domain coverage may activate the
     // anchored four-axis replacement geometry above. Until then, keep quality
     // discovery active and never compare a two-dimensional quality area with a
     // four-dimensional recommendation volume.
-    const qualityCompletion = covered ? 'supported' as const : 'incomplete' as const
-    const recommendationChoice = terminalActive ? bestReplacement : (covered ? bestReplacement : undefined)
-    const qualityChoice = (!covered || terminalActive) && bestQualityRate > 0 ? bestQuality : undefined
+    const qualityCompletion = covered && (!terminalActive || highTierAnchor && bestQualityGainPerSecond===undefined)
+      ? 'supported' as const : 'incomplete' as const
+    const recommendationChoice = (terminalActive ? recommendationPhaseEligible : covered) ? bestReplacement : undefined
+    const qualityChoice = (!recommendationPhaseEligible && (!covered || terminalActive)) &&
+      (terminalActive ? bestQualityGainPerSecond !== undefined : bestQualityRate > 0) ? bestQuality : undefined
     // Terminal quality discovery has lexicographic priority when its joint
     // high-admission/meaningful-improvement quote is identified. A lower-role
     // replacement bound must not eclipse that supported quality action.
@@ -2212,10 +2235,11 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
       pricedSurvival.logSurvivalProbability>unpricedSurvival.logSurvivalProbability||
       pricedSurvival.logSurvivalProbability===unpricedSurvival.logSurvivalProbability&&
         pricedSurvival.candidateKey<unpricedSurvival.candidateKey?pricedSurvival:unpricedSurvival)?.nomination
-    let chosen = terminalActive && qualityChoice
-      ? qualityChoice : recommendationChoice ?? qualityChoice ?? survivalChoice ?? bestQuality ?? best ?? fallback
+    let chosen = !recommendationPhaseEligible && qualityChoice
+      ? qualityChoice : recommendationChoice ?? qualityChoice ?? survivalChoice ??
+        (recommendationPhaseEligible ? best ?? fallback : bestQuality ?? best ?? fallback)
     if (terminalActive && !recommendationChoice && !qualityChoice) {
-      const unresolved = survivalChoice ?? best ?? fallback ?? bestQuality ?? pendingCoverage
+      const unresolved = survivalChoice ?? best ?? fallback ?? pendingCoverage
       chosen = unresolved && { ...unresolved, gainPerSecond: undefined }
     }
     // If the gated numerical model has no positive priced action, keep the
@@ -2226,7 +2250,8 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
       const unresolved=chosen??best??fallback??bestQuality
       chosen=unresolved&&{...unresolved,gainPerSecond:undefined}
     }
-    const recommendationPhaseActive = Boolean(!qualityChoice && (terminalActive || (covered && replacement)))
+    const recommendationPhaseActive = Boolean(!qualityChoice &&
+      (recommendationPhaseEligible || (covered && replacement)))
     const valuationPhase = recommendationPhaseActive ? 'recommendation-search' : 'quality-discovery'
     const valuationReference = recommendationPhaseActive ? (terminalContract?terminalSelection!.effortReference:replacement?.effortReference) : undefined
     const valuation = firstAdmissibleDiscovery?undefined:estimateTitleMarginalUtilityRate(policy.marginalUtilityReceipts ?? [], policy.marginalUtilityHistory ?? [], valuationPhase, valuationReference)
@@ -2241,19 +2266,25 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
       other.vector.every((value,i)=>value<=action.vector[i])&&other.vector.slice(0,3).some((value,i)=>
         value<action.vector[i]&&action.vector[i]-value>=margins[i])))
       .sort((a,b)=>a.candidateKey<b.candidateKey?-1:a.candidateKey>b.candidateKey?1:0)
-    const pricedNomination=Number.isFinite(chosen?.gainPerSecond)&&chosen!.gainPerSecond!>0
+    const terminalQualityPhase=terminalActive&&!recommendationPhaseEligible
+    const chosenQualityRate=chosen?.prediction?.qualityDiscoveryAcquisition?.qualityGainPerSecond
+    const pricedNomination=terminalQualityPhase
+      ? chosenQualityRate!==undefined && (compareQualityAnchorValues(chosenQualityRate,[0,0,0])??0)>0
+      : Number.isFinite(chosen?.gainPerSecond)&&chosen!.gainPerSecond!>0
     // Pending coverage is only a fallback; it must not outrank any supported
     // nomination or the best unpriced log-survival nomination.
     const pendingChoice=!chosen&&pendingCoverage?pendingCoverage:undefined
     if(pendingChoice||nondominated.length){
-      type ColdAction = BoundaryNomination | {kind:'coverage-probe'|'probe';costSeconds?:number;gainPerSecond?:number;logGainPerSecond?:number}
+      type ColdAction = BoundaryNomination | {kind:'coverage-probe'|'probe';costSeconds?:number;gainPerSecond?:number;logGainPerSecond?:number;qualityGainPerSecond?:QualityAnchorValue}
       const coverage:ColdAction|undefined=pendingChoice?.expectedProbeMs!==undefined
         ?{kind:'coverage-probe',costSeconds:pendingChoice.expectedProbeMs/1000}:undefined
       const priced:ColdAction|undefined=chosen&&pricedNomination&&Number.isFinite(chosen.expectedProbeMs)&&chosen.expectedProbeMs!>0
-        ?{kind:'probe',costSeconds:chosen.expectedProbeMs!/1000,gainPerSecond:chosen.gainPerSecond}:undefined
+        ?{kind:'probe',costSeconds:chosen.expectedProbeMs!/1000,gainPerSecond:chosen.gainPerSecond,
+          ...(terminalQualityPhase&&chosenQualityRate?{qualityGainPerSecond:chosenQualityRate}:{})}:undefined
       const ordinary=priced??(firstAdmissibleDiscovery&&chosen&&Number.isFinite(chosen.expectedProbeMs)&&chosen.expectedProbeMs!>0
         ?{kind:'probe' as const,costSeconds:chosen.expectedProbeMs!/1000}:undefined)
       const selected=selectRecommendationAction<ColdAction>({probe:ordinary,cold:[...nondominated,...(coverage?[coverage]:[])],
+        ...(terminalQualityPhase?{phase:'quality-discovery' as const}:{}),
         remainingSeconds:Math.max(0,(decisionDeadline-performance.now())/1000)})
       if(selected?.kind==='boundary-probe'){
         const {kind,proposal,...quote}=selected

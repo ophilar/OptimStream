@@ -2035,9 +2035,48 @@ it('prices ordinary terminal acquisition from an empty admitted panel, including
     expect(payoff?.replayInputs?.baselinePoints).toEqual([])
     expect(payoff?.replayInputs?.sourceBytes).toBe(sourceBytes)
     expect(payoff?.expectedRawGain).toBeGreaterThan(0)
+    expect(acquisition?.qualityGainPerSecond?.[0]).toBeGreaterThan(0)
+    expect(acquisition?.baselineQualityAnchor).toEqual([0,0,0])
     expect(acquisition?.gainPerSecond).toBeCloseTo(payoff!.expectedRawGain/payoff!.replayInputs!.costSeconds!,12)
     expect(result?.prediction?.recommendationAcquisition).toBeUndefined()
   }
+})
+
+it('ordinary high-tier anchor with no improving quality quote enters equal-axis recommendation search', async () => {
+  const { optimStreamRecommendationTier, optimStreamRecommendationPrimaryGate } = await import('@main/services/MeasuredOptimizationPolicy')
+  const candidates=[20,21,22,23,24,25,29].map(quality=>point('p5',quality))
+  const pending=candidates.at(-1)!
+  const rows=candidates.slice(0,-1).map((candidate,i)=>measured(candidate,{
+    outputBytes:70-i*5,vmafMean:100,vmafP5:100,encodingDurationMs:3000-i*100,
+  }))
+  const cap=80,sourceBytes=1000,project={sourceBytes,durationSeconds:10,retainedBytesPerSecond:20}
+  const recommendationTier=(row:MeasuredCandidate)=>optimStreamRecommendationTier(row,'balanced',cap,project)
+  const onRecommendationPhase=vi.fn()
+  expect(rows.every(row=>recommendationTier(row)==='high')).toBe(true)
+  const result=solveOptimStreamProbe(candidates,[pending],rows,rows.map(point=>({point,probeMs:1000})),cap,undefined,false,
+    createOptimStreamPosteriorCache(),[],{
+      history:[],metricModel:'vmaf_v1.0.16_3d0h',recommendationQualityBasis:'primary-reference',
+      recommendationAcquisition:true,recommendationTier,primaryQualityGate:optimStreamRecommendationPrimaryGate('balanced'),
+      recommendationSource:{sourceRate:100,retainedRate:20,sourceBytes},economics:{sourceDurationSeconds:10},
+      onRecommendationPhase,
+    })
+  expect(onRecommendationPhase.mock.lastCall?.[0].phase).toBe('recommendation-search')
+  expect(result?.point).toEqual(pending)
+  expect(result?.prediction?.qualityDiscoveryAcquisition).toBeUndefined()
+
+  const lower=rows.map(row=>({...row,vmafMean:94,vmafP5:90}))
+  expect(lower.every(row=>recommendationTier(row)==='space-saver')).toBe(true)
+  onRecommendationPhase.mockClear()
+  const lowerResult=solveOptimStreamProbe(candidates,[pending],lower,lower.map(point=>({point,probeMs:1000})),cap,undefined,false,
+    createOptimStreamPosteriorCache(),[],{
+      history:[],metricModel:'vmaf_v1.0.16_3d0h',recommendationQualityBasis:'primary-reference',
+      recommendationAcquisition:true,recommendationTier,primaryQualityGate:optimStreamRecommendationPrimaryGate('balanced'),
+      spaceSaverAdmission:{qualityGate:{vmafMean:93,vmafP5:88},maximumOutputBytes:900},
+      recommendationSource:{sourceRate:100,retainedRate:20,sourceBytes},economics:{sourceDurationSeconds:10},
+      onRecommendationPhase,
+    })
+  expect(onRecommendationPhase.mock.lastCall?.[0].phase).toBe('quality-discovery')
+  expect(lowerResult?.prediction?.recommendationAcquisition).toBeUndefined()
 })
 
 it('does not rank a full-panel quality action that fits only its first window', () => {

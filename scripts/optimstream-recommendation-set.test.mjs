@@ -11,7 +11,7 @@ import { matchedQualityFidelityContext, controlContrastAuditProgress } from './o
 import { evaluateJointGaussianPayoff } from '@fluxcommon/optimization'
 import { planColdTemporalContextPilot, parseTemporalContextFrameHashes, sameTemporalContextFrames, pairTemporalContextTrial, summarizeMatchedContextEvidence, observeMatchedContextCorpus, fullFileCalibrationPolicyScope, boundFullFileQualificationScope, installFullFileCalibration, assignFullFileCalibrationCohort, registerFullFileCalibrationPlan, collectFullFileCalibrationTrajectory, calibratedPanelEconomicHeadroom, calibratedFullFileEconomicHeadroom, evaluateFullFileApproval, evaluateAuditedStagingApproval, resolveCalibratedCardinality, applyCalibratedCardinality, captureFullFileReference, createFullFileReferenceObserver, assembleFullFileCalibration, resolveFullFileCalibration, resolveSelectedOutputQuality, calibratedOutputQualityBinding, canonicalPriorSourceKeys, assertReferenceTrainingContext, evaluateResearchAuditStop, assembleJointReferenceCalibration, usesIsolatedJointEvidence, createJointReferenceObserver, evaluateLiveJointEpoch, evaluateJointDecisionEnvelope, calibrateJointDecisionResolution, replayJointDecision, replayJointCatalogueTrajectory } from './optimstream-adaptive-calibration.mjs'
 import { evaluateOutputContinuation, shadowQualificationChoice, linkedFidelityOutputEvidence, priceAuditCompletion, priceProbeAuditCompletion, priceRefinementAuditCompletion, refinementContinuationHistory, priceJointAuditReveal, priceJointAcquisitionCompletion, priceAdaptiveAuditReveal, outputRevealUtility, estimateOutputOpportunityRate, stagedOutputScenarios, priceStagedOutputAction, fidelityTransferGeometry, fidelityPairSupport, historicalFidelityPairs, modelMatchedOutputErrors, expectedGainWithMatchedOutputErrors, matchedOutputContextPairs, provisionalRecommendationSet, isFeasibleAnchoredRecommendation, summarizeRecommendationProjection, summarizeMeasuredActionDomain, createMeasuredSubsetRefinement, compatibleRefinedKeys, createNestedFidelityProgression, chooseConcurrentScoreCapacity, summarizeConcurrentActionDomain, accumulatePairedDiscrepancy, completedOutputDiscrepancies, widenWithPairedDiscrepancy, evaluateJointActionEconomics, jointEconomicStopReceipt, jointSearchCompletion, preferredProbeAcquisition, measuredAuditPair, estimateConcurrentBatchCost, selectRecommendationAction, nominateAuditReplacementPool, measureBatchMarginalUtility, matchedRecommendationPanelEvidence, boundJointRecommendationGap, estimateFidelityAction, estimateJointFidelityAction, estimateIncrementalFidelitySeconds, nominateConcurrentRefinement, buildMixedMeasuredActionPanel, summarizeMixedConcurrentDomain, summarizeProbeMeasuredConcurrentDomain, combineConcurrentActionDomains, matchedFidelityFrameEvidence, measuredFidelityPair, recommendationQuality, recommendationVideoRate, recommendationEncodeEffort, measuredRecommendationPoints, selectAnchoredRecommendationSet, measuredRecommendationSet, prepareAnchoredReplacementGain, prepareJointQualityDiscovery, measureMarginalUtility, estimateMarginalUtilityRate, estimateTitleMarginalUtilityRate, estimatedEconomicBound } from '../src/main/services/OptimStreamRecommendationSet.mjs'
-import { estimateJointOutcomeCorrelation, estimateJointOutcomeCovariance, evaluateJointPosteriorHypervolumePayoff, prepareJointPosteriorHypervolumePayoff, compareJointPosteriorPayoffReplay } from '../src/main/services/OptimStreamRecommendationSet.mjs'
+import { estimateJointOutcomeCorrelation, estimateJointOutcomeCovariance, evaluateJointPosteriorHypervolumePayoff, prepareJointPosteriorHypervolumePayoff, compareJointPosteriorPayoffReplay, qualityAnchorValue, compareQualityAnchorValues } from '../src/main/services/OptimStreamRecommendationSet.mjs'
 
 const p = (key, mean, p5, savings, effort) => ({ key, mean, p5, savings, effort })
 const sample = [p('quality', .99, .98, .1, 2), p('compact', .9, .89, .8, 1),
@@ -24,6 +24,52 @@ test('terminal roles keep quality lexicographic and allow a distinct saver', () 
   assert.equal(result.roles.quality, 'high')
   assert.equal(result.roles['space-saver'], 'saver')
   assert.equal(result.value[1], .94)
+})
+
+test('stage-1 quality anchor is P5-first and admission-aware', () => {
+  const gate={vmafMean:95,vmafP5:92}
+  assert.deepEqual(qualityAnchorValue([
+    p('mean-heavy',.99,.92,.1), {...p('p5-anchor',.95,.94,.1),primaryMean:.95,primaryP5:.94}], {primaryQualityGate:gate}), [1,.94,.95])
+  assert.deepEqual(qualityAnchorValue([p('lower',.97,.91,.2)], {primaryQualityGate:gate}), [0,0,0])
+  assert.deepEqual(qualityAnchorValue([{...p('saver',.99,.99,.2),spaceSaverOnly:true}]), [0,0,0])
+  assert.deepEqual(qualityAnchorValue([{key:'oversized',mean:.99,p5:.99,savings:0}]), [0,0,0])
+  assert.deepEqual(qualityAnchorValue([p('missing-primary',.99,.99,.2)], {primaryQualityGate:gate,separatePrimary:true}), [0,0,0])
+  assert.equal(compareQualityAnchorValues([1,.94,.95],[1,.92,.99])>0,true)
+  assert.equal(compareQualityAnchorValues([1,.94,.95],[1,.94,.95]),0)
+  assert.equal(compareQualityAnchorValues([1,.94,.95],[0,1,1])>0,true)
+})
+
+test('same-draw stage-one quote values feasible P5-first anchor rather than lower-role hypervolume', () => {
+  const scope={objective:'quality-discovery',baselinePoints:[],candidateKey:'candidate',
+    axes:['mean','p5','log-rate'],primaryQualityGate:{vmafMean:95,vmafP5:92},
+    spaceSaverAdmission:{qualityGate:{vmafMean:90,vmafP5:88},maximumOutputBytes:900},
+    sourceBytes:1000,costSeconds:2}
+  const quote=(mean,p5,rate=.8,extra={})=>evaluateJointPosteriorHypervolumePayoff({
+    ...scope,...extra,channels:[{mean,sd:0},{mean:p5,sd:0},{mean:Math.log(rate),sd:0}]})
+  const high=quote(.95,.94), higherMean=quote(.99,.92), lower=quote(.97,.91)
+  assert.ok(compareQualityAnchorValues(high.qualityGainPerSecond,higherMean.qualityGainPerSecond)>0)
+  assert.ok(Math.abs(high.qualityGain[0]-1)<1e-12)
+  assert.ok(Math.abs(high.qualityGain[1]-.94)<1e-12)
+  assert.deepEqual(lower.qualityGain,[0,0,0])
+  assert.deepEqual(quote(.99,.98,1.1).qualityGain,[0,0,0])
+  const baselinePoints=[p('anchor',.95,.94,.1)]
+  assert.deepEqual(quote(.99,.92,.8,{baselinePoints}).qualityGain,[0,0,0])
+  const improved=quote(.96,.95,.8,{baselinePoints,integrationMethod:'monte-carlo',sampleCount:8,replicateCount:3})
+  assert.ok(Math.abs(improved.qualityGain[1]-.01)<1e-12)
+  assert.equal(improved.qualityGain[0],0)
+  assert.equal(quote(.97,.91,.8,{objective:'anchored-replacement'}).qualityGain,undefined)
+})
+
+test('canonical action selector compares ordered quality quotes only within stage one',()=>{
+  const quality={kind:'probe',costSeconds:2,gainPerSecond:.01,qualityGainPerSecond:[0,.02,-.01]}
+  const savings={kind:'refine',costSeconds:2,gainPerSecond:.2,qualityGainPerSecond:[0,.01,.1]}
+  assert.equal(selectRecommendationAction({probe:quality,refinements:[savings],phase:'quality-discovery'}),quality)
+  assert.equal(selectRecommendationAction({probe:quality,refinements:[savings],phase:'recommendation-search'}),savings)
+  const zero={...quality,qualityGainPerSecond:[0,0,0]}
+  const scalarOnly={kind:'refine',costSeconds:1,gainPerSecond:10}
+  assert.equal(selectRecommendationAction({probe:zero,refinements:[scalarOnly],phase:'quality-discovery'}),undefined)
+  const unpriced={kind:'probe',costSeconds:2}
+  assert.equal(selectRecommendationAction({probe:unpriced,refinements:[scalarOnly],phase:'quality-discovery'}),unpriced)
 })
 
 test('optimistic terminal bounds do not displace a priced audit or refinement', async () => {

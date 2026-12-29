@@ -110,6 +110,9 @@ export { estimateJointOutcomeCovariance } from '@fluxcommon/optimization'
 export type PrimaryQualityGate = { vmafMean: number; vmafP5: number }
 export type SpaceSaverAdmission = { qualityGate: PrimaryQualityGate; maximumOutputBytes: number }
 export function meetsPrimaryQualityGate(quality: {mean:number;p5:number}|undefined, gate: PrimaryQualityGate): boolean
+export type QualityAnchorValue = readonly [number, number, number]
+export function qualityAnchorValue(points: readonly RecommendationPoint[], options?: { primaryQualityGate?: PrimaryQualityGate; separatePrimary?: boolean }): QualityAnchorValue | undefined
+export function compareQualityAnchorValues(left: QualityAnchorValue, right: QualityAnchorValue): number | undefined
 export function evaluateJointPosteriorHypervolumePayoff(options: {
   objective?: 'quality-discovery' | 'anchored-replacement'
   baselinePoints: readonly RecommendationPoint[]
@@ -135,6 +138,9 @@ export function evaluateJointPosteriorHypervolumePayoff(options: {
   objective: 'quality-discovery' | 'anchored-replacement'
   baselineAnchoredHypervolume?: number
   baselineQualityHypervolume?: number
+  qualityGain?: QualityAnchorValue
+  qualityGainPerSecond?: QualityAnchorValue
+  baselineQualityAnchor?: QualityAnchorValue
   expectedRawGain: number
   expectedMeaningfulGain?: number
   expectedRawGainPerSecond?: number
@@ -267,9 +273,9 @@ export function createNestedFidelityProgression(options: {
   },candidateFamilyKey:(row:import('./MeasuredOptimizationPolicy').CandidateEncodingParameters)=>string):
     import('./OptimStreamObjective').MeasuredBoundaryCoverageBracket[]
 }
-export function selectRecommendationAction<T extends {kind:string;costSeconds?:number;gainPerSecond?:number;logGainPerSecond?:number;pairSupport?:number}>(options: {
+export function selectRecommendationAction<T extends {kind:string;costSeconds?:number;gainPerSecond?:number;logGainPerSecond?:number;pairSupport?:number;qualityGainPerSecond?:QualityAnchorValue}>(options: {
   probe?: T; refinements?: readonly T[]; qualification?: readonly T[]; modelRefinement?: readonly T[];
-  cold?: readonly T[]; remainingSeconds?:number
+  cold?: readonly T[]; remainingSeconds?:number; phase?:'quality-discovery' | 'recommendation-search'
 }): T | undefined
 export function preferredProbeAcquisition<T extends { costSeconds?: number; gainPerSecond?: number }>(
   single: T | undefined, pair: { costSeconds: number; gainPerSecond: number } | undefined): T | (T & {concurrent: true}) | undefined

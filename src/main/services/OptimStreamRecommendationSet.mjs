@@ -36,6 +36,29 @@ function projectMeasuredRecommendationPoint(point, reference) {
 }
 const singletonOrder = (a, b) => b.singleton - a.singleton || keyOrder(a, b)
 const qualityOrder = (a, b) => b.p5 - a.p5 || b.mean - a.mean || singletonOrder(a, b)
+
+/** Canonical stage-1 protected quality anchor. H is admission, then P5 and
+ * mean are ordered quality coordinates; this is a tuple, never a scalar. */
+export function qualityAnchorValue(points, { primaryQualityGate, separatePrimary = false } = {}) {
+  if (!Array.isArray(points)) return undefined
+  const eligible=points.filter(point => {
+    if (point.spaceSaverOnly || !(Number.isFinite(point.savings)&&point.savings>0&&point.savings<=1)) return false
+    const mean=separatePrimary ? point.primaryMean : point.mean
+    const p5=separatePrimary ? point.primaryP5 : point.p5
+    return [mean,p5,point.mean,point.p5].every(value => Number.isFinite(value)&&value>=0&&value<=1) &&
+      (!primaryQualityGate || meetsPrimaryQualityValues(mean*100,p5*100,primaryQualityGate))
+  })
+  if (!eligible.length) return [0,0,0]
+  const anchor=[...eligible].sort(qualityOrder)[0]
+  return [1,anchor.p5,anchor.mean]
+}
+
+/** Compare supported ordered quality tuples lexicographically. */
+export function compareQualityAnchorValues(left, right) {
+  if (!Array.isArray(left)||left.length!==3||!Array.isArray(right)||right.length!==3||
+      [...left,...right].some(value => !Number.isFinite(value))) return undefined
+  return left[0]-right[0] || left[1]-right[1] || left[2]-right[2]
+}
 const gainOrder = (a, b) => b.gain - a.gain || keyOrder(a.row, b.row)
 // Among equal minimum effort, prefer a nondominated quality/savings point.
 const speedOrder = (a,b) => a.effort-b.effort || b.p5-a.p5 || b.mean-a.mean || b.savings-a.savings || keyOrder(a,b)
@@ -638,7 +661,7 @@ function prepareJointOutcomeScoring(baselinePoints, dimensions, { objective, eff
       const materialPoint=outcomeResolution?(discovery?{mean:mean*100,p5:p5*100}:physical(point)):undefined
       const meaningful=outcomeResolution ? (selectedPhysical.length?selectedPhysical.some(incumbent=>
         materiallyImprovesOutcome(materialPoint,incumbent,outcomeResolution)===true):undefined) : true
-      return {feasible:true,gain,signedGain,meaningful}
+      return {feasible:true,highTier,gain,signedGain,meaningful}
     },
   }
 }
@@ -648,10 +671,11 @@ function integrateJointRecommendationPayoff(integrate, replicateCount, sampleCou
   const replicates=Array.from({length:replicateCount},(_,index)=>integrate(`${seed}#${index}`))
   if (replicates.some(result=>!result)) return undefined
   const mean=key=>replicates.reduce((sum,result)=>sum+result[key],0)/replicates.length
+  const qualityGain=replicates[0].qualityGain?.map((_,i)=>replicates.reduce((sum,result)=>sum+result.qualityGain[i],0)/replicates.length)
   const standardError=key=>Math.sqrt(Math.max(0,replicates.reduce((sum,result)=>sum+
     (result[key]-mean(key))**2,0)/(replicates.length-1))/replicates.length)
   return {
-    expectedRawGain:mean('expectedRawGain'),feasibleProbability:mean('feasibleProbability'),
+    expectedRawGain:mean('expectedRawGain'),feasibleProbability:mean('feasibleProbability'),...(qualityGain?{qualityGain}:{}),
     ...(!trackMeaningful?{expectedSignedRawGain:mean('expectedSignedRawGain')}:
       {expectedSignedRawGainUnavailableReason:'materiality-uses-second-joint-aggregate'}),
     ...(trackMeaningful?{expectedMeaningfulGain:mean('expectedMeaningfulGain'),
@@ -718,9 +742,12 @@ export function prepareJointPosteriorHypervolumePayoff({
     quadratureOrder,integrationMethod,sampleCount})
   if(!evaluate)return undefined
   const baselineKeys=new Set(baselinePoints.map(point=>point.key))
+  const baselineQuality=objective==='quality-discovery'&&primaryQualityGate
+    ? qualityAnchorValue(baselinePoints,{primaryQualityGate,separatePrimary}) : undefined
   return ({candidateKey,channels,costSeconds,randomSeed}={})=>{
     if(typeof candidateKey!=='string'||!candidateKey||baselineKeys.has(candidateKey))return undefined
     const integrate=seed=>{
+      const qualityGain=baselineQuality?[0,0,0]:undefined
       // One shared integration. The existing generic integrator exposes a raw
       // and a conditionally masked aggregate. With no active materiality policy,
       // use the latter for EI, the former for signed displacement. With
@@ -728,19 +755,28 @@ export function prepareJointPosteriorHypervolumePayoff({
       // no third aggregate, duplicate integration or fabricated signed result.
       const value=evaluate({
         channels, randomSeed:seed,trackMeaningful:true,
-        payoffPacked:(draws,offset)=>{
+        payoffPacked:(draws,offset,weight)=>{
           const mean=draws[offset],p5=draws[offset+1],logRate=draws[offset+2]
           const savings=rateScale * -Math.expm1(logRate)
           const result=scorer.score(candidateKey,mean,p5,savings,
             dimensions===4?Math.expm1(draws[offset+channelCount-1]):undefined,
             separatePrimary?draws[offset+3]:undefined,separatePrimary?draws[offset+4]:undefined)
           if(!result?.feasible)return undefined
+          if(qualityGain && result.highTier) {
+            if(!Number.isFinite(weight)) throw new Error('Missing joint scenario weight')
+            const candidate=[1,p5,mean]
+            const improves=compareQualityAnchorValues(candidate,baselineQuality)>0
+            const meaningful=!baselineQuality[0]||!outcomeResolution||
+              (p5-baselineQuality[1])*100>=outcomeResolution.qualityP5||
+              (p5>=baselineQuality[1]&&(mean-baselineQuality[2])*100>=outcomeResolution.qualityMean)
+            if(improves&&meaningful) for(let i=0;i<3;i++) qualityGain[i]+=weight*(candidate[i]-baselineQuality[i])
+          }
           return trackMeaningful?result:{gain:result.signedGain,meaningful:result.signedGain>0}
         },
       })
       if(!value)return undefined
-      if(trackMeaningful)return {...value,expectedSignedRawGainUnavailableReason:'materiality-uses-second-joint-aggregate'}
-      return {expectedRawGain:value.expectedMeaningfulGain,expectedSignedRawGain:value.expectedRawGain,
+      if(trackMeaningful)return {...value,...(qualityGain?{qualityGain}:{}),expectedSignedRawGainUnavailableReason:'materiality-uses-second-joint-aggregate'}
+      return {expectedRawGain:value.expectedMeaningfulGain,expectedSignedRawGain:value.expectedRawGain,...(qualityGain?{qualityGain}:{}),
         feasibleProbability:value.feasibleProbability,scenarios:value.scenarios,
         ...(value.monteCarloStandardError?{monteCarloStandardError:{
           rawGain:value.monteCarloStandardError.meaningfulGain,signedRawGain:value.monteCarloStandardError.rawGain}}:{})}
@@ -751,6 +787,7 @@ export function prepareJointPosteriorHypervolumePayoff({
     const priced=Number.isFinite(costSeconds)&&costSeconds>0
     return {objective,payoffKind:'expected-positive-part-hypervolume-improvement',...(objective==='quality-discovery'?{baselineQualityHypervolume:scorer.baselineUtility}:
       {baselineAnchoredHypervolume:scorer.baselineUtility}),...scored,
+      ...(scored.qualityGain?{baselineQualityAnchor:baselineQuality,...(priced?{qualityGainPerSecond:scored.qualityGain.map(value=>value/costSeconds)}:{})}:{}),
       ...(priced?{expectedRawGainPerSecond:scored.expectedRawGain/costSeconds,...(trackMeaningful?{expectedMeaningfulGainPerSecond:scored.expectedMeaningfulGain/costSeconds}:{}),costSeconds}:{}),
       quadratureOrder,integrationMethod,...(integrationMethod==='monte-carlo'?{sampleCount}:{}),
       axes:names,
@@ -1482,6 +1519,8 @@ export function estimateJointFidelityAction(measurements,actions,options){
     qualityProjection&&(coldQuality||probe||actions.length!==1))return reject("incompatible-measurement-panel")
   const qualityFrontier=qualityProjection&&prepareJointQualityDiscovery(base)
   if(qualityProjection&&JSON.stringify(qualityFrontier.frontier)!==qualityProjection.frontierKey)return reject("quality-frontier-mismatch")
+  if(qualityProjection?.baselineQualityAnchor&&compareQualityAnchorValues(
+      qualityProjection.baselineQualityAnchor,qualityAnchorValue(base))!==0)return reject("quality-anchor-mismatch")
   const selection=qualityProjection?undefined:selectAnchoredRecommendationSet(base,{effortReference:options.effortReference})
   const reference=selection?.effortReference
   if(options.expectedAxes&&selection&&JSON.stringify(selection.axes)!==JSON.stringify(options.expectedAxes))return reject("objective-axes-mismatch")
@@ -1562,6 +1601,7 @@ export function estimateJointFidelityAction(measurements,actions,options){
     // and keep losses signed before averaging the paired reveal scenarios.
     const model=models[0]
     let signedGain=0,gain=0
+    const qualityGain=typeof options.recommendationTier==='function'?[0,0,0]:undefined, baselineAnchor=qualityGain&&qualityAnchorValue(base)
     for(const {row,weight} of model.outcomes){
       if(!canContinue())return reject("valuation-budget-exhausted")
       const actual=measuredRecommendationPoints([row],projection)
@@ -1570,6 +1610,10 @@ export function estimateJointFidelityAction(measurements,actions,options){
       const displacement=prepareJointQualityDiscovery([...peers,...actual]).baseline-qualityFrontier.baseline
       signedGain+=weight*displacement
       gain+=weight*Math.max(0,displacement)
+      if(qualityGain){
+        const afterAnchor=qualityAnchorValue([...peers,...actual])
+        for(let i=0;i<3;i++)qualityGain[i]+=weight*(afterAnchor[i]-baselineAnchor[i])
+      }
     }
     // Observed point displacement does not tell us which decisions become
     // admissible after qualification. Without that conditional decision
@@ -1578,7 +1622,7 @@ export function estimateJointFidelityAction(measurements,actions,options){
     if(!Number.isFinite(costSeconds)||costSeconds<=0)return reject('invalid-estimated-cost')
     if(options.actionKind==='qualify')return reject('qualification-recourse-unmodeled',{
       signedPointFrontierGain:signedGain,costSeconds,scenarios:model.outcomes.length})
-    return {keys:[model.key],gain,signedGain,costSeconds,gainPerSecond:gain/costSeconds,
+    return {keys:[model.key],gain,signedGain,...(qualityGain?{qualityGain,qualityGainPerSecond:qualityGain.map(value=>value/costSeconds)}:{}),costSeconds,gainPerSecond:gain/costSeconds,
       payoffKind:'expected-positive-part-hypervolume-improvement',
       scenarios:model.outcomes.length,axes:['mean','p5'],evidence:'paired-quality-frontier-acquisition',
       statisticalCoverage:false,optimalityCertified:false}
@@ -2780,13 +2824,17 @@ function boundaryFidelityBrackets(rows, options, candidateFamilyKey) {
 /** Select only comparable positive-value discretionary actions. Initial
  * solver/coverage probes are unresolved observations, not a substitute for
  * a priced action. Historical opportunity rates remain diagnostic only. */
-export function selectRecommendationAction({probe, refinements=[], qualification=[], modelRefinement=[], cold=[], remainingSeconds=Infinity}) {
+export function selectRecommendationAction({probe, refinements=[], qualification=[], modelRefinement=[], cold=[], remainingSeconds=Infinity, phase}) {
   const fits=a=>a&&Number.isFinite(a.costSeconds)&&a.costSeconds>0&&a.costSeconds<=remainingSeconds
   const logRate=a=>Number.isFinite(a?.logGainPerSecond)?a.logGainPerSecond:
     Number.isFinite(a?.gainPerSecond)&&a.gainPerSecond>0?Math.log(a.gainPerSecond):undefined
-  const priced=a=>fits(a)&&logRate(a)!==undefined
+  const qualityDiscovery=phase==='quality-discovery'
+  const priced=a=>fits(a)&&(qualityDiscovery
+    ? compareQualityAnchorValues(a.qualityGainPerSecond,[0,0,0])>0
+    : logRate(a)!==undefined)
   const best=[probe,...refinements,...qualification,...modelRefinement].filter(priced)
-    .sort((a,b)=>a.logGainPerSecond!==undefined||b.logGainPerSecond!==undefined?logRate(b)-logRate(a):b.gainPerSecond-a.gainPerSecond)[0]
+    .sort((a,b)=>qualityDiscovery?compareQualityAnchorValues(b.qualityGainPerSecond,a.qualityGainPerSecond):
+      a.logGainPerSecond!==undefined||b.logGainPerSecond!==undefined?logRate(b)-logRate(a):b.gainPerSecond-a.gainPerSecond)[0]
   if(best)return best
   // An exact observed size bracket defines missing constraint evidence,
   // but cannot displace a priced action. Ordinary uncovered lanes do not
@@ -2796,7 +2844,7 @@ export function selectRecommendationAction({probe, refinements=[], qualification
   if(boundary)return boundary
   // Keep the actual initial solver nomination when its value has not yet
   // been identified; cost-only incomplete coverage cannot override it.
-  if(probe?.kind==='probe'&&!Number.isFinite(probe.gainPerSecond)&&
+  if(probe?.kind==='probe'&&(qualityDiscovery?probe.qualityGainPerSecond===undefined:!Number.isFinite(probe.gainPerSecond))&&
     (fits(probe)||probe.costSeconds===undefined))return probe
   const coverage=cold.filter(a=>a.kind==='coverage-probe'&&fits(a)&&!Number.isFinite(a.gainPerSecond))
     .sort((a,b)=>a.costSeconds-b.costSeconds)
