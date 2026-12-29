@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util'
 import { createHash, randomInt } from 'node:crypto'
 import * as fs from 'node:fs/promises'
 import * as path from 'node:path'
@@ -84,23 +85,26 @@ type MeasurementScoreKinds = {
   paired: { primary: FrameScores; structural: FrameScores }
 }
 
+type ReferenceInspection = MeasurementSourcePreparation['samples'][number]['reference']
+
 export function createMeasurementReferenceCache(root: string) {
   const directories = new Set<string>()
-  const entries = new Map<string, Promise<{ file: string; identity: import('node:fs').BigIntStats } | undefined>>()
+  const entries = new Map<string, Promise<{ file: string; inspection: ReferenceInspection; identity: import('node:fs').BigIntStats } | undefined>>()
   // Score reuse is confined to the same artifact snapshots and scorer inputs.
   // Distinct candidate files never share scores based on apparent equality.
   type CachedScore = Promise<MeasurementScoreKinds[keyof MeasurementScoreKinds]>
   const scores = new Map<string, Map<string, CachedScore>>()
   return {
-    async get(key: string, prepare: (file: string) => Promise<boolean>): Promise<string | undefined> {
+    async get(key: string, prepare: (file: string) => Promise<ReferenceInspection | false>) {
       let entry = entries.get(key)
       if (!entry) {
         entry = (async () => {
           const directory = await fs.mkdtemp(path.join(root, '.reference-'))
           directories.add(directory)
           const file = path.join(directory, 'reference.mkv')
-          if (!await prepare(file)) return undefined
-          return { file, identity: await fs.lstat(file, { bigint: true }) }
+          const inspection = await prepare(file)
+          if (!inspection) return undefined
+          return { file, inspection: structuredClone(inspection), identity: await fs.lstat(file, { bigint: true }) }
         })()
         entries.set(key, entry)
       }
@@ -113,7 +117,7 @@ export function createMeasurementReferenceCache(root: string) {
       if (!sameOptimStreamSourceStat(result.identity, await fs.lstat(result.file, { bigint: true }))) {
         throw new Error('Verified reference clip changed during measurement')
       }
-      return result.file
+      return { file: result.file, inspection: structuredClone(result.inspection) }
     },
     async score<K extends keyof MeasurementScoreKinds>(scorerKey: string, referencePath: string, artifactPath: string, kind: K,
       measure: () => Promise<MeasurementScoreKinds[K]>, signal?: AbortSignal): Promise<{ scores: MeasurementScoreKinds[K]; reused: boolean }> {
@@ -946,61 +950,64 @@ export class MeasuredOptimizationService {
     return assessment.finish()
   }
 
-  private parseWindowInspection(output: string, filePath: string, grainDiagnostic = false) {
-    const assessment = createShowinfoInspection(filePath, grainDiagnostic)
-    assessment.consume(output)
-    return assessment.finish()
-  }
-
   /** A lossless clip is a scoring input only. Verify the native pixel sequence
    * independently of its container and require matching decoded timing/tags. */
   async prepareVerifiedReferenceClip(binary: string, source: string, file: string, window: SampleWindow,
-    expected: SampleTimingEvidence, signal?: AbortSignal,
-    onProgress?: MeasuredSampleRequest['onProgress'], representationFilter?: string): Promise<boolean> {
+    sourceTiming: SampleTimingEvidence, signal?: AbortSignal,
+    onProgress?: MeasuredSampleRequest['onProgress'], representationFilter?: string): Promise<ReferenceInspection | false> {
     if (representationFilter !== undefined && representationFilter !== GRAIN_REMOVAL_FILTER)
       throw new Error('Only the canonical grain representation may prepare a transformed reference clip')
     const reject = async (reason: string) => {
       this.environment.log?.info('[MeasuredOptimization]', 'Reference clip equivalence unavailable', reason)
       await onProgress?.('Reference clip equivalence unavailable: ' + reason)
-      return false
+      return false as const
     }
+    const trim = 'trim=duration=' + window.durationSeconds + ',setpts=PTS-STARTPTS'
+    const hashes = async (input: string, startSeconds: number, prepared: boolean, format: string | undefined, inspect: boolean) => {
+      const inspection = inspect ? createShowinfoInspection(input) : undefined
+      const output = await this.processRunner.run(binary, [
+        ...(inspect ? ['-hide_banner', '-nostats', '-v', 'info', '-xerror'] : ['-v', 'error']),
+        '-ss', String(startSeconds), '-i', PathUtils.sanitizeAbsolutePath(input),
+        '-noauto_conversion_filters', '-map', '0:V:0', '-vf', trim + (!prepared && representationFilter ? ',' + representationFilter : '') + (inspect ? ',showinfo' : ''), '-fps_mode', 'passthrough',
+        '-c:v', 'rawvideo', '-threads', '1', ...(format ? ['-pix_fmt', format] : []),
+        '-an', '-sn', '-dn', '-f', 'framehash', '-hash', 'sha256', '-',
+      ], signal, undefined, inspection?.consume)
+      const rows = output.split(/\r?\n/).filter(line => inspect ? /^\s*0,/.test(line) : line.trim() && !line.startsWith('#'))
+      const digests = rows.map(line => /^\s*0,\s*-?\d+,\s*-?\d+,\s*\d+,\s*\d+,\s*([0-9a-f]{64})\s*$/i.exec(line)?.[1])
+      return { inspection, digests: digests.length === sourceTiming.frames && digests.every(Boolean) ? digests : undefined }
+    }
+    // Observe the canonical transform independently before selecting the FFV1 layout.
+    const wavelet = representationFilter ? await hashes(source, window.startSeconds, false, undefined, true) : undefined
+    let transformed: ReferenceInspection | undefined
+    if (wavelet) {
+      try {
+        transformed = wavelet.inspection!.finish()
+        verifySampleFrameAlignment(sourceTiming, transformed, false, true)
+      } catch (error) {
+        return reject(getErrorMessage(error))
+      }
+    }
+    const expected = transformed ?? sourceTiming
     const { pixelFormat, colorRange } = normalizeFfmpegPixelEvidence(expected.pixelFormat, expected.colorRange)
     if (!pixelFormat || !nativeOptimizationBitDepth(pixelFormat)) return reject('unsupported native pixel format')
     // FFV1 accepts the canonical planar layout, not FFmpeg's yuvj spelling.
     // Keep full-range sample values, and prove the decoded bytes below.
     const layoutFilter = fullRangePlanar420Filter(pixelFormat, colorRange)
-    const trim = 'trim=duration=' + window.durationSeconds + ',setpts=PTS-STARTPTS'
-    const hashEvidence = (output: string, inspect: boolean) => {
-      const rows = output.split(/\r?\n/).filter(line => inspect ? /^\s*0,/.test(line) : line.trim() && !line.startsWith('#'))
-      const digests = rows.map(line => /^\s*0,\s*-?\d+,\s*-?\d+,\s*\d+,\s*\d+,\s*([0-9a-f]{64})\s*$/i.exec(line)?.[1])
-      return { output, digests: digests.length === expected.frames && digests.every(Boolean) ? digests : undefined }
-    }
     await this.processRunner.run(binary, buildMeasuredCandidateArgs([
       '-n', '-v', 'error', '-noauto_conversion_filters', '-i', '<input>', '-map', '0:V:0',
       '-fps_mode', 'passthrough', '-c:v', NATIVE_SCORING_REFERENCE_CODEC, '-threads', '1', '-pix_fmt', pixelFormat,
       ...((representationFilter || layoutFilter) ? ['-vf', [representationFilter, layoutFilter].filter(Boolean).join(','), ...(layoutFilter ? ['-color_range', 'pc'] : [])] : []), '<output>',
     ], source, file, window), signal)
-    // Independently decode the prepared artifact and collect native raw hashes.
-    const hashes = async (input: string, startSeconds: number, prepared: boolean) => {
-      const inspect = prepared || Boolean(layoutFilter)
-      const output = await this.processRunner.run(binary, [
-        ...(inspect ? ['-hide_banner', '-nostats', '-v', 'info', '-xerror'] : ['-v', 'error']),
-        '-ss', String(startSeconds), '-i', PathUtils.sanitizeAbsolutePath(input),
-        '-noauto_conversion_filters', '-map', '0:V:0', '-vf', trim + (!prepared && representationFilter ? ',' + representationFilter : '') + (inspect ? ',showinfo' : ''), '-fps_mode', 'passthrough',
-        '-c:v', 'rawvideo', '-threads', '1', ...(prepared || !layoutFilter ? ['-pix_fmt', pixelFormat] : []),
-        '-an', '-sn', '-dn', '-f', 'framehash', '-hash', 'sha256', '-',
-      ], signal)
-      return hashEvidence(output, inspect)
-    }
+    let actual: ReferenceInspection
     let preparedEvidence: Awaited<ReturnType<typeof hashes>>
     try {
-      preparedEvidence = await hashes(file, 0, true)
+      preparedEvidence = await hashes(file, 0, true, pixelFormat, true)
     } catch (error) {
       if (!isMediaDecodeFailure(error)) throw error
       return reject('prepared reference failed strict software decode')
     }
     try {
-      const actual = this.parseWindowInspection(preparedEvidence.output, file)
+      actual = preparedEvidence.inspection!.finish()
       // Reuse the same narrow inferred-SDR range equivalence as candidate
       // scoring. The lossless reference must additionally retain native depth.
       verifyReferenceBoundScoredOutput(expected, actual, resolveOptimizationMetricBasis(expected))
@@ -1008,11 +1015,10 @@ export class MeasuredOptimizationService {
     } catch (error) {
       return reject(getErrorMessage(error))
     }
-    const originalEvidence = await hashes(source, window.startSeconds, false)
-    if (layoutFilter) {
+    const originalEvidence = wavelet ?? await hashes(source, window.startSeconds, false, layoutFilter ? undefined : pixelFormat, Boolean(layoutFilter))
+    if (!wavelet && layoutFilter) {
       try {
-        const actual = this.parseWindowInspection(originalEvidence.output, source)
-        verifySampleFrameAlignment(expected, actual, false, true)
+        verifySampleFrameAlignment(expected, originalEvidence.inspection!.finish(), false, true)
       } catch (error) {
         return reject(getErrorMessage(error))
       }
@@ -1023,15 +1029,16 @@ export class MeasuredOptimizationService {
     if (!original.every((digest, index) => digest === prepared[index])) return reject('native frame SHA-256 mismatch')
     this.environment.log?.info('[MeasuredOptimization]', 'Verified reference clip native frame hashes', { frames: expected.frames, window })
     await onProgress?.('Verified reference clip native frame hashes')
-    return true
+    return transformed ?? actual
   }
 
   /** Only a proved native lossless artifact is eligible as an ordinary score input. */
   private async requireVerifiedReferenceClip(binary:string,source:string,file:string,window:SampleWindow,
-    expected:SampleTimingEvidence,signal?:AbortSignal,onProgress?:MeasuredSampleRequest['onProgress'], representationFilter?: string):Promise<boolean> {
-    if(!await this.prepareVerifiedReferenceClip(binary,source,file,window,expected,signal,onProgress,representationFilter))
+    expected:SampleTimingEvidence,signal?:AbortSignal,onProgress?:MeasuredSampleRequest['onProgress'], representationFilter?: string):Promise<ReferenceInspection> {
+    const inspection = await this.prepareVerifiedReferenceClip(binary,source,file,window,expected,signal,onProgress,representationFilter)
+    if (!inspection)
       throw new Error('Verified native scoring reference unavailable; refusing unproved source scoring')
-    return true
+    return inspection
   }
 
   private async measureFrameMetrics(
@@ -1611,15 +1618,14 @@ export class MeasuredOptimizationService {
       const { providedSourcePreparation, scoringReferences } = await stage('preparation', undefined, async () => {
       const preparationStartedAt = performance.now()
       const scoringReferences: Array<string | undefined> = []
-      const prepareScoringReference=async(index:number,source:SampleTimingEvidence,reference:SampleTimingEvidence)=>{
-        if(!nativeReferenceClips)return undefined // explicit legacy audit only
-        const physicalKey = physicalPreparationKeys[index]??'request-local:'+index
-        const clip=await nativeReferenceClips.get(preparedWavelet ? physicalKey+':canonical-wavelet-ffv1' : physicalKey,async file=>{
-          await this.requireVerifiedReferenceClip(binary,request.inputPath,file,windows[index],preparedWavelet ? reference : source,request.signal,request.onProgress,preparedWavelet ? GRAIN_REMOVAL_FILTER : undefined)
-          return true
-        })
-        if(!clip)throw new Error('Verified native scoring reference unavailable')
-        scoringReferences[index]=clip
+      const prepareScoringReference = async (index: number, source: SampleTimingEvidence) => {
+        if (!nativeReferenceClips) return undefined
+        const physicalKey = physicalPreparationKeys[index] ?? 'request-local:' + index
+        const clip = await nativeReferenceClips.get(preparedWavelet ? physicalKey + ':canonical-wavelet-ffv1' : physicalKey,
+          file => this.requireVerifiedReferenceClip(binary, request.inputPath, file, windows[index], source,
+            request.signal, request.onProgress, preparedWavelet ? GRAIN_REMOVAL_FILTER : undefined))
+        if (!clip) throw new Error('Verified native scoring reference unavailable')
+        scoringReferences[index] = clip.file
         return clip
       }
       const providedSourcePreparation = matchesMeasurementSourcePreparation(request.sourcePreparation, sourcePreparationKey, windows.length, legacyAudit)
@@ -1641,7 +1647,9 @@ export class MeasuredOptimizationService {
         if(sample){
           establishReferenceBasis(sample.source,sample.reference)
           if (legacyAudit && request.includeSdrV1Diagnostic) assertSdrV1Domain(sample.reference)
-          await prepareScoringReference(index,sample.source,sample.reference)
+          const clip = await prepareScoringReference(index, sample.source)
+          if (preparedWavelet && !isDeepStrictEqual(clip!.inspection, sample.reference))
+            throw new Error('Cached wavelet inspection differs from verified reference')
           sourceSamples.push(sample.source)
           referenceSamples.push(sample.reference)
           sourceSelfVmafs.push(sample.sourceSelfVmaf)
@@ -1654,10 +1662,11 @@ export class MeasuredOptimizationService {
         }
         await request.onProgress?.(`Inspecting source frames ${index + 1} of ${starts.length}`)
         const source = await this.inspectWindow(binary, request.inputPath, window, request.signal)
-        const reference = request.referenceFilter
+        const prepared = await prepareScoringReference(index, source)
+        const clip = prepared?.file
+        const reference = preparedWavelet ? prepared!.inspection : request.referenceFilter
           ? await this.inspectWindow(binary, request.inputPath, window, request.signal, request.referenceFilter, request.referenceInputArgs)
           : source
-        const clip=await prepareScoringReference(index,source,reference)
         establishReferenceBasis(source, reference)
         if (legacyAudit && request.includeSdrV1Diagnostic) assertSdrV1Domain(reference)
         if (!sourceReferenceFrameCountsMatch(source, reference)) throw new Error('Reference transform changed the source frame count')

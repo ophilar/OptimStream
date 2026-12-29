@@ -47,7 +47,7 @@ it.skipIf(process.env.TOTALITY_FFMPEG_SMOKE !== '1' || process.platform !== 'win
         {frameMetricScorer:new VmafxFrameMetricScorer(runner,'cuda',process.env.OPTIMSTREAM_VMAFX_FFMPEG!)})
       const window={startSeconds:0,durationSeconds:1}
       const timing=await service['inspectWindow'](binary,source,window)
-      expect(await service.prepareVerifiedReferenceClip(binary,source,reference,window,timing)).toBe(true)
+      expect(await service.prepareVerifiedReferenceClip(binary,source,reference,window,timing)).toMatchObject({ frames: timing.frames })
       const observed=await service['inspectWindow'](binary,reference,window)
       expect(observed).toMatchObject({frames:4,pixelFormat:'yuv420p10le',colorRange:'tv',colorSpace:'bt709'})
       expect(observed.frameChecksums).toEqual(timing.frameChecksums)
@@ -78,6 +78,15 @@ it.skipIf(process.env.TOTALITY_FFMPEG_SMOKE !== '1' || process.platform !== 'win
         expect(child.samples).toHaveLength(2)
         expect(child.samples[0]).toEqual(first.samples[0])
         expect(child.samples[1].source.frameChecksums).not.toEqual(first.samples[0].source.frameChecksums)
+        const wavelet = { ...request, referenceFilter: GRAIN_REMOVAL_FILTER, samplePositions: [.75],
+          sampleWindows: [{ startSeconds: .5, durationSeconds: .5 }], sourcePreparation: first }
+        await service.measure(wavelet)
+        expect(first.samples[0].reference).toEqual(await service['inspectWindow'](binary, source, wavelet.sampleWindows[0], undefined, GRAIN_REMOVAL_FILTER))
+        progress.length = 0
+        await service.measure(wavelet)
+        expect(progress).not.toContain('Verified reference clip native frame hashes')
+        first.samples[0].reference.frameChecksums!.reverse()
+        await expect(service.measure(wavelet)).rejects.toThrow('Cached wavelet inspection differs')
       } finally { await referenceClips.dispose() }
     } finally { await rm(directory,{recursive:true,force:true}) }
   },60_000)
@@ -226,7 +235,7 @@ it.skipIf(process.env.TOTALITY_FFMPEG_SMOKE !== '1')('reuses a native lossless r
     expect(commands.filter(args => args.includes('framehash'))).toHaveLength(2)
     expect(commands.filter(args => args.includes('framehash') && args.some(arg => arg.endsWith(',showinfo')))).toHaveLength(1)
     expect(stages).toEqual(['Verified reference clip native frame hashes'])
-    expect(await cache.get('window', () => { throw new Error('Verified clip must be reused') })).toBe(first)
+    expect(await cache.get('window', () => { throw new Error('Verified clip must be reused') })).toEqual(first)
     expect(await service.prepareVerifiedReferenceClip('ffmpeg', source, resolve(directory, 'range-mismatch.mkv'),
       window, { ...expected, colorRange: 'pc' }, undefined, stage => { stages.push(stage) })).toBe(false)
     expect(stages.at(-1)).toContain('colorRange')
@@ -262,26 +271,88 @@ it.skipIf(process.env.TOTALITY_FFMPEG_SMOKE !== '1')('proves a canonical wavelet
     const service = new MeasuredOptimizationService({ getFFmpegPath: () => 'ffmpeg' }, runner)
     const window = { startSeconds: .5, durationSeconds: 1 }
     const expected = await service['inspectWindow']('ffmpeg', source, window, undefined, GRAIN_REMOVAL_FILTER)
-    expect(await service.prepareVerifiedReferenceClip('ffmpeg', source, reference, window, expected, undefined, undefined, GRAIN_REMOVAL_FILTER)).toBe(true)
+    expect(await service.prepareVerifiedReferenceClip('ffmpeg', source, reference, window, await service['inspectWindow']('ffmpeg', source, window), undefined, undefined, GRAIN_REMOVAL_FILTER)).toEqual(expected)
     const prepared = await service['inspectWindow']('ffmpeg', reference, { startSeconds: 0, durationSeconds: 1 })
     expect(prepared.frameChecksums).toEqual(expected.frameChecksums)
     verifyReferenceBoundScoredOutput(expected, prepared, resolveOptimizationMetricBasis(expected))
   } finally { await rm(directory, { recursive: true, force: true }) }
 }, 60_000)
 
+it.skipIf(process.env.TOTALITY_FFMPEG_SMOKE !== '1' || !process.env.OPTIMSTREAM_VMAFX_FFMPEG ||
+  process.env.OPTIMSTREAM_VMAFX_BACKEND !== 'cuda').each(['yuv420p', 'yuv420p10le'])(
+  'matches standalone wavelet bytes and CUDA frame scores for %s', async format => {
+    const directory = await mkdtemp(resolve(tmpdir(), 'optimstream-wavelet-cuda-'))
+    const cache = createMeasurementReferenceCache(directory)
+    try {
+      const runner = new ChildProcessMeasurementRunner()
+      const source = resolve(directory, 'source.mkv'), baseline = resolve(directory, 'baseline.mkv')
+      const candidate = resolve(directory, 'candidate.mkv')
+      const window = { startSeconds: .5, durationSeconds: 1 }
+      const local = { startSeconds: 0, durationSeconds: 1 }
+      await runner.run('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i',
+        `testsrc2=size=320x240:rate=4:duration=2,format=${format},setparams=range=limited:color_primaries=bt709:color_trc=bt709:colorspace=bt709`,
+        '-c:v', 'ffv1', '-threads', '1', source])
+      const commands: string[][] = []
+      const service = new MeasuredOptimizationService({ getFFmpegPath: () => 'ffmpeg' }, {
+        run(binary, args, ...rest) {
+          commands.push(args)
+          return runner.run(binary, args, ...rest)
+        },
+      })
+      const original = await service['inspectWindow']('ffmpeg', source, window)
+      const expected = await service['inspectWindow']('ffmpeg', source, window, undefined, GRAIN_REMOVAL_FILTER)
+      await runner.run('ffmpeg', buildMeasuredCandidateArgs([
+        '-n', '-v', 'error', '-noauto_conversion_filters', '-i', '<input>', '-map', '0:V:0',
+        '-fps_mode', 'passthrough', '-c:v', 'ffv1', '-threads', '1', '-pix_fmt', format,
+        '-vf', GRAIN_REMOVAL_FILTER, '<output>',
+      ], source, baseline, window))
+      commands.length = 0
+      const prepare = (file: string) => service.prepareVerifiedReferenceClip('ffmpeg', source, file, window,
+        original, undefined, undefined, GRAIN_REMOVAL_FILTER)
+      const clip = (await cache.get('window', prepare))!
+      expect(clip.inspection).toEqual(expected)
+      clip.inspection.timestamps[0] = -1
+      expect(await cache.get('window', prepare)).toEqual({ file: clip.file, inspection: expected })
+      expect(commands.map(args => [args.includes('framehash'), args.some(arg => arg.includes(GRAIN_REMOVAL_FILTER))]))
+        .toEqual([[true, true], [false, true], [true, false]])
+      const hashes = async (file: string) => (await runner.run('ffmpeg', ['-v', 'error', '-i', file,
+        '-noauto_conversion_filters', '-map', '0:V:0', '-fps_mode', 'passthrough', '-c:v', 'rawvideo',
+        '-threads', '1', '-pix_fmt', format, '-f', 'framehash', '-hash', 'sha256', '-'])).match(/^0,.*$/gm)
+      const previous = await hashes(baseline)
+      expect(previous).toHaveLength(4)
+      expect(await hashes(clip.file)).toEqual(previous)
+      expect(await service['inspectWindow']('ffmpeg', clip.file, local)).toEqual(await service['inspectWindow']('ffmpeg', baseline, local))
+      await runner.run('ffmpeg', ['-v', 'error', '-i', baseline, '-c:v', 'libx264', '-threads', '1', '-crf', '26', candidate])
+      const encoded = await service['inspectWindow']('ffmpeg', candidate, local)
+      const scorer = new VmafxFrameMetricScorer(runner, 'cuda', process.env.OPTIMSTREAM_VMAFX_FFMPEG!)
+      const score = (referencePath: string, reference: typeof expected, log: string) => scorer.score({
+        binary: 'ffmpeg', distortedPath: candidate, referencePath, logPath: resolve(directory, log),
+        expectedFrames: expected.frames, window: local, referenceInputArgs: [], distortedInputArgs: [],
+        metric: fullWindowScorer(resolveOptimizationMetricBasis(reference), reference, encoded),
+      })
+      const before = await score(baseline, expected, 'before.json')
+      expect(before.vmafScores).toHaveLength(4)
+      expect(before.cambiScores).toHaveLength(4)
+      expect(await score(clip.file, (await cache.get('window', prepare))!.inspection, 'after.json')).toEqual(before)
+    } finally {
+      await cache.dispose()
+      await rm(directory, { recursive: true, force: true })
+    }
+  }, 60_000)
+
 it.skipIf(process.env.TOTALITY_FFMPEG_SMOKE !== '1')('preserves decoded full-range samples in a native FFV1 reference', async () => {
   const directory = await mkdtemp(resolve(tmpdir(), 'optimstream-full-range-'))
   try {
     const runner = new ChildProcessMeasurementRunner()
     const source = resolve(directory, 'full.mkv'), reference = resolve(directory, 'reference.mkv')
-    await runner.run('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=size=128x96:rate=24',
+    await runner.run('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=size=256x192:rate=24',
       '-t', '2', '-vf', 'scale=in_range=tv:out_range=pc', '-pix_fmt', 'yuvj420p', '-color_range', 'pc',
       '-c:v', 'libx264', '-threads', '1', source])
     const service = new MeasuredOptimizationService({ getFFmpegPath: () => 'ffmpeg' }, runner)
     const window = { startSeconds: .5, durationSeconds: 1 }
     const sourceTiming = await service['inspectWindow']('ffmpeg', source, window)
     expect(sourceTiming).toMatchObject({ colorRange: 'pc', pixelFormat: 'yuv420p' })
-    expect(await service.prepareVerifiedReferenceClip('ffmpeg', source, reference, window, sourceTiming)).toBe(true)
+    expect(await service.prepareVerifiedReferenceClip('ffmpeg', source, reference, window, sourceTiming)).toMatchObject({ frames: sourceTiming.frames })
     const result = await service['inspectWindow']('ffmpeg', reference, { startSeconds: 0, durationSeconds: 1 })
     verifyReferenceBoundScoredOutput(sourceTiming, result, resolveOptimizationMetricBasis(sourceTiming))
     expect(result.frameChecksums).toEqual(sourceTiming.frameChecksums)
@@ -439,10 +510,10 @@ it('retries a failed shared reference preparation but memoizes a proven non-matc
     const recovered = await cache.get('window', async file => {
       calls++
       await writeFile(file, 'reference')
-      return true
+      return { frames: 2, timestamps: [0, .5], timestampPrecisionSeconds: .001, durationSeconds: 1 }
     })
     expect(recovered).toBeDefined()
-    expect(await cache.get('window', failed)).toBe(recovered)
+    expect(await cache.get('window', failed)).toEqual(recovered)
     expect(calls).toBe(2)
 
     expect(await cache.get('non-match', async () => { calls++; return false })).toBeUndefined()
