@@ -578,7 +578,7 @@ async function main() {
       : request?.outputPath ? 'encode' : request ? 'discover' : 'request')
     const progress = (phase, evidence, event = 'optimization-progress') => {
       // Failure detail in this sample phase may include the inspected path.
-      phase = phase.replace(/(Reference clip equivalence unavailable; scoring original source): .+$/s, '$1')
+      phase = phase.replace(/(Reference clip equivalence unavailable): .+$/s, '$1')
       if (phase !== 'request-start' && phase !== 'request-end') lastPhase = phase
       process.stderr.write(JSON.stringify({
         event, operation: operation(), phase, pid: process.pid,

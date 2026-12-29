@@ -143,8 +143,8 @@ export const qualifiedPanelSealedEvidence = z.strictObject({
   publicationQualified: z.literal(false),
 }).superRefine((evidence,ctx)=>{
   const receipts=evidence.selectionReceipts
-  if(receipts.some(receipt=>receipt.qualification!==evidence.qualification||receipt.sourceKey!==receipts[0]?.sourceKey||
-    new Set(receipts.map(receipt=>receipt.candidateKey)).size!==receipts.length))
+  if(receipts.some(receipt=>receipt.qualification!==evidence.qualification||receipt.sourceKey!==receipts[0].sourceKey)||
+    new Set(receipts.map(receipt=>receipt.candidateKey)).size!==receipts.length)
     ctx.addIssue({code:'custom',message:'Sealed panel receipts must be distinct audited staging selections for one source'})
 })
 export const encodeSelectionRequest = z.strictObject({
