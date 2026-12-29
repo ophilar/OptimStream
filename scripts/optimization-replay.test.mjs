@@ -1055,71 +1055,43 @@ test('joint payoff replay CLI reports matched checkpoint evidence without certif
   assert.ok(result.summary.meanRawRegret>0)
 })
 
-test('joint payoff replay CLI accepts emitted shadow trace events', () => {
-  const input={events:[{event:'joint-payoff-shadow',candidateKey:'probe',approximationExpectedGain:.01,jointPayoff:{replayInputs:{
-    baselinePoints:[{key:'base',mean:.9,p5:.88,savings:.2}],candidateKey:'probe',
-    channels:[{mean:.95,sd:.001},{mean:.94,sd:.001},{mean:Math.log(.5),sd:.001}],costSeconds:2,
-  }}},{event:'joint-payoff-observed',candidateKey:'probe',observedOutcome:{mean:.95,p5:.94,logRate:Math.log(.5)}}],options:{quadratureOrder:2}}
-  const run=runResearch(['--replay-joint-payoff','-'],{input:JSON.stringify(input)})
-  assert.equal(run.status,0)
+test('joint payoff replay binds rendered traces to exact checkpoints and same-batch alternatives', () => {
+  const shadow=(candidateKey,sd,identity,cost)=>({event:'joint-payoff-shadow',candidateKey,
+    ...identity,approximationExpectedGain:.01,jointPayoff:{replayInputs:{
+      baselinePoints:[{key:'base',mean:.9,p5:.88,savings:.2}],candidateKey,
+      channels:[{mean:.95,sd},{mean:.94,sd},{mean:Math.log(.5),sd}],...cost,
+    }}})
+  const observed=(candidateKey,identity,mean,p5)=>({event:'joint-payoff-observed',candidateKey,
+    ...identity,observedOutcome:{mean,p5,logRate:Math.log(.5)}})
+  const checkpoint=checkpointId=>({scope:'scope',checkpointId})
+  const batchCheckpoint=(checkpointId,batchId)=>({...checkpoint(checkpointId),batchId})
+  const batch=(batchId,completedKeys)=>({event:'concurrent-batch',scope:'scope',batchId,keys:['a','b'],completedKeys})
+  const events=[
+    shadow('probe',.001,{}, {costSeconds:2}),observed('probe',{},.95,.94),
+    shadow('probe',0,checkpoint(1),{}),observed('probe',checkpoint(1),.7,.7),
+    shadow('probe',0,checkpoint(2),{}),shadow('probe',0,checkpoint(3),{}),observed('probe',checkpoint(3),.99,.99),
+    shadow('a',.001,{}, {costSeconds:2}),observed('a',{},.95,.94),observed('b',{},.99,.99),
+    {event:'concurrent-batch',keys:['a','b']},
+    shadow('a',0,batchCheckpoint(1,1),{}),observed('a',batchCheckpoint(1,1),.9,.9),
+    observed('b',batchCheckpoint(2,1),.99,.99),batch(1,['a','b']),
+    shadow('a',0,batchCheckpoint(3,2),{}),observed('a',batchCheckpoint(3,2),.9,.9),batch(2,['a']),
+  ]
+  const run=runResearch(['--replay-joint-payoff','-'],{input:JSON.stringify({events,options:{quadratureOrder:2}})})
+  assert.equal(run.status,0,run.stderr)
   const result=JSON.parse(run.stdout)
   assert.equal(result.evidence,'matched-joint-payoff-replay')
-  assert.ok(Number.isFinite(result.checkpoints[0].realizedRawGain))
-})
-
-test('joint payoff replay binds observations to exact dispatch checkpoints, not reused candidate keys', () => {
-  const shadow=id=>({event:'joint-payoff-shadow',candidateKey:'probe',checkpointId:id,scope:'scope',
-    approximationExpectedGain:.01,jointPayoff:{replayInputs:{
-      baselinePoints:[{key:'base',mean:.9,p5:.88,savings:.2}],candidateKey:'probe',
-      channels:[{mean:.95,sd:0},{mean:.94,sd:0},{mean:Math.log(.5),sd:0}],
-    }}})
-  const observed=(id,mean)=>({event:'joint-payoff-observed',candidateKey:'probe',checkpointId:id,scope:'scope',
-    observedOutcome:{mean,p5:mean,logRate:Math.log(.5)}})
-  const input={events:[shadow(1),observed(1,.7),shadow(2),shadow(3),observed(3,.99)]}
-  const run=runResearch(['--replay-joint-payoff','-'],{input:JSON.stringify(input)})
-  assert.equal(run.status,0,run.stderr)
-  const rows=JSON.parse(run.stdout).checkpoints
-  assert.equal(rows.length,3)
-  assert.equal(rows[0].checkpointId,1)
-  assert.equal(rows[1].checkpointId,2)
-  assert.equal(rows[1].observedOutcomeStatus,'missing')
-  assert.ok(rows[0].realizedRawGain<rows[2].realizedRawGain)
-})
-
-test('joint payoff replay derives regret alternatives only from the same observed batch', () => {
-  const input={events:[
-    {event:'joint-payoff-shadow',candidateKey:'a',approximationExpectedGain:.01,jointPayoff:{replayInputs:{
-      baselinePoints:[{key:'base',mean:.9,p5:.88,savings:.2}],candidateKey:'a',
-      channels:[{mean:.95,sd:.001},{mean:.94,sd:.001},{mean:Math.log(.5),sd:.001}],costSeconds:2,
-    }}},
-    {event:'joint-payoff-observed',candidateKey:'a',observedOutcome:{mean:.95,p5:.94,logRate:Math.log(.5)}},
-    {event:'joint-payoff-observed',candidateKey:'b',observedOutcome:{mean:.99,p5:.99,logRate:Math.log(.5)}},
-    {event:'concurrent-batch',keys:['a','b']},
-  ],options:{quadratureOrder:2}}
-  const run=runResearch(['--replay-joint-payoff','-'],{input:JSON.stringify(input)})
-  assert.equal(run.status,0)
-  const row=JSON.parse(run.stdout).checkpoints[0]
-  assert.ok(Number.isFinite(row.oracleRawGain))
-  assert.ok(Number.isFinite(row.rawRegret))
-  assert.ok(row.rawRegret>0)
-})
-
-test('joint payoff replay cannot reuse an alternative observed in a different dispatch batch', () => {
-  const shadow=(id,batchId)=>({event:'joint-payoff-shadow',candidateKey:'a',checkpointId:id,batchId,scope:'scope',
-    approximationExpectedGain:.01,jointPayoff:{replayInputs:{
-      baselinePoints:[{key:'base',mean:.9,p5:.88,savings:.2}],candidateKey:'a',
-      channels:[{mean:.95,sd:0},{mean:.94,sd:0},{mean:Math.log(.5),sd:0}],
-    }}})
-  const observed=(id,batchId,key,mean)=>({event:'joint-payoff-observed',candidateKey:key,checkpointId:id,batchId,scope:'scope',
-    observedOutcome:{mean,p5:mean,logRate:Math.log(.5)}})
-  const batch=(batchId,completedKeys)=>({event:'concurrent-batch',scope:'scope',batchId,keys:['a','b'],completedKeys})
-  const input={events:[shadow(1,1),observed(1,1,'a',.9),observed(2,1,'b',.99),batch(1,['a','b']),
-    shadow(3,2),observed(3,2,'a',.9),batch(2,['a'])]}
-  const run=runResearch(['--replay-joint-payoff','-'],{input:JSON.stringify(input)})
-  assert.equal(run.status,0,run.stderr)
-  const rows=JSON.parse(run.stdout).checkpoints
-  assert.ok(rows[0].rawRegret>0)
-  assert.equal(rows[1].rawRegret,undefined)
+  const rows=result.checkpoints
+  assert.equal(rows.length,7)
+  assert.ok(Number.isFinite(rows[0].realizedRawGain))
+  assert.equal(rows[1].checkpointId,1)
+  assert.equal(rows[2].checkpointId,2)
+  assert.equal(rows[2].observedOutcomeStatus,'missing')
+  assert.ok(rows[1].realizedRawGain<rows[3].realizedRawGain)
+  assert.ok(Number.isFinite(rows[4].oracleRawGain))
+  assert.ok(Number.isFinite(rows[4].rawRegret))
+  assert.ok(rows[4].rawRegret>0)
+  assert.ok(rows[5].rawRegret>0)
+  assert.equal(rows[6].rawRegret,undefined)
 })
 
 test('public CLI exposes only protocol operations, not research switches', () => {
@@ -1194,11 +1166,11 @@ test('versioned OptimStream requests reject incompatible contracts before runnin
     { ...request, encoderPolicy: 'software', gpuId: 'gpu-0' },
     { ...request, outputPath: path.resolve('output.mkv'), videoRateCeiling: 100 },
   ]
-  for (const bad of directlyValidated) {
-    const result = runStandalone(['--request', '-'], { input: JSON.stringify(bad) })
-    assert.equal(result.status, 1, result.stderr)
-    assert.equal(requestErrorEnvelope.parse(JSON.parse(result.stdout)).error.kind, 'invalid-request')
-  }
+  for (const bad of directlyValidated)
+    assert.equal(productionRequest.safeParse(bad).success, false, JSON.stringify(bad))
+  const invalid = runStandalone(['--request', '-'], { input: JSON.stringify(directlyValidated[0]) })
+  assert.equal(invalid.status, 1, invalid.stderr)
+  assert.equal(requestErrorEnvelope.parse(JSON.parse(invalid.stdout)).error.kind, 'invalid-request')
   const malformed = runStandalone(['--request', '-'], { input: '{bad' })
   assert.equal(malformed.status, 1, malformed.stderr)
   assert.equal(requestErrorEnvelope.parse(JSON.parse(malformed.stdout)).error.kind, 'invalid-request')
@@ -1414,15 +1386,16 @@ test('retained review requests require source identity and prohibit publication'
     const sourcePath = path.join(directory, 'source.mkv')
     const request = { protocolVersion: 2, sourcePath, reviewDirectory: directory, targetCodec: 'av1',
       expectedSourceKey: '0'.repeat(64) }
-    for (const bad of [
+    const invalidRequests = [
       { ...request, expectedSourceKey: undefined },
       { ...request, videoRateCeiling: 1000 },
       { ...request, outputPath: path.join(directory, 'output.mkv') },
-    ]) {
-      const result = runStandalone(['--request', '-'], { input: JSON.stringify(bad) })
-      assert.equal(result.status, 1, result.stderr)
-      assert.equal(requestErrorEnvelope.parse(JSON.parse(result.stdout)).error.kind, 'invalid-request')
-    }
+    ]
+    for (const bad of invalidRequests)
+      assert.equal(productionRequest.safeParse(bad).success, false, JSON.stringify(bad))
+    const invalid = runStandalone(['--request', '-'], { input: JSON.stringify(invalidRequests[0]) })
+    assert.equal(invalid.status, 1, invalid.stderr)
+    assert.equal(requestErrorEnvelope.parse(JSON.parse(invalid.stdout)).error.kind, 'invalid-request')
     // A valid-shaped request still has to match its local source identity before it
     // creates any retained artifacts or starts media probing.
     writeFileSync(sourcePath, 'source bytes')
@@ -1445,15 +1418,16 @@ test('verification requests fail closed on missing, overlapping or stale finalis
     approvedFinalist: { plan: { independent: true, positions: [.25], windows: [{ startSeconds: 24.5, durationSeconds: 1 }], overlaps: [] },
       measurement: { vmafMean: 99, vmafP5: 98, cambiMean: 1, metricBasis: { model: 'vmaf_v1.0.16_3d0h' } } },
   }
-  for (const bad of [
+  const invalidRequests = [
     { ...request, approvedFinalist: undefined },
     { ...request, approvedFinalist: { ...request.approvedFinalist, plan: { ...request.approvedFinalist.plan, independent: false } } },
     { ...request, approvedFinalist: { ...request.approvedFinalist, plan: { ...request.approvedFinalist.plan, overlaps: [{ windowIndex: 0, with: 'tuning' }] } } },
-  ]) {
-    const result = runStandalone(['--request', '-'], { input: JSON.stringify(bad) })
-    assert.equal(result.status, 1, result.stderr)
-    assert.equal(requestErrorEnvelope.parse(JSON.parse(result.stdout)).error.kind, 'invalid-request')
-  }
+  ]
+  for (const bad of invalidRequests)
+    assert.equal(productionRequest.safeParse(bad).success, false, JSON.stringify(bad))
+  const invalid = runStandalone(['--request', '-'], { input: JSON.stringify(invalidRequests[0]) })
+  assert.equal(invalid.status, 1, invalid.stderr)
+  assert.equal(requestErrorEnvelope.parse(JSON.parse(invalid.stdout)).error.kind, 'invalid-request')
   const stale = runStandalone(['--request', '-'], { input: JSON.stringify(request) })
   assert.equal(stale.status, 1, stale.stderr)
   assert.equal(JSON.parse(stale.stdout).error.kind, 'verification-failed')
@@ -1463,7 +1437,7 @@ test('verification requests fail closed on missing, overlapping or stale finalis
 test('research help does not require a switch to explore encoder controls', () => {
   const result = runResearch(['--help'])
   assert.equal(result.status, 0, result.stderr)
-  assert.doesNotMatch(result.stdout, /--(?:explore-controls|software|codec|solver)\b/)
+  assert.doesNotMatch(result.stdout, /--(?:explore-controls|software|codec|solver|anchored-search)\b/)
   assert.match(result.stdout, /--noise-diagnostics/)
   assert.match(result.stdout, /--assess-grain/)
   assert.match(result.stdout, /--assess-output/)
@@ -3021,7 +2995,6 @@ test('obsolete anchored CLI flag fails explicitly before media execution', () =>
   const folder=runResearch(['--measure-folder',path.dirname(input),'--anchored-search'])
   assert.notEqual(folder.status,0)
   assert.match(folder.stderr,/--anchored-search is obsolete/)
-  assert.doesNotMatch(runResearch(['--help']).stdout,/--anchored-search/)
 })
 
 test('explicit context study retains isolation and refuses output or ordinary source-key scope',()=>{
