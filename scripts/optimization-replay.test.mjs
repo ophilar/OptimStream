@@ -14,7 +14,8 @@ import os from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { withPolicy, replayOptimizationEvidence, replayOptimizationFixture, replayOptimStreamBenchmark, replayOptimStreamCapture, replaySingleFamilyBenchmark, replayOptimStreamStopping, replayOptimStreamSeed, compareOptimStreamSeedPolicies, optimizationResultExitCode, verifyOutputTerminal, encodingCapabilityScope } from './optimization-replay.mjs'
+import { withPolicy, optimizationResultExitCode, verifyOutputTerminal, encodingCapabilityScope } from './optimization-replay.mjs'
+import { replayOptimizationEvidence, replayOptimizationFixture, replayOptimStreamBenchmark, replayOptimStreamCapture, replaySingleFamilyBenchmark, replayOptimStreamStopping, replayOptimStreamSeed, compareOptimStreamSeedPolicies } from './optimization-research.mjs'
 
 test('review retains ordinary packet accounting', () => {
   assert.equal(usesOrdinaryPacketAccounting({

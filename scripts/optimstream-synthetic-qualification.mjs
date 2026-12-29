@@ -3,7 +3,7 @@
  * The canonical replay evaluator alone owns the complete synthetic response
  * table; prior rows are independent declared synthetic sources. */
 import { createHash } from 'node:crypto'
-import { replayOptimStreamBenchmark } from './optimization-replay.mjs'
+import { replayOptimStreamBenchmark } from './optimization-research.mjs'
 
 const cap=1000
 const basis={model:'vmaf_v1.0.16_3d0h',domain:'sdr',qualityContract:'uncalibrated',
