@@ -6,7 +6,7 @@ import { usesOrdinaryPacketAccounting, optimStreamReportBinding, isTemporalConte
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { StreamByteAccumulator } from '../src/main/services/transcoding/StreamByteAccounting.ts'
-import { createNestedFidelityProgression, measuredRecommendationSet, evaluateJointActionEconomics, jointSearchCompletion } from '../src/main/services/OptimStreamRecommendationSet.mjs'
+import { createNestedFidelityProgression, measuredRecommendationSet, measuredRecommendationPoints, evaluateJointActionEconomics, jointSearchCompletion } from '../src/main/services/OptimStreamRecommendationSet.mjs'
 import { requestErrorEnvelope, productionRequest, validateAnchoredDiscoveryReport } from '../src/shared/optimstream-protocol.mjs'
 import { nativeOptimStreamCacheDirectory, resolveOptimStreamStorage } from '../src/main/services/transcoding/OptimStreamDataDirectory.mjs'
 import { closeSync, openSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, rmdirSync, writeFileSync, statSync, symlinkSync } from 'node:fs'
@@ -3823,17 +3823,17 @@ test('same-scope sealed panel union retains exact receipts while canonical selec
   const run=createRunRecommendationProjection(options,durationMs),source=run.source
   assert.equal(source.sourceRate-source.retainedRate,cap)
   const measuredOptions={...commonOptions,includeEffort:true}
-  assert.equal(run.select([],measuredOptions).effortReference,undefined)
-  assert.deepEqual(run.select([x26],measuredOptions).axes,initial.panel.set.axes)
+  assert.equal(run.select(measuredRecommendationPoints([],measuredOptions),measuredOptions).effortReference,undefined)
+  assert.deepEqual(run.select(measuredRecommendationPoints([x26],measuredOptions),measuredOptions).axes,initial.panel.set.axes)
   assert.equal(source.effortReference,undefined)
-  const first=run.select([x26,x18],measuredOptions)
+  const first=run.select(measuredRecommendationPoints([x26,x18],measuredOptions),measuredOptions)
   const expanded=[x26,x18,x24]
   const independent=measuredRecommendationSet(expanded,measuredOptions)
   assert.ok(independent.effortReference>first.effortReference)
   run.observe(independent)
   assert.equal(source.effortReference,first.effortReference)
   const frozen={...measuredOptions,effortReference:first.effortReference}
-  assert.deepEqual(run.select(expanded,measuredOptions),measuredRecommendationSet(expanded,frozen))
+  assert.deepEqual(run.select(measuredRecommendationPoints(expanded,measuredOptions),measuredOptions),measuredRecommendationSet(expanded,frozen))
   const earlier=sealed([x26,x18],'same-source',frozen)
   const larger=sealed(expanded,'same-source',measuredOptions)
   const reentered=selectSealedFinalistUnion(earlier,larger,frozen)
@@ -3944,8 +3944,9 @@ test('accepted native-engine dispatch links its frozen forecast to complete fres
       const measurements = [row,{...row,quality:19,encodingDurationMs:900,outputBytes:110},
         {...row,quality:20,encodingDurationMs:850,outputBytes:105,vmafMean:97,vmafP5:95}]
       const feasibilityPolicy={recommendationSource:projection.source}
-      const initialProjection=projection.select(measurements.slice(0,2),{sourceBytes:1320,durationSeconds:12,retainedBytesPerSecond:10,maximumVideoRate:100,
-        candidateKey:candidateEncodingKey,comparable:policy.isComparableOptimStreamObservation})
+      const projectionOptions={sourceBytes:1320,durationSeconds:12,retainedBytesPerSecond:10,maximumVideoRate:100,
+        candidateKey:candidateEncodingKey,comparable:policy.isComparableOptimStreamObservation}
+      const initialProjection=projection.select(measuredRecommendationPoints(measurements.slice(0,2),projectionOptions),projectionOptions)
       const search = engine.createOptimizationEngine(Infinity, 'anchored-replacement-experimental')
       const admission = policy.createOptimStreamControlVerification(async () => { throw new Error('fixture asks for no control check') }, [], 8, () => undefined)
       await search.run({ catalogue: [...measurements, next], measurements, attempted: new Set(measurements.map(candidateEncodingKey)),

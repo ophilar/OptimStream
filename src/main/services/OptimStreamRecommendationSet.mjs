@@ -338,7 +338,10 @@ export function isFeasibleAnchoredRecommendation(row, options) {
 }
 
 export function measuredRecommendationSet(measurements, options) {
-  const raw = measuredRecommendationPoints(measurements, options)
+  return selectRecommendationPointSet(measuredRecommendationPoints(measurements, options), options)
+}
+
+export function selectRecommendationPointSet(raw, options) {
   if (!raw) return undefined
   const rawSet = selectAnchoredRecommendationSet(raw, { effortReference: options.effortReference,
     preferredKeysByCardinality:options.preferredKeysByCardinality })

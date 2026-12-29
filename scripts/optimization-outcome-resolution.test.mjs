@@ -11,7 +11,7 @@ import {
   meaningfulQualityDifference,
   materiallyImprovesOutcome,
 } from '../src/main/services/OptimizationOutcomeResolution.mjs'
-import { collapseEquivalentRecommendationPoints, compareOutcomeResolutionSensitivity, measuredRecommendationSet, selectAnchoredRecommendationSet } from '../src/main/services/OptimStreamRecommendationSet.mjs'
+import { collapseEquivalentRecommendationPoints, compareOutcomeResolutionSensitivity, measuredRecommendationSet, measuredRecommendationPoints, selectRecommendationPointSet, selectAnchoredRecommendationSet } from '../src/main/services/OptimStreamRecommendationSet.mjs'
 
 const resolution = createOptimizationOutcomeResolution({
   policy: {
@@ -93,6 +93,14 @@ test('observed and neighborhood hypervolumes share one frozen box',()=>{
   assert.equal(compact.rawAnchoredHypervolume,raw.rawAnchoredHypervolume)
   assert.equal(compact.meaningfulAnchoredHypervolume,expected.bounds.at(-1).lower)
   assert.equal(compact.neighborhoodRepresentativeCount,2)
+  const projected=measuredRecommendationPoints(rows,options)
+  const original=structuredClone(projected)
+  const preferredKeysByCardinality=compact.bounds.map(bound=>bound.keys)
+  for(const selectionOptions of [options,{...options,outcomeResolution:resolution},
+    {...options,outcomeResolution:resolution,effortReference:raw.effortReference,preferredKeysByCardinality}]){
+    assert.deepEqual(selectRecommendationPointSet(projected,selectionOptions),measuredRecommendationSet(rows,selectionOptions))
+  }
+  assert.deepEqual(projected,original)
 })
 
 test('YAML near-quality neighbors are diagnostic while raw size and effort tradeoffs remain distinct', () => {

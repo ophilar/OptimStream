@@ -1,4 +1,4 @@
-import { measuredRecommendationSet, qualityAnchorValue, compareQualityAnchorValues, selectAnchoredRecommendationSet, prepareJointQualityDiscovery, isFeasibleAnchoredRecommendation, provisionalRecommendationSet, summarizeRecommendationProjection, recommendationQuality, measuredFidelityPair, matchedFidelityFrameEvidence, estimateFidelityAction, estimateJointFidelityAction, estimateIncrementalFidelitySeconds, fidelityTransferGeometry, fidelityPairSupport, historicalFidelityPairs, nominateConcurrentRefinement, buildMixedMeasuredActionPanel, summarizeMixedConcurrentDomain, summarizeProbeMeasuredConcurrentDomain, combineConcurrentActionDomains, summarizeConcurrentActionDomain, measuredAuditPair, nominateAuditReplacementPool, selectRecommendationAction, accumulatePairedDiscrepancy, completedOutputDiscrepancies, modelMatchedOutputErrors, stagedOutputScenarios, priceStagedOutputAction, evaluateOutputContinuation, linkedFidelityOutputEvidence, priceAuditCompletion, priceProbeAuditCompletion, priceRefinementAuditCompletion, refinementContinuationHistory, priceJointAuditReveal, priceJointAcquisitionCompletion, priceAdaptiveAuditReveal, shadowQualificationChoice, outputRevealUtility, estimateOutputOpportunityRate, recommendationVideoRate, recommendationEncodeEffort, evaluateJointActionEconomics, jointEconomicStopReceipt, jointSearchCompletion, createNestedFidelityProgression, collapseEquivalentRecommendationPoints, estimateTitleMarginalUtilityRate, createMeasuredSubsetRefinement, measuredRecommendationPoints, compatibleRefinedKeys, summarizeMeasuredActionDomain } from '../src/main/services/OptimStreamRecommendationSet.mjs'
+import { measuredRecommendationSet, selectRecommendationPointSet, qualityAnchorValue, compareQualityAnchorValues, selectAnchoredRecommendationSet, prepareJointQualityDiscovery, isFeasibleAnchoredRecommendation, provisionalRecommendationSet, summarizeRecommendationProjection, recommendationQuality, measuredFidelityPair, matchedFidelityFrameEvidence, estimateFidelityAction, estimateJointFidelityAction, estimateIncrementalFidelitySeconds, fidelityTransferGeometry, fidelityPairSupport, historicalFidelityPairs, nominateConcurrentRefinement, buildMixedMeasuredActionPanel, summarizeMixedConcurrentDomain, summarizeProbeMeasuredConcurrentDomain, combineConcurrentActionDomains, summarizeConcurrentActionDomain, measuredAuditPair, nominateAuditReplacementPool, selectRecommendationAction, accumulatePairedDiscrepancy, completedOutputDiscrepancies, modelMatchedOutputErrors, stagedOutputScenarios, priceStagedOutputAction, evaluateOutputContinuation, linkedFidelityOutputEvidence, priceAuditCompletion, priceProbeAuditCompletion, priceRefinementAuditCompletion, refinementContinuationHistory, priceJointAuditReveal, priceJointAcquisitionCompletion, priceAdaptiveAuditReveal, shadowQualificationChoice, outputRevealUtility, estimateOutputOpportunityRate, recommendationVideoRate, recommendationEncodeEffort, evaluateJointActionEconomics, jointEconomicStopReceipt, jointSearchCompletion, createNestedFidelityProgression, collapseEquivalentRecommendationPoints, estimateTitleMarginalUtilityRate, createMeasuredSubsetRefinement, measuredRecommendationPoints, compatibleRefinedKeys, summarizeMeasuredActionDomain } from '../src/main/services/OptimStreamRecommendationSet.mjs'
 import { independentComparisonPlan, independentValidationPlan, validateFrozenSamplingPlan, resolveFrozenSamplingPlanIdentity, freezeSamplingRevealOrder, weightedTuningMeasurementScope, orderIndependentAuditPlan, isAbortFrom, createOptimizationTimeBudget, estimateFinalistPanelMs, planActionableFinalistReserve, approvedAuditScope, approvedTuningScope, coldAuditBlockSeconds, planProgressiveReserve, prospectiveFinalistReserveAdmission, nextActionFitsRetainedReserve, initialIndependentPanelHandoff, retainCompletedFinalistPanel, hasSealedFinalistPanel, selectSealedFinalistUnion, persistQualifiedSelectionApprovals, progressiveAuditHasPendingWork, recycleProgressiveAuditReserve, finalistPanelMayStart, FINALIST_VALIDATION_POSITIONS, FINALIST_VALIDATION_WINDOW_SECONDS, COMPLETED_OUTPUT_VALIDATION_POSITIONS, createIndependentFinalistPanel, selectIndependentPanelFinalist, evaluateFinalistMeasurement, validateSelectionBindings, selectionApprovalBinding, qualifiedObservationFingerprint, chooseProgressiveAuditBatch, auditProgressiveRecommendationSet, captureMatchedCataloguePanels, createProgressiveAuditReceiptCache } from '../src/main/services/OptimizationFinalistValidation.mjs'
 import { link, lstat, mkdir, mkdtemp, open, readFile, readdir, rmdir, stat, statfs, unlink } from 'node:fs/promises'
 import { randomInt, randomUUID } from 'node:crypto'
@@ -2096,8 +2096,8 @@ export function createRunRecommendationProjection({sourceBytes,retainedBytesPerS
     observe,
     source:{sourceBytes,sourceRate:sourceBytes*1000/durationMs,retainedRate:retainedBytesPerSecond,
       get effortReference(){return effortReference}},
-    select(rows,options){
-      const set=measuredRecommendationSet(rows,{...options,effortReference})
+    select(points,options){
+      const set=selectRecommendationPointSet(points,{...options,effortReference})
       observe(set)
       return set
     }
@@ -4146,7 +4146,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       candidateKey:policy.candidateEncodingKey,comparable:policy.isComparableOptimStreamObservation,
       qualityBasis:grainPolicy === 'remove' ? 'primary-reference' : 'symmetric-filtered', recommendationTier:acquisitionTier }
     const projectionRun=createRunRecommendationProjection(initialRecommendationOptions,analysis.durationMs)
-    projectionRun.select(fidelityProgress.project(measured),initialRecommendationOptions)
+    projectionRun.select(measuredRecommendationPoints(fidelityProgress.project(measured),initialRecommendationOptions),initialRecommendationOptions)
     // Historical four-axis sensitivity is explicit research, never a
     // default or a consequence of the approved VMAF review bands.
     const outcomeTopologyPolicy = modules.options.outcomeTopologyPolicy
@@ -4193,7 +4193,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       const qualityRows=fidelityProgress.project(measured)
       const decisionRows=qualityRows.filter(row=>acquisitionTier(row)!==undefined)
       const rawPoints=measuredRecommendationPoints(decisionRows,options)
-      const initialSet=projectionRun.select(decisionRows,options)
+      const initialSet=projectionRun.select(rawPoints,options)
       if(!initialSet||!rawPoints||!measured.length){
         if(boundedTiming){
           const choice=selectBoundedUnknownTimingAction({decision,probeNomination,remainingSeconds:
@@ -4216,7 +4216,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         recommendationRefinement.current=undefined
       }
       const preferredKeys=terminalPolicy?undefined:compatibleRefinedKeys(points,recommendationRefinement.current,initialSet)
-      const set=preferredKeys?measuredRecommendationSet(decisionRows,{...options,preferredKeysByCardinality:preferredKeys}):initialSet
+      const set=preferredKeys?selectRecommendationPointSet(rawPoints,{...options,preferredKeysByCardinality:preferredKeys}):initialSet
       // Reuse the acquisition's actual frozen projection. A diagnostic
       // must not solve the same measured recommendation set again.
       if(probeRevealScope&&!controlContrast)continuationProjection={axes:set.axes,effortReference:set.effortReference,
@@ -5245,11 +5245,11 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     }
     const buildTuningRecommendationSet = rows => {
       const admittedRows = rows.filter(nominationAdmission)
-      const initial = !capture && isNativeVmafModel(metricBasis?.model)
-        ? projectionRun.select(admittedRows,recommendationOptions) : undefined
-      const points = initial && measuredRecommendationPoints(admittedRows,recommendationOptions)
+      if(capture || !isNativeVmafModel(metricBasis?.model))return undefined
+      const points = measuredRecommendationPoints(admittedRows,recommendationOptions)
+      const initial = projectionRun.select(points,recommendationOptions)
       const keys = points && compatibleRefinedKeys(points,recommendationRefinement.current,initial)
-      return keys ? measuredRecommendationSet(admittedRows,{...recommendationOptions,preferredKeysByCardinality:keys}) : initial
+      return keys ? selectRecommendationPointSet(points,{...recommendationOptions,preferredKeysByCardinality:keys}) : initial
     }
     const auditBatchHistory=historyForKind('audit'),auditBatches=[]
     // A continuation dispatch estimate prices only unseen windows. Audit reserve

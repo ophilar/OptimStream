@@ -85,6 +85,10 @@ export function summarizeRecommendationProjection<T extends RecommendationProjec
 }; estimatedEncodingSecondsUnavailableReason?:never } |
 { estimatedEncodingSeconds?:never; encodingTimeEvidence?:never;
   estimatedEncodingSecondsUnavailableReason:'compatible-completed-output-timing-unavailable' })
+export function selectRecommendationPointSet(points: readonly RecommendationPoint[] | undefined, options: {
+  sourceBytes?: number; durationSeconds?: number; outcomeResolution?: unknown;
+  effortReference?: number; preferredKeysByCardinality?: readonly (readonly string[])[]
+}): RecommendationSet | undefined
 export function measuredRecommendationSet<T>(measurements: readonly T[], options: {
   sourceBytes: number; durationSeconds: number; retainedBytesPerSecond?: number; maximumVideoRate?: number;
   candidateKey: (row: T) => string; comparable: (row: T) => boolean; effortReference?: number; includeEffort?: boolean; qualityBasis?: RecommendationQualityBasis; recommendationTier?: (row:T)=>'high'|'space-saver'|undefined
