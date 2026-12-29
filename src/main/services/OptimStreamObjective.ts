@@ -987,6 +987,16 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
     banding?: HierarchicalFit; time?: HierarchicalFit; encode?: HierarchicalFit; primaryMean?: HierarchicalFit; primaryP5?: HierarchicalFit }
   const fits = new Map<string, Fit>()
   const laneCache = new Map<string, HierarchicalLaneCache>()
+  // Fidelity/audit/output residuals are fixed for this selector invocation
+  // and keyed by the same lane as the posterior. Reuse their exact widened
+  // values across encoding coordinates; matched-output evidence remains
+  // looked up per encoding; the matched residual is shared within that lane.
+  type LaneResiduals = {
+    quality: ReturnType<typeof widenWithPairedDiscrepancy>
+    discovery: ReturnType<typeof widenWithPairedDiscrepancy>
+    acquisition: ReturnType<typeof widenWithPairedDiscrepancy>
+  }
+  const laneResiduals = new Map<string, LaneResiduals>()
   const channelNames: (keyof HierarchicalChannels)[] = ['rate', 'q', 'cost', 'mean']
   if (includeBanding) channelNames.push('banding')
   if (encodingEffort) channelNames.push('encode')
@@ -1434,18 +1444,25 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
     policy.onForecast?.(forecast)
     const meanUpper = mean && Math.min(1, Math.max(0, mean.mean + z * mean.sd))
     const cambiLower = includeBanding && banding ? Math.max(0, banding.mean - z * banding.sd) : undefined
-    const fidelityDiscrepancy=policy.fidelityDiscrepancies?.get(key),auditDiscrepancy=policy.auditDiscrepancies?.get(key)
-    const outputDiscrepancy=policy.completedOutputDiscrepancies?.get(key)
-    const qualityResidual = policy.recommendationAcquisition
-      ? widenWithPairedDiscrepancy(modelEconomics?.observedResiduals,fidelityDiscrepancy,auditDiscrepancy,outputDiscrepancy)
-      : modelEconomics?.observedResiduals
+    let residuals=laneResiduals.get(key)
+    if(!residuals){
+      const fidelityDiscrepancy=policy.fidelityDiscrepancies?.get(key),auditDiscrepancy=policy.auditDiscrepancies?.get(key)
+      const outputDiscrepancy=policy.completedOutputDiscrepancies?.get(key)
+      const quality=policy.recommendationAcquisition
+        ? widenWithPairedDiscrepancy(modelEconomics?.observedResiduals,fidelityDiscrepancy,auditDiscrepancy,outputDiscrepancy)
+        : modelEconomics?.observedResiduals
+      residuals={quality,discovery:firstAdmissibleDiscovery
+        ? widenWithPairedDiscrepancy(undefined,fidelityDiscrepancy,auditDiscrepancy,outputDiscrepancy):quality,
+        acquisition:policy.recommendationAcquisition&&!policy.concurrentAcquisition&&policy.matchedOutputErrors?.size
+          ? widenWithPairedDiscrepancy(modelEconomics?.observedResiduals,fidelityDiscrepancy,auditDiscrepancy):quality}
+      laneResiduals.set(key,residuals)
+    }
+    const qualityResidual=residuals.quality
     // Apply only to isolated experimental acquisition. Concurrent prices
     // still use the original shared Gaussian scenario contract.
     const matchedOutputError = policy.recommendationAcquisition && !policy.concurrentAcquisition
       ? policy.matchedOutputErrors?.get(encodingKey) : undefined
-    const acquisitionResidual = matchedOutputError
-      ? widenWithPairedDiscrepancy(modelEconomics?.observedResiduals,fidelityDiscrepancy,auditDiscrepancy)
-      : qualityResidual
+    const acquisitionResidual=matchedOutputError?residuals.acquisition:qualityResidual
     let devicePrice: { gpuId: string | null; pending: number; priced: number; minimumCostSeconds?: number } | undefined
     if (policy.concurrentAcquisition && (candidate.gpuId !== undefined||policy.pipelinedPairs)) {
       const gpuId=candidate.gpuId??null
@@ -1700,8 +1717,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
         // not the fitted probability of a first qualifying setting. A single
         // earlier miss cannot justify Gaussian tail mass at every local CQ.
         // Keep genuinely measured fidelity/output discrepancies separate.
-        const discoveryRateResidual=firstAdmissibleDiscovery
-          ? widenWithPairedDiscrepancy(undefined,fidelityDiscrepancy,auditDiscrepancy,outputDiscrepancy):qualityResidual
+        const discoveryRateResidual=residuals.discovery
         // Joint valuation does not replay signed matched-output scenarios.
         // Retain the measured residual on the selected quality basis; the
         // separate primary-admission forecasts are not structural evidence.
