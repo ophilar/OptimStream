@@ -5,8 +5,6 @@
  * Type-safe error handling helpers for use across services and providers.
  */
 
-export { isHttpError, HttpError } from './httpClient'
-
 /**
  * Get a consistent error message from any error type
  */
