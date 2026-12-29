@@ -328,9 +328,12 @@ function observationKey(item: {candidate: CandidateEncodingParameters|string; co
   return JSON.stringify([typeof item.candidate==='string'?item.candidate:candidateEncodingKey(item.candidate), item.commandFingerprint ?? null, item.timingMode ?? 'isolated'])
 }
 
-function candidateEncodingIndex(points: readonly CandidateEncodingParameters[]): Map<string, CandidateEncodingParameters> {
+function candidateEncodingIndex(points: readonly CandidateEncodingParameters[], keys: ReadonlySet<string>): Map<string, CandidateEncodingParameters> {
   const index = new Map<string, CandidateEncodingParameters>()
-  for (const point of points) index.set(candidateEncodingKey(point), point)
+  if (keys.size) for (const point of points) {
+    const key = candidateEncodingKey(point)
+    if (keys.has(key)) index.set(key, point)
+  }
   return index
 }
 
@@ -901,11 +904,17 @@ export function createOptimStreamObservationStore(directory: string, options: Op
     maximumOutputBytesPerSecond: number | undefined, commandFor: (point: CandidateEncodingParameters) => readonly string[],
     excluded: ReadonlySet<string> = new Set(),
     acceptsEvidence: (candidate: CachedOptimStreamCandidate) => boolean = () => true) => {
-    // Build the coordinate index only when the store has evidence to look up.
-    let byKey: Map<string, CandidateEncodingParameters> | undefined
+    // Only retain catalogue coordinates referenced by exact stored evidence.
+    // The full legal domain can be orders of magnitude larger than this set.
     const seen = new Set(excluded)
     const insufficientEvidence = new Set<string>()
-    const observations = await read(identity)
+    const observations = (await read(identity)).filter(row => !row.tuningWindow)
+    const sizeRejections = await readSizeRejections(identity)
+    const keys = new Set<string>()
+    for (const { candidate } of observations) keys.add(candidateEncodingKey(candidate))
+    for (const { bound } of sizeRejections) keys.add(candidateEncodingKey(bound))
+    for (const key of excluded) keys.delete(key)
+    const byKey = candidateEncodingIndex(catalogue, keys)
     const sameMode = (row: OptimStreamObservation) => (row.timingMode ?? 'isolated') === timingMode
     const measurements: Array<{ candidate: MeasuredCandidate; compatibleTiming: boolean; dispatchWallMs?: number; observation: OptimStreamObservation }> = []
     // Prefer compatible timing, then other timing, newest first within each pass.
@@ -913,11 +922,11 @@ export function createOptimStreamObservationStore(directory: string, options: Op
     for (const compatibleTiming of [true, false]) {
       for (let index = observations.length - 1; index >= 0; index--) {
         const row = observations[index]
-        if (row.tuningWindow || sameMode(row) !== compatibleTiming) continue
+        if (sameMode(row) !== compatibleTiming) continue
         const { candidate, commandFingerprint, dispatchWallMs } = row
         const key = candidateEncodingKey(candidate)
         if (seen.has(key)) continue
-        const point = (byKey ??= candidateEncodingIndex(catalogue)).get(key)
+        const point = byKey.get(key)
         if (!point || !optimStreamObservationMatches(commandFingerprint, commandFor(point)) ||
             !sameOptimizationMetricContract(metricBasis, candidate.metricBasis)) continue
         if (!acceptsEvidence(candidate)) { insufficientEvidence.add(key); continue }
@@ -928,10 +937,10 @@ export function createOptimStreamObservationStore(directory: string, options: Op
       }
     }
     const sizeLowerBounds: OptimStreamSizeLowerBound[] = []
-    for (const { bound, commandFingerprint } of await readSizeRejections(identity)) {
+    for (const { bound, commandFingerprint } of sizeRejections) {
       const key = candidateEncodingKey(bound)
       if (seen.has(key)) continue
-      const point = (byKey ??= candidateEncodingIndex(catalogue)).get(key)
+      const point = byKey.get(key)
       if (!point || !optimStreamObservationMatches(commandFingerprint, commandFor(point)) ||
           maximumOutputBytesPerSecond === undefined ||
           !(bound.prefixOutputBytes > maximumOutputBytesPerSecond * bound.plannedSampleDurationSeconds)) continue
@@ -946,22 +955,21 @@ export function createOptimStreamObservationStore(directory: string, options: Op
   const readProgressiveAuditBlocks = async (identity: string, points: readonly CandidateEncodingParameters[],
     metricBasis: OptimizationMetricBasis | undefined, timingMode: NonNullable<OptimStreamObservation['timingMode']>,
     commandFor: (point: CandidateEncodingParameters) => readonly string[]) => {
-    let candidates: Map<string, CandidateEncodingParameters> | undefined
     const hits = new Map<string, {
       result: { candidate: MeasuredCandidate; sample: MeasuredCandidateSample }
       elapsedMs: number | undefined
       reused: true
     }>()
-    const observations = await read(identity)
+    const observations = (await read(identity)).filter(row => !row.tuningWindow && row.auditSample &&
+      (row.timingMode ?? 'isolated') === timingMode && sameOptimizationMetricContract(metricBasis, row.candidate.metricBasis))
+    const candidates = candidateEncodingIndex(points, new Set(observations.map(row => candidateEncodingKey(row.candidate))))
     for (let index = observations.length - 1; index >= 0; index--) {
       const row = observations[index]
-      if (row.tuningWindow || !row.auditSample || (row.timingMode ?? 'isolated') !== timingMode ||
-        !sameOptimizationMetricContract(metricBasis, row.candidate.metricBasis)) continue
       const key = candidateEncodingKey(row.candidate)
       if (hits.has(key)) continue
-      const point = (candidates ??= candidateEncodingIndex(points)).get(key)
+      const point = candidates.get(key)
       if (!point || !optimStreamObservationMatches(row.commandFingerprint, commandFor(point))) continue
-      hits.set(key, { result: { candidate: { ...row.candidate, playbackBlockers: [] }, sample: { ...row.auditSample, samplePath: '' } },
+      hits.set(key, { result: { candidate: { ...row.candidate, playbackBlockers: [] }, sample: { ...row.auditSample!, samplePath: '' } },
         elapsedMs: row.probeWallMs, reused: true as const })
     }
     return hits
