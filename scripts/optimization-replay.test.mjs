@@ -3810,7 +3810,37 @@ test('same-scope sealed panel union retains exact receipts while canonical selec
     assert.equal(selectSealedFinalistUnion(initial,invalid,commonOptions),undefined)
   assert.equal(selectSealedFinalistUnion(later,initial,commonOptions),undefined)
   const otherReference=sealed([x18,x26,x24],'same-source',{...laterOptions,effortReference:.12})
-  assert.equal(selectSealedFinalistUnion(later,otherReference,commonOptions),undefined)
+  const {createRunRecommendationProjection,projectedVideoRateCeiling}=await import('./optimization-measure-synthetic.mjs')
+  const durationMs=1000.1
+  const {sourceBytes,retainedBytesPerSecond}=options
+  const cap=projectedVideoRateCeiling(sourceBytes,durationMs,retainedBytesPerSecond)
+  assert.notEqual(sourceBytes/(durationMs/1000)-retainedBytesPerSecond,cap)
+  const run=createRunRecommendationProjection(options,durationMs),source=run.source
+  assert.equal(source.sourceRate-source.retainedRate,cap)
+  const measuredOptions={...commonOptions,includeEffort:true}
+  assert.equal(run.select([],measuredOptions).effortReference,undefined)
+  assert.deepEqual(run.select([x26],measuredOptions).axes,initial.panel.set.axes)
+  assert.equal(source.effortReference,undefined)
+  const first=run.select([x26,x18],measuredOptions)
+  const expanded=[x26,x18,x24]
+  const independent=measuredRecommendationSet(expanded,measuredOptions)
+  assert.ok(independent.effortReference>first.effortReference)
+  run.observe(independent)
+  assert.equal(source.effortReference,first.effortReference)
+  const frozen={...measuredOptions,effortReference:first.effortReference}
+  assert.deepEqual(run.select(expanded,measuredOptions),measuredRecommendationSet(expanded,frozen))
+  const earlier=sealed([x26,x18],'same-source',frozen)
+  const larger=sealed(expanded,'same-source',measuredOptions)
+  const reentered=selectSealedFinalistUnion(earlier,larger,frozen)
+  assert.deepEqual(reentered.set,measuredRecommendationSet(expanded,frozen))
+  for(const invalid of [changedScope,changedTiming,conflict,wrongAxes,invalidReference,changedBasis,missingTiming])
+    assert.equal(selectSealedFinalistUnion(earlier,invalid,frozen),undefined)
+  const compatibleReference=selectSealedFinalistUnion(later,otherReference,commonOptions)
+  assert.ok(compatibleReference)
+  assert.equal(compatibleReference.set.effortReference,later.panel.set.effortReference)
+  assert.deepEqual(compatibleReference.set,measuredRecommendationSet([x18,x26,x24],{...commonOptions,includeEffort:true,effortReference:later.panel.set.effortReference}))
+  const incompatibleAxes=clone();incompatibleAxes.panel.set.axes=['mean','p5','savings'];incompatibleAxes.panel.set.effortReference=undefined
+  assert.equal(selectSealedFinalistUnion(later,incompatibleAxes,commonOptions),undefined)
 })
 test('audit reserve cycles reopen only after new settled evidence and keep the original deadline', async () => {
   const {recycleProgressiveAuditReserve}=await import('../src/main/services/OptimizationFinalistValidation.mjs')
@@ -3904,16 +3934,24 @@ test('accepted native-engine dispatch links its frozen forecast to complete fres
     const windows = [{ startSeconds: 4, durationSeconds: 1 }, { startSeconds: 9, durationSeconds: 1 }]
     const trace = []
     const run = async traceEnabled => {
-      const measurements = [row]
+      const {createRunRecommendationProjection}=await import('./optimization-measure-synthetic.mjs')
+      const projection=createRunRecommendationProjection({sourceBytes:1320,retainedBytesPerSecond:10},12000)
+      const measurements = [row,{...row,quality:19,encodingDurationMs:900,outputBytes:110},
+        {...row,quality:20,encodingDurationMs:850,outputBytes:105,vmafMean:97,vmafP5:95}]
+      const feasibilityPolicy={recommendationSource:projection.source}
+      const initialProjection=projection.select(measurements.slice(0,2),{sourceBytes:1320,durationSeconds:12,retainedBytesPerSecond:10,maximumVideoRate:100,
+        candidateKey:candidateEncodingKey,comparable:policy.isComparableOptimStreamObservation})
       const search = engine.createOptimizationEngine(Infinity, 'anchored-replacement-experimental')
       const admission = policy.createOptimStreamControlVerification(async () => { throw new Error('fixture asks for no control check') }, [], 8, () => undefined)
-      await search.run({ catalogue: [first, next], measurements, attempted: new Set([candidateEncodingKey(first)]),
+      await search.run({ catalogue: [...measurements, next], measurements, attempted: new Set(measurements.map(candidateEncodingKey)),
         admission, profile: 'balanced', nativeBitDepth: 8, maximumOutputBytesPerSecond: 100, ordered: false,
-        probeWallMs: new Map([[candidateEncodingKey(first), 8000]]),
+        probeWallMs: new Map(measurements.map(x=>[candidateEncodingKey(x),8000])),
         feasibilityPolicy: { metricModel: basis.model, history: [], recommendationQualityBasis: 'primary-reference',
-          recommendationSource: { sourceRate: 110, retainedRate: 10 }, traceDispatchedForecasts: traceEnabled,
+          ...feasibilityPolicy, recommendationAcquisition:true,traceDispatchedForecasts: traceEnabled,
           economics: policy.optimStreamEconomicSearch(12), activateStopping: false },
         async measure(point, _dispatchTime, decision) {
+          assert.deepEqual(decision.prediction?.recommendationAcquisition?.axes,initialProjection.axes)
+          assert.equal(decision.prediction?.recommendationAcquisition?.effortReference,initialProjection.effortReference)
           assert.deepEqual(point, next)
           const observation = { ...row, ...point, outputBytes: 100, encodingDurationMs: 800, vmafMean: 97,
             vmafP5: 95, sampleResponseFingerprint: 'fresh-fixture-response' }

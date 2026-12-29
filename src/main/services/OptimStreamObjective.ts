@@ -777,7 +777,7 @@ function firstWindowChannel(gates:readonly PrimaryQualityGate[],cache:OptimStrea
   const fits=new Map<string,HierarchicalFit>()
   const ranking:SurvivalRanking={}
   let threshold:number|undefined
-  let globalPrior:Gaussian|undefined
+  let globalSurvival:number|undefined
   function add(key:string,lane:string,x:SourceCoordinate,mean:number,p5:number){
     const target=screeningSurvivalTarget(mean,p5,gates)
     if(!target)return
@@ -788,7 +788,7 @@ function firstWindowChannel(gates:readonly PrimaryQualityGate[],cache:OptimStrea
     group.push({...x,value:target.value})
     groups.set(lane,group)
   }
-  function* predict(key:string,lane:string,x:SourceCoordinate){
+  function* predict(key:string,lane:string,coordinate:()=>SourceCoordinate){
     if(threshold===undefined)return
     const known=seen.get(key)
     if(known!==undefined)return known?0:-Infinity
@@ -801,13 +801,15 @@ function firstWindowChannel(gates:readonly PrimaryQualityGate[],cache:OptimStrea
         fit=yield* learnedHierarchicalChannel(group,'quality',cache,prior)
         fits.set(lane,fit)
       }
-      q=fit.predict(x)
+      q=fit.predict(coordinate())
     }else{
-      globalPrior??=titleLaneQualityPrior([...groups.values()].map(g=>g.map(row=>row.value)))
-      q=globalPrior
+      if(globalSurvival!==undefined)return globalSurvival
+      q=titleLaneQualityPrior([...groups.values()].map(g=>g.map(row=>row.value)))
     }
     if(!q||![q.mean,q.sd].every(Number.isFinite)||q.sd<0)return
-    return q.sd===0?(q.mean>=threshold?0:-Infinity):logNormalCdf((q.mean-threshold)/q.sd)
+    const survival=q.sd===0?(q.mean>=threshold?0:-Infinity):logNormalCdf((q.mean-threshold)/q.sd)
+    if(!group)globalSurvival=survival
+    return survival
   }
   return {add,predict,seen,ranking}
 }
@@ -1847,12 +1849,16 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
     }
     // A supported quality vector already wins. Otherwise keep both rankings
     // until coverage and pricing determine the active phase.
-    if(firstWindowEvidence && scope && bestQualityGainPerSecond===undefined){
-      const x=current(candidate)
+    // A later quality winner takes priority. Otherwise the priced anchored
+    // replacement precedes survival even when coverage remains incomplete.
+    if(firstWindowEvidence && scope && bestQualityGainPerSecond===undefined &&
+      !(highTierAnchor && bestReplacement && pricedRecommendationForecasts>0)){
+      let x:SourceCoordinate|undefined
+      const screeningCoordinate=()=>x??=current(candidate)
       const expectedProbeMs=nextActionSeconds!==undefined&&nextActionSeconds>0&&Number.isFinite(nextActionSeconds*1000)
         ? nextActionSeconds*1000 : undefined
       for(const channel of firstWindowEvidence.channels){
-        const survival=yield* channel.predict(encodingKey,key,x)
+        const survival=yield* channel.predict(encodingKey,key,screeningCoordinate)
         if(survival===undefined||!Number.isFinite(survival))continue
         // Bound unobserved joint survival by the smaller marginal.
         const logSurvivalProbability=channel.seen.has(encodingKey)?survival:Math.min(survival,logP)

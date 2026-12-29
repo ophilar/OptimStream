@@ -2496,7 +2496,12 @@ it('uses distinct actual local-censor elapsed exposure only to break unpriced su
           {point:observed,upperMean:74.620549,upperP5:71.683878,elapsedMs:785.705,durationSeconds:1}
         ]}}
     })
-  expect(run([])?.point).toEqual(a(10))
+  let reads=0
+  Object.defineProperty(candidates[0],'measuredBitDepth',{enumerable:true,get(){reads++;return 8}})
+  const initial=run([])
+  // The eleventh bit-depth read built a screening coordinate for an unseen lane.
+  expect(reads).toBeLessThan(11)
+  expect(initial?.point).toEqual(a(10))
   expect(run([c1])?.point).toEqual(b(10))
   expect(run([c1],[...candidates].reverse())?.point).toEqual(b(10))
   expect(run([other,c1,c1])?.point).toEqual(a(10))

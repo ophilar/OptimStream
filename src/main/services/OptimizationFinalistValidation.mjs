@@ -783,17 +783,20 @@ export function selectSealedFinalistUnion(previous,next,options) {
   const old=previous.panel?.set, replacement=next.panel?.set
   if(!old||!replacement||!Array.isArray(old.axes)||!Array.isArray(replacement.axes)||
       previous.stagingApproval.scope!==next.stagingApproval.scope)return undefined
-  const sameProjection=JSON.stringify(old.axes)===JSON.stringify(replacement.axes)&&old.effortReference===replacement.effortReference
+  const threeAxes=set=>JSON.stringify(set.axes)===JSON.stringify(['mean','p5','savings'])&&set.effortReference===undefined
+  const fourAxes=set=>JSON.stringify(set.axes)===JSON.stringify(['mean','p5','savings','encode-effort'])&&
+    Number.isFinite(set.effortReference)&&set.effortReference>0
+  // Reproject measured coordinates under the retained reference. Bounds
+  // computed with a different observed extent are never compared.
+  const sameProjection=threeAxes(old)&&threeAxes(replacement)||fourAxes(old)&&fourAxes(replacement)
   // A first panel can lack an observed effort projection. A fully qualified
   // successor may add that axis only while retaining every prior coordinate.
   // This is not a comparison of the old and new hypervolume magnitudes.
-  const effortMatured=JSON.stringify(old.axes)===JSON.stringify(['mean','p5','savings'])&&old.effortReference===undefined&&
-    JSON.stringify(replacement.axes)===JSON.stringify([...old.axes,'encode-effort'])&&
-    Number.isFinite(replacement.effortReference)&&replacement.effortReference>0&&
-    replacement.keys.length>old.keys.length&&old.keys.every(key=>replacement.keys.includes(key))
+  const addsEffort=threeAxes(old)&&fourAxes(replacement)
+  const effortMatured=addsEffort&&replacement.keys.length>old.keys.length&&old.keys.every(key=>replacement.keys.includes(key))
   const roleMatured=previous.sealedReceipts.length===1&&previous.sealedReceipts[0].recommendationTier==='space-saver'&&
     next.sealedReceipts.some(receipt=>receipt.recommendationTier===undefined)
-  if(!sameProjection&&!effortMatured&&!roleMatured)return undefined
+  if(!sameProjection&&!effortMatured&&!(roleMatured&&addsEffort))return undefined
   // Audit scope itself is a per-coordinate observation pin. The other
   // producer fields below define the shared comparison contract.
   const common=['sourceKey','measurementScope','measurementVersion','searchVersion','capabilityFingerprint',
@@ -802,6 +805,7 @@ export function selectSealedFinalistUnion(previous,next,options) {
     'samplingPlanKey','qualificationTimingMode','samplePositions','auditPlan']
   const contract=receipt=>JSON.stringify(common.map(field=>receipt[field]))
   const expected=contract(previous.sealedReceipts[0])
+  const basis=previous.panel.recommendations?.[0]?.metricBasis
   const rows=new Map(),receipts=new Map()
   for(const state of [previous,next]){
     const rowKeys=new Set()
@@ -809,15 +813,16 @@ export function selectSealedFinalistUnion(previous,next,options) {
       const key=candidateEncodingKey(row)
       const receipt=state.sealedReceipts.find(value=>value.candidateKey===key)
       if(!receipt||contract(receipt)!==expected||
+          ((basis||row.metricBasis)&&!sameOptimizationMetricContract(basis,row.metricBasis))||
           row.sampleResponseFingerprint!==receipt.auditResponseFingerprint)return undefined
       const existing=receipts.get(key)
       if(existing&&JSON.stringify(existing)!==JSON.stringify(receipt))return undefined
-      if(existing&&effortMatured&&
+      if(existing&&
           JSON.stringify(qualifiedObservationBinding(rows.get(key)))!==JSON.stringify(qualifiedObservationBinding(row)))return undefined
       if(rowKeys.has(key))return undefined
       rowKeys.add(key)
       rows.set(key,row)
-      receipts.set(key,effortMatured&&existing?existing:receipt)
+      receipts.set(key,existing??receipt)
     }
     if(state.sealedReceipts.some(receipt=>!rowKeys.has(receipt.candidateKey)))return undefined
   }
@@ -827,7 +832,6 @@ export function selectSealedFinalistUnion(previous,next,options) {
     return receipt?receipt.recommendationTier==='space-saver'?'space-saver':'high':undefined
   }
   if(effortMatured&&!roleMatured){
-    const basis=previous.panel.recommendations[0]?.metricBasis
     // The successor is already selected by the canonical measured selector.
     // Require its materiality/role contract and real comparable effort, not a
     // second selector or threshold over small timing differences.
@@ -846,12 +850,13 @@ export function selectSealedFinalistUnion(previous,next,options) {
         }))return undefined
     return {set:replacement,recommendations:replacement.keys.map(key=>rows.get(key)),sealedReceipts:replacement.keys.map(key=>receipts.get(key))}
   }
+  const {effortReference}=addsEffort?replacement:old
   const set=measuredRecommendationSet([...rows.values()],{...options,recommendationTier:sealedTier,
-    effortReference:roleMatured?replacement.effortReference:old.effortReference,includeEffort:roleMatured||old.axes.includes('encode-effort'),
+    effortReference,includeEffort:fourAxes(replacement),
     // Existing feasible cardinality subsets remain candidates of the same
     // canonical selector when protected roles and axes still permit them.
     preferredKeysByCardinality:old.bounds?.map(bound=>bound.keys)})
-  if(!set?.keys.length||(!roleMatured&&(JSON.stringify(set.axes)!==JSON.stringify(old.axes)||set.effortReference!==old.effortReference))||
+  if(!set?.keys.length||JSON.stringify(set.axes)!==JSON.stringify(replacement.axes)||set.effortReference!==effortReference||
       roleMatured&&!set.qualityAnchorKeys.length||set.keys.some(key=>!receipts.has(key)))return undefined
   return {set,recommendations:set.keys.map(key=>rows.get(key)),sealedReceipts:set.keys.map(key=>receipts.get(key))}
 }

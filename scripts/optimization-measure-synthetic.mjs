@@ -2083,6 +2083,27 @@ export function sampleProjectionCutoff(maximumRate, { solverKind, sharedAnchored
   return solverKind === 'anchored-replacement-experimental' || sharedAnchoredComparison ? undefined : maximumRate
 }
 
+// A cold run has no extent until comparable measured efforts differ.
+// The engine and both measured projections must see the same live value.
+export function createRunRecommendationProjection({sourceBytes,retainedBytesPerSecond},durationMs) {
+  let effortReference
+  const observe=projection=>{
+    if(effortReference===undefined&&projection?.axes?.includes('encode-effort')&&
+      Number.isFinite(projection.effortReference)&&projection.effortReference>0)
+      effortReference=projection.effortReference
+  }
+  return {
+    observe,
+    source:{sourceBytes,sourceRate:sourceBytes*1000/durationMs,retainedRate:retainedBytesPerSecond,
+      get effortReference(){return effortReference}},
+    select(rows,options){
+      const set=measuredRecommendationSet(rows,{...options,effortReference})
+      observe(set)
+      return set
+    }
+  }
+}
+
 /** The cold selector distinguishes unmeasured cost from malformed evidence. */
 export function recommendationProbe(decision, gainPerSecond) {
   if (!decision?.point) return undefined
@@ -4093,9 +4114,8 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       retainedBytesPerSecond,maximumVideoRate:maximumOutputBytesPerSecond,
       candidateKey:policy.candidateEncodingKey,comparable:policy.isComparableOptimStreamObservation,
       qualityBasis:grainPolicy === 'remove' ? 'primary-reference' : 'symmetric-filtered', recommendationTier:acquisitionTier }
-    const initialRecommendationPoints = measuredRecommendationPoints(fidelityProgress.project(measured),initialRecommendationOptions)
-    const frozenEffortReference = initialRecommendationPoints?.length
-      ? selectAnchoredRecommendationSet(initialRecommendationPoints).effortReference : undefined
+    const projectionRun=createRunRecommendationProjection(initialRecommendationOptions,analysis.durationMs)
+    projectionRun.select(fidelityProgress.project(measured),initialRecommendationOptions)
     // Historical four-axis sensitivity is explicit research, never a
     // default or a consequence of the approved VMAF review bands.
     const outcomeTopologyPolicy = modules.options.outcomeTopologyPolicy
@@ -4110,7 +4130,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       Math.abs((maximumOutputBytesPerSecond+retainedBytesPerSecond)*analysis.durationMs/1000/Number(input.size)-1)<=1e-12
     const fidelityOptions={...initialRecommendationOptions,
       ...(spaceSaverAdmission?{spaceSaverAdmission}:{}),
-      effortReference:frozenEffortReference,
+      get effortReference(){return projectionRun.source.effortReference},
       ...(outcomeResolution?{outcomeResolution}:{})}
     let reentryState
     const finalistAvailable=()=>Boolean(committedAuditPanel?.pendingWork||protectedAuditPanel?.pendingWork||hasSealedFinalistPanel(reentryState))
@@ -4141,7 +4161,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       const qualityRows=fidelityProgress.project(measured)
       const decisionRows=qualityRows.filter(row=>acquisitionTier(row)!==undefined)
       const rawPoints=measuredRecommendationPoints(decisionRows,options)
-      const initialSet=measuredRecommendationSet(decisionRows, options)
+      const initialSet=projectionRun.select(decisionRows,options)
       if(!initialSet||!rawPoints||!measured.length)return contextGate('missing-comparable-measured-projection')
       const points=collapseEquivalentRecommendationPoints(rawPoints,options)
       const coldQualityDiscovery=initialSet.keys.length===0
@@ -4836,7 +4856,8 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       const completed=results.some(Boolean)
       return completed||recommendationDispatchDisposition(choice,proposedAcquisition,false,finalistAvailable())
     }
-    const recommendationOptions = { ...initialRecommendationOptions, recommendationTier, effortReference:frozenEffortReference,
+    const recommendationOptions = { ...initialRecommendationOptions, recommendationTier,
+      get effortReference(){return projectionRun.source.effortReference},
       retainedBytesPerSecond,maximumVideoRate:maximumOutputBytesPerSecond,
       candidateKey:policy.candidateEncodingKey,comparable:policy.isComparableOptimStreamObservation,
       qualityBasis:grainPolicy === 'remove' ? 'primary-reference' : 'symmetric-filtered',
@@ -5168,7 +5189,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     const buildTuningRecommendationSet = rows => {
       const admittedRows = rows.filter(nominationAdmission)
       const initial = !capture && isNativeVmafModel(metricBasis?.model)
-        ? measuredRecommendationSet(admittedRows,recommendationOptions) : undefined
+        ? projectionRun.select(admittedRows,recommendationOptions) : undefined
       const points = initial && measuredRecommendationPoints(admittedRows,recommendationOptions)
       const keys = points && compatibleRefinedKeys(points,recommendationRefinement.current,initial)
       return keys ? measuredRecommendationSet(admittedRows,{...recommendationOptions,preferredKeysByCardinality:keys}) : initial
@@ -5577,8 +5598,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
           recommendationTier:acquisitionTier,
           ...(spaceSaverAdmission?{spaceSaverAdmission}:{}),
           recommendationQualityBasis: grainPolicy === 'remove' ? 'primary-reference' : 'symmetric-filtered',
-          recommendationSource: { sourceBytes: Number(input.size), sourceRate: Number(input.size) * 1000 / analysis.durationMs, retainedRate: retainedBytesPerSecond,
-            effortReference: frozenEffortReference },
+          recommendationSource: projectionRun.source,
           ...(modules.options.jointPayoffIntegration ? { jointPayoffIntegration: modules.options.jointPayoffIntegration } : {}),
           ...(outcomeResolution ? { outcomeResolution } : {}),
           economics: qualification || capture ? undefined : policy.optimStreamEconomicSearch(analysis.durationMs / 1000),
@@ -5586,6 +5606,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
             {onForecast:forecast=>jointForecasts.set(policy.candidateEncodingKey(forecast.point),forecast.jointCenter)}:{}) },
       onOrderedChoice: point => trace?.('search-choice', { reason: point ? 'capture-order' : 'no-eligible-coordinate', point, attempted: attempted.size }),
       onDecision: choice => {
+        projectionRun.observe(choice.prediction?.recommendationAcquisition)
         continuationProjection=undefined
         acquisitionWallMs += choice.optimizerWallMs ?? 0
         progress?.('search-decision', searchDecisionProgress(choice, { catalogue: catalogue.length, attempted: attempted.size, measured: measured.length }))
