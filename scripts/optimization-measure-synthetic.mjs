@@ -6298,33 +6298,12 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         const exportBudget=createExportStageBudget({encodeTimeoutMs,verificationTimeoutMs,parentSignal,
           deadlineSignal:measurement.createMediaProcessDeadlineSignal})
         let activeBudget
-        let timingAnalysis, sourceRetainedMetrics
-        let currentValidation = validation
-        const auditedRejections = new Set()
-        // Selection, extra audit probes and output checks all spend the same
-        // explicitly supplied verification allowance across candidates.
+        // The sealed selected receipt owns the only output attempt.
         const spend = (kind,work)=>{
           activeBudget=kind
           return exportBudget(kind,stageSignal=>{signal=stageSignal;return work()},trace)
         }
-        const findNext = async () => {
-          const rejected = new Set(outputRejections.map(row => row.coordinate))
-          const eligible = row => !rejected.has(policy.candidateEncodingKey(row))
-          const prior = (profileValidation?.observations ?? []).filter(row => eligible(row.candidate))
-          const fromPanel = profileValidation && selectIndependentPanelFinalist(policy, qualityProfile, maximumOutputBytesPerSecond,
-            economics, { ...profileValidation, observations: prior })
-          if (fromPanel?.status === 'validated' || fromPanel?.status === 'insufficient-validation') return fromPanel
-          const known = new Set(prior.map(row => policy.candidateEncodingKey(row.candidate)))
-          for (const row of currentValidation?.observations ?? [])
-            if (row.status === 'rejected') auditedRejections.add(policy.candidateEncodingKey(row.candidate))
-          for (const key of auditedRejections) known.add(key)
-          // A fresh audit uses the existing held-out plan, not the rejected
-          // output as a reference. Compatible prior probe evidence stays intact.
-          return createIndependentFinalistPanel(signal, candidate => measureFinalist(candidate, signal))
-            .qualify(policy, qualityProfile, maximumOutputBytesPerSecond, economics, undefined,
-              () => ranked.filter(row => eligible(row) && !known.has(policy.candidateEncodingKey(row))))
-        }
-        while (selected) {
+        selectedOutput: {
           const coordinate = policy.candidateEncodingKey(selected)
           const stageTimes = {}
           let activeStage,completedBytes,completedQuality,outputFeedbackPersistence
@@ -6332,7 +6311,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
           // Only the already validated selected-execution receipt establishes this binding.
           const tuningAnchor=selectedTuningAnchor
           const recordRejection = async details => {
-            const approved = currentValidation?.winner
+            const approved = validation?.winner
             if (!outputFeedbackScope || !approved?.sampleResponseFingerprint || !await sourceUnchanged()) return
             signal.throwIfAborted()
             const commandFingerprint = optimStreamCommandFingerprint(commandFor(selected))
@@ -6407,7 +6386,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
                 const verified=await service.verifyOutputQuality({
                 sourcePath: sourcePath, outputPath: staged, outputDirectory: encodeScratch, ...(artworkIndexes.length?{}:{trustedStagedOutput:true}),
                 durationMs: analysis.durationMs, samplePositions: validationPositions, qualityProfile, signal, referenceFilter,
-                approvedFinalist: auditPlan && currentValidation?.winner ? { plan: auditPlan, measurement: currentValidation.winner } : undefined,
+                approvedFinalist: auditPlan && validation?.winner ? { plan: auditPlan, measurement: validation.winner } : undefined,
                 calibratedOutput,
                 })
                 // Fresh independent output must pass its sealed tier before any publication.
@@ -6426,11 +6405,9 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
               const stagedMetadata = await exportStage('output-metadata', () => probe(staged))
               const outputAnalysis = modules.parser.parseFFprobeOutput(staged, stagedMetadata)
               if (!await sourceUnchanged()) throw new Error('The input changed before packet verification')
-              if (!timingAnalysis) {
-                sourceRetainedMetrics=await exportStage('source-packet-timing',()=>completeSourcePacketMetrics(signal))
-                if (!await sourceUnchanged()) throw new Error('The input changed during source packet verification')
-                timingAnalysis=modules.packetScanner.applyPacketMetricsToAnalysis(analysis,sourceRetainedMetrics)
-              } else trace?.('export-source-packet-evidence-reused', {})
+              const sourceRetainedMetrics=await exportStage('source-packet-timing',()=>completeSourcePacketMetrics(signal))
+              if (!await sourceUnchanged()) throw new Error('The input changed during source packet verification')
+              const timingAnalysis=modules.packetScanner.applyPacketMetricsToAnalysis(analysis,sourceRetainedMetrics)
               const outputMetrics=await exportStage('output-packet-timing',()=>completedOutputPacketMetrics(staged,stagedMetadata,signal))
               const completeOutputAnalysis=modules.packetScanner.applyPacketMetricsToAnalysis(outputAnalysis,outputMetrics)
               const {streamPlan}=await exportStage('stream-and-decode-verification', () => modules.verify.verifyCompletedOutputStreams({
@@ -6460,8 +6437,8 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
               signal.throwIfAborted()
               if(calibratedOutput&&!await modules.observationStore.readActiveFullFileCalibrationByFingerprint(calibratedOutput.fingerprint))
                 throw new measurement.CalibratedOutputQualityIncompleteError('Output calibration was replaced during verification')
-              if(outputFeedbackScope&&currentValidation?.winner?.sampleResponseFingerprint){
-                const approved=currentValidation.winner,basis=grainPolicy==='remove'?'primary-reference':'symmetric-filtered'
+              if(outputFeedbackScope&&validation?.winner?.sampleResponseFingerprint){
+                const approved=validation.winner,basis=grainPolicy==='remove'?'primary-reference':'symmetric-filtered'
                 const auditQuality=recommendationQuality(approved,basis),outputQuality=recommendationQuality(quality,basis)
                 const auditVideoRate=recommendationVideoRate(approved),effort=recommendationEncodeEffort(approved)
                 const commandFingerprint=optimStreamCommandFingerprint(commandFor(selected))
@@ -6492,7 +6469,6 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
               encoding = { status: 'verified-output', encodeTimeoutMs, verificationTimeoutMs, stageTimesMs: stageTimes, output, outputBytes: Number(stagedStat.size), bytesSaved: Number(input.size - stagedStat.size),
                 ...completedQuality, ...(outputFeedbackPersistence?{outputFeedbackPersistence}:{}), retainedAudio: analysis.audioTracks.length, retainedSubtitles: analysis.subtitleTracks.length }
             })
-            break
           } catch (error) {
             terminationUnconfirmed = error instanceof measurement.OptimStreamTerminationError
             if (isAbortFrom(error, signal) || error?.name === 'TimeoutError' ||
@@ -6502,7 +6478,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
                 reason: error.message, incompleteStage:activeStage, encodeTimeoutMs, verificationTimeoutMs, stageTimesMs: stageTimes,
                 ...(completedBytes!==undefined?{stagedBytes:completedBytes}:{}),
                 ...(completedQuality?.outputQuality.matchedAuditEvidence?{matchedAuditEvidence:completedQuality.outputQuality.matchedAuditEvidence}:{}) }
-              break
+              break selectedOutput
             }
             if (!terminationUnconfirmed && !(error instanceof modules.verify.RetainedStreamVerificationError) &&
                 sizeLimitBytes !== undefined && !signal.aborted)
@@ -6514,7 +6490,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
                   ? { actualOutputBytes: rejectedSize.actualOutputBytes } : { lowerBoundBytes: rejectedSize.lowerBoundBytes }) })
               trace?.('export-candidate-rejected', outputRejections.at(-1))
               encoding = rejectedSize
-              break
+              break selectedOutput
             }
             const rejectedStreams=selection&&modules.verify.describeRetainedStreamRejection(error,{
               stagedBytes:completedBytes,completedQuality,stage:activeStage,stageTimesMs:stageTimes,signal})
@@ -6531,40 +6507,19 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
               outputRejections.push({coordinate,reason:rejectedStreams.reason,rejectedStage:rejectedStreams.rejectedStage})
               trace?.('export-candidate-rejected',outputRejections.at(-1))
               encoding=rejectedStreams
-              break
+              break selectedOutput
             }
             if (!(error instanceof measurement.FullOutputQualityRegressionError)) throw error
             const rejection = qualityRejection ?? { reason: error.message }
             outputRejections.push({ coordinate, ...rejection })
             trace?.('export-candidate-rejected', outputRejections.at(-1))
-            if(selection){
-              encoding={status:'no-verified-output',...rejection}
-              break
-            }
+            encoding={status:'no-verified-output',...rejection}
           } finally {
             if (!terminationUnconfirmed && !await outputStage.cleanup()) {
               terminationUnconfirmed = true
               throw new Error('Output stage ownership cleanup could not be confirmed')
             }
           }
-          if (remaining.encoding < 1 || remaining.verification < 1) {
-            encoding = { status: 'verification-incomplete', reason: 'job-budget-exhausted' }
-            break
-          }
-          try {
-            currentValidation = await spend('verification', () => exportStage('next-finalist-audit', findNext))
-          } catch (error) {
-            if (!isAbortFrom(error, signal) && error?.name !== 'TimeoutError') throw error
-            encoding = { status: 'verification-incomplete', reason: 'next-finalist-audit-deadline' }
-            break
-          }
-          if (currentValidation?.status !== 'validated') {
-            encoding = { status: currentValidation?.status === 'insufficient-validation' || partialSearch
-              ? 'verification-incomplete' : 'no-verified-output', reason: currentValidation?.reason ?? currentValidation?.status ?? 'no-next-finalist' }
-            break
-          }
-          selected = currentValidation.winner
-          validation = currentValidation
         }
       }
     }
