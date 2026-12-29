@@ -246,7 +246,7 @@ export interface OptimizationEngineRun {
   measure: (point: CandidateEncodingParameters, dispatchStartedAt: number, dispatchDecision?: Parameters<NonNullable<OptimStreamProbeOptions['onDecision']>>[0], actionSignal?: AbortSignal, localTimeout?: AbortSignal) => Promise<void | { reusedWindowCount: number; partialTuning?: true }>
   /** One alternative measurement action, or an explicit end to tuning without a whole-domain stopping claim. */
   refineBeforeProbe?: (decision: Parameters<NonNullable<OptimStreamProbeOptions['onDecision']>>[0] | undefined,
-    probeNomination: { points: readonly CandidateEncodingParameters[]; scoreCapacity: number; dispatchEstimates: readonly (number | undefined)[] }) => Promise<boolean | MixedProbeCompanion | 'defer-to-finalists' | 'return-audited-finalists' | 'unresolved-action-selection'>
+    probeNomination: { points: readonly CandidateEncodingParameters[]; scoreCapacity: number; dispatchEstimates: readonly (number | undefined)[] }) => Promise<boolean | MixedProbeCompanion | 'defer-to-finalists' | 'unresolved-action-selection'>
   /** Whole-action-domain economic receipt from the current decision epoch. */
   jointEconomicStop?: () => NonNullable<Parameters<NonNullable<OptimStreamProbeOptions['onDecision']>>[0]['economicStop']> | undefined
   initialConcurrentBatchCosts?: ReadonlyMap<string, readonly { elapsedMs: number; predictedMaxMs: number; scoreCapacity: number }[]>
@@ -528,7 +528,7 @@ export function createOptimizationEngine(deadline: number | (() => number), solv
             nextScoreCapacity=1
             return [proposed[0]]
           }
-          if (alternative === 'return-audited-finalists' || alternative === 'unresolved-action-selection') return []
+          if (alternative === 'unresolved-action-selection') return []
           if (!alternative || alternative === 'defer-to-finalists') {
             if (options.refineBeforeProbe && solver.kind === 'anchored-replacement-experimental') {
               // Economic convergence is observational until its shadow
