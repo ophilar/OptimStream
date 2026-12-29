@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { SETTING_KEYS } from '@shared/settingKeys'
 import type { FileAnalysisResult } from '@main/services/MediaFileAnalyzer'
 import { parseFFprobeOutput, type FFprobeOutput } from '@main/services/utils/ffprobeParser'
 import { buildMeasuredCandidateArgs } from '@main/services/transcoding/MeasuredSampleEncoder'
@@ -55,6 +56,30 @@ it('keeps every attached picture distinct from playable video and rejects unqual
   const args = TranscodeCommandFactory.buildMeasuredCandidateTemplate(options, withoutArtwork, '.mp4')
   expect(args[args.indexOf('-map') + 1]).toBe('0:1')
 })
+it('preserves raw stream codec evidence, explicit object audio and the persisted GPU key', () => {
+  const probe: FFprobeOutput = {
+    streams: [
+      { index: 0, codec_type: 'video', codec_name: 'hevc', width: 160, height: 120, pix_fmt: 'yuv420p', avg_frame_rate: '4/1' },
+      { index: 1, codec_type: 'audio', codec_name: 'truehd', channels: 8, profile: 'TrueHD + Atmos', bit_rate: '800000' },
+      { index: 2, codec_type: 'audio', codec_name: 'dts', channels: 6, profile: 'DTS Express', bit_rate: '400000' },
+      { index: 3, codec_type: 'audio', codec_name: 'dts', channels: 8, profile: 'DTS-HD MA', tags: { title: 'DTS:X' }, bit_rate: '800000' },
+      { index: 4, codec_type: 'audio', codec_name: 'eac3', channels: 8, bit_rate: '400000' },
+    ],
+    format: { filename: 'streams.mkv', nb_streams: 5, nb_programs: 0, format_name: 'matroska,webm',
+      format_long_name: 'Matroska / WebM', duration: '2', size: '1000000', probe_score: 100 },
+  }
+  const parsed = parseFFprobeOutput('streams.mkv', probe)
+  expect(parsed.video?.codec).toBe('hevc')
+  expect(measuredOptimizationTargetCodecs(parsed.video?.codec)).toEqual(['hevc', 'av1'])
+  expect(parsed.audioTracks.map(({ codec, hasObjectAudio }) => ({ codec, hasObjectAudio }))).toEqual([
+    { codec: 'truehd', hasObjectAudio: true },
+    { codec: 'dts', hasObjectAudio: false },
+    { codec: 'dts', hasObjectAudio: true },
+    { codec: 'eac3', hasObjectAudio: false },
+  ])
+  expect(SETTING_KEYS.selected_transcoding_gpu_id).toBe('selected_transcoding_gpu_id')
+})
+
 describe('measured same-codec recompression route', () => {
   it('pins Windows hardware commands to stable PCI identity instead of adapter order', () => {
     expect(encoderDeviceInitializationArgs('NVIDIA', {
