@@ -226,6 +226,18 @@ describe('objective-driven OptimStream proposals', () => {
       { history: [], calibration: { residual: .1, toleranceParetoPercent: 0 }, onForecast: forecasts, onConvergenceBound: bounds })
     expect(forecasts).toHaveBeenCalledTimes(2)
     expect(bounds.mock.calls[0][0]).toBeGreaterThan(0)
+    let calibrationBound: number | undefined
+    solveOptimStreamProbe([a,b,c], [b], [a], seen, 100, undefined, false, undefined, [],
+      { history: [], calibration: { residual: .1, toleranceParetoPercent: 0 }, onConvergenceBound: value=>{calibrationBound=value} })
+    expect(calibrationBound).toBe(bounds.mock.calls[0][0])
+    expect(forecasts.mock.calls.map(([forecast])=>forecast.point)).toEqual([b,c])
+    for(const [forecast] of forecasts.mock.calls){
+      expect(forecast.logRateLower).toBeLessThanOrEqual(forecast.logRateUpper)
+      expect(forecast.qualityUpper).toBeGreaterThanOrEqual(0)
+      expect(forecast.qualityUpper).toBeLessThanOrEqual(1)
+      expect(forecast.jointCenter).toBeUndefined()
+      expect(forecast.jointMarginals).toBeUndefined()
+    }
   })
 
   it('stops when every posterior gain is below its paired compute cost despite quality upper bounds of 100', () => {
@@ -2278,7 +2290,9 @@ it('skips only excluded forecasts once a restricted quality blocker proves nonco
     objectiveTiming:{candidatesVisited:2,deferredForecasts:1},probePricing:{total:3,priced:2}})
   expect(fast.phase.remainingUtility).toBeUndefined()
   const onForecast=vi.fn()
-  expect(run(rows,true,onForecast).phase.objectiveTiming.candidatesVisited).toBe(3)
+  const observed=run(rows,true,onForecast)
+  expect(observed.selected).toEqual(full.selected)
+  expect(observed.phase.objectiveTiming.candidatesVisited).toBe(3)
   expect(onForecast.mock.calls).toHaveLength(3)
   const noBlocker=run([measured(a,{vmafMean:100,vmafP5:100})],true)
   expect(noBlocker.phase.objectiveTiming.candidatesVisited).toBe(3)

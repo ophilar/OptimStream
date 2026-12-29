@@ -1423,10 +1423,11 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
     const prediction = cachedPrediction && cachedPrediction.numeric === numeric
       ? cachedPrediction : { numeric, channels: {} }
     const channels = prediction.channels
-    const missing = channelNames.filter(channel => !Object.hasOwn(channels, channel))
-    cachedChannels += channelNames.length - missing.length
-    freshChannels += missing.length
-    if (missing.length) {
+    let missing: (keyof HierarchicalChannels)[] | undefined
+    for (const channel of channelNames) if (!Object.hasOwn(channels, channel)) (missing ??= []).push(channel)
+    cachedChannels += channelNames.length - (missing?.length ?? 0)
+    freshChannels += missing?.length ?? 0
+    if (missing) {
       freshPredictions++
       const fit = yield* fitFor(key)
       const predictStart = performance.now()
@@ -1444,17 +1445,23 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
     // No unmeasured fidelity-error inflation is assigned to the additional admission axes.
     const primaryChannels=primaryMean&&primaryP5?[primaryMean,primaryP5]:undefined
     const z = 1.6448536269514722
-    const jointCenter = policy.recommendationAcquisition && policy.onForecast
-      ? { logRate: rate.mean, mean: mean?.mean, p5: q?.mean, logEncodeEffort: encode?.mean } : undefined
-    const jointMarginals = policy.collectForecastMarginals && policy.onForecast && jointCenter ? {
-      logRate: { ...rate }, ...(mean ? { mean: { ...mean } } : {}), ...(q ? { p5: { ...q } } : {}),
-      ...(primaryMean?{primaryMean:{...primaryMean}}:{}),...(primaryP5?{primaryP5:{...primaryP5}}:{}),
-      ...(encode ? { logEncodeEffort: { ...encode } } : {}), ...(cost ? { logProbeEffort: { ...cost } } : {}),
-    } : undefined
-    const forecast = { point: candidate, ...(policy.onForecast && jointCenter ? { jointCenter, ...(jointMarginals ? { jointMarginals } : {}) } : {}), logRateLower: rate.mean - z * rate.sd,
-      logRateUpper: rate.mean + z * rate.sd, qualityUpper: q ? Math.min(1, Math.max(0, q.mean + z * q.sd)) : 1 }
-    if (policy.calibration) forecasts.push(forecast)
-    policy.onForecast?.(forecast)
+    let logRateLower = rate.mean - z * rate.sd
+    let qualityUpper = q ? Math.min(1, Math.max(0, q.mean + z * q.sd)) : 1
+    if (policy.calibration || policy.onForecast) {
+      const jointCenter = policy.recommendationAcquisition && policy.onForecast
+        ? { logRate: rate.mean, mean: mean?.mean, p5: q?.mean, logEncodeEffort: encode?.mean } : undefined
+      const jointMarginals = policy.collectForecastMarginals && policy.onForecast && jointCenter ? {
+        logRate: { ...rate }, ...(mean ? { mean: { ...mean } } : {}), ...(q ? { p5: { ...q } } : {}),
+        ...(primaryMean?{primaryMean:{...primaryMean}}:{}),...(primaryP5?{primaryP5:{...primaryP5}}:{}),
+        ...(encode ? { logEncodeEffort: { ...encode } } : {}), ...(cost ? { logProbeEffort: { ...cost } } : {}),
+      } : undefined
+      const forecast = { point: candidate, ...(policy.onForecast && jointCenter ? { jointCenter, ...(jointMarginals ? { jointMarginals } : {}) } : {}), logRateLower,
+        logRateUpper: rate.mean + z * rate.sd, qualityUpper }
+      if (policy.calibration) forecasts.push(forecast)
+      policy.onForecast?.(forecast)
+      logRateLower = forecast.logRateLower
+      qualityUpper = forecast.qualityUpper
+    }
     const meanUpper = mean && Math.min(1, Math.max(0, mean.mean + z * mean.sd))
     const cambiLower = includeBanding && banding ? Math.max(0, banding.mean - z * banding.sd) : undefined
     let residuals=laneResiduals.get(key)
@@ -1497,9 +1504,9 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
     const validJointForecast = jointQuality && q && mean && [rate,q,mean].every(g => Number.isFinite(g.mean) && Number.isFinite(g.sd) && g.sd >= 0)
     if (validJointForecast && jointQuality && meanUpper !== undefined) {
       qualityForecasts++
-      const possiblyFeasible = forecast.logRateLower - (qualityResidual?.logRate ?? 0) < 0
+      const possiblyFeasible = logRateLower - (qualityResidual?.logRate ?? 0) < 0
       if (possiblyFeasible && !jointQuality.covers(Math.min(1, meanUpper + (qualityResidual?.mean ?? 0)),
-        Math.min(1, forecast.qualityUpper + (qualityResidual?.p5 ?? 0)))) qualityBlockers++
+        Math.min(1, qualityUpper + (qualityResidual?.p5 ?? 0)))) qualityBlockers++
     }
     let net: number | undefined, economicProbeSeconds: number | undefined
     const capBytes=resolution?cap*resolution.sourceDurationSeconds:undefined
@@ -1551,13 +1558,13 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
       const residual = economic.observedResiduals
       // Adaptive residuals widen the predictive distribution in channel units.
       // This is conservative modeling, not independent calibration.
-      const p5Upper = Math.min(1, forecast.qualityUpper + (residual?.p5 ?? 0))
+      const p5Upper = Math.min(1, qualityUpper + (residual?.p5 ?? 0))
       const meanBound = meanUpper === undefined ? 1 : Math.min(1, meanUpper + (residual?.mean ?? 0))
       const bandingBound = cambiLower === undefined ? 0 : Math.max(0, Math.expm1(cambiLower - (residual?.logCambi ?? 0)))
-      if (forecast.logRateLower - (residual?.logRate ?? 0) <= 0) {
+      if (logRateLower - (residual?.logRate ?? 0) <= 0) {
         if (!maximumQualityCoordinate || p5Upper > maximumQualityUpper) {
           maximumQualityUpper = p5Upper; maximumQualityCoordinate = candidate
-          maximumQualityForecast = { nominalUpper: forecast.qualityUpper, mean: q?.mean, sd: q?.sd, residual: residual?.p5 ?? 0 }
+          maximumQualityForecast = { nominalUpper: qualityUpper, mean: q?.mean, sd: q?.sd, residual: residual?.p5 ?? 0 }
         }
         if (!evidence.some(row => row[1] >= p5Upper && row[2] >= meanBound && (!includeBanding || row[3] >= 1 / (1 + bandingBound)))) {
           qualityBlockingCount++
@@ -1712,8 +1719,8 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
         ...(policy.recommendationAcquisition ? { transferGuard: Object.fromEntries(Object.entries(cached.fits ?? {})
           .flatMap(([channel,fit])=>fit?.transferGuard ? [[channel,fit.transferGuard]] : [])) } : {}),
         sizeUpperBytesPerSecond: Math.exp(upperLogRate) * cap,
-        sizeLowerBytesPerSecond: Math.exp(forecast.logRateLower) * cap,
-        qualityUpper: forecast.qualityUpper, meanUpper,
+        sizeLowerBytesPerSecond: Math.exp(logRateLower) * cap,
+        qualityUpper, meanUpper,
         cambiLower: cambiLower === undefined ? undefined : Math.expm1(cambiLower),
         ...(encode ? { encodeEffortLower: Math.max(0, Math.expm1(encode.mean - z * encode.sd)) } : {}),
         selectionMode: tier === 1 && hasIncumbent ? 'conservative' : 'feasibility-discovery',
@@ -1959,7 +1966,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
     // Optimistic additive Pareto regret is sensitive to improvements on
     // either axis, even on a flat P5 plateau or a narrow hypervolume sliver.
     // The nominal rectangle guides acquisition; only calibrated bounds certify.
-    const corner = optimisticParetoPoint(forecast, 0)
+    const corner = optimisticParetoPoint(logRateLower, qualityUpper, 0)
     const gap = hasIncumbent && corner ? paretoCoverGap(measuredFrontier, { x: corner.quality, y: corner.savings }) : 0
     const probeSeconds = logSeconds === undefined ? policy.recommendationAcquisition ? undefined : meanMeasuredSeconds : seconds
     const logGain = logCostAwareImprovement(hasIncumbent ? gap : 0, logP, logFinish, probeSeconds)
@@ -2508,10 +2515,10 @@ function economicEvidence(measured: readonly MeasuredCandidate[], cap: number, o
 
 type ParetoPoint = { quality: number; savings: number }
 
-function optimisticParetoPoint(row: OptimStreamAdaptiveForecast, residual: number): ParetoPoint | undefined {
-  if (row.logRateLower - residual > 0) return undefined
-  return { quality: Math.min(1, row.qualityUpper + residual),
-    savings: 1 - Math.exp(row.logRateLower - residual) }
+function optimisticParetoPoint(logRateLower: number, qualityUpper: number, residual: number): ParetoPoint | undefined {
+  if (logRateLower - residual > 0) return undefined
+  return { quality: Math.min(1, qualityUpper + residual),
+    savings: 1 - Math.exp(logRateLower - residual) }
 }
 
 /** Uniform additive epsilon-cover in normalized sampled P5 and retained-video
@@ -2529,7 +2536,7 @@ export function calibratedAdaptiveParetoGap(frontier: readonly ParetoPoint[],
   for (const row of forecasts) {
     if (![row.logRateLower, row.logRateUpper, row.qualityUpper].every(Number.isFinite) ||
         row.logRateLower > row.logRateUpper || row.qualityUpper < 0 || row.qualityUpper > 1) return
-    const corner = optimisticParetoPoint(row, residual)
+    const corner = optimisticParetoPoint(row.logRateLower, row.qualityUpper, residual)
     if (corner) corners.push({ x: corner.quality, y: corner.savings })
   }
   const result = normalizedParetoGap(measured, corners)
