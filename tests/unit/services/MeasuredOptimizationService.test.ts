@@ -352,6 +352,9 @@ it('reuses full scores only for the same artifact instances and scorer inputs', 
     })
     expect(calls).toBe(1)
     expect((await cache.score('window-a', reference, second, 'primary', measure)).reused).toBe(false)
+    cache.releaseArtifactScores(first)
+    expect((await cache.score('window-a', reference, first, 'primary', measure)).reused).toBe(false)
+    expect((await cache.score('window-a', reference, second, 'primary', measure)).reused).toBe(true)
     expect((await cache.score('window-a', otherReference, first, 'primary', measure)).reused).toBe(false)
     expect((await cache.score('window-b', reference, first, 'primary', measure)).reused).toBe(false)
     expect((await cache.score('window-a', reference, first, 'structural', measure)).reused).toBe(false)
@@ -359,7 +362,7 @@ it('reuses full scores only for the same artifact instances and scorer inputs', 
     expect((await cache.score('window-a', reference, first, 'primary', measure)).reused).toBe(false)
     await writeFile(reference, 'different reference bytes')
     expect((await cache.score('window-a', reference, first, 'primary', measure)).reused).toBe(false)
-    expect(calls).toBe(7)
+    expect(calls).toBe(8)
     await cache.dispose()
     expect((await cache.score('window-a', reference, first, 'primary', measure)).reused).toBe(false)
   } finally {

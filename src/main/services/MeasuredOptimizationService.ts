@@ -89,7 +89,8 @@ export function createMeasurementReferenceCache(root: string) {
   const entries = new Map<string, Promise<{ file: string; identity: import('node:fs').BigIntStats } | undefined>>()
   // Score reuse is confined to the same artifact snapshots and scorer inputs.
   // Distinct candidate files never share scores based on apparent equality.
-  const scores = new Map<string, Promise<MeasurementScoreKinds[keyof MeasurementScoreKinds]>>()
+  type CachedScore = Promise<MeasurementScoreKinds[keyof MeasurementScoreKinds]>
+  const scores = new Map<string, Map<string, CachedScore>>()
   return {
     async get(key: string, prepare: (file: string) => Promise<boolean>): Promise<string | undefined> {
       let entry = entries.get(key)
@@ -136,8 +137,12 @@ export function createMeasurementReferenceCache(root: string) {
       // No usable inode means no same-instance reuse. Scoring the owned
       // artifact still works and checks that it did not change mid-score.
       if (before.some(snapshot => snapshot.ino <= 0n)) return { scores: await fresh(), reused: false }
-      const key = JSON.stringify([scorerKey, paths, snapshots, kind])
-      const existing = scores.get(key) as Promise<MeasurementScoreKinds[K]> | undefined
+      // Retain evidence only for the lifecycle of its owned encoded artifact.
+      // The partition also allows immediate release without scanning old scores.
+      let artifactScores = scores.get(artifactPath)
+      if (!artifactScores) scores.set(artifactPath, artifactScores = new Map())
+      const key = JSON.stringify([scorerKey, referencePath, snapshots, kind])
+      const existing = artifactScores.get(key) as Promise<MeasurementScoreKinds[K]> | undefined
       if (existing) {
         const measured = await existing
         await verify()
@@ -146,14 +151,16 @@ export function createMeasurementReferenceCache(root: string) {
       // Claim the key before scoring; failed or changed artifacts are never
       // cached as valid measurements.
       const pending = Promise.resolve().then(fresh).then(measured => structuredClone(measured))
-      scores.set(key, pending)
+      artifactScores.set(key, pending)
       try {
         return { scores: structuredClone(await pending), reused: false }
       } catch (error) {
-        if (scores.get(key) === pending) scores.delete(key)
+        if (artifactScores.get(key) === pending) artifactScores.delete(key)
+        if (!artifactScores.size && scores.get(artifactPath) === artifactScores) scores.delete(artifactPath)
         throw error
       }
     },
+    releaseArtifactScores(artifactPath: string) { scores.delete(artifactPath) },
     async dispose() {
       for (const directory of directories) await fs.rm(directory, { recursive: true, force: true })
       directories.clear()
@@ -1620,10 +1627,10 @@ export class MeasuredOptimizationService {
       const rememberPreparation=(key:string|undefined,sample:MeasurementSourcePreparation['samples'][number])=>{
         if(!key)return
         const existing=this.sourcePreparations.get(key)
-        const maximumEntries=Math.max(MeasuredOptimizationService.MAX_SOURCE_PREPARATIONS,windows.length,this.sourcePreparations.size)
+        const maximumEntries=Math.max(MeasuredOptimizationService.MAX_SOURCE_PREPARATIONS,windows.length)
         this.sourcePreparations.delete(key)
         this.sourcePreparations.set(key,existing?.samples[0]===sample?existing:structuredClone({identity:key,metricBasis,samples:[sample]}))
-        if(this.sourcePreparations.size>maximumEntries)
+        while(this.sourcePreparations.size>maximumEntries)
           this.sourcePreparations.delete(this.sourcePreparations.keys().next().value!)
       }
       for (const index of starts.keys()) {
@@ -2077,7 +2084,10 @@ export class MeasuredOptimizationService {
         await request.onCandidateMeasured?.(structuredClone(measured), measured.length === request.candidates.length)
         if (request.retainSamples === false) {
           for (const sample of candidateSamples) {
-            if (sample.samplePath) await fs.rm(sample.samplePath, { force: true })
+            if (sample.samplePath) {
+              await fs.rm(sample.samplePath, { force: true })
+              request.referenceClips?.releaseArtifactScores(sample.samplePath)
+            }
             retainedPaths.delete(sample.samplePath)
             ownedPaths.delete(sample.samplePath)
           }
@@ -2097,7 +2107,10 @@ export class MeasuredOptimizationService {
       }
     } finally {
       request.signal?.removeEventListener('abort', markAbort)
-      const cleanup = failure instanceof OptimStreamTerminationError ? [] : await Promise.allSettled([...ownedPaths].filter(filePath => !retainedPaths.has(filePath)).map(filePath => fs.rm(filePath, { force: true })))
+      const cleanup = failure instanceof OptimStreamTerminationError ? [] : await Promise.allSettled([...ownedPaths].filter(filePath => !retainedPaths.has(filePath)).map(async filePath => {
+        await fs.rm(filePath, { force: true })
+        request.referenceClips?.releaseArtifactScores(filePath)
+      }))
       if(nativeReferenceClips&&!request.referenceClips&&!(failure instanceof OptimStreamTerminationError))
         cleanup.push(...await Promise.allSettled([nativeReferenceClips.dispose()]))
       const errors = cleanup.filter((result): result is PromiseRejectedResult => result.status === 'rejected').map(result => result.reason)
