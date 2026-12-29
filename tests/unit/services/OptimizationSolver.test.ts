@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { createOptimizationSolver, optimizationSolverKinds, selectStratifiedExplorationCandidate, summarizeLocalMonotonicity } from '@main/services/OptimizationSolver'
-import { candidateEncodingKey, selectMeasuredCandidate, indexCandidateSearch, nextCandidateSearch, type MeasuredCandidate, type OptimStreamProbeOptions } from '@main/services/MeasuredOptimizationPolicy'
+import { candidateEncodingKey, optimStreamRecommendationTier, type CandidateEncodingParameters, selectMeasuredCandidate, indexCandidateSearch, nextCandidateSearch, type MeasuredCandidate, type OptimStreamProbeOptions } from '@main/services/MeasuredOptimizationPolicy'
 import type { OptimStreamEconomicAssessment } from '@main/services/OptimStreamObjective'
 
 const catalogue = Array.from({ length: 11 }, (_, i) => ({ encoder: 'x265', preset: 'medium', quality: 20 + i }))
@@ -399,4 +399,97 @@ it('Hybrid logs nomination origins and prices only future optimizer work', async
 
 it('rejects unsupported solver kinds rather than selecting another strategy', () => {
   expect(() => createOptimizationSolver('unrecognized' as never)).toThrow(/Unsupported optimization solver kind/)
+})
+
+
+it('replays measured hardware rejection prefixes and the priced equal-axis transition through the production solver', async () => {
+  // SEARCH141 chronological tuning receipts, and the actual SEARCH140 cold
+  // software admission failure. No media is read by this regression.
+  const metricBasis = {"model":"vmaf_v1.0.16_3d0h","viewingGeometry":{"version":1,"displayWidth":1920,"displayHeight":1080,"width":1440,"height":1080,"sourceWidth":1440,"sourceHeight":1080,"sarNumerator":1,"sarDenominator":1,"transform":"active-picture-fit"},"cambiContract":"encoded-side-v1","domain":"sdr","vmafMaximum":100,"qualityContract":"uncalibrated","colorEvidence":"embedded","rangeEvidence":"embedded"} as const
+  const incompleteCoordinates:CandidateEncodingParameters[]=[
+    {"encoder":"qsv_h265","gpuId":"win-d3d11-8086-4680","preset":"veryfast","quality":26,"measuredBitDepth":8},
+    {"encoder":"nvenc_av1","gpuId":"win-d3d11-10de-2c05","preset":"p1","quality":62.5,"measuredBitDepth":10,"measuredEncoderControl":"aq-12+b-frames-0"},
+    {"encoder":"nvenc_av1","gpuId":"win-d3d11-10de-2c05","preset":"p1","quality":28.5,"measuredBitDepth":10,"measuredEncoderControl":"aq-12+b-frames-3"}
+  ]
+  // Bytes, encode milliseconds, raw mean/P5/CAMBI, observed probe milliseconds.
+  const incomplete=[
+    [191949,765.604800000001,74.8404975,67.106268,7.8966873333333325,1522.1899999999987],
+    [16408,849.0708999999988,51.168213625,41.871028,4.140044708333333,1494.7154999999984],
+    [801865,753.8749000000025,88.89847487500002,85.338942,2.470425416666666,1395.2578999999969]
+  ].map(([outputBytes,encodingDurationMs,vmafMean,vmafP5,cambiMean,probeMs],i)=>({
+    row:{...incompleteCoordinates[i],metricBasis,outputBytes,encodingDurationMs,vmafMean,vmafP5,cambiMean,
+      sampledDurationSeconds:1.001,incompleteMeasurement:true,
+      qualityRejectedReason:'Selected tuning panel cannot reach any configured primary quality gate even with perfect remaining scores'},
+    probeMs
+  }))
+  const hardware={"encoder":"nvenc_av1","gpuId":"win-d3d11-10de-2c05","preset":"p1","measuredBitDepth":10,"measuredEncoderControl":"b-frames-3"} as const
+  // CQ, same six measurement/timing values, then weighted mean/P5/CAMBI/rate/effort.
+  const complete=[
+    [20,4255414,2639.117600000027,95.68327166666664,92.074831,1.6932574305555557,5059.176900000006,96.61213167592592,92.492972,0.8993531250000001,1388690.5316905319,0.8898857586857674],
+    [19.5,4436722,2503.2803000000276,95.81846370833334,92.551987,1.6824118333333333,4853.0517999999865,96.72939576388887,92.665028,0.8906771064814816,1444079.6980796983,0.8346251637251779],
+    [18.5,4907138,2671.1108999999997,96.15503386111115,93.08504,1.6560836250000004,5107.655000000028,97.02811564351853,93.235489,0.8652504259259258,1595354.3123543125,0.8885014652014616],
+    [17.5,5395004,3145.9931000000215,96.45373338888888,93.783781,1.642386708333334,6144.925999999978,97.31729311574075,93.81205,0.8457644907407409,1749413.3644133648,1.2936487734487778],
+    [18,5128856,2743.9295000000275,96.32072159722219,93.381756,1.6429048611111114,5455.863500000036,97.17937298611112,93.528789,0.8519587268518517,1664916.0839160841,0.9869326340326618],
+    [21,3757676,2881.5630000000237,95.22669570833334,91.51189,1.7198905833333331,5517.499299999967,96.18814080092594,91.652031,0.9303501759259256,1223779.886779887,1.002619547119555],
+    [21.5,3520837,3287.440899999987,94.99758719444443,91.18231,1.7446314166666668,6114.967799999984,95.98119514814813,91.336447,0.953596101851852,1150406.4824064826,1.1453197580197616]
+  ].map(([quality,outputBytes,encodingDurationMs,vmafMean,vmafP5,cambiMean,probeMs,mean,p5,cambi,rate,effort])=>({
+    row:{...hardware,quality,metricBasis,outputBytes,encodingDurationMs,vmafMean,vmafP5,cambiMean,
+      sampledDurationSeconds:3.0029999999999997,incompleteMeasurement:false,
+      stratifiedPanelEvidence:{target:'declared-finite-panel' as const,estimatedPopulationSeconds:9.008999999999999,
+        vmafMean:mean,vmafP5:p5,cambiMean:cambi,videoBytesPerSecond:rate,encodeSecondsPerSampleSecond:effort,statisticalCoverage:false as const}},
+    probeMs
+  }))
+  const receipts:{row:MeasuredCandidate;probeMs:number}[]=[...incomplete,...complete]
+  const software: CandidateEncodingParameters = {"encoder":"libaom_av1","preset":"0","quality":1,"measuredBitDepth":10}
+  const coordinates = receipts.map(({row:{encoder,gpuId,preset,quality,measuredBitDepth,measuredEncoderControl}}) =>
+    ({encoder,gpuId,preset,quality,measuredBitDepth,measuredEncoderControl}))
+  coordinates.push({...hardware,quality:20.5})
+  const project={sourceBytes:5240006698,durationSeconds:2641.408,retainedBytesPerSecond:134116.1974976982}
+  const cap=1849676.8015391792
+  const tier=(row:MeasuredCandidate)=>optimStreamRecommendationTier(row,'balanced',cap,project)
+  const {optimStreamSpaceSaverAdmission}=await import('@main/services/MeasuredOptimizationPolicy')
+  const solver=createOptimizationSolver('anchored-replacement-experimental')
+  const run=async(prefix:number, eligible:CandidateEncodingParameters[])=>{
+    const history=receipts.slice(0,prefix)
+    const decisions: Parameters<NonNullable<OptimStreamProbeOptions['onDecision']>>[0][]=[]
+    const point=await solver.nextProbe(undefined,{
+      catalogue:[software,...coordinates],
+      measurements:history.map(r=>r.row),attempted:new Set(history.map(r=>candidateEncodingKey(r.row))),
+      profile:'balanced',maximumOutputBytesPerSecond:cap,
+      probeOptions:{candidateKeys:new Set(eligible.map(candidateEncodingKey)), firstProbe:prefix===0,
+        probeWallMs:new Map(history.map(r=>[candidateEncodingKey(r.row),r.probeMs])),
+        onDecision:decision=>decisions.push(decision),
+        feasibilityPolicy:{history:[],metricModel:metricBasis.model,recommendationQualityBasis:'primary-reference',
+          recommendationTier:tier,spaceSaverAdmission:optimStreamSpaceSaverAdmission('balanced',project.sourceBytes),
+          recommendationSource:{sourceRate:project.sourceBytes/project.durationSeconds,retainedRate:project.retainedBytesPerSecond,sourceBytes:project.sourceBytes},
+          economics:{sourceDurationSeconds:project.durationSeconds}}}})
+    expect(decisions).toHaveLength(1)
+    const decision=decisions[0]
+    expect(decision.hybridNominations).toBeUndefined()
+    expect(decision.acquisitionScope).toMatchObject({stage:'unrestricted',retriedUnrestricted:false})
+    return {point,decision}
+  }
+  const cold=await run(0,[software,...coordinates.slice(0,3)])
+  expect(cold.point?.gpuId).toBeDefined()
+  expect(cold.decision.recommendationPhase?.phase).toBe('quality-discovery')
+  expect(receipts.slice(0,3).every(({row})=>tier(row)===undefined)).toBe(true)
+  const third=await run(2,[software,coordinates[2]])
+  expect(third.point).toEqual(coordinates[2])
+  expect(third.decision.recommendationPhase?.phase).toBe('quality-discovery')
+  const rejected=await run(3,[software,coordinates[3]])
+  expect(rejected.point).toEqual(coordinates[3])
+  expect(rejected.decision.recommendationPhase?.phase).toBe('quality-discovery')
+  expect(tier(receipts[3].row)).toBe('high')
+  // The next retained interior coordinate had not yet settled in this prefix.
+  const tradeoff=await run(10,[coordinates[10]])
+  expect(tradeoff.point).toEqual(coordinates[10])
+  expect(tradeoff.decision.recommendationPhase?.phase).toBe('recommendation-search')
+  expect(tradeoff.decision.prediction?.qualityDiscoveryAcquisition).toBeUndefined()
+  expect(tradeoff.decision.expectedProbeMs).toBeGreaterThan(0)
+  expect(tradeoff.decision.recommendationPhase).toMatchObject({
+    probePricing:{priced:1},optimalityCertified:false,
+    recommendationStability:{jointOutcomeModel:{axes:['mean','p5','log-rate','log-encode-effort']}},
+  })
+  // Supported timing and a measured quality anchor cannot certify the unresolved domain.
+  expect(tradeoff.decision.economicStop).toBeUndefined()
 })
