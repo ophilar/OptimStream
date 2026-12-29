@@ -101,6 +101,41 @@ describe('objective-driven OptimStream proposals', () => {
     expect(normalized).toEqual(fresh)
   })
 
+  it('shares only cold lane marginal predictions at equal numeric coordinates and invalidates on evidence',()=>{
+    const a={...point('p1',20),encoder:'nvenc_h265'}
+    const cold=[{...a,encoder:'nvenc_av1'}, {...a,encoder:'nvenc_av1',preset:'p5'},
+      {...a,encoder:'nvenc_av1',measuredBitDepth:8 as const},
+      {...a,encoder:'nvenc_av1',measuredEncoderControl:'spatial-aq-on' as const}]
+    const catalogue=[a,...cold],cache=createOptimStreamPosteriorCache()
+    const run=(rows:{point:MeasuredCandidate;probeMs:number}[],posteriorCache=cache)=>{
+      const forecasts:import('@main/services/OptimStreamObjective').OptimStreamAdaptiveForecast[]=[]
+      let timing:import('@main/services/OptimStreamObjective').OptimStreamRecommendationPhase['objectiveTiming']
+      const attempted=new Set(rows.map(row=>candidateEncodingKey(row.point)))
+      const decision=solveOptimStreamProbe(catalogue,catalogue.filter(p=>!attempted.has(candidateEncodingKey(p))),
+        rows.map(row=>row.point),rows,100,undefined,false,posteriorCache,[],{
+          history:[],metricModel:'vmaf_v1.0.16_3d0h',recommendationAcquisition:true,
+          recommendationQualityBasis:'primary-reference',recommendationSource:{sourceRate:100,retainedRate:0},
+          economics:{sourceDurationSeconds:180},collectForecastMarginals:true,onForecast:x=>{forecasts.push(x)},
+          onRecommendationPhase:x=>{timing=x.objectiveTiming},
+        })
+      return {evidence:{decision,forecasts},timing:timing!}
+    }
+    const seed=[{point:measured(a),probeMs:1000}]
+    const initial=run(seed)
+    expect(initial.evidence.forecasts).toHaveLength(4)
+    for(const forecast of initial.evidence.forecasts)expect(forecast.jointMarginals).toEqual(initial.evidence.forecasts[0].jointMarginals)
+    expect(initial.timing).toMatchObject({freshPredictions:1,cachedPredictions:3})
+    const changedPrior=[{point:measured(a,{vmafMean:99,vmafP5:98}),probeMs:1000}]
+    const changed=run(changedPrior)
+    expect(changed.evidence).toEqual(run(changedPrior,createOptimStreamPosteriorCache()).evidence)
+    expect(changed.evidence.forecasts[0].jointMarginals).not.toEqual(initial.evidence.forecasts[0].jointMarginals)
+    const seen=[...changedPrior,{point:measured(cold[0],{outputBytes:45}),probeMs:1000}]
+    const observed=run(seen)
+    expect(observed.timing.freshPredictions).toBe(3)
+    expect(observed.evidence).toEqual(run(seen,createOptimStreamPosteriorCache()).evidence)
+    expect(run(changedPrior).evidence).toEqual(changed.evidence)
+  })
+
   it('the screening scalar exactly matches the union of primary gates, including equality',()=>{
     for(const gates of [[{vmafMean:97,vmafP5:95}],[{vmafMean:95,vmafP5:92},{vmafMean:93,vmafP5:88}]]){
       for(const mean of [0,88,92,93,95,97,100])for(const p5 of [0,87,88,92,95,100]){

@@ -475,7 +475,8 @@ type HierarchicalFit = Pick<RawHierarchicalFit, 'predict' | 'posteriorCovariance
 }
 type HierarchicalLaneCache = {
   signatures: Record<keyof HierarchicalChannels, string>
-  predictions: Map<string, { numeric: number; channels: Partial<HierarchicalChannels> }>
+  cold: boolean
+  predictions: Map<string | number, { numeric: number; channels: Partial<HierarchicalChannels> }>
   fits?: Partial<Record<keyof HierarchicalChannels, HierarchicalFit | undefined>>
 }
 type TransferKernel = { shared: number; bandwidth: number; contentScales?: number[]; contentBandwidth?: number }
@@ -1374,6 +1375,11 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
     let cached = laneCache.get(key)
     if (!cached) {
       const g = group(key), priors = priorsFor(key)
+      // No exact, censored, partial or transferred rows in any channel:
+      // the empty Gaussian factor has only meanAt(numeric) and self
+      // covariance (zero coordinate distance). Cross-lane priors still
+      // participate in the signatures below.
+      const cold = Object.values(g).every(rows => rows.length === 0)
       // Only model inputs participate in the signature. Measurement
       // diagnostics, output fingerprints and unrelated channels cannot
       // change this channel's fitted posterior.
@@ -1387,7 +1393,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
       const previous = cache.hierarchical.get(key)
       if (previous) {
         const changed = channelNames.filter(channel => previous.signatures[channel] !== signatures[channel])
-        if (changed.length === channelNames.length) previous.predictions.clear()
+        if (previous.cold !== cold || changed.length === channelNames.length) previous.predictions.clear()
         else if (changed.length) {
           for (const prediction of previous.predictions.values()) {
             for (const channel of changed) delete prediction.channels[channel]
@@ -1400,12 +1406,20 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
             if (previous.signatures[channel] !== signatures[channel]) delete previous.fits[channel]
         }
         previous.signatures = signatures
+        previous.cold = cold
       }
-      cached = previous ?? { signatures, predictions: new Map() }
+      cached = previous ?? { signatures, cold, predictions: new Map() }
       cache.hierarchical.set(key, cached)
       laneCache.set(key, cached)
     }
-    const cachedPrediction = cached.predictions.get(encodingKey)
+    // Constrained-rate coordinates have zero self-distance only for a
+    // finite normalized rate. Preserve their normal validation and avoid
+    // sharing nonfinite coordinates even in a cold lane.
+    const coldNumeric = cached.cold && Number.isFinite(numeric) &&
+      (candidate.measuredRateControlMode !== 'libaom-constrained-quality' ||
+        Number.isFinite(normalizedTargetLogRate(candidate, policy.recommendationSource?.sourceRate ?? cap)))
+    const predictionKey = coldNumeric ? numeric : encodingKey
+    const cachedPrediction = cached.predictions.get(predictionKey)
     const prediction = cachedPrediction && cachedPrediction.numeric === numeric
       ? cachedPrediction : { numeric, channels: {} }
     const channels = prediction.channels
@@ -1420,7 +1434,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
       const models = { rate: fit.rate, q: fit.quality, cost: fit.time, mean: fit.mean, banding: fit.banding, encode: fit.encode, primaryMean:fit.primaryMean,primaryP5:fit.primaryP5 }
       const x = current(candidate)
       for (const channel of missing) channels[channel] = models[channel]?.predict(x)
-      cached.predictions.set(encodingKey, prediction)
+      cached.predictions.set(predictionKey, prediction)
       predictionMs += performance.now() - predictStart
     } else cachedPredictions++
     const { rate, q, mean, banding, encode, primaryMean, primaryP5 } = channels as HierarchicalChannels
