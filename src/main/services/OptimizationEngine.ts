@@ -336,13 +336,20 @@ export function createOptimizationEngine(deadline: number | (() => number), solv
       lastRecommendationPhase = undefined
       const allowed = context.probeOptions?.candidateKeys
       let candidateKeys = allowed
-      if (dispatchDeferred.size || unsupportedKeys.size) {
+      // Unsupported coordinates are already excluded by every solver and
+      // by the measurement policy. Only dispatch deferrals need to restrict
+      // the caller's nomination domain here.
+      if (dispatchDeferred.size) {
         const eligible = new Set<string>()
-        // Preserve catalogue order, but do not allocate full key and filtered
-        // arrays on every dispatch after a coordinate is deferred or rejected.
-        for (const point of context.catalogue) {
-          const key = candidateEncodingKey(point)
-          if (!dispatchDeferred.has(key) && !unsupportedKeys.has(key) && (!allowed || allowed.has(key))) eligible.add(key)
+        // Both consumers use membership only; the catalogue retains its own
+        // traversal order. A restricted caller domain need not rescan it.
+        if (allowed) {
+          for (const key of allowed) if (!dispatchDeferred.has(key)) eligible.add(key)
+        } else {
+          for (const point of context.catalogue) {
+            const key = candidateEncodingKey(point)
+            if (!dispatchDeferred.has(key)) eligible.add(key)
+          }
         }
         candidateKeys = eligible
       }

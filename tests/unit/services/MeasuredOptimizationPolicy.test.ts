@@ -808,6 +808,15 @@ describe('OptimStream search catalogue', () => {
     expect(rejected.filter(status => status === 'unverified')).toHaveLength(2)
     expect(search.unsupportedKeys).toEqual(new Set([a,b,combined].map(candidateEncodingKey)))
     expect(countResolvedOptimizationCoordinates(catalogue, measurements, [], search.unsupportedKeys)).toBe(5)
+    // Re-enter the actual solver with the retained negative capability
+    // receipts, not a prefiltered catalogue or an invented allowed domain.
+    const next = { ...baseline, quality: 23 }
+    const resumed = { catalogue: [...catalogue, next], measurements, attempted, profile: 'balanced' as const,
+      maximumOutputBytesPerSecond: 100 }
+    expect(await search.nextRound(undefined, resumed)).toEqual([next])
+    const restricted = new Set([candidateEncodingKey(next), candidateEncodingKey(a), 'outside-catalogue'])
+    expect(await search.nextRound(undefined, { ...resumed, probeOptions: { candidateKeys: restricted } })).toEqual([next])
+    expect(restricted).toEqual(new Set([candidateEncodingKey(next), candidateEncodingKey(a), 'outside-catalogue']))
   })
 
   it('uses one resolution rule for complete observations, definitive rejection and exact size proofs', async () => {
