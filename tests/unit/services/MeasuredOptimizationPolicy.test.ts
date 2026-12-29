@@ -476,7 +476,7 @@ describe('OptimStream search catalogue', () => {
     expect(receipts[0].economicStop).toBeUndefined()
   })
 
-  it('uses rejected SEARCH130 first-window survival without inventing price or comparable coverage', async () => {
+  it('keeps hardware quality discovery first after prior hardware windows are rejected', async () => {
     const rejected:CandidateEncodingParameters={encoder:'qsv_h265',gpuId:'intel',preset:'veryfast',quality:6,measuredBitDepth:8}
     const alternative:CandidateEncodingParameters={encoder:'nvenc_h265',gpuId:'nvidia',preset:'p1',quality:6,measuredBitDepth:8}
     const other:CandidateEncodingParameters={encoder:'libaom_av1',preset:'4',quality:32,measuredBitDepth:8}
@@ -502,7 +502,7 @@ describe('OptimStream search catalogue', () => {
     const catalogue=[...rows,qsvPending,alternative,other]
     const first=await nextOptimStreamProbeAsync(undefined,catalogue,rows,attempted,options)
     const reversed=await nextOptimStreamProbeAsync(undefined,[...catalogue].reverse(),rows,attempted,options)
-    expect(first).toEqual(other)
+    expect(first).toEqual(alternative)
     expect(reversed).toEqual(first)
     expect(decisions).toHaveLength(2)
     for(const decision of decisions){

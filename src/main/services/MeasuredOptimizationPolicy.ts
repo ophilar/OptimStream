@@ -33,8 +33,8 @@ export { OPTIMIZATION_QUALITY_PROFILES, type OptimizationQualityProfile } from '
 // Version 38 binds stock seekable local decoding and mandatory verified native scoring references.
 // Version 39 binds GPU sample encoding to the exact verified transformed reference.
 export const MEASUREMENT_VERSION = 39
-// Search 137 restores quality-first discovery followed by equal-axis recommendation search; physical measurement is unchanged.
-export const OPTIMIZATION_SEARCH_VERSION = 140
+// Search 141 keeps capability-admitted hardware quality discovery first until a high-tier anchor; measurement is unchanged.
+export const OPTIMIZATION_SEARCH_VERSION = 141
 export const OPTIMSTREAM_DEFAULT_SEARCH_BUDGET_MS = 5 * 60 * 1000
 /** Hard bound on expensive full-sample evaluations in each encoder/preset domain. */
 export const MAX_MEASURED_CANDIDATES_PER_PRESET = 5

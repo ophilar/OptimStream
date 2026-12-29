@@ -2527,8 +2527,19 @@ export function* optimStreamObjectiveSteps(
   // The coordinator still needs the frozen measured utility and coverage.
   if ((!pending.length && !feasibilityPolicy?.jointActionAcquisition) || budget && !(budget.remainingMs > 0)) return undefined
   const decisionDeadline = budget ? performance.now() + budget.remainingMs : Infinity
-  // Every legal time-admissible coordinate competes in this strategy.
-  const candidates = pending
+  // Keep hardware quality discovery ahead of software until a complete,
+  // actually admitted high-tier hardware measurement establishes the quality
+  // anchor. Partial and ineligible hardware observations do not establish it.
+  // Once anchored, retain the full pending set for the equal-axis tradeoff.
+  const hardwareDiscoveryPending = pending.some(point => point.gpuId !== undefined &&
+    availableOptimStreamProbeMs(point, budget) > 0)
+  const hardwareQualityDiscovery = feasibilityPolicy?.recommendationAcquisition === true &&
+    feasibilityPolicy.recommendationTier !== undefined
+  const hasHardwareQualityAnchor = measured.some(row => row.point.gpuId !== undefined &&
+    isComparableOptimStreamObservation(row.point) && feasibilityPolicy?.recommendationTier?.(row.point) === 'high')
+  const candidates = hardwareQualityDiscovery && hardwareDiscoveryPending && !hasHardwareQualityAnchor
+    ? pending.filter(point => point.gpuId !== undefined)
+    : pending
   const range = new Map<string, [number, number]>()
   for (const p of catalogue) {
     yield

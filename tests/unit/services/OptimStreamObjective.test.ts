@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { gaussianAxisIntegral } from '@fluxcommon/optimization'
 import * as recommendations from '@main/services/OptimStreamRecommendationSet.mjs'
-import { nextOptimStreamProbeAsync, candidateEncodingKey, candidateDeviceKey, candidateFamilyKey, isComparableOptimStreamObservation, sameOptimizationMetricContract, countResolvedOptimizationCoordinates, createOptimStreamRecommendationAdmission } from '@main/services/MeasuredOptimizationPolicy'
+import { nextOptimStreamProbeAsync, candidateEncodingKey, candidateDeviceKey, candidateFamilyKey, isComparableOptimStreamObservation, sameOptimizationMetricContract, countResolvedOptimizationCoordinates, createOptimStreamRecommendationAdmission, optimStreamRecommendationTier } from '@main/services/MeasuredOptimizationPolicy'
 import { logBoundedExpectedImprovement } from '@fluxcommon/optimization'
 import { optimStreamObjectiveSteps, solveOptimStreamProbe, boundedQualityImprovement, createOptimStreamPosteriorCache, softCompressionSlope, logNormalCdf, lowerBoundGaussianUpdate, calibratedAdaptiveParetoGap, titleLaneQualityPrior, strictLogRateFeasibilityProbability, optimStreamSizeLowerBoundExceedsCap, screeningSurvivalTarget, terminalAcquisitionCeiling } from '@main/services/OptimStreamObjective'
 import { createOptimizationSolver } from '@main/services/OptimizationSolver'
@@ -788,12 +788,22 @@ describe('objective-driven OptimStream proposals', () => {
     expect(solveOptimStreamProbe([a, b, close], [b, close], [a], [])?.point).toBe(b)
   })
 
-  it('allows both verified hardware and software to compete from the first probe', () => {
+  it('keeps hardware discovery ahead of software until a qualified hardware anchor, then allows software', () => {
     const a = { ...point('first', 20), gpuId: undefined }, b = point('second', 20)
-    expect([a,b]).toContainEqual(solveOptimStreamProbe([a, b], [a, b], [], [], 100)?.point)
-    expect(solveOptimStreamProbe([a,b],[a,b],[],[],100,{remainingMs:10000,candidateMs:p=>p.gpuId===undefined?0:10000})?.point).toBe(b)
-    expect(solveOptimStreamProbe([a, b], [a], [b], [], 100)?.point).toBe(a)
-    expect(solveOptimStreamProbe([a], [a], [], [], 100)?.point).toBe(a)
+    const lowHardware=measured(b,{vmafMean:88,vmafP5:80})
+    const highHardware=measured(b,{vmafMean:97,vmafP5:94})
+    const recommendationTier=(row:MeasuredCandidate)=>optimStreamRecommendationTier(row,'balanced',100)
+    const policy={history:[],recommendationAcquisition:true,recommendationTier}
+    const select=(catalogue:CandidateEncodingParameters[],pending:CandidateEncodingParameters[],attempted:CandidateEncodingParameters[],
+      rows:Parameters<typeof solveOptimStreamProbe>[3],firstProbe=attempted.length===0,budget?:Parameters<typeof solveOptimStreamProbe>[5])=>
+      solveOptimStreamProbe(catalogue,pending,attempted,rows,100,budget,firstProbe,createOptimStreamPosteriorCache(),[],policy)?.point
+    expect(select([a,b],[a,b],[],[])).toEqual(b)
+    expect(select([a,b],[a,b],[],[],true,{remainingMs:10000,candidateMs:p=>p.gpuId===undefined?0:10000})).toBe(b)
+    expect(select([a,b],[a],[b],[],false)).toBe(a)
+    expect(select([a],[a],[],[])).toBe(a)
+    const nextHardware={...b,quality:21}
+    expect(select([a,b,nextHardware],[a,nextHardware],[b],[{point:lowHardware,probeMs:1000}],false)).toEqual(nextHardware)
+    expect(select([a,b],[a],[b],[{point:highHardware,probeMs:1000}],false)).toEqual(a)
   })
 
   it('does not hide the first CPU probe behind a hardware lane with no dispatch time', () => {
@@ -2516,15 +2526,18 @@ it('uses distinct actual local-censor elapsed exposure only to break unpriced su
   const a = (quality:number):CandidateEncodingParameters => ({encoder:'libaom_av1',preset:'0',quality,measuredBitDepth:8})
   const b = (quality:number):CandidateEncodingParameters => ({encoder:'nvenc_av1',gpuId:'device',preset:'p1',quality,measuredBitDepth:8})
   const observed:CandidateEncodingParameters={encoder:'libx265',preset:'medium',quality:24,measuredBitDepth:8}
-  const candidates=[a(10),b(10)], catalogue=[observed,a(1),a(11),b(1),...candidates]
+  const anchor:CandidateEncodingParameters={encoder:'qsv_h265',gpuId:'anchor-device',preset:'fast',quality:12,measuredBitDepth:8}
+  const anchorMeasurement=measured(anchor,{vmafMean:97,vmafP5:94})
+  const candidates=[a(10),b(10)], catalogue=[observed,a(1),a(11),b(1),...candidates,anchor]
   const gate={vmafMean:93,vmafP5:88}
   const c1={point:a(1),elapsedMs:282101,durationSeconds:1,receiptIdentity:'physical-a1'}
   const c2={point:a(11),elapsedMs:129960,durationSeconds:1,receiptIdentity:'physical-a2'}
   const other={point:b(1),elapsedMs:400000,durationSeconds:1,receiptIdentity:'comparison-b1'}
-  const run=(censors:typeof c1[],eligible=candidates)=>solveOptimStreamProbe(catalogue,eligible,[],[],
+  const run=(censors:typeof c1[],eligible=candidates)=>solveOptimStreamProbe(catalogue,eligible,[anchor],[{point:anchorMeasurement,probeMs:785.705}],
     2000000,{remainingMs:600000,enforceDispatchFit:true},false,createOptimStreamPosteriorCache(),[],{
       history:[],metricModel:'vmaf_v1.0.16_3d0h',recommendationQualityBasis:'primary-reference',
-      recommendationAcquisition:true,primaryQualityGate:gate,recommendationTier:()=>undefined,
+      recommendationAcquisition:true,primaryQualityGate:gate,
+      recommendationTier:row=>optimStreamRecommendationTier(row,'balanced',2000000),
       recommendationSource:{sourceRate:2000000,retainedRate:0},economics:{sourceDurationSeconds:2400},
       tuningWindowCosts:{observations:()=>[{point:observed,elapsedMs:785.705,durationSeconds:1}],
         rightCensoredObservations:()=>censors,remainingSeconds:()=>3,nextWindowSeconds:()=>1,isPending:()=>false,
