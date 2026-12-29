@@ -25,14 +25,21 @@ export function isValidFrameScoreVector(rows: unknown, maximum: number = Infinit
   return true
 }
 
+// Receives an exclusively owned, already validated dense vector; preserve the
+// exact summation order and percentile definition before sorting in place.
+function summarizeOwnedVmaf(scores: number[]) {
+  const vmafMean = scores.reduce((sum, score) => sum + score, 0) / scores.length
+  scores.sort((a, b) => a - b)
+  return { vmafMean, vmafP5: scores[Math.floor(scores.length * VMAF_LOW_PERCENTILE)] }
+}
+
 export function summarizeFrameScores(vmafScores: readonly number[], cambiScores: readonly number[]) {
   if (!vmafScores.length || vmafScores.length !== cambiScores.length ||
       !isValidFrameScoreVector(vmafScores, VMAF_SCORE_MAXIMUM) ||
       !isValidFrameScoreVector(cambiScores)) {
     throw new Error('Measured frame scores are incomplete or outside the model range')
   }
-  return { vmafMean: vmafScores.reduce((sum, score) => sum + score, 0) / vmafScores.length,
-    vmafP5: [...vmafScores].sort((a, b) => a - b)[Math.floor(vmafScores.length * VMAF_LOW_PERCENTILE)],
+  return { ...summarizeOwnedVmaf([...vmafScores]),
     cambiMean: cambiScores.reduce((sum, score) => sum + score, 0) / cambiScores.length }
 }
 
@@ -74,10 +81,8 @@ export function reindexMeasuredWindowSample(sample: MeasuredCandidateSample, sam
 
 /** Exact pooled structural order statistic; frame vectors are ephemeral. */
 export function summarizePooledStructuralScores(scores: readonly number[]) {
-  if(!scores.length||scores.some(v=>!Number.isFinite(v)||v<0||v>VMAF_SCORE_MAXIMUM))return undefined
-  const vmafMean=scores.reduce((sum,v)=>sum+v,0)/scores.length
-  const sorted=[...scores].sort((a,b)=>a-b)
-  return {frames:scores.length,vmafMean,vmafP5:sorted[Math.floor(scores.length*VMAF_LOW_PERCENTILE)]}
+  if (!isValidFrameScoreVector(scores, VMAF_SCORE_MAXIMUM)) return undefined
+  return { frames: scores.length, ...summarizeOwnedVmaf([...scores]) }
 }
 
 /** Pool actual structural frame scores, not per-window percentiles.
@@ -90,11 +95,13 @@ export function poolMeasuredStructuralVmaf(samples: readonly MeasuredCandidateSa
     const values = sample.structuralVmafScores
     if (sample.sampleIndex !== index || sample.screeningOnly || !values ||
         !Number.isSafeInteger(expectedFrames[index]) || expectedFrames[index] <= 0 ||
-        values.length !== expectedFrames[index] ||
-        values.some(value => !Number.isFinite(value) || value < 0 || value > VMAF_SCORE_MAXIMUM)) return undefined
-    for (const value of values) scores.push(value)
+        values.length !== expectedFrames[index]) return undefined
+    for (const value of values) {
+      if (!Number.isFinite(value) || value < 0 || value > VMAF_SCORE_MAXIMUM) return undefined
+      scores.push(value)
+    }
   }
-  return summarizePooledStructuralScores(scores)
+  return { frames: scores.length, ...summarizeOwnedVmaf(scores) }
 }
 
 /** Pool source diagnostics in the same frame domain as measured candidate scores.

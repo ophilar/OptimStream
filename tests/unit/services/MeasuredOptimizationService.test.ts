@@ -1370,6 +1370,14 @@ it('pools denoised frame scores rather than taking a percentile of window percen
     ({ sampleIndex, structuralVmafScores } as import('@main/services/MeasuredOptimizationPolicy').MeasuredCandidateSample)
   const samples = [sample(0,[0,...Array(9).fill(100)]),sample(1,Array(90).fill(90))]
   expect(poolMeasuredStructuralVmaf(samples,[10,90])).toEqual({frames:100,vmafMean:90,vmafP5:90})
+  const unsorted = sample(0, [91.3, 80.2, 99.1, 95.4])
+  const { summarizePooledStructuralScores } = await import('@main/services/transcoding/SamplePanelResponse')
+  expect(poolMeasuredStructuralVmaf([unsorted], [4])).toEqual(summarizePooledStructuralScores(unsorted.structuralVmafScores!))
+  expect(unsorted.structuralVmafScores).toEqual([91.3, 80.2, 99.1, 95.4])
+  for (const invalid of [[NaN], [-1], [101], Array(1)]) {
+    expect(poolMeasuredStructuralVmaf([sample(0, invalid)], [1])).toBeUndefined()
+    expect(summarizePooledStructuralScores(invalid)).toBeUndefined()
+  }
   expect(poolMeasuredStructuralVmaf(samples,[10,91])).toBeUndefined()
   expect(poolMeasuredStructuralVmaf(samples.slice(0,1),[10,90])).toBeUndefined()
   const frames = 172_800, lows = 8_641
