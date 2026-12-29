@@ -91,20 +91,9 @@ export function isNativeGrainControl(control: string): boolean {
   return parseMeasuredEncoderControl(control).some(part => ['aom-grain', 'svt-grain'].includes(measuredControlSpec(part).conflictGroup ?? ''))
 }
 
-export function candidateControlApplies(encoder: string): SingleMeasuredEncoderControl[]
-export function candidateControlApplies(encoder: string, control: string): boolean
-export function candidateControlApplies(encoder: string, control?: string): SingleMeasuredEncoderControl[] | boolean {
-  if (control === undefined) return MEASURED_CONTROL_ORDER.filter(name =>
+export function candidateControlApplies(encoder: string): SingleMeasuredEncoderControl[] {
+  return MEASURED_CONTROL_ORDER.filter(name =>
     (measuredControlSpec(name).encoders as readonly string[]).includes(encoder))
-  try { return parseMeasuredEncoderControl(control, encoder).length > 0 }
-  catch { return false }
-}
-
-export function canonicalMeasuredEncoderControl(controls: readonly string[], encoder?: string): MeasuredEncoderControl | undefined {
-  if (controls.length === 0) return undefined
-  const singles = controls.flatMap(control => parseMeasuredEncoderControl(control, encoder))
-  const ordered = [...new Set(singles)].sort((a, b) => MEASURED_CONTROL_ORDER_INDEX.get(a)! - MEASURED_CONTROL_ORDER_INDEX.get(b)!)
-  return parseMeasuredEncoderControl(ordered.join('+'), encoder).join('+') as MeasuredEncoderControl
 }
 
 export function enumerateMeasuredEncoderControlCombinations(encoder: string, verifiedControls: readonly string[], maxControls = 2): MeasuredEncoderControl[] {
@@ -119,8 +108,9 @@ export function enumerateMeasuredEncoderControlCombinations(encoder: string, ver
         parseMeasuredEncoderControl(candidate, encoder)
         result.push(candidate)
       } catch {
-        // A conflicting subset is not a candidate, but its extensions may
-        // still be valid when a future catalogue adds another axis.
+        // Flag/value and conflict-group incompatibility is hereditary:
+        // adding controls cannot make this invalid subset legal.
+        return
       }
     }
     if (selected.length >= maxControls) return

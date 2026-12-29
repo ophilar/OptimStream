@@ -604,6 +604,15 @@ describe('OptimStream search catalogue', () => {
     expect(buildOptimStreamControlCatalogue(base, 8, false).every(point => point.measuredBitDepth === 8)).toBe(true)
   })
 
+  it('retains legal multi-axis controls while pruning conflicting control supersets', () => {
+    const base = { encoder: 'nvenc_h265', gpuId: 'gpu', preset: 'p6', quality: 18, measuredBitDepth: 8 as const }
+    const controls = buildOptimStreamControlCatalogue([base], 8, false).map(point => point.measuredEncoderControl)
+    const prefix = 'lookahead-off+temporal-aq-off+spatial-aq-on+b-refs-off+'
+    expect(controls).toContain(prefix + 'multipass-qres')
+    expect(controls).toContain(prefix + 'multipass-fullres')
+    expect(controls.some(control => control?.includes('multipass-qres') && control.includes('multipass-fullres'))).toBe(false)
+  })
+
   it('offers only declared QSV controls to QSV candidates and builds their exact FFmpeg options', () => {
     const hevc = { encoder: 'qsv_h265', gpuId: 'intel-uhd770', preset: 'slow', quality: 24 }
     const av1 = { ...hevc, encoder: 'qsv_av1' }
