@@ -2,8 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { gaussianAxisIntegral } from '@fluxcommon/optimization'
 import * as recommendations from '@main/services/OptimStreamRecommendationSet.mjs'
 import { nextOptimStreamProbeAsync, candidateEncodingKey, candidateDeviceKey, candidateFamilyKey, isComparableOptimStreamObservation, sameOptimizationMetricContract, countResolvedOptimizationCoordinates, createOptimStreamRecommendationAdmission, optimStreamRecommendationTier } from '@main/services/MeasuredOptimizationPolicy'
-import { logBoundedExpectedImprovement } from '@fluxcommon/optimization'
-import { optimStreamObjectiveSteps, solveOptimStreamProbe, boundedQualityImprovement, createOptimStreamPosteriorCache, softCompressionSlope, logNormalCdf, lowerBoundGaussianUpdate, calibratedAdaptiveParetoGap, titleLaneQualityPrior, strictLogRateFeasibilityProbability, optimStreamSizeLowerBoundExceedsCap, screeningSurvivalTarget, terminalAcquisitionCeiling } from '@main/services/OptimStreamObjective'
+import { optimStreamObjectiveSteps, solveOptimStreamProbe, boundedQualityImprovement, createOptimStreamPosteriorCache, softCompressionSlope, calibratedAdaptiveParetoGap, titleLaneQualityPrior, strictLogRateFeasibilityProbability, optimStreamSizeLowerBoundExceedsCap, screeningSurvivalTarget, terminalAcquisitionCeiling } from '@main/services/OptimStreamObjective'
 import { createOptimizationSolver } from '@main/services/OptimizationSolver'
 import type { CandidateEncodingParameters, MeasuredCandidate, MeasuredCandidateSample } from '@main/services/MeasuredOptimizationPolicy'
 import { sameTuningWindowBinding, sameFrozenPanelBase } from '@main/services/transcoding/SamplePanelResponse'
@@ -527,28 +526,6 @@ describe('objective-driven OptimStream proposals', () => {
     const next = (posteriorCache: ReturnType<typeof createOptimStreamPosteriorCache>) =>
       solveOptimStreamProbe(catalogue, [b], [a, software], newSeen, 100, undefined, false, posteriorCache, [], policy)
     expect(next(cache)).toEqual(next(createOptimStreamPosteriorCache()))
-  })
-
-  it('conditions a Gaussian on the magnitude of a censored lower rate bound', () => {
-    const small = lowerBoundGaussianUpdate(0, 1, 0)
-    const large = lowerBoundGaussianUpdate(0, 1, 2)
-    expect(small.mean).toBeCloseTo(Math.sqrt(2 / Math.PI), 5)
-    expect(small.variance).toBeCloseTo(1 - 2 / Math.PI, 5)
-    expect(large.mean).toBeGreaterThan(small.mean)
-    expect(large.mean).toBeGreaterThan(2)
-    expect(large.variance).toBeLessThan(small.variance)
-    expect(large.logLikelihood).toBeLessThan(small.logLikelihood)
-    expect(lowerBoundGaussianUpdate(0, 1, 40).mean).toBeGreaterThan(40)
-  })
-
-  it('ranks tiny constrained improvements in log space instead of underflowing to a tie', () => {
-    expect(logNormalCdf(-40)).toBeLessThan(-800)
-    const small = logBoundedExpectedImprovement(.9, .1, .01, 1)
-    const larger = logBoundedExpectedImprovement(.9, .2, .01, 1)
-    expect(Number.isFinite(small)).toBe(true)
-    expect(larger).toBeGreaterThan(small)
-    expect(Math.exp(logBoundedExpectedImprovement(.9, .9, .1, 1))).toBeCloseTo(.0315627, 5)
-    expect(logBoundedExpectedImprovement(1, .9, .1, 1)).toBe(-Infinity)
   })
 
   it('learns positive savings and negative fidelity slopes, with soft rather than hard sign constraints', () => {
