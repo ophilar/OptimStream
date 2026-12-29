@@ -768,54 +768,68 @@ export function terminalAcquisitionCeiling(headroom:number,logSurvivalProbabilit
 }
 type ScreeningEvidence=NonNullable<NonNullable<OptimStreamFeasibilityPolicy['tuningWindowCosts']>['screening']>
 
-/** First-window evidence provider, not a second acquisition objective.
- * Probability concerns physical survival, not eventual terminal eligibility. */
-function* firstWindowEvidenceSteps(screening:ScreeningEvidence,
-  coordinate:(point:CandidateEncodingParameters)=>Coordinate,cache:OptimStreamPosteriorCache) {
-  const seconds=screening.windowSeconds()
-  if(seconds===undefined||!Number.isFinite(seconds)||seconds<=0)return
+type SurvivalNomination = { nomination: HierarchicalPrediction; logSurvivalProbability: number; candidateKey: string }
+type SurvivalRanking = { priced?: SurvivalNomination; unpriced?: SurvivalNomination }
+
+// Each target owns its lane fits because the union margin loses high-tier information.
+function firstWindowChannel(gates:readonly PrimaryQualityGate[],cache:OptimStreamPosteriorCache) {
   const groups=new Map<string,HierarchicalRow[]>(),seen=new Map<string,boolean>()
-  const current=(point:CandidateEncodingParameters):SourceCoordinate=>({coordinate:coordinate(point),source:'',logCapRatio:0})
+  const fits=new Map<string,HierarchicalFit>()
+  const ranking:SurvivalRanking={}
   let threshold:number|undefined
-  for(const row of screening.observations()){
-    yield
-    const target=screeningSurvivalTarget(row.upperMean,row.upperP5,screening.gates)
-    if(!target||row.durationSeconds!==seconds||!Number.isFinite(row.elapsedMs)||row.elapsedMs<=0)continue
-    const key=candidateEncodingKey(row.point)
+  let globalPrior:Gaussian|undefined
+  function add(key:string,lane:string,x:SourceCoordinate,mean:number,p5:number){
+    const target=screeningSurvivalTarget(mean,p5,gates)
+    if(!target)return
     if(seen.has(key))throw new Error('Duplicate first-window screening observation')
-    seen.set(key,target.value>=target.threshold);threshold=target.threshold
-    const lane=conditionalModelLaneKey(row.point),group=groups.get(lane)??[],x=current(row.point)
+    seen.set(key,target.value>=target.threshold)
+    threshold=target.threshold
+    const group=groups.get(lane)??[]
     group.push({...x,value:target.value})
     groups.set(lane,group)
   }
-  if(threshold===undefined)return
-  // Transfer the same title-lane prior to an unobserved conditional lane.
-  // This is a physical-survival diagnostic only; observed lanes still use
-  // their own fitted posterior below.
-  const globalPrior=titleLaneQualityPrior([...groups.values()].map(g=>g.map(row=>row.value)))
-  const globalLogSurvivalProbability=globalPrior&&[globalPrior.mean,globalPrior.sd].every(Number.isFinite)&&globalPrior.sd>=0
-    ? globalPrior.sd===0 ? (globalPrior.mean>=threshold!?0:-Infinity) : logNormalCdf((globalPrior.mean-threshold!)/globalPrior.sd)
-    : undefined
-  const fits=new Map<string,HierarchicalFit>()
-  return function* (point:CandidateEncodingParameters) {
-    const known=seen.get(candidateEncodingKey(point))
-    if(known!==undefined)return {logSurvivalProbability:known?0:-Infinity,observed:true}
-    const lane=conditionalModelLaneKey(point),group=groups.get(lane)
-    if(!group){
-      if(globalLogSurvivalProbability===undefined)return
-      return {logSurvivalProbability:globalLogSurvivalProbability,observed:false,conditionalTransfer:'global-title-lane-prior' as const}
+  function* predict(key:string,lane:string,x:SourceCoordinate){
+    if(threshold===undefined)return
+    const known=seen.get(key)
+    if(known!==undefined)return known?0:-Infinity
+    const group=groups.get(lane)
+    let q:Gaussian|undefined
+    if(group){
+      let fit=fits.get(lane)
+      if(!fit){
+        const prior=titleLaneQualityPrior([...groups].filter(([k])=>k!==lane).map(([,g])=>g.map(row=>row.value)))
+        fit=yield* learnedHierarchicalChannel(group,'quality',cache,prior)
+        fits.set(lane,fit)
+      }
+      q=fit.predict(x)
+    }else{
+      globalPrior??=titleLaneQualityPrior([...groups.values()].map(g=>g.map(row=>row.value)))
+      q=globalPrior
     }
-    let fit=fits.get(lane)
-    if(!fit){
-      const prior=titleLaneQualityPrior([...groups].filter(([key])=>key!==lane).map(([,g])=>g.map(row=>row.value)))
-      fit=yield* learnedHierarchicalChannel(group,'quality',cache,prior)
-      fits.set(lane,fit)
-    }
-    const q=fit.predict(current(point))
-    if(![q.mean,q.sd].every(Number.isFinite)||q.sd<0)return
-    const logProbability=q.sd===0?(q.mean>=threshold!?0:-Infinity):logNormalCdf((q.mean-threshold!)/q.sd)
-    return {logSurvivalProbability:logProbability,observed:false}
+    if(!q||![q.mean,q.sd].every(Number.isFinite)||q.sd<0)return
+    return q.sd===0?(q.mean>=threshold?0:-Infinity):logNormalCdf((q.mean-threshold)/q.sd)
   }
+  return {add,predict,seen,ranking}
+}
+
+function* firstWindowEvidenceSteps(screening:ScreeningEvidence,rows:ReturnType<ScreeningEvidence['observations']>,
+  coordinate:(point:CandidateEncodingParameters)=>Coordinate,cache:OptimStreamPosteriorCache,
+  highGate:PrimaryQualityGate|undefined,hasHighAnchor:boolean) {
+  const seconds=screening.windowSeconds()
+  if(seconds===undefined||!Number.isFinite(seconds)||seconds<=0)return
+  const discovery=firstWindowChannel(highGate?[highGate]:screening.gates,cache)
+  const recommendation=hasHighAnchor&&highGate&&screening.gates.some(g=>
+    g.vmafMean!==highGate.vmafMean||g.vmafP5!==highGate.vmafP5)
+    ? firstWindowChannel(screening.gates,cache):discovery
+  const channels=recommendation===discovery?[discovery]:[discovery,recommendation]
+  for(const row of rows){
+    yield
+    if(row.durationSeconds!==seconds||!Number.isFinite(row.elapsedMs)||row.elapsedMs<=0)continue
+    const key=candidateEncodingKey(row.point),lane=conditionalModelLaneKey(row.point)
+    const x={coordinate:coordinate(row.point),source:'',logCapRatio:0}
+    for(const channel of channels)channel.add(key,lane,x,row.upperMean,row.upperP5)
+  }
+  if(channels.some(channel=>channel.seen.size))return {discovery,recommendation,channels}
 }
 
 function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParameters[],
@@ -910,9 +924,11 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
   // Data-derived support is an approximation, not an independent likelihood.
   const completeKeys = new Set(measured.map(row => candidateEncodingKey(row.point)))
   const canonicalRateKeys=new Set(bounds.filter(row=>optimStreamSizeLowerBoundExceedsCap(row, cap)).map(candidateEncodingKey))
+  const screening=policy.tuningWindowCosts?.screening
+  const screeningRows=screening?[...screening.observations()]:[]
   if (recommendationBasis === 'primary-reference' || separatePrimary) {
     const seen = new Set<string>()
-    for (const row of policy.tuningWindowCosts?.screening?.observations() ?? []) {
+    for (const row of screeningRows) {
       const key = candidateEncodingKey(row.point)
       if (completeKeys.has(key)) continue
       if (seen.has(key)) throw new Error('Duplicate partial support coordinate')
@@ -1070,8 +1086,9 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
     ?minimumMeaningfulEncodeSeconds(incumbentEffort*resolution.sourceDurationSeconds,resolution):undefined
   const rawReference=scope?.effortReference ?? (payoffResolution&&decisionResolvedPoints.length!==decisionRecommendationPoints.length
     ?selectAnchoredRecommendationSet(decisionRecommendationPoints).effortReference:undefined)
-  const firstWindowEvidence = terminalContract && policy.tuningWindowCosts?.screening
-    ? yield* firstWindowEvidenceSteps(policy.tuningWindowCosts.screening,coordinate,cache) : undefined
+  const highTierAnchor=terminalContract && jointAdmittedPoints.some(point=>!point.spaceSaverOnly)
+  const firstWindowEvidence = terminalContract && screening
+    ? yield* firstWindowEvidenceSteps(screening,screeningRows,coordinate,cache,policy.primaryQualityGate,highTierAnchor) : undefined
   const terminalSelection=terminalContract?selectAnchoredRecommendationSet(
     decisionResolvedPoints.map(point=>({...point,savings:point.savings*cap/scope!.sourceRate})),
     {effortReference:rawReference}):undefined
@@ -1187,8 +1204,6 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
   let minimumRecommendationProbeSeconds = Infinity
   const concurrentDevicePrices = new Map<string | null, { gpuId: string | null; pending: number; priced: number; minimumCostSeconds?: number }>()
   let bestReplacement: HierarchicalPrediction | undefined
-  type SurvivalNomination = { nomination: HierarchicalPrediction; logSurvivalProbability: number; candidateKey: string }
-  let pricedSurvival: SurvivalNomination | undefined, unpricedSurvival: SurvivalNomination | undefined
   const coldUnpricedAlternativeKeys = new Set<string>()
   let bestReplacementRate = 0
   let qualityShadow: (() => ReturnType<typeof buildJointPayoffShadow>) | undefined
@@ -1596,9 +1611,10 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
     const upperLogRate = rate.mean + 1.6448536269514722 * rate.sd
     const logSeconds = cost && sampleSeconds ? cost.mean + cost.sd ** 2 / 2 + Math.log(sampleSeconds) : undefined
     const seconds = logSeconds === undefined ? Infinity : Math.exp(logSeconds)
-    const admission = firstWindowEvidence ? yield* firstWindowEvidence(candidate) : undefined
+    const observedHigh=firstWindowEvidence?.discovery.seen.get(encodingKey)
+    if(highTierAnchor && firstWindowEvidence?.recommendation.seen.get(encodingKey)===false)continue
     const nextDuration = policy.tuningWindowCosts?.nextWindowSeconds?.(encodingKey) ??
-      (admission&&!admission.observed ? policy.tuningWindowCosts?.screening?.windowSeconds() : undefined)
+      (firstWindowEvidence&&observedHigh===undefined ? screening?.windowSeconds() : undefined)
     const nextActionSeconds = cost && nextDuration && nextDuration>0
       ? Math.exp(cost.mean+cost.sd**2/2)*nextDuration : undefined
     const dispatchSeconds = nextActionSeconds ?? seconds
@@ -1620,7 +1636,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
     // Price only a genuinely unfinished, admitted coverage coordinate using
     // the same remaining-window timing model and dispatch budget as all probes.
     // Its first comparable observation is missing: no quality payoff is claimed.
-    if (policy.recommendationAcquisition && policy.pendingLaneCoverage?.has(encodingKey)) {
+    if (observedHigh!==false && policy.recommendationAcquisition && policy.pendingLaneCoverage?.has(encodingKey)) {
       const expectedProbeMs = Number.isFinite(dispatchSeconds) && dispatchSeconds > 0 ? dispatchSeconds * 1000 : undefined
       if (!optimStreamDispatchBudgetBlock(available, expectedProbeMs) &&
           (!pendingCoverage || expectedProbeMs !== undefined &&
@@ -1670,7 +1686,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
       ...(seconds > 0 && Number.isFinite(seconds * 1000) ? { expectedProbeMs: seconds * 1000 } : {}),
       ...(!policy.tuningWindowCosts && budget && Number.isFinite(seconds) ? { completionProbability: Math.exp(logFinish) } : {}) }
     }
-    if (jointQuality && validJointForecast && q && mean) {
+    if (observedHigh!==false && jointQuality && validJointForecast && q && mean) {
       const probeSeconds = fullPanelFits && Number.isFinite(seconds) && seconds > 0 ? seconds : undefined
       if (probeSeconds !== undefined && probeSeconds > 0) {
         const widen = (g: Gaussian, residual: number | undefined) => ({ mean: g.mean, sd: g.sd + (residual ?? 0) / z })
@@ -1829,34 +1845,37 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
         }
       }
     }
-    if(terminalContract && firstWindowEvidence && admission && scope && Number.isFinite(admission.logSurvivalProbability)){
-      // An unresolved nomination must survive both physical gates.  Keep the
-      // marginals separate: without an identified dependence model, their
-      // joint upper bound is the smaller log marginal, never a product.
-      const logSurvivalProbability=admission.observed
-        ? admission.logSurvivalProbability : Math.min(admission.logSurvivalProbability, logP)
+    // A supported quality vector already wins. Otherwise keep both rankings
+    // until coverage and pricing determine the active phase.
+    if(firstWindowEvidence && scope && bestQualityGainPerSecond===undefined){
+      const x=current(candidate)
       const expectedProbeMs=nextActionSeconds!==undefined&&nextActionSeconds>0&&Number.isFinite(nextActionSeconds*1000)
         ? nextActionSeconds*1000 : undefined
-      const prior=expectedProbeMs===undefined?unpricedSurvival:pricedSurvival
-      const priorCost=prior?.nomination.expectedProbeMs
-      const censorMs=expectedProbeMs===undefined ? unpricedCensorMs(candidate) : undefined
-      const priorCensorMs=prior?.nomination.point ? unpricedCensorMs(prior.nomination.point) : undefined
-      const tie=prior&&expectedProbeMs!==undefined&&priorCost!==undefined&&expectedProbeMs!==priorCost
-        ? expectedProbeMs<priorCost : prior&&expectedProbeMs===undefined&&censorMs!==undefined&&priorCensorMs!==undefined&&censorMs!==priorCensorMs
-          ? censorMs<priorCensorMs : prior!==undefined&&encodingKey<prior.candidateKey
-      if(!prior||logSurvivalProbability>prior.logSurvivalProbability||
-        logSurvivalProbability===prior.logSurvivalProbability&&tie){
-        let nomination:HierarchicalPrediction={point:candidate,coverageBootstrap:true}
-        if(nextActionSeconds!==undefined&&expectedProbeMs!==undefined){
-          const choice=proposal()
-          const headroom=Math.max(0,cap/scope.sourceRate-(terminalSelection!.bounds.at(-1)?.lower??0))
-          const quote=terminalAcquisitionCeiling(headroom,logSurvivalProbability,nextActionSeconds,terminalEstimatedGain)
-          nomination={...choice,coverageBootstrap:true,expectedProbeMs,terminalAcquisitionBound:quote,
-            prediction:choice.prediction&&{...choice.prediction,probeWallMs:expectedProbeMs}}
+      for(const channel of firstWindowEvidence.channels){
+        const survival=yield* channel.predict(encodingKey,key,x)
+        if(survival===undefined||!Number.isFinite(survival))continue
+        // Bound unobserved joint survival by the smaller marginal.
+        const logSurvivalProbability=channel.seen.has(encodingKey)?survival:Math.min(survival,logP)
+        const slot=expectedProbeMs===undefined?'unpriced':'priced'
+        const prior=channel.ranking[slot]
+        const priorCost=prior?.nomination.expectedProbeMs
+        const censorMs=expectedProbeMs===undefined ? unpricedCensorMs(candidate) : undefined
+        const priorCensorMs=prior?.nomination.point ? unpricedCensorMs(prior.nomination.point) : undefined
+        const tie=prior&&expectedProbeMs!==undefined&&priorCost!==undefined&&expectedProbeMs!==priorCost
+          ? expectedProbeMs<priorCost : prior&&expectedProbeMs===undefined&&censorMs!==undefined&&priorCensorMs!==undefined&&censorMs!==priorCensorMs
+            ? censorMs<priorCensorMs : prior!==undefined&&encodingKey<prior.candidateKey
+        if(!prior||logSurvivalProbability>prior.logSurvivalProbability||
+          logSurvivalProbability===prior.logSurvivalProbability&&tie){
+          let nomination:HierarchicalPrediction={point:candidate,coverageBootstrap:true}
+          if(nextActionSeconds!==undefined&&expectedProbeMs!==undefined){
+            const choice=proposal()
+            const headroom=Math.max(0,cap/scope.sourceRate-(terminalSelection!.bounds.at(-1)?.lower??0))
+            const quote=terminalAcquisitionCeiling(headroom,logSurvivalProbability,nextActionSeconds,terminalEstimatedGain)
+            nomination={...choice,coverageBootstrap:true,expectedProbeMs,terminalAcquisitionBound:quote,
+              prediction:choice.prediction&&{...choice.prediction,probeWallMs:expectedProbeMs}}
+          }
+          channel.ranking[slot]={nomination,logSurvivalProbability,candidateKey:encodingKey}
         }
-        const selected={nomination,logSurvivalProbability,candidateKey:encodingKey}
-        if(expectedProbeMs===undefined)unpricedSurvival=selected
-        else pricedSurvival=selected
       }
     }
     if (lookaheadEntry) lookaheadEntry.proposal = proposal
@@ -1883,7 +1902,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
       economicBest = { ...proposal(), gainPerSecond: net / economicProbeSeconds! }
     }
     // A priced proposal has already been ranked on the Bayesian objective.
-    if (net !== undefined) continue
+    if (net !== undefined || observedHigh===false) continue
     // Screen predicted oversize; an uncertain mean-feasible proposal is
     // explicitly discovery rather than a certified safe coordinate.
     if (rate.mean > 0 || rate.sd === 0 && rate.mean === 0) {
@@ -2211,7 +2230,6 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
     const full = resolvedTrajectory && !policy.coverageOnly && missingMeasuredQuality === 0 && qualityForecasts === forecastPoints.length
     const covered = Boolean(jointQuality && decisionRecommendationPoints.length && full && qualityBlockers === 0)
     const terminalActive = terminalContract
-    const highTierAnchor = terminalContract && jointAdmittedPoints.some(point=>!point.spaceSaverOnly)
     const recommendationPhaseEligible = Boolean(highTierAnchor &&
       bestQualityGainPerSecond === undefined &&
       (covered || pricedRecommendationForecasts > 0))
@@ -2231,6 +2249,8 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
     // Compare like timing support within each exact survival stratum. With
     // mixed support an unknown cost cannot win or lose a cost comparison;
     // use the stable identity between the two representatives.
+    const ranking=(recommendationPhaseEligible?firstWindowEvidence?.recommendation:firstWindowEvidence?.discovery)?.ranking
+    const pricedSurvival=ranking?.priced,unpricedSurvival=ranking?.unpriced
     const survivalChoice=(!pricedSurvival?unpricedSurvival:!unpricedSurvival?pricedSurvival:
       pricedSurvival.logSurvivalProbability>unpricedSurvival.logSurvivalProbability||
       pricedSurvival.logSurvivalProbability===unpricedSurvival.logSurvivalProbability&&

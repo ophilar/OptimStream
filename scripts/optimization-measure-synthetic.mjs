@@ -6093,7 +6093,10 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
             // Prior feasible subsets are candidates; there is no second
             // scalar stopping threshold or signed-displacement test.
             const canonicalChange=JSON.stringify(state.panel.set.keys)!==JSON.stringify(union.set.keys)
-            settled=hasSealedFinalistPanel(merged)&&canonicalChange?merged:{...state,retainedCompletedPanel:true}
+            if(hasSealedFinalistPanel(merged)&&canonicalChange){
+              retainedCompletedPanel=false
+              settled=merged
+            }else settled={...state,retainedCompletedPanel:true}
           }else if(hasSealedFinalistPanel(state)){
             // Incompatible scope (or conflicting observations) cannot replace
             // an existing approved result by a scalar utility comparison.
@@ -6117,7 +6120,11 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         reserveReentry.refinements+=cycle.refinements
         reserveReentry.cycles.push(cycle)
         trace?.('finalist-reserve-cycle-end',cycle)
-        return {...settled,settledAudits,blockedByReserve:!retainedCompletedPanel&&reserveBoundary()}
+        // Retaining the prior sealed panel is a publication decision, not a
+        // continuation authority. Fresh measured or settled-audit evidence
+        // must still release any ordinary reserve; the recycle guard rejects
+        // cache-only cycles when no exact receipt progress was made.
+        return {...settled,settledAudits,blockedByReserve:reserveBoundary()}
       })
       ;({panel:recommendationPanel,panelApproval,sealedReceipts}=last)
       if(last.operationalTimeout){searchTimedOut=true;reachedTuningDeadline=true}

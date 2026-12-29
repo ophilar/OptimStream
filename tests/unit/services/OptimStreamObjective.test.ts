@@ -2433,6 +2433,47 @@ describe('strict ordinary feasibility probability', () => {
 })
 
 
+it('ranks first-window nominations by the active phase even with a high anchor', async () => {
+  const {optimStreamRecommendationTier,optimStreamRecommendationPrimaryGate,optimStreamSpaceSaverAdmission} =
+    await import('@main/services/MeasuredOptimizationPolicy')
+  const saver=point('p5',26), high=point('p5',27)
+  const seeds=[28,29,30,31,32,33].map(q=>point('p5',q))
+  const rows=seeds.map((p,i)=>measured(p,{outputBytes:50-i*3,vmafMean:97-i*.2,vmafP5:94-i*.3,encodingDurationMs:3000-i*100}))
+  const project={sourceBytes:1000,durationSeconds:10,retainedBytesPerSecond:20}
+  const primaryQualityGate=optimStreamRecommendationPrimaryGate('balanced')
+  const spaceSaverAdmission=optimStreamSpaceSaverAdmission('balanced',project.sourceBytes)!
+  const recommendationTier=(row:MeasuredCandidate)=>optimStreamRecommendationTier(row,'balanced',80,project)
+  expect(rows.every(row=>recommendationTier(row)==='high')).toBe(true)
+  const windows=[
+    {point:saver,upperMean:97.83,upperP5:89.32,elapsedMs:1000,durationSeconds:1},
+    {point:high,upperMean:98.46,upperP5:92.21,elapsedMs:1000,durationSeconds:1},
+  ]
+  const run=(priced:boolean,remainingMs:number,eligible=[saver,high],prefix=windows)=>{
+    let phase:string|undefined
+    const result=solveOptimStreamProbe([...seeds,saver,high],eligible,[...rows,...prefix.map(row=>row.point)],rows.map(point=>({point,probeMs:1000})),
+      80,{remainingMs,enforceDispatchFit:true},false,createOptimStreamPosteriorCache(),[],{
+        history:[],metricModel:'vmaf_v1.0.16_3d0h',recommendationQualityBasis:'primary-reference',
+        recommendationAcquisition:true,recommendationTier,primaryQualityGate,spaceSaverAdmission,
+        recommendationSource:{sourceRate:100,retainedRate:20,sourceBytes:1000},economics:{sourceDurationSeconds:10},
+        onRecommendationPhase:value=>{phase=value.phase},pendingLaneCoverage:new Set([candidateEncodingKey(saver)]),
+        tuningWindowCosts:{observations:()=>priced?prefix:[{point:seeds[0],elapsedMs:1000,durationSeconds:1}],
+          remainingSeconds:()=>10,nextWindowSeconds:()=>1,isPending:key=>prefix.some(row=>candidateEncodingKey(row.point)===key),
+          screening:{gates:[spaceSaverAdmission.qualityGate,primaryQualityGate],windowSeconds:()=>1,observations:()=>prefix}}
+      })
+    return {phase,point:result?.point,cost:result?.expectedProbeMs,coverage:result?.coverageBootstrap,
+      gain:result?.prediction?.qualityDiscoveryAcquisition?.qualityGainPerSecond}
+  }
+  expect(run(true,3000)).toMatchObject({phase:'recommendation-search',point:saver,coverage:true})
+  expect(run(true,3000,[saver,high],[{...windows[0],upperP5:87},windows[1]]))
+    .toMatchObject({phase:'recommendation-search',point:high,coverage:true})
+  expect(run(false,3000)).toMatchObject({phase:'quality-discovery',point:high,cost:undefined,coverage:true})
+  expect(run(false,3000,[saver])).toMatchObject({phase:'quality-discovery',point:undefined})
+  // A separate prefix leaves room above the measured P5 anchor.
+  const supported=run(true,60000,[saver,high],[{...windows[1],upperP5:98}])
+  expect(supported).toMatchObject({phase:'quality-discovery',point:high})
+  expect(supported.gain?.[1]).toBeGreaterThan(0)
+})
+
 it('uses distinct actual local-censor elapsed exposure only to break unpriced survival ties', () => {
   // Retained E11 SEARCH132 elapsed receipts; a reduced catalogue isolates the
   // nomination rule, not a full native search replay.
