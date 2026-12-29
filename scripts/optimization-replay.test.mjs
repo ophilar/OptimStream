@@ -3841,6 +3841,29 @@ test('audit reserve cycles reopen only after new settled evidence and keep the o
   assert.equal(stable,1)
 })
 
+test('no-deadline sealed lower panel can continue for genuine higher evidence, then stops without progress', async () => {
+  const {recycleProgressiveAuditReserve}=await import('../src/main/services/OptimizationFinalistValidation.mjs')
+  const budget=createOptimizationTimeBudget(undefined,{evidenceDrivenReserve:true})
+  const lower={candidateKey:'lower',recommendationTier:'space-saver'}
+  const higher={candidateKey:'higher',recommendationTier:'quality-first'}
+  const initial={panel:{status:'panel-observed',set:{keys:['lower']}},
+    stagingApproval:{status:'validated',keys:['lower']},sealedReceipts:[lower],
+    blockedByReserve:true,settledAudits:3}
+  let cycles=0
+  const final=await recycleProgressiveAuditReserve(budget,initial,previous=>{
+    cycles++
+    if(cycles===1){
+      return {...previous,panel:{...previous.panel,set:{keys:['lower','higher']}},
+        stagingApproval:{status:'validated',keys:['lower','higher']},
+        sealedReceipts:[lower,higher],settledAudits:previous.settledAudits+1}
+    }
+    return previous
+  })
+  assert.equal(cycles,2)
+  assert.deepEqual(final.stagingApproval.keys,['lower','higher'])
+  assert.deepEqual(final.sealedReceipts,[lower,higher])
+})
+
 test('joint audit continuation transfers across titles without merging exact batch timing scopes',()=>{
   const digest=c=>c.repeat(64),common={measurementVersion:1,capabilityFingerprint:digest('c'),
     measurementFingerprint:digest('d'),metricBasis:{model:'vmaf_v1.0.16_3d0h'},

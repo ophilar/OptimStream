@@ -130,8 +130,6 @@ export function createOptimizationTimeBudget(totalMs, { reserveFinalist = true, 
 export async function recycleProgressiveAuditReserve(budget,state,runCycle){
   while(state.blockedByReserve&&state.panel?.status==='panel-observed'&&
       (state.stagingApproval?.status!=='validated'||hasSealedFinalistPanel(state))){
-    // Preserve the existing no-deadline stopping policy after approval.
-    if(budget.totalDeadline===Infinity&&hasSealedFinalistPanel(state))break
     const releasedReserveMs=budget.reserveMs
     // A completely settled rejected panel may be fully cached. The loop's
     // completion/approval checks and strictly new audit evidence guard apply
