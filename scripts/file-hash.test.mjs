@@ -7,7 +7,8 @@ import { mkdtemp, readFile, rm, stat, utimes, writeFile } from 'node:fs/promises
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { hashFileIdentity, sha256File, sparseFileFingerprint } from '../src/main/services/utils/FileHash.mjs'
+import { hashFileIdentity, sha256File } from '../src/main/services/utils/FileHash.mjs'
+import { diagnoseFileIdentity, sparseFileFingerprint } from './file-hash-diagnostics.mjs'
 
 test('hashes exact file bytes across stream chunks, including empty files', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'totality-file-hash-'))
@@ -47,7 +48,7 @@ test('a sparse match and an unsupported native proof cannot authorize exact reus
     const hint = await sparseFileFingerprint(file, ranges)
     await writeFile(file, 'abXXXXgh')
     assert.deepEqual(await sparseFileFingerprint(file, ranges), hint)
-    const next = await hashFileIdentity(file, { fsverityExecutable: join(dir, 'missing-fsverity'),
+    const next = await diagnoseFileIdentity(file, { fsverityExecutable: join(dir, 'missing-fsverity'),
       priorReceipt: { kind: 'linux-fs-verity-v1', verityDigest: 'sha256:' + 'a'.repeat(64), bytes: '8', sha256: first.sha256 } })
     assert.equal(next.method, 'full-sha256')
     assert.equal(next.receipt, undefined)
@@ -135,7 +136,7 @@ test('APFS generation evidence records real mapping behavior without authorizing
     await writeFile(file, 'abcdefgh')
     const before = await probe()
     assert.ok(['observed', 'unavailable'].includes(before.status))
-    const exact = await hashFileIdentity(file, { apfsEvidenceExecutable: executable })
+    const exact = await diagnoseFileIdentity(file, { apfsEvidenceExecutable: executable })
     const first = exact.sha256
     assert.equal(exact.method, 'full-sha256')
     assert.ok(exact.nativeEvidence)
@@ -172,7 +173,7 @@ test('APFS generation evidence records real mapping behavior without authorizing
     assert.equal(states.length, 3)
     assert.ok(states.every(state => ['observed', 'unavailable'].includes(state.status)))
     assert.equal(await readFile(file, 'utf8'), 'abcdXXXX')
-    const verified = await hashFileIdentity(file, { apfsEvidenceExecutable: executable })
+    const verified = await diagnoseFileIdentity(file, { apfsEvidenceExecutable: executable })
     assert.equal(verified.method, 'full-sha256')
     assert.equal(verified.sha256, createHash('sha256').update('abcdXXXX').digest('hex'))
     context.diagnostic('Writable APFS mapping evidence (before/map/map-dirty/unmapped): ' +

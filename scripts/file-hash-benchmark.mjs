@@ -5,7 +5,9 @@ import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { fileURLToPath } from 'node:url'
 import path from 'node:path'
-import { hashFileIdentity, sameHashFileStat, sparseFileFingerprint } from '../src/main/services/utils/FileHash.mjs'
+import { hashFileIdentity } from '../src/main/services/utils/FileHash.mjs'
+import { sameHashFileStat } from '../src/main/services/utils/FilesystemIdentity.mjs'
+import { diagnoseFileIdentity, sparseFileFingerprint } from './file-hash-diagnostics.mjs'
 
 const args = process.argv.slice(2)
 if (args.length !== 1) throw new Error('Usage: node scripts/file-hash-benchmark.mjs <manifest.json>')
@@ -69,7 +71,9 @@ for (let trial = 0; trial < input.trials; trial++) {
   // Alternate order to avoid systematically favoring one reader with warm cache.
   let historical = input.compareHistoricalStream && trial % 2 === 0 ? await historicalStreamHash() : undefined
   const started = performance.now()
-  const exact = await hashFileIdentity(input.source, { fsverityExecutable: input.fsverityExecutable, priorReceipt, apfsEvidenceExecutable: input.apfsEvidenceExecutable })
+  const exact = input.fsverityExecutable || input.apfsEvidenceExecutable
+    ? await diagnoseFileIdentity(input.source, { fsverityExecutable: input.fsverityExecutable, priorReceipt, apfsEvidenceExecutable: input.apfsEvidenceExecutable })
+    : await hashFileIdentity(input.source)
   const exactWallMs = performance.now() - started
   if (input.compareHistoricalStream) {
     historical ??= await historicalStreamHash()

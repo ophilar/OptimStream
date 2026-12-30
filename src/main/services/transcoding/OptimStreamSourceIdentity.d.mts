@@ -1,7 +1,6 @@
 import type { BigIntStats } from 'node:fs'
 
 export function sameOptimStreamSourceStat(a: BigIntStats, b: BigIntStats): boolean
-export { sha256File } from '../utils/FileHash.mjs'
 export function hashOptimStreamSourceIdentity(sourcePath: string, expected?: BigIntStats, signal?: AbortSignal): Promise<{ sha256: string; bytes: string }>
 export type OptimStreamFilesystemIdentity = { kind: 'filesystem-v1'; key: string; bytes: string; filesystem: Record<'dev' | 'ino' | 'size' | 'mtimeNs' | 'ctimeNs', string> }
 export type OptimStreamSourceIdentity = OptimStreamFilesystemIdentity | { sha256: string; bytes: string }

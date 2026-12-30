@@ -1,8 +1,8 @@
 import { createHash } from 'node:crypto'
-import { hashFileIdentity, sameHashFileStat } from '../utils/FileHash.mjs'
+import { hashFileIdentity } from '../utils/FileHash.mjs'
 import { resolveFilesystemIdentity } from '../utils/FilesystemIdentity.mjs'
 
-export { sha256File, sameHashFileStat as sameOptimStreamSourceStat } from '../utils/FileHash.mjs'
+export { sameHashFileStat as sameOptimStreamSourceStat } from '../utils/FilesystemIdentity.mjs'
 
 /** Content identity for exact measurement reuse; stat only guards the read. */
 export async function hashOptimStreamSourceIdentity(sourcePath, expectedStat, signal) {
