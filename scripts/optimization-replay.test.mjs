@@ -15,7 +15,7 @@ import path from 'node:path'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { withPolicy, optimizationResultExitCode, verifyOutputTerminal, encodingCapabilityScope } from './optimization-replay.mjs'
-import { replayOptimizationEvidence, replayOptimizationFixture, replayOptimStreamBenchmark, replayOptimStreamCapture, replaySingleFamilyBenchmark, replayOptimStreamStopping, replayOptimStreamSeed, compareOptimStreamSeedPolicies } from './optimization-research.mjs'
+import { parseMeasurementOptions, replayOptimizationEvidence, replayOptimizationFixture, replayOptimStreamBenchmark, replayOptimStreamCapture, replaySingleFamilyBenchmark, replayOptimStreamStopping, replayOptimStreamSeed, compareOptimStreamSeedPolicies } from './optimization-research.mjs'
 
 test('review retains ordinary packet accounting', () => {
   assert.equal(usesOrdinaryPacketAccounting({
@@ -2887,13 +2887,18 @@ test('solver comparison requires a bounded isolated measurement-only operation',
   }
 })
 
-test('live searches reject overrides that restrict the comparison catalogue or solver registry', () => {
-  for (const mode of [['--measure-file'], ['--measure-folder'], ['--measure-file', '--compare-solvers', '--timeout-seconds', '10']]) {
-    for (const override of [['--software'], ['--codec', 'hevc'], ['--solver', 'lexicographic'], ['--refresh-capabilities']]) {
-      const result = runResearch([mode[0], path.resolve('fixture.mkv'), ...mode.slice(1), ...override])
-      assert.equal(result.status, 1)
-      assert.match(result.stderr, /Unknown or repeated measurement option/)
+test('live searches reject overrides that restrict the comparison catalogue or solver registry', async () => {
+  const input = path.resolve('fixture.mkv')
+  const modes = [['--measure-file', input], ['--measure-folder', input],
+    ['--measure-file', input, '--compare-solvers', '--timeout-seconds', '10']]
+  const overrides = [['--software'], ['--codec', 'hevc'], ['--solver', 'lexicographic'], ['--refresh-capabilities']]
+  for (const mode of modes) {
+    for (const override of overrides) {
+      await assert.rejects(parseMeasurementOptions([...mode, ...override], process.env), /Unknown or repeated measurement option/)
     }
+    const result = runResearch([...mode, ...overrides[0]])
+    assert.equal(result.status, 1)
+    assert.match(result.stderr, /Unknown or repeated measurement option/)
   }
 })
 
@@ -2981,25 +2986,27 @@ test('public identity request uses the canonical resolver without media probing'
   } finally { rmSync(directory, { recursive: true, force: true }) }
 })
 
-test('obsolete anchored CLI flag fails explicitly before media execution', () => {
+test('obsolete anchored CLI flag fails explicitly before media execution', async () => {
   const input=path.resolve('fixture.mkv')
-  for(const conflicting of [
+  const fileArgs=['--measure-file',input,'--anchored-search']
+  const conflicts=[
     ['--encode-to',path.resolve('output.mkv')],
     ['--compare-solvers','--timeout-seconds','10'],
     ['--replay-seed-only'],
     ['--expected-source-key','a'.repeat(64)]
-  ]){
-    const result=runResearch(['--measure-file',input,'--anchored-search',...conflicting])
+  ]
+  for(const conflicting of conflicts){
+    await assert.rejects(parseMeasurementOptions([...fileArgs,...conflicting],process.env),/--anchored-search is obsolete/)
+  }
+  const legacyEnv={...process.env,TOTALITY_OPTIMSTREAM_ADAPTIVE_QUALIFICATION:'1'}
+  const folderArgs=['--measure-folder',path.dirname(input),'--anchored-search']
+  await assert.rejects(parseMeasurementOptions(fileArgs,legacyEnv),/--anchored-search is obsolete/)
+  await assert.rejects(parseMeasurementOptions(folderArgs,process.env),/--anchored-search is obsolete/)
+  for(const [args,options] of [[ [...fileArgs,...conflicts[0]], {} ], [fileArgs,{env:legacyEnv}], [folderArgs,{}]]){
+    const result=runResearch(args,options)
     assert.notEqual(result.status,0)
     assert.match(result.stderr,/--anchored-search is obsolete/)
   }
-  const legacy=runResearch(['--measure-file',input,'--anchored-search'],{
-    env:{...process.env,TOTALITY_OPTIMSTREAM_ADAPTIVE_QUALIFICATION:'1'}})
-  assert.notEqual(legacy.status,0)
-  assert.match(legacy.stderr,/--anchored-search is obsolete/)
-  const folder=runResearch(['--measure-folder',path.dirname(input),'--anchored-search'])
-  assert.notEqual(folder.status,0)
-  assert.match(folder.stderr,/--anchored-search is obsolete/)
 })
 
 test('explicit context study retains isolation and refuses output or ordinary source-key scope',()=>{
