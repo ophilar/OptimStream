@@ -54,26 +54,12 @@ export function createScoringResourceOwner(directory: string): ScoringBatchResou
   }
 }
 
-export interface EncoderProbeOptions {
-  refresh?: boolean
-  verifyEnvironment?: boolean
-}
-
 export interface EncoderProbeResult {
   deviceEncoders: Record<string, string[]>
   declaredPresetDomains?: DeclaredPresetDomains
   declaredCqDomains?: DeclaredCqDomains
   failures: string[]
   hardwareTimedOut: boolean
-}
-
-/** Verified physical-device inventory and encoder availability. The service
- * owns snapshot persistence, reuse, device selection and capability matrices. */
-export interface EncoderCapabilityProbe {
-  discover(options: EncoderProbeOptions, cacheFresh: boolean): Promise<GpuInfo[]>
-  fingerprint(ffmpegAvailable: boolean, gpus: GpuInfo[]): Promise<string>
-  probe(gpus: GpuInfo[]): Promise<EncoderProbeResult>
-  declareEncoderDomains?(deviceEncoders: Record<string, string[]>): Promise<{ declaredPresetDomains: DeclaredPresetDomains; declaredCqDomains: DeclaredCqDomains; failures: string[] }>
 }
 
 /** One synthetic one-frame capability command; real-input admission uses the measured sample encoder. */
@@ -88,10 +74,11 @@ export function buildEncoderCapabilityProbeArgs(
   ]
 }
 
-export class FfmpegEncoderCapabilityProbe implements EncoderCapabilityProbe {
+/** Verified physical-device inventory and encoder availability. The service owns snapshot persistence and reuse. */
+export class FfmpegEncoderCapabilityProbe {
   constructor(private readonly environment: EncoderCapabilityEnvironment) {}
 
-  async discover(options: EncoderProbeOptions, cacheFresh: boolean): Promise<GpuInfo[]> {
+  async discover(): Promise<GpuInfo[]> {
     if (process.platform === 'win32') {
       const ffmpegPath = this.environment.getFFmpegPath()
       if (!ffmpegPath) throw new Error('FFmpeg path is unavailable for Windows GPU discovery')
