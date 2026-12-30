@@ -1770,15 +1770,23 @@ it('monitors scoring and strict decode through the existing runner without chang
 })
 
 it('preserves the ordinary media cap and error tail when native diagnostics stream', async () => {
-  const child = ['-e', "process.stderr.write('z'.repeat(5 * 1024 * 1024) + ' final diagnostic', () => { process.exitCode = 23 })"]
+  const payload = '0123456789'.repeat(524289) + ' café final diagnostic'
+  const child = ['-e', "process.stderr.write('0123456789'.repeat(524289) + ' café final diagnostic', () => { process.exitCode = 23 })"]
   await expect(runOptimStreamMediaProcess(process.execPath,child)).rejects.toThrow(/exceeded 4 MiB/)
   let chunks = 0
   const error = await runOptimStreamMediaProcess(process.execPath,child,undefined,undefined,
     {onStderr:chunk=>{chunks+=chunk.length},stderrTailBytes:64}).catch(error=>error)
   expect(error).toBeInstanceOf(MediaProcessExitError)
   expect(error).toMatchObject({code:23,stderr:expect.stringMatching(/final diagnostic$/)})
-  expect(error.stderr).toHaveLength(64)
-  expect(chunks).toBeGreaterThan(5 * 1024 * 1024)
+  expect(error.stderr).toBe(Buffer.from(payload).subarray(-64).toString())
+  expect(chunks).toBe(Buffer.byteLength(payload))
+  const partial = await runOptimStreamMediaProcess(process.execPath,
+    ['-e', "process.stderr.write('café')"], undefined, undefined, {stderrTailBytes:64})
+  expect(partial.stderr).toBe('café')
+  const rotated = await runOptimStreamMediaProcess(process.execPath,
+    ['-e', "const rows=['0123456789','abcdefghij','klmnopqrst']; let i=0; const t=setInterval(()=>{process.stderr.write(rows[i++]); if(i===rows.length)clearInterval(t)},20)"],
+    undefined, undefined, {stderrTailBytes:16})
+  expect(rotated.stderr).toBe('efghijklmnopqrst')
 })
 
 it('parses decoder listing fixtures without implying native decoder availability or bitstream qualification', async () => {

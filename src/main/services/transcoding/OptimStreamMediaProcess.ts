@@ -147,7 +147,7 @@ export async function runOptimStreamMediaProcess(binary: string, args: readonly 
   if (inactivityTimeoutMs !== undefined && (!onStdout || !Number.isSafeInteger(inactivityTimeoutMs) || inactivityTimeoutMs <= 0)) {
     throw new Error('A media progress watchdog requires a positive interval and a progress reader')
   }
-  if (onStderr && !(Number.isSafeInteger(stderrTailBytes) && stderrTailBytes! > 0 && stderrTailBytes! <= MAX_DIAGNOSTIC_BYTES)) {
+  if ((onStderr || stderrTailBytes !== undefined) && !(Number.isSafeInteger(stderrTailBytes) && stderrTailBytes! > 0 && stderrTailBytes! <= MAX_DIAGNOSTIC_BYTES)) {
     throw new Error('Streamed media diagnostics require a bounded error tail')
   }
   const deadline = inactivityTimeoutMs === undefined && !(signal && callerDeadlineSignals.has(signal)) ? AbortSignal.timeout(PROCESS_TIME_LIMIT_MS) : undefined
@@ -162,7 +162,9 @@ export async function runOptimStreamMediaProcess(binary: string, args: readonly 
     let failure: { reason: unknown } | undefined
     let stopTimer: ReturnType<typeof setTimeout> | undefined
     let idleTimer: ReturnType<typeof setTimeout> | undefined
-    let stderrTail = Buffer.alloc(0)
+    let stderrTail: Buffer | undefined
+    let tailLength = 0
+    let tailEnd = 0
     let escalationTimer: ReturnType<typeof setTimeout> | undefined
     let groupPoll: ReturnType<typeof setInterval> | undefined
     let settled = false
@@ -229,7 +231,15 @@ export async function runOptimStreamMediaProcess(binary: string, args: readonly 
     } : collect(stdout))
     child.stderr.on('data', stderrTailBytes === undefined ? collect(stderr) : (chunk: Buffer) => {
       if (failure) return
-      stderrTail = Buffer.concat([stderrTail, chunk]).subarray(-stderrTailBytes)
+      // Copy only newly received bytes into the bounded diagnostic ring.
+      // Decode once in chronological order on exit, including split UTF-8.
+      stderrTail ??= Buffer.allocUnsafe(stderrTailBytes)
+      const retained = chunk.subarray(Math.max(0, chunk.length - stderrTailBytes))
+      const first = Math.min(retained.length, stderrTailBytes - tailEnd)
+      retained.copy(stderrTail, tailEnd, 0, first)
+      retained.copy(stderrTail, 0, first)
+      tailEnd = (tailEnd + retained.length) % stderrTailBytes
+      tailLength = Math.min(stderrTailBytes, tailLength + retained.length)
       try { onStderr?.(chunk) }
       catch (error) { stop(error) }
     })
@@ -244,7 +254,11 @@ export async function runOptimStreamMediaProcess(binary: string, args: readonly 
         settled = true
         cleanup()
         if (failure) { reject(failure.reason); return }
-        const output = { stdout: Buffer.concat(stdout).toString(), stderr: (stderrTailBytes === undefined ? Buffer.concat(stderr) : stderrTail).toString() }
+        const diagnostic = stderrTailBytes === undefined ? Buffer.concat(stderr) :
+          !stderrTail ? Buffer.alloc(0) :
+          tailLength < stderrTailBytes ? stderrTail.subarray(0, tailLength) :
+          Buffer.concat([stderrTail.subarray(tailEnd), stderrTail.subarray(0, tailEnd)])
+        const output = { stdout: Buffer.concat(stdout).toString(), stderr: diagnostic.toString() }
         if (code === 0) resolve(output)
         else reject(new MediaProcessExitError(code, exitSignal, output.stdout, output.stderr,
           { binary, args: [...args], cwd, wallMs: performance.now() - startedAt }))
