@@ -228,6 +228,10 @@ export function parseContentWindowFeatures(output: string): number[] | undefined
  * the probed temporal panel under the existing sample count. Equal temporal
  * grid slots have equal weight; no probabilistic inclusion claim. */
 export function selectContentRepresentatives(features: readonly (readonly number[])[], count: number): number[] {
+  return selectContentMedoids(features, count).medoids
+}
+
+function selectContentMedoids(features: readonly (readonly number[])[], count: number) {
   if (!Number.isSafeInteger(count) || count < 1 || count > features.length ||
       Array.from(features).some(row => !row || row.length !== 3 || Array.from(row).some(v=>!Number.isFinite(v)||v<0||v>1)))
     throw new Error('Invalid content representative panel')
@@ -248,7 +252,7 @@ export function selectContentRepresentatives(features: readonly (readonly number
     selected.push(best)
     for(let j=0;j<n;j++)nearest[j]=Math.min(nearest[j],distance(best,j))
   }
-  return selected.sort((a,b)=>a-b)
+  return { medoids: selected.sort((a,b)=>a-b), distance }
 }
 
 /** Partition a declared finite feature panel around existing medoids, then
@@ -256,17 +260,15 @@ export function selectContentRepresentatives(features: readonly (readonly number
  * inclusion probability; the population is the declared panel, not the
  * entire video. Inject the uniform integer draw for deterministic replay. */
 export function stratifyContentPanel(features: readonly (readonly number[])[], count: number, draw: (size: number) => number) {
-  const medoids=selectContentRepresentatives(features,count)
-  const scales=Array.from({length:3},(_,j)=>{
-    const mean=features.reduce((sum,row)=>sum+row[j],0)/features.length
-    return Math.sqrt(features.reduce((sum,row)=>sum+(row[j]-mean)**2,0)/features.length)
-  })
+  const { medoids, distance } = selectContentMedoids(features,count)
   const strata=medoids.map(medoid=>({medoid,members:[medoid]}))
   for(let i=0;i<features.length;i++){
     if(medoids.includes(i))continue
-    const distance=(medoid: number)=>features[i].reduce((sum,v,j)=>sum+(scales[j]>0?((v-features[medoid][j])/scales[j])**2:0),0)
-    let nearest=0
-    for(let k=1;k<medoids.length;k++)if(distance(medoids[k])<distance(medoids[nearest]))nearest=k
+    let nearest=0, nearestDistance=distance(i,medoids[0])
+    for(let k=1;k<medoids.length;k++){
+      const candidateDistance=distance(i,medoids[k])
+      if(candidateDistance<nearestDistance){nearest=k;nearestDistance=candidateDistance}
+    }
     strata[nearest].members.push(i)
   }
   return strata.map(({medoid,members})=>{

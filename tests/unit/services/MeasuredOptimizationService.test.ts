@@ -1547,6 +1547,11 @@ it('stratifies every finite panel slot with known positive inclusion probabiliti
   expect(strata.map(row=>row.inclusionProbability)).toEqual([1/3,1])
   expect(strata.flatMap(row=>row.members).sort((a,b)=>a-b)).toEqual([0,1,2,3])
   expect(()=>stratifyContentPanel(features,2,size=>size)).toThrow('Invalid uniform stratum draw')
+  const tied=stratifyContentPanel(Array.from({length:4},()=>[0.5,0.5,0.5]),2,size=>size-1)
+  expect(tied).toEqual([
+    {medoid:1,members:[1],selected:1,inclusionProbability:1},
+    {medoid:0,members:[0,2,3],selected:3,inclusionProbability:1/3},
+  ])
 })
 it('rejects sparse sample plans and content representative coordinates',()=>{
   expect(()=>planMeasuredSampleWindows(10000,Array(2),1)).toThrow('Invalid measured sample window plan')
