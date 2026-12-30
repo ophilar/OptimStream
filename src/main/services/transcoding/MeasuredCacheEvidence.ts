@@ -23,8 +23,9 @@ export function assertCurrentMeasurementCacheEvidence(
     Number.isFinite(evidence.durationSeconds) && evidence.durationSeconds > 0 &&
     ['width', 'height'].every(key => evidence[key as 'width' | 'height'] === undefined || Number.isFinite(evidence[key as 'width' | 'height'])) &&
     ['pixelFormat', 'colorRange', 'colorSpace', 'colorTransfer', 'colorPrimaries'].every(key => evidence[key as 'pixelFormat' | 'colorRange' | 'colorSpace' | 'colorTransfer' | 'colorPrimaries'] === undefined || typeof evidence[key as 'pixelFormat' | 'colorRange' | 'colorSpace' | 'colorTransfer' | 'colorPrimaries'] === 'string')
+  const sampleRoot = path.resolve(sampleDirectory)
   const isWithinSampleDirectory = (samplePath: string) => {
-    const relative = path.relative(path.resolve(sampleDirectory), path.resolve(samplePath))
+    const relative = path.relative(sampleRoot, path.resolve(samplePath))
     return relative !== '' && relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative)
   }
   const validSourcePreparation = cached.sourcePreparation === undefined ||
@@ -61,19 +62,35 @@ export function assertCurrentMeasurementCacheEvidence(
       throw new Error('Measured cache source-window evidence differs from its model')
     }
   }
+  // All candidates with the same prefix length use the same immutable
+  // prepared windows. Pool their exact source controls only once per prefix.
+  const prefixEvidence = new Map<number, { sourceControl: ReturnType<typeof poolSourceControlMetrics>; duration: number }>()
+  const evidenceFor = (count: number) => {
+    let evidence = prefixEvidence.get(count)
+    if (!evidence) {
+      const usedWindows = windows.slice(0, count)
+      evidence = {
+        sourceControl: poolSourceControlMetrics(usedWindows.map(window => ({
+          frames: window.source.frames, sourceSelfVmaf: window.sourceSelfVmaf, sourceCambiMean: window.sourceCambiMean,
+        }))),
+        duration: usedWindows.reduce((total, window) => total + window.source.durationSeconds, 0),
+      }
+      prefixEvidence.set(count, evidence)
+    }
+    return evidence
+  }
   const seen = new Set<string>()
   for (const [candidateIndex, candidate] of cached.candidates.entries()) {
     const paths = candidate.samplePaths!
     const key = candidateEncodingKey(candidate)
     const count = paths.length
-    const usedWindows = windows.slice(0, count)
-    const sourceControl = poolSourceControlMetrics(usedWindows.map(window => ({ ...window, frames: window.source.frames })))
+    const { sourceControl, duration } = evidenceFor(count)
     if (seen.has(key) || !sameBasis(candidate.metricBasis, basis) ||
         !hasValidMeasuredCandidateMetrics(candidate) ||
         (candidate.sourceSelfVmaf !== undefined && candidate.sourceSelfVmaf !== sourceControl.sourceSelfVmaf) ||
         (candidate.sourceCambiMean !== undefined && candidate.sourceCambiMean !== sourceControl.sourceCambiMean) ||
         count < 1 || count > plannedWindows || (candidate.incompleteMeasurement !== true && count !== plannedWindows) ||
-        candidate.sampledDurationSeconds !== usedWindows.reduce((total, window) => total + window.source.durationSeconds, 0) ||
+        candidate.sampledDurationSeconds !== duration ||
         !isDigest(candidate.sampleResponseFingerprint) || !cached.sampleHashes[candidateIndex].every(isDigest) ||
         !paths.every((file, index) => matchesSampleFilename(file, candidate, index))) {
       throw new Error('Measured cache candidate differs from its model or planned sample receipt')

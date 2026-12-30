@@ -1171,6 +1171,21 @@ it('binds retained review samples to the exact prepared source control and frame
     partialSamples:[],partialSampleHashes:[]}
   expect(()=>validate(complete)).not.toThrow()
   expect(()=>validate({...complete,candidates:[{...completeCandidate,sourceCambiMean:2}]})).toThrow(/candidate differs/)
+  // Unequal frame counts make the full prefix's exact weighted controls
+  // differ from the shorter prefix. Repeated candidates reuse one prefix.
+  const secondVideo={...video,frames:4,timestamps:[0,.5,1,1.5],durationSeconds:2}
+  const twoWindows={...preparation,samples:[sourceWindow,{source:secondVideo,reference:secondVideo,sourceSelfVmaf:96,sourceCambiMean:4}]}
+  const prefixCandidate={...completeCandidate,incompleteMeasurement:true}
+  const fullCandidate=(quality:number)=>({
+    ...completeCandidate,quality,sourceSelfVmaf:97,sourceCambiMean:3,sampledDurationSeconds:3,
+    samplePaths:[0,1].map(index=>resolve(directory,measuredSampleStem({...point,quality},index)+'.mkv')),
+  })
+  const mixed={...complete,complete:false,sourcePreparation:twoWindows,candidates:[prefixCandidate,fullCandidate(24),fullCandidate(25)],
+    sampleHashes:[['b'.repeat(64)],['c'.repeat(64),'d'.repeat(64)],['e'.repeat(64),'f'.repeat(64)]]}
+  const validateMixed=(receipt:import('@main/services/MeasuredOptimizationPolicy').CachedMeasurement)=>
+    assertCurrentMeasurementCacheEvidence(receipt,2,directory,cache.cacheKey,cache.sourceSha256)
+  expect(()=>validateMixed(mixed)).not.toThrow()
+  expect(()=>validateMixed({...mixed,candidates:[...mixed.candidates.slice(0,2),{...mixed.candidates[2],sourceSelfVmaf:99}]})).toThrow(/candidate differs/)
   const short={...video,frames:1,timestamps:[0]}
   const mismatched={...cache,sourcePreparation:{...preparation,samples:[{...sourceWindow,source:short}]}}
   expect(()=>validate(mismatched)).toThrow(/source-window evidence/)
