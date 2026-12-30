@@ -2405,7 +2405,7 @@ it('reuses forecast membership while preserving complete and deferred census rec
     const {objectiveTiming,...semantic}=receipt!
     return {selected,semantic,identities,visited:objectiveTiming!.candidatesVisited}
   }
-  for(const [partial,restricted,expectedKeyReads] of [[false,false,12],[true,false,10],[true,true,11]] as const){
+  for(const [partial,restricted,expectedKeyReads] of [[false,false,12],[true,false,10],[true,true,9]] as const){
     const normal=run(partial,restricted,false), counted=run(partial,restricted,true)
     expect(counted.selected).toEqual(normal.selected)
     expect(counted.semantic).toEqual(normal.semantic)

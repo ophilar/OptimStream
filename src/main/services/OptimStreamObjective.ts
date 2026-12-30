@@ -1388,20 +1388,35 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
   const deferRestricted=policy.deferRestrictedForecasts&&policy.recommendationAcquisition&&
     !policy.calibration&&!policy.onForecast&&forecastPoints.length>candidateKeys.size
   let deferredForecasts=0
+  // Each branch assigns the encoding key before yielding its point; the sole
+  // consumer reads it before advancing this generator, without per-point tuples.
+  let forecastEncodingKey!: string
   const nominationForecasts=function*(){
-    if(!deferRestricted){ yield* forecastPoints; return }
+    if(!deferRestricted){
+      for(const point of forecastPoints){
+        forecastEncodingKey=candidateEncodingKey(point)
+        yield point
+      }
+      return
+    }
     const excluded: CandidateEncodingParameters[]=[]
     for(const point of forecastPoints){
-      if(candidateKeys.has(candidateEncodingKey(point)))yield point
-      else excluded.push(point)
+      const encodingKey=candidateEncodingKey(point)
+      if(candidateKeys.has(encodingKey)){
+        forecastEncodingKey=encodingKey
+        yield point
+      } else excluded.push(point)
     }
     if(qualityBlockers>0)deferredForecasts=excluded.length
-    else yield* excluded
+    else for(const point of excluded){
+      forecastEncodingKey=candidateEncodingKey(point)
+      yield point
+    }
   }
   for (const candidate of nominationForecasts()) {
     yield
     candidatesVisited++
-    const key = conditionalModelLaneKey(candidate), encodingKey = candidateEncodingKey(candidate)
+    const key = conditionalModelLaneKey(candidate), encodingKey = forecastEncodingKey
     const eligible = candidateKeys.has(encodingKey)
     fullProbeDomain &&= eligible
     const sampleSeconds = policy.tuningWindowCosts?.remainingSeconds(encodingKey) ?? meanSampleSeconds
