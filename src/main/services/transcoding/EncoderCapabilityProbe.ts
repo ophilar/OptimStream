@@ -12,6 +12,7 @@ import { getErrorMessage } from '../utils/errorUtils'
 import { ENCODER_PROBES, isOptimizationTargetEncoder, encoderDeviceInitializationArgs, type EncoderProbeDefinition, type DeclaredPresetDomains, type DeclaredCqDomains } from '../TranscodingCapabilities'
 import { declaredPresetDomain, usesDeclaredPresetDomain, declaredCqDomain, optimStreamUsesNvenc } from './OptimizationEncoderPolicy'
 import type { EncoderCapabilityEnvironment } from './EncoderCapabilityService'
+import { readWindowsDxgiAdapters } from './WindowsDxgiInventory'
 
 /** The same platform hardware-probe boundary reads live scoring headroom.
  * No background monitor or guessed commit limit. Missing measured demand or
@@ -82,7 +83,7 @@ export class FfmpegEncoderCapabilityProbe {
     if (process.platform === 'win32') {
       const ffmpegPath = this.environment.getFFmpegPath()
       if (!ffmpegPath) throw new Error('FFmpeg path is unavailable for Windows GPU discovery')
-      return this.resolveGpuEncoderDevices(await this.detectWindowsGpusWithFfmpeg(ffmpegPath))
+      return this.detectWindowsGpusWithFfmpeg(ffmpegPath)
     }
     return this.resolveGpuEncoderDevices(await GpuDetector.detectGpus())
   }
@@ -90,29 +91,33 @@ export class FfmpegEncoderCapabilityProbe {
   private async detectWindowsGpusWithFfmpeg(ffmpegPath: string): Promise<GpuInfo[]> {
     const gpus: GpuInfo[] = []
     const identities = new Set<string>()
-    for (let adapterIndex = 0; ; adapterIndex++) {
+    const adapters = await readWindowsDxgiAdapters()
+    for (const adapter of adapters) {
+      if (adapter.Software) continue
+      const { Index: adapterIndex, VendorId: stableVendorId, DeviceId: stableDeviceId, Name: name } = adapter
+      const identity = `${stableVendorId}-${stableDeviceId}`
+      if (identities.has(identity)) throw new Error(`Duplicate Windows GPU identity ${identity}; refusing ambiguous adapter mapping`)
+      identities.add(identity)
       const result = await this.runCapabilityProcess(ffmpegPath, [
         '-hide_banner', '-loglevel', 'info',
         '-init_hw_device', `d3d11va=adapter:${adapterIndex}`,
         '-f', 'lavfi', '-i', 'color=c=black:s=16x16:d=0.04',
         '-frames:v', '1', '-f', 'null', '-',
       ])
-      const match = result.code === 0 && result.output.match(/Using device ([0-9a-f]{4}):([0-9a-f]{4}) \((.+)\)\./i)
-      if (!match) break
-      const [, vendorId, deviceId, name] = match
+      const match = result.output.match(/Using device ([0-9a-f]{4,8}):([0-9a-f]{4,8}) \((.+)\)\./i)
+      // The PCI identifiers and original DXGI ordinal bind the device;
+      // display names are not an identity and can vary with localization.
+      if (result.code !== 0 || !match || match[1].toLowerCase() !== stableVendorId ||
+          match[2].toLowerCase() !== stableDeviceId)
+        throw new Error(`FFmpeg cannot verify DXGI hardware adapter ${adapterIndex} (${identity}, ${name}): exit ${result.code}; ${result.output}`)
       const vendor = GpuDetector.parseVendor(name)
-      const stableVendorId = vendorId.toLowerCase()
-      const stableDeviceId = deviceId.toLowerCase()
-      const identity = `${stableVendorId}-${stableDeviceId}`
-      if (identities.has(identity)) throw new Error(`Duplicate Windows GPU identity ${identity}; refusing ambiguous adapter mapping`)
-      identities.add(identity)
       gpus.push({
         id: `win-d3d11-${identity}`,
         name: name.trim(), vendor,
         encoderDeviceSelector: { kind: 'directx', index: adapterIndex, vendorId: stableVendorId, deviceId: stableDeviceId },
       })
     }
-    this.environment.log?.('info', '[TranscodingService]', `FFmpeg D3D11 GPU discovery found ${gpus.length} adapter(s): ${JSON.stringify(gpus.map(gpu => ({ id: gpu.id, name: gpu.name, vendor: gpu.vendor, selector: gpu.encoderDeviceSelector })))}`)
+    this.environment.log?.('info', '[TranscodingService]', `DXGI enumerated ${adapters.length} adapter(s); FFmpeg verified ${gpus.length} hardware adapter(s): ${JSON.stringify(gpus.map(gpu => ({ id: gpu.id, name: gpu.name, vendor: gpu.vendor, selector: gpu.encoderDeviceSelector })))}`)
     return gpus
   }
 

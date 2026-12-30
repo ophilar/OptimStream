@@ -8,9 +8,9 @@ export const OPTIMSTREAM_MAX_CPU_THREADS = 8
 
 let windowsAffinity: Promise<number | undefined> | undefined
 
-function windowsPowerShellPath(): string {
+export function windowsPowerShellPath(): string {
   const root = process.env.SystemRoot
-  if (!root || !path.isAbsolute(root)) throw new Error('Missing Windows system directory for OptimStream affinity')
+  if (!root || !path.isAbsolute(root)) throw new Error('Missing Windows system directory for OptimStream')
   return path.join(root, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
 }
 
