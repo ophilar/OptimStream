@@ -480,15 +480,29 @@ describe('OptimStreamObservationStore', () => {
       vector:{logRate:-.5,mean:.95,p5:.91,logEncodeEffort:.005}}
     const slots=[{scope:scopeForWindows([{startSeconds:4,durationSeconds:1}],'tuning-window-v1'),binding:secondBinding},{scope:identity,binding}]
     const dispatchInput={sourceKey:binding.sourceKey,runIdentity:'e'.repeat(64),forecast,sourceDurationSeconds:20,
+      timingQualification:{version:1 as const,availability:'available' as const,origin:'pre-dispatch' as const,
+        qualification:'unqualified' as const,predictionClass:'bracket-supported' as const,
+        cqBracketDistance:0,compatibilityIdentity:'8'.repeat(64),pricedSlots:[{scope:slots[0].scope,slot:slots[0].binding.slot,
+          expectedIncrementalMs:75}]},
       plannedSlots:slots.map(s=>({scope:s.scope,slot:s.binding.slot}))}
     const dispatchIdentity=await restartStore.recordTuningForecastDispatch(diagnosticScope,dispatchInput)
+    const mismatchIdentity=await restartStore.recordTuningForecastDispatch(diagnosticScope,{...dispatchInput,
+      forecast:{...forecast,id:10},timingQualification:{...dispatchInput.timingQualification,predictionClass:'extrapolation-shadow',
+        cqBracketDistance:1,compatibilityIdentity:'7'.repeat(64)}})
+    const {timingQualification:_timingQualification,...legacyDispatchInput}=dispatchInput
+    const legacyIdentity=await restartStore.recordTuningForecastDispatch(diagnosticScope,{...legacyDispatchInput,forecast:{...forecast,id:11}})
+    const partialIdentity=await restartStore.recordTuningForecastDispatch(diagnosticScope,{...dispatchInput,forecast:{...forecast,id:9}})
     expect(await restartStore.readTuningWindow(slots[0].scope,secondBinding,point,candidate.metricBasis,'isolated',forecastCommand)).toBeUndefined()
     const newFirst=await restartStore.recordTuningWindow(slots[0].scope,{...receipt,binding:secondBinding,sample:{...fresh,quality:point.quality,sampleIndex:0}},'isolated',forecastCommand)
     const newSecond=await restartStore.recordTuningWindow(identity,{...receipt,sample:point},'isolated',forecastCommand)
     expect([newFirst.newlyRecorded,newSecond.newlyRecorded]).toEqual([true,true])
+    const firstTimingSlot=newFirst.newlyRecorded?{scope:slots[0].scope,binding:secondBinding,newlyObserved:true as const}:undefined
+    if(!firstTimingSlot)throw new Error('Fresh timing window was not newly recorded')
     const ordered=[reindexMeasuredWindowSample(newFirst.sample,0),reindexMeasuredWindowSample(newSecond.sample,1)]
     const responseFingerprint=samplePanelResponseFingerprint(ordered,candidate.metricBasis.model)
-    const settlement={sourceKey:binding.sourceKey,dispatchIdentity,status:'matched-fresh-tuning',elapsedMs:75,responseFingerprint,slots}
+    const settlement={sourceKey:binding.sourceKey,dispatchIdentity,status:'matched-fresh-tuning',elapsedMs:75,responseFingerprint,slots,
+      timingWindowSlots:[firstTimingSlot],
+      stage:'tuning' as const,censorReason:'completed' as const,timingCompatibility:'8'.repeat(64)}
     await expect(restartStore.recordTuningForecastSettlement(diagnosticScope,settlement)).rejects.toThrow(/aggregate/)
     const primary=summarizeFrameScores(ordered.flatMap(s=>s.vmafScores),ordered.flatMap(s=>s.cambiScores))
     const aggregate={...candidate,quality:point.quality,...primary,outputBytes:ordered.reduce((n,s)=>n+s.outputBytes,0),
@@ -504,11 +518,62 @@ describe('OptimStreamObservationStore', () => {
     await expect(restartStore.recordTuningForecastSettlement(diagnosticScope,{...settlement,slots:[...slots].reverse()})).rejects.toThrow(/geometry/)
     await restartStore.recordTuningForecastSettlement(diagnosticScope,settlement)
     await restartStore.recordTuningForecastSettlement(diagnosticScope,settlement)
-    const reusedIdentity=await restartStore.recordTuningForecastDispatch(diagnosticScope,{...dispatchInput,forecast:{...forecast,id:2}})
-    await expect(restartStore.recordTuningForecastSettlement(diagnosticScope,{...settlement,dispatchIdentity:reusedIdentity})).rejects.toThrow(/matched forecast geometry/)
-    await restartStore.recordTuningForecastSettlement(diagnosticScope,{sourceKey:binding.sourceKey,dispatchIdentity:reusedIdentity,status:'reused-samples',elapsedMs:10})
+    await restartStore.recordTuningForecastSettlement(diagnosticScope,{...settlement,dispatchIdentity:mismatchIdentity,
+      timingCompatibility:'8'.repeat(64)})
+    await restartStore.recordTuningForecastSettlement(diagnosticScope,{sourceKey:binding.sourceKey,dispatchIdentity:legacyIdentity,
+      status:'matched-fresh-tuning',elapsedMs:75,responseFingerprint,slots})
+    await restartStore.recordTuningForecastSettlement(diagnosticScope,{sourceKey:binding.sourceKey,dispatchIdentity:partialIdentity,
+      status:'incomplete-tuning-samples',elapsedMs:75,stage:'tuning',censorReason:'completed',timingCompatibility:'8'.repeat(64),
+      timingWindowSlots:[firstTimingSlot]})
+    const timingEvidence=await createOptimStreamObservationStore(directory).readTuningTimingEvidence(diagnosticScope,'f'.repeat(64))
+    expect(timingEvidence.completeMatchedEvidence).toBe(false)
+    expect(timingEvidence.events).toContainEqual(expect.objectContaining({kind:'matched-window-timing',residual:expect.objectContaining({
+      dispatch:expect.objectContaining({identity:dispatchIdentity,timingMode:'isolated',timingQualification:expect.objectContaining({
+        cqBracketDistance:0,predictionClass:'bracket-supported',qualification:'unqualified'})}),
+      pricedSlot:expect.objectContaining({scope:slots[0].scope,slot:slots[0].binding.slot,expectedIncrementalMs:75}),
+      settlement:expect.objectContaining({actualPhysicalElapsedMs:42,newlyObserved:true,panelStatus:'matched-fresh-tuning'}),
+      actualOverPredictedLogRatio:Math.log(42/75),statisticalCredit:'none-store-does-not-activate'})}))
+    expect(timingEvidence.events).toContainEqual(expect.objectContaining({kind:'matched-window-timing',residual:expect.objectContaining({
+      dispatch:expect.objectContaining({identity:partialIdentity}),
+      settlement:expect.objectContaining({actualPhysicalElapsedMs:42,panelStatus:'incomplete-tuning-samples'}),
+      statisticalCredit:'none-store-does-not-activate'})}))
+    expect(timingEvidence.events.filter(event=>event.kind==='unresolved'&&event.dispatchIdentity===partialIdentity)).toEqual([])
+    expect(timingEvidence.events).toContainEqual(expect.objectContaining({kind:'unresolved',dispatchIdentity:mismatchIdentity,
+      reason:'timing-compatibility-mismatch',timingCompatibility:'8'.repeat(64)}))
+    expect(timingEvidence.events).toContainEqual(expect.objectContaining({kind:'unresolved',dispatchIdentity:legacyIdentity,
+      reason:'legacy-or-unavailable-prediction'}))
+    const reusedIdentity=await restartStore.recordTuningForecastDispatch(diagnosticScope,{...legacyDispatchInput,forecast:{...forecast,id:2}})
+    await expect(restartStore.recordTuningForecastSettlement(diagnosticScope,{...settlement,dispatchIdentity:reusedIdentity,
+      timingWindowSlots:undefined})).rejects.toThrow(/matched forecast geometry/)
+    await restartStore.recordTuningForecastSettlement(diagnosticScope,{sourceKey:binding.sourceKey,dispatchIdentity:reusedIdentity,status:'reused-samples',elapsedMs:54930000})
+    expect((await restartStore.readTuningTimingEvidence(diagnosticScope,'f'.repeat(64))).events).toContainEqual(expect.objectContaining({
+      kind:'unresolved',dispatchIdentity:reusedIdentity,reason:'non-fresh-settlement',elapsedMs:54930000}))
+    const preexistingIdentity=await restartStore.recordTuningForecastDispatch(diagnosticScope,{...dispatchInput,forecast:{...forecast,id:13}})
+    await expect(restartStore.recordTuningForecastSettlement(diagnosticScope,{sourceKey:binding.sourceKey,dispatchIdentity:preexistingIdentity,
+      status:'incomplete-tuning-samples',elapsedMs:42,stage:'tuning',timingCompatibility:'8'.repeat(64),
+      timingWindowSlots:[firstTimingSlot]})).rejects.toThrow(/not priced as a fresh/)
+    await restartStore.recordTuningForecastSettlement(diagnosticScope,{sourceKey:binding.sourceKey,dispatchIdentity:preexistingIdentity,
+      status:'incomplete-tuning-samples',elapsedMs:42,stage:'tuning',timingCompatibility:'8'.repeat(64)})
+    expect((await restartStore.readTuningTimingEvidence(diagnosticScope,'f'.repeat(64))).events).toContainEqual(expect.objectContaining({
+      kind:'unresolved',dispatchIdentity:preexistingIdentity,reason:'preexisting-priced-slot'}))
+    const censoredWindow={startSeconds:14,durationSeconds:1}
+    const censoredWindowScope=scopeForWindows([censoredWindow],'tuning-window-v1')
+    const censoredBinding={...binding,slot:5,startSeconds:censoredWindow.startSeconds,durationSeconds:censoredWindow.durationSeconds}
+    const censoredForecastScope=scopeForWindows([censoredWindow],'forecast-tuning')
+    const censoredIdentity=await restartStore.recordTuningForecastDispatch(diagnosticScope,{sourceKey:binding.sourceKey,
+      runIdentity:'e'.repeat(64),forecast:{...forecast,id:12,scope:censoredForecastScope,windows:[censoredWindow]},sourceDurationSeconds:20,
+      plannedSlots:[{scope:censoredWindowScope,slot:censoredBinding.slot}],timingQualification:{...dispatchInput.timingQualification,
+        predictionClass:'extrapolation-shadow',cqBracketDistance:1,pricedSlots:[{scope:censoredWindowScope,slot:censoredBinding.slot,
+          expectedIncrementalMs:75}]}})
+    await restartStore.recordTuningWindowRightCensored(censoredWindowScope,{sourceKey:binding.sourceKey,candidateKey:forecast.coordinate,
+      commandFingerprint:forecast.commandFingerprint,timingMode:'isolated',binding:censoredBinding,elapsedMs:100,reason:'local-action-expiry'})
+    await restartStore.recordTuningForecastSettlement(diagnosticScope,{sourceKey:binding.sourceKey,dispatchIdentity:censoredIdentity,
+      status:'incomplete-tuning-samples',elapsedMs:100,stage:'tuning',censorReason:'local-action-expiry',timingCompatibility:'8'.repeat(64)})
+    expect((await restartStore.readTuningTimingEvidence(diagnosticScope,'f'.repeat(64))).events).toContainEqual(expect.objectContaining({
+      kind:'unresolved',dispatchIdentity:censoredIdentity,reason:'right-censored',status:'incomplete-tuning-samples',
+      censorReason:'local-action-expiry'}))
     const diagnostic=await createOptimStreamObservationStore(directory).readTuningForecastReceipts(diagnosticScope,'f'.repeat(64))
-    expect(diagnostic).toHaveLength(4)
+    expect(diagnostic).toHaveLength(14)
     const noForecastIdentity=await restartStore.recordTuningForecastDispatch(diagnosticScope,{...dispatchInput,forecast:{...forecast,id:3,status:'no-dispatch-forecast',vector:{}}})
     await restartStore.recordTuningForecastSettlement(diagnosticScope,{sourceKey:binding.sourceKey,dispatchIdentity:noForecastIdentity,status:'incomplete-tuning-samples',elapsedMs:10})
     expect(await createOptimStreamObservationStore(directory).readTuningForecastReceipts(diagnosticScope,'f'.repeat(64))).toContainEqual(expect.objectContaining({kind:'tuning-forecast-settlement',dispatchIdentity:noForecastIdentity,status:'incomplete-tuning-samples'}))
@@ -516,6 +581,9 @@ describe('OptimStreamObservationStore', () => {
     expect(diagnostic).toContainEqual(expect.objectContaining({kind:'tuning-forecast-dispatch',identity:dispatchIdentity,forecast,preexistingSlots:0}))
     expect(diagnostic).toContainEqual(expect.objectContaining({kind:'tuning-forecast-dispatch',identity:reusedIdentity,preexistingSlots:2}))
     expect(diagnostic).toContainEqual(expect.objectContaining({kind:'tuning-forecast-settlement',dispatchIdentity,responseFingerprint,slots}))
+    // A legacy receipt with a 5493x elapsed duration has no causal pre-dispatch
+    // timing prediction and cannot turn fitted output extrapolation into a residual.
+    expect(diagnostic.find(row=>row.kind==='tuning-forecast-dispatch'&&row.identity===reusedIdentity)).not.toHaveProperty('timingQualification')
     // Folder scheduler timing modes have their own exact compatible receipts.
     for(const [index,timingMode] of (['parallel-stages-v1','parallel-stages-score2-v1'] as const).entries()){
       const folderScope=optimStreamMeasurementKey(['fixture-folder-forecast',timingMode])

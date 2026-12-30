@@ -83,6 +83,20 @@ async function runBoundedUnknownEngine(mode:'complete'|'local-expiry'|'parent-ca
   return {saver,high,observed,localTimeouts,sawBoundedDecision,reselected,error,cancellation,parent,engine}
 }
 
+it('binds causal timing to only the intended new physical windows without promoting extrapolation', async()=>{
+  const {causalTuningTimingQualification}=await import('../../../scripts/optimization-measure-synthetic.mjs')
+  const point:CandidateEncodingParameters={encoder:'nvenc_h265',gpuId:'gpu',preset:'p5',quality:26,measuredBitDepth:10}
+  const plannedSlots=[{scope:'a'.repeat(64),slot:0},{scope:'b'.repeat(64),slot:3},{scope:'c'.repeat(64),slot:5}]
+  const input={point,decision:{point,timingTrace:{predictionClass:'extrapolation-shadow',cqBracketDistance:3,expectedMsPerSourceSecond:80}},
+    scope:'d'.repeat(64),family:candidateFamilyKey(point),timingMode:'isolated',plannedSlots,durations:[2,4,3],present:new Map([[0,{}]]),pauseAfterFreshWindow:true}
+  const partial=causalTuningTimingQualification(input)!
+  expect(partial).toMatchObject({qualification:'unqualified',predictionClass:'extrapolation-shadow',pricedSlots:[{...plannedSlots[1],expectedIncrementalMs:320}]})
+  expect(causalTuningTimingQualification({...input,pauseAfterFreshWindow:false})?.pricedSlots).toEqual([{...plannedSlots[1],expectedIncrementalMs:320},{...plannedSlots[2],expectedIncrementalMs:240}])
+  expect(causalTuningTimingQualification({...input,family:'different'})?.compatibilityIdentity).not.toEqual(partial.compatibilityIdentity)
+  expect(causalTuningTimingQualification({...input,present:new Map([[0,{}],[3,{}],[5,{}]])})).toBeUndefined()
+  expect(causalTuningTimingQualification({...input,decision:{...input.decision,point:{...point,quality:27}}})).toBeUndefined()
+})
+
 describe('measurement cache scope', () => {
   const cacheKey = 'a'.repeat(64), sourceSha256 = 'b'.repeat(64)
   const record = { version: MEASUREMENT_VERSION, searchVersion: OPTIMIZATION_SEARCH_VERSION, cacheKey, sourceSha256, complete: false, candidates: [] }

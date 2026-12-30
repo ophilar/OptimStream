@@ -87,6 +87,45 @@ export interface OptimStreamObservationStoreOptions {
   maxBytes?: number
 }
 
+/** Versioned causal timing evidence captured with a tuning forecast. Older
+ * receipts remain explicitly unavailable; fitted marginals are not dispatch
+ * cost predictions. */
+export type TuningTimingQualification =
+  | { version: 1; availability: 'unavailable'; reason: 'legacy-missing' | 'emitter-not-integrated' }
+  | { version: 1; availability: 'available'; origin: 'pre-dispatch'; qualification: 'unqualified';
+      predictionClass: 'bracket-supported' | 'extrapolation-shadow';
+      cqBracketDistance: number; compatibilityIdentity: string;
+      pricedSlots: readonly { scope: string; slot: number; expectedIncrementalMs: number }[] }
+  | { version: 1; availability: 'available'; origin: 'pre-dispatch';
+      qualification: 'independently-qualified-extrapolation'; predictionClass: 'independently-qualified-extrapolation';
+      cqBracketDistance: number; compatibilityIdentity: string;
+      verifiedIndependentTitleGroups: number; supportEvidenceIdentity: string;
+      pricedSlots: readonly { scope: string; slot: number; expectedIncrementalMs: number }[] }
+
+export interface TuningTimingResidual {
+  dispatch: { identity: string; sourceKey: string; runIdentity: string; scope: string; coordinate: string;
+    commandFingerprint: string; timingMode: NonNullable<OptimStreamObservation['timingMode']>;
+    timingQualification: Extract<TuningTimingQualification, { availability: 'available' }> }
+  pricedSlot: { scope: string; slot: number; expectedIncrementalMs: number }
+  settlement: { identity: string; panelStatus: string; slot: { scope: string; binding: TuningWindowBinding };
+    newlyObserved: true; actualPhysicalElapsedMs: number; timingCompatibility: string }
+  actualOverPredictedLogRatio: number
+  statisticalCredit: 'none-store-does-not-activate';
+}
+
+export type TuningTimingEvidenceEvent =
+  | { kind: 'matched-window-timing'; residual: TuningTimingResidual }
+  | { kind: 'unresolved'; dispatchIdentity: string; sourceKey: string;
+      reason: 'missing-settlement' | 'legacy-or-unavailable-prediction' | 'non-fresh-settlement' |
+        'right-censored' | 'incomplete-settlement' | 'timing-compatibility-mismatch' | 'invalid-exact-evidence' |
+        'preexisting-priced-slot' | 'missing-priced-slot';
+      status?: string; elapsedMs?: number; censorReason?: string; timingCompatibility?: string; detail?: string }
+
+export interface TuningTimingEvidenceResult {
+  events: readonly TuningTimingEvidenceEvent[]
+  completeMatchedEvidence: false
+}
+
 export const OPTIM_STREAM_OBSERVATION_STORE_VERSION = 1
 
 interface PersistedObservationFile {
@@ -1305,7 +1344,8 @@ export function createOptimStreamObservationStore(directory: string, options: Op
     vector:Record<string,number>;fittedMarginals?:Record<string,{mean:number;sd:number}>
   }
   type TuningForecastDispatch={identity:string;kind:'tuning-forecast-dispatch';sourceKey:string;runIdentity:string;forecast:TuningForecast;
-    plannedSlots:readonly {scope:string;slot:number}[];sourceDurationSeconds:number;samplingPlanKey?:string;preexistingSlots:number}
+    plannedSlots:readonly {scope:string;slot:number}[];sourceDurationSeconds:number;samplingPlanKey?:string;preexistingSlots:number;
+    timingQualification?:TuningTimingQualification;preexistingPricedSlots?:readonly {scope:string;slot:number;observationKey:string}[]}
   const forecastAxes=['logRate','mean','p5','logEncodeEffort']
   const validTuningForecast=(f:TuningForecast)=>Boolean(f&&f.version===1&&Number.isSafeInteger(f.id)&&f.id>0&&f.phase==='tuning'&&
     f.coordinate&&[f.scope,f.commandFingerprint].every(v=>SHA256.test(v))&&
@@ -1318,21 +1358,39 @@ export function createOptimStreamObservationStore(directory: string, options: Op
       ['primary-reference','symmetric-filtered'].includes(f.qualityBasis??''))&&
     (f.fittedMarginals===undefined||Object.entries(f.fittedMarginals).every(([key,g])=>
       [...forecastAxes,'primaryMean','primaryP5','logProbeEffort'].includes(key)&&Number.isFinite(g.mean)&&isFiniteNonnegative(g.sd))))
+  const validPricedTimingSlots=(slots:readonly {scope:string;slot:number;expectedIncrementalMs:number}[])=>Boolean(Array.isArray(slots)&&
+    slots.length>0&&slots.every(s=>Boolean(s&&typeof s==='object'&&SHA256.test(s.scope)&&Number.isSafeInteger(s.slot)&&s.slot>=0&&
+      isFinitePositive(s.expectedIncrementalMs)))&&new Set(slots.map(s=>`${s.scope}:${s.slot}`)).size===slots.length)
+  const validTuningTimingQualification=(value:TuningTimingQualification|undefined)=>value===undefined||Boolean(value&&value.version===1&&(
+    value.availability==='unavailable'&&['legacy-missing','emitter-not-integrated'].includes(value.reason)||
+    value.availability==='available'&&value.origin==='pre-dispatch'&&value.qualification==='unqualified'&&
+    ['bracket-supported','extrapolation-shadow'].includes(value.predictionClass)&&
+    isFiniteNonnegative(value.cqBracketDistance)&&SHA256.test(value.compatibilityIdentity??'')&&validPricedTimingSlots(value.pricedSlots)||
+    value.availability==='available'&&value.origin==='pre-dispatch'&&value.qualification==='independently-qualified-extrapolation'&&
+    value.predictionClass==='independently-qualified-extrapolation'&&
+    isFiniteNonnegative(value.cqBracketDistance)&&SHA256.test(value.compatibilityIdentity??'')&&
+    Number.isSafeInteger(value.verifiedIndependentTitleGroups)&&value.verifiedIndependentTitleGroups>=2&&
+    SHA256.test(value.supportEvidenceIdentity??'')&&validPricedTimingSlots(value.pricedSlots)))
   const recordTuningForecastDispatch=async(scope:string,input:Omit<TuningForecastDispatch,'identity'|'kind'|'preexistingSlots'>)=>{
-    const {sourceKey,runIdentity,forecast,plannedSlots,sourceDurationSeconds,samplingPlanKey}=input
+    const {sourceKey,runIdentity,forecast,plannedSlots,sourceDurationSeconds,samplingPlanKey,timingQualification}=input
     assertIdentity(runIdentity)
     if(!validTuningForecast(forecast)||!isFinitePositive(sourceDurationSeconds)||
       forecast.windows.some(w=>w.startSeconds+w.durationSeconds>sourceDurationSeconds)||
       plannedSlots.length!==forecast.windows.length||new Set(plannedSlots.map(s=>s.slot)).size!==plannedSlots.length||
       new Set(plannedSlots.map(s=>s.scope)).size!==plannedSlots.length||
       plannedSlots.some(s=>!SHA256.test(s.scope)||!Number.isSafeInteger(s.slot)||s.slot<0)||
-      samplingPlanKey!==undefined&&!SHA256.test(samplingPlanKey))throw new Error('Invalid tuning dispatch forecast')
+      (timingQualification?.availability==='available'&&timingQualification.pricedSlots.some(priced=>
+        !plannedSlots.some(planned=>planned.scope===priced.scope&&planned.slot===priced.slot)))||
+      samplingPlanKey!==undefined&&!SHA256.test(samplingPlanKey)||!validTuningTimingQualification(timingQualification))throw new Error('Invalid tuning dispatch forecast')
     const identity=optimStreamMeasurementKey(['ordinary-tuning-forecast-dispatch-v1',runIdentity,forecast.id,sourceKey,forecast.scope,forecast.coordinate,forecast.commandFingerprint])
     const row:TuningForecastDispatch={...input,identity,kind:'tuning-forecast-dispatch',preexistingSlots:0}
     const key=observationKey({candidate:forecast.coordinate,commandFingerprint:forecast.commandFingerprint,timingMode:forecast.timingMode})
     await recordTransitionReceipt(scope,row,undefined,(db,retained)=>{
       const lookup=db.prepare('SELECT 1 FROM observations WHERE identity=? AND candidate_key=?')
-      return {...row,preexistingSlots:retained?.preexistingSlots??plannedSlots.filter(s=>lookup.get(s.scope,key)).length}
+      const preexistingPricedSlots=timingQualification?.availability==='available'
+        ? timingQualification.pricedSlots.filter(s=>lookup.get(s.scope,key)).map(s=>({...s,observationKey:key})) : undefined
+      return {...row,preexistingSlots:retained?.preexistingSlots??plannedSlots.filter(s=>lookup.get(s.scope,key)).length,
+        ...(preexistingPricedSlots?{preexistingPricedSlots:retained?.preexistingPricedSlots??preexistingPricedSlots}:{})}
     })
     return identity
   }
@@ -1388,8 +1446,47 @@ export function createOptimStreamObservationStore(directory: string, options: Op
     }else if(candidate.stratifiedPanelEvidence!==undefined)throw new Error('Missing frozen plan for weighted forecast aggregate')
     return {candidate,frozenPlan}
   }
+  type TuningTimingSlotReference=ExactTuningSlot&{newlyObserved:true}
+  const verifyExactFreshTimingSlot=(db:Database.Database,dispatch:TuningForecastDispatch,reference:TuningTimingSlotReference)=>{
+    const timing=dispatch.timingQualification
+    if(timing?.availability!=='available'||reference.newlyObserved!==true||!validTuningWindowBinding(reference.binding)||
+      reference.binding.sourceKey!==dispatch.sourceKey)throw new Error('Invalid fresh timing window reference')
+    const priced=timing.pricedSlots.find(slot=>slot.scope===reference.scope&&slot.slot===reference.binding.slot)
+    if(!priced||dispatch.preexistingPricedSlots?.some(slot=>slot.scope===priced.scope&&slot.slot===priced.slot))
+      throw new Error('Timing window was not priced as a fresh dispatch slot')
+    const plannedIndex=dispatch.plannedSlots.findIndex(slot=>slot.scope===priced.scope&&slot.slot===priced.slot)
+    const window=dispatch.forecast.windows[plannedIndex]
+    if(plannedIndex<0||!window||reference.binding.startSeconds!==window.startSeconds||reference.binding.durationSeconds!==window.durationSeconds)
+      throw new Error('Timing window differs from its exact planned slot geometry')
+    const key=observationKey({candidate:dispatch.forecast.coordinate,commandFingerprint:dispatch.forecast.commandFingerprint,
+      timingMode:dispatch.forecast.timingMode})
+    const stored=db.prepare<[string,string],{payload:string}>('SELECT payload FROM observations WHERE identity=? AND candidate_key=?').get(reference.scope,key)
+    const observation:unknown=stored&&JSON.parse(stored.payload)
+    if(!validateObservation(observation)||!observation.tuningWindow||observation.commandFingerprint!==dispatch.forecast.commandFingerprint||
+      observation.timingMode!==dispatch.forecast.timingMode||!sameTuningWindowBinding(observation.tuningWindow.binding,reference.binding)||
+      !isFinitePositive(observation.probeWallMs))throw new Error('Missing exact newly observed physical timing window')
+    return {priced,actualPhysicalElapsedMs:observation.probeWallMs}
+  }
+  const hasRightCensoredTimingSlot=(db:Database.Database,scope:string,sourceKey:string,candidateKey:string,
+    commandFingerprint:string,timingMode:NonNullable<OptimStreamObservation['timingMode']>,slot:number,startSeconds:number,durationSeconds:number)=>{
+    for(const {payload} of db.prepare<[string,string],{payload:string}>(
+      "SELECT payload FROM fidelity_transition_receipts WHERE scope=? AND source_key=? AND json_extract(payload,'$.kind')='tuning-window-right-censored' ORDER BY rowid"
+    ).iterate(scope,sourceKey)){
+      const row:unknown=JSON.parse(payload)
+      if(row&&typeof row==='object'&&(row as TuningWindowRightCensored).kind==='tuning-window-right-censored'){
+        const censored=row as TuningWindowRightCensored
+        if(censored.candidateKey===candidateKey&&censored.commandFingerprint===commandFingerprint&&censored.timingMode===timingMode&&
+          validTuningWindowBinding(censored.binding)&&isFinitePositive(censored.elapsedMs)&&
+          ['local-action-expiry','global-deadline'].includes(censored.reason)&&
+          censored.binding.sourceKey===sourceKey&&censored.binding.slot===slot&&censored.binding.startSeconds===startSeconds&&
+          censored.binding.durationSeconds===durationSeconds)return true
+      }
+    }
+    return false
+  }
   const recordTuningForecastSettlement=async(scope:string,input:{sourceKey:string;dispatchIdentity:string;status:string;elapsedMs:number;
     responseFingerprint?:string;slots?:readonly {scope:string;binding:TuningWindowBinding}[];
+    timingWindowSlots?:readonly TuningTimingSlotReference[];
     stage?: 'admission'|'tuning'; censorReason?: 'true-admission-timeout'|'local-action-expiry'|'global-deadline'|'external-cancellation'|'completed';
     timingCompatibility?: string})=>{
     const {sourceKey,dispatchIdentity,status,elapsedMs,responseFingerprint,slots}=input
@@ -1401,6 +1498,9 @@ export function createOptimStreamObservationStore(directory: string, options: Op
       (input.stage!==undefined&&!['admission','tuning'].includes(input.stage)) ||
       (input.censorReason!==undefined&&!['true-admission-timeout','local-action-expiry','global-deadline','external-cancellation','completed'].includes(input.censorReason)) ||
       (input.timingCompatibility!==undefined&&(!input.timingCompatibility||typeof input.timingCompatibility!=='string')) ||
+      (input.timingWindowSlots!==undefined&&(!Array.isArray(input.timingWindowSlots)||input.timingWindowSlots.length===0||
+        new Set(input.timingWindowSlots.map(slot=>`${slot.scope}:${slot.binding?.slot}`)).size!==input.timingWindowSlots.length||
+        input.timingWindowSlots.some(slot=>!slot||!SHA256.test(slot.scope)||slot.newlyObserved!==true||!validTuningWindowBinding(slot.binding)))) ||
       (matched? !responseFingerprint||!SHA256.test(responseFingerprint)||!slots?.length : responseFingerprint!==undefined||slots!==undefined))
       throw new Error('Invalid tuning forecast settlement')
     const identity=optimStreamMeasurementKey(['ordinary-tuning-forecast-settlement-v1',dispatchIdentity])
@@ -1409,14 +1509,126 @@ export function createOptimStreamObservationStore(directory: string, options: Op
       const dispatch:TuningForecastDispatch|undefined=raw&&JSON.parse(raw.payload)
       if(!dispatch||dispatch.kind!=='tuning-forecast-dispatch'||dispatch.sourceKey!==sourceKey||!validTuningForecast(dispatch.forecast))
         throw new Error('Missing exact forecast dispatch')
+      if(input.timingWindowSlots?.length){
+        if(dispatch.timingQualification?.availability!=='available'||input.stage!=='tuning'||!input.timingCompatibility)
+          throw new Error('Missing exact timing dispatch binding')
+        for(const reference of input.timingWindowSlots)verifyExactFreshTimingSlot(db,dispatch,reference)
+      }
       if(!matched)return
+      if(dispatch.timingQualification?.availability==='available'&&
+        (input.stage!=='tuning'||input.censorReason!=='completed'||!input.timingCompatibility))
+        throw new Error('Incomplete exact timing settlement')
       const f=dispatch.forecast
       if(f.status!=='available'||dispatch.preexistingSlots!==0||!slots||slots.length!==f.windows.length||new Set(slots.map(s=>s.binding.slot)).size!==slots.length)
         throw new Error('Incomplete strict matched forecast geometry')
       verifyExactTuningPanel(db,sourceKey,dispatch,responseFingerprint!,slots)
     })
   }
-  const readTuningForecastReceipts=(scope:string,excludedSource:string)=>readTransitionReceipts<TuningForecastDispatch|{kind:'tuning-forecast-settlement';identity:string;sourceKey:string;dispatchIdentity:string;status:string;elapsedMs:number;stage?:'admission'|'tuning';censorReason?:'true-admission-timeout'|'local-action-expiry'|'global-deadline'|'external-cancellation'|'completed';timingCompatibility?:string}>(scope,excludedSource)
+  type TuningForecastSettlement={kind:'tuning-forecast-settlement';identity:string;sourceKey:string;dispatchIdentity:string;
+    status:string;elapsedMs:number;responseFingerprint?:string;slots?:readonly ExactTuningSlot[];
+    timingWindowSlots?:readonly TuningTimingSlotReference[];stage?:'admission'|'tuning';
+    censorReason?:'true-admission-timeout'|'local-action-expiry'|'global-deadline'|'external-cancellation'|'completed';timingCompatibility?:string}
+  const readTuningForecastReceipts=(scope:string,excludedSource:string)=>readTransitionReceipts<TuningForecastDispatch|TuningForecastSettlement>(scope,excludedSource)
+  const readTuningTimingEvidence=async(scope:string,excludedSource:string):Promise<TuningTimingEvidenceResult>=>{
+    assertIdentity(scope);assertIdentity(excludedSource)
+    return withDatabase(db=>{
+      const rows=db.prepare<[string,string],{payload:string}>(
+        'SELECT payload FROM fidelity_transition_receipts WHERE scope=? AND source_key<>? ORDER BY rowid ASC'
+      ).iterate(scope,excludedSource)
+      const dispatches=new Map<string,TuningForecastDispatch>()
+      const settled=new Set<string>()
+      const events:TuningTimingEvidenceEvent[]=[]
+      for(const {payload} of rows){
+        const row=JSON.parse(payload) as TuningForecastDispatch|TuningForecastSettlement
+        if(row.kind==='tuning-forecast-dispatch'){
+          if(!validTuningForecast(row.forecast)||!validTuningTimingQualification(row.timingQualification))throw new Error('Invalid stored tuning forecast dispatch')
+          dispatches.set(row.identity,row)
+          continue
+        }
+        if(row.kind!=='tuning-forecast-settlement')continue
+        const settlement=row,dispatch=dispatches.get(settlement.dispatchIdentity)
+        if(!dispatch||dispatch.sourceKey!==settlement.sourceKey)throw new Error('Tuning timing settlement has no exact dispatch')
+        settled.add(dispatch.identity)
+        const timing=dispatch.timingQualification
+        const panelMatched=settlement.status==='matched-fresh-tuning'
+        if(!panelMatched&&(settlement.censorReason&&settlement.censorReason!=='completed'||settlement.status!=='incomplete-tuning-samples'))events.push({kind:'unresolved',dispatchIdentity:dispatch.identity,sourceKey:dispatch.sourceKey,
+          reason:settlement.censorReason&&settlement.censorReason!=='completed'?'right-censored':
+            ['interrupted-or-failed','unmeasured','incomplete-tuning-samples'].includes(settlement.status)?'incomplete-settlement':'non-fresh-settlement',
+          status:settlement.status,elapsedMs:settlement.elapsedMs,...(settlement.censorReason?{censorReason:settlement.censorReason}:{}),
+          ...(settlement.timingCompatibility?{timingCompatibility:settlement.timingCompatibility}:{})})
+        if(timing?.availability!=='available'){
+          events.push({kind:'unresolved',dispatchIdentity:dispatch.identity,sourceKey:dispatch.sourceKey,
+            reason:'legacy-or-unavailable-prediction',status:settlement.status,elapsedMs:settlement.elapsedMs,
+            ...(settlement.timingCompatibility?{timingCompatibility:settlement.timingCompatibility}:{})})
+          continue
+        }
+        if(settlement.stage!=='tuning'||!settlement.timingCompatibility){
+          for(const pricedSlot of timing.pricedSlots)events.push({kind:'unresolved',dispatchIdentity:dispatch.identity,
+            sourceKey:dispatch.sourceKey,pricedSlot,reason:'incomplete-settlement',status:settlement.status,
+            elapsedMs:settlement.elapsedMs,...(settlement.timingCompatibility?{timingCompatibility:settlement.timingCompatibility}:{})})
+          continue
+        }
+        if(settlement.timingCompatibility!==timing.compatibilityIdentity){
+          events.push({kind:'unresolved',dispatchIdentity:dispatch.identity,sourceKey:dispatch.sourceKey,
+            reason:'timing-compatibility-mismatch',status:settlement.status,elapsedMs:settlement.elapsedMs,
+            timingCompatibility:settlement.timingCompatibility})
+          continue
+        }
+        if(panelMatched){
+          if(!SHA256.test(settlement.responseFingerprint??'')||!settlement.slots?.length){
+            events.push({kind:'unresolved',dispatchIdentity:dispatch.identity,sourceKey:dispatch.sourceKey,
+              reason:'invalid-exact-evidence',status:settlement.status,elapsedMs:settlement.elapsedMs})
+            continue
+          }
+          try{verifyExactTuningPanel(db,dispatch.sourceKey,dispatch,settlement.responseFingerprint!,settlement.slots)}
+          catch(error){
+            events.push({kind:'unresolved',dispatchIdentity:dispatch.identity,sourceKey:dispatch.sourceKey,
+              reason:'invalid-exact-evidence',status:settlement.status,elapsedMs:settlement.elapsedMs,
+              detail:error instanceof Error?error.message:String(error)})
+            continue
+          }
+        }
+        const timingReferences=settlement.timingWindowSlots??[]
+        const slotKey=(slot:{scope:string;slot:number})=>`${slot.scope}:${slot.slot}`
+        for(const pricedSlot of timing.pricedSlots){
+          const reference=timingReferences.find(row=>row.scope===pricedSlot.scope&&row.binding.slot===pricedSlot.slot)
+          if(dispatch.preexistingPricedSlots?.some(row=>row.scope===pricedSlot.scope&&row.slot===pricedSlot.slot)){
+            events.push({kind:'unresolved',dispatchIdentity:dispatch.identity,sourceKey:dispatch.sourceKey,pricedSlot,
+              reason:'preexisting-priced-slot',status:settlement.status,elapsedMs:settlement.elapsedMs})
+            continue
+          }
+          if(!reference){
+            const plannedIndex=dispatch.plannedSlots.findIndex(row=>row.scope===pricedSlot.scope&&row.slot===pricedSlot.slot)
+            const window=dispatch.forecast.windows[plannedIndex]
+            const censored=window&&hasRightCensoredTimingSlot(db,pricedSlot.scope,dispatch.sourceKey,dispatch.forecast.coordinate,
+              dispatch.forecast.commandFingerprint,dispatch.forecast.timingMode,pricedSlot.slot,window.startSeconds,window.durationSeconds)
+            events.push({kind:'unresolved',dispatchIdentity:dispatch.identity,sourceKey:dispatch.sourceKey,pricedSlot,
+              reason:censored||settlement.censorReason&&settlement.censorReason!=='completed'?'right-censored':'missing-priced-slot',
+              status:settlement.status,elapsedMs:settlement.elapsedMs,...(settlement.censorReason?{censorReason:settlement.censorReason}:{})})
+            continue
+          }
+          try{
+            const verified=verifyExactFreshTimingSlot(db,dispatch,reference)
+            events.push({kind:'matched-window-timing',residual:{dispatch:{identity:dispatch.identity,sourceKey:dispatch.sourceKey,
+              runIdentity:dispatch.runIdentity,scope:dispatch.forecast.scope,coordinate:dispatch.forecast.coordinate,
+              commandFingerprint:dispatch.forecast.commandFingerprint,timingMode:dispatch.forecast.timingMode,timingQualification:timing},
+              pricedSlot:verified.priced,settlement:{identity:settlement.identity,panelStatus:settlement.status,
+                slot:{scope:reference.scope,binding:reference.binding},newlyObserved:true,
+                actualPhysicalElapsedMs:verified.actualPhysicalElapsedMs,timingCompatibility:settlement.timingCompatibility},
+              actualOverPredictedLogRatio:Math.log(verified.actualPhysicalElapsedMs/verified.priced.expectedIncrementalMs),
+              statisticalCredit:'none-store-does-not-activate'}})
+          }catch(error){
+            events.push({kind:'unresolved',dispatchIdentity:dispatch.identity,sourceKey:dispatch.sourceKey,pricedSlot,
+              reason:'invalid-exact-evidence',status:settlement.status,elapsedMs:settlement.elapsedMs,
+              detail:error instanceof Error?error.message:String(error)})
+          }
+        }
+      }
+      for(const [identity,dispatch] of dispatches)if(!settled.has(identity))events.push({kind:'unresolved',dispatchIdentity:identity,
+        sourceKey:dispatch.sourceKey,reason:'missing-settlement'})
+      return {events,completeMatchedEvidence:false}
+    })
+  }
   type AuditTargetVector={primaryMean:number;primaryP5:number;structuralMean?:number;structuralP5?:number;logRate:number;logEncodeEffort:number}
   const auditTargetVector=(row:MeasuredCandidate,maximumVideoRate:number):AuditTargetVector|undefined=>{
     const primary=recommendationQuality(row,'primary-reference'),structural=recommendationQuality(row,'symmetric-filtered')
@@ -2054,5 +2266,5 @@ export function createOptimStreamObservationStore(directory: string, options: Op
     }).immediate())
   }
 
-  return { recordFidelityTransition, readFidelityTransitions, recordAuditRevealTransition, readAuditRevealTransitions, recordJointAuditReveal, readJointAuditReveals, recordTuningProbeReveal, readTuningProbeReveals, recordTuningForecastDispatch, recordTuningForecastSettlement, readTuningForecastReceipts, recordAuditTargetDispatch, recordAuditTargetSettlement, readAuditTargetReceipts, readVerifiedOutputFeedback, recordVerifiedOutputFeedback, readRejectedOutputFeedback, recordRejectedOutputFeedback, registerFullFileCalibrationPlan, readFullFileCalibrationPlan, recordFullFileCalibrationTrajectory, rejectFullFileCalibrationPlan, readActiveFullFileCalibration, readActiveFullFileCalibrationByFingerprint, readActiveOutputQualityCalibration, activateFullFileCalibration, readFullFileReferenceCoordinate, readContextPairByNomination, readMatchedContextShadowCorpus, recordFullFileReferenceCoordinate, readConcurrentBatchCosts, recordConcurrentBatchCost, trainingPriorFingerprint, readMuxProjection, recordMuxProjection, readSourcePacketMetrics, recordSourcePacketMetrics, readSamplingPlan, recordSamplingPlan, recordSelectionApprovals, readSelectionApproval, hasSelectionApproval, readLinkedOutputObservations, read, readExact, recordIndependentAuditBlock, readProgressiveAuditBlock, readProgressiveAuditBlocks, readTuningWindow, readTuningWindows, recordTuningWindow, recordTuningWindowRightCensored, readTuningWindowRightCensored, upsert, upsertMany, upsertMeasured, readWarmStarts, readSameSourceWarmStarts, readTransferObservations, upsertSizeRejection, readSizeRejections, archivedObservationCount, upsertMarginalUtilityTrajectory, readMarginalUtilityHistory }
+  return { recordFidelityTransition, readFidelityTransitions, recordAuditRevealTransition, readAuditRevealTransitions, recordJointAuditReveal, readJointAuditReveals, recordTuningProbeReveal, readTuningProbeReveals, recordTuningForecastDispatch, recordTuningForecastSettlement, readTuningForecastReceipts, readTuningTimingEvidence, recordAuditTargetDispatch, recordAuditTargetSettlement, readAuditTargetReceipts, readVerifiedOutputFeedback, recordVerifiedOutputFeedback, readRejectedOutputFeedback, recordRejectedOutputFeedback, registerFullFileCalibrationPlan, readFullFileCalibrationPlan, recordFullFileCalibrationTrajectory, rejectFullFileCalibrationPlan, readActiveFullFileCalibration, readActiveFullFileCalibrationByFingerprint, readActiveOutputQualityCalibration, activateFullFileCalibration, readFullFileReferenceCoordinate, readContextPairByNomination, readMatchedContextShadowCorpus, recordFullFileReferenceCoordinate, readConcurrentBatchCosts, recordConcurrentBatchCost, trainingPriorFingerprint, readMuxProjection, recordMuxProjection, readSourcePacketMetrics, recordSourcePacketMetrics, readSamplingPlan, recordSamplingPlan, recordSelectionApprovals, readSelectionApproval, hasSelectionApproval, readLinkedOutputObservations, read, readExact, recordIndependentAuditBlock, readProgressiveAuditBlock, readProgressiveAuditBlocks, readTuningWindow, readTuningWindows, recordTuningWindow, recordTuningWindowRightCensored, readTuningWindowRightCensored, upsert, upsertMany, upsertMeasured, readWarmStarts, readSameSourceWarmStarts, readTransferObservations, upsertSizeRejection, readSizeRejections, archivedObservationCount, upsertMarginalUtilityTrajectory, readMarginalUtilityHistory }
 }
