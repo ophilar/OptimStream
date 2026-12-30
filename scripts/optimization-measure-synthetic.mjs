@@ -6307,7 +6307,8 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       search.stoppingEvidence(catalogue.length, resolvedCount, searchTimedOut)
     const jointCompletion = search.solverKind==='anchored-replacement-experimental'&&!capture&&!modules.options.jointPanelCapture
       ?jointSearchCompletion({economics:latestJointEconomics,catalogueExhausted:resolvedCount===catalogue.length,
-        interrupted:retainedCompletedPanel||searchTimedOut||search.noProbeFits,economicStop:Boolean(search.economicStop),blockedReason:completionBoundary}):undefined
+        interrupted:retainedCompletedPanel||searchTimedOut||search.noProbeFits,economicStop:Boolean(search.economicStop),
+        statisticalStop:stopping,blockedReason:completionBoundary}):undefined
     const partialSearch = retainedCompletedPanel||Boolean(completionBoundary)||(jointCompletion?jointCompletion.status==='incomplete':!policy.isOptimizationSearchComplete(stopping))
     if (!partialSearch) await checkpointMarginalUtility(true)
     const searchStop = completionBoundary??(retainedCompletedPanel?'optional-panel-incomplete-retained-completed-panel':stopping.reason === 'operational-budget' ? 'measurement-deadline'

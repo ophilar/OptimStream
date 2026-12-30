@@ -295,8 +295,9 @@ export function preferredProbeAcquisition<T extends { costSeconds?: number; gain
   single: T | undefined, pair: { costSeconds: number; gainPerSecond: number } | undefined): T | (T & {concurrent: true}) | undefined
 export function jointSearchCompletion(options: {
   economics?: ReturnType<typeof evaluateJointActionEconomics>; catalogueExhausted: boolean;
-  interrupted: boolean; economicStop: boolean; blockedReason?: string
-}): { status: 'incomplete' | 'catalogue-exhausted' | 'estimated-convergence'; reason: string;
+  interrupted: boolean; economicStop: boolean; blockedReason?: string;
+  statisticalStop?: import('./OptimizationStoppingDecision').OptimizationStoppingDecision
+}): { status: 'incomplete' | 'catalogue-exhausted' | 'estimated-convergence' | 'calibrated-convergence'; reason: string;
   coordinateStatus: 'exhausted' | 'not-exhausted'; optimalityCertified: false }
 export function jointEconomicStopReceipt(economics: ReturnType<typeof evaluateJointActionEconomics> | undefined,
   sourceBytes: number): { optimisticAdditionalBytes: number; minimumEstimatedProbeCostBytes: number } | undefined

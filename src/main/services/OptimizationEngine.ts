@@ -3,7 +3,8 @@ import { measureMarginalUtility, measureBatchMarginalUtility, summarizeConcurren
 import { createOptimStreamPosteriorCache, optimStreamSizeLowerBoundExceedsCap, type OptimStreamSizeLowerBound, type OptimStreamForecastResiduals } from './OptimStreamObjective'
 import { runMeasuredSearchRounds, OptimStreamTerminationError } from './MeasuredOptimizationService'
 import { createOptimizationSolver, type OptimizationSolverContext, type OptimizationSolverKind } from './OptimizationSolver'
-import { decideOptimizationStopping, optimStreamDispatchBudgetBlock } from './OptimizationStoppingDecision'
+import { decideOptimizationStopping, optimStreamDispatchBudgetBlock, type QualifiedLowInnovationBound,
+  type OptimizationStoppingScope } from './OptimizationStoppingDecision'
 import type { OptimizationQualityProfile } from '../../shared/optimizationQualityProfiles'
 
 export type OptimizationMeasurementStage = 'encode' | 'preparation' | 'decode' | 'score' | 'playback'
@@ -249,6 +250,9 @@ export interface OptimizationEngineRun {
     probeNomination: { points: readonly CandidateEncodingParameters[]; scoreCapacity: number; dispatchEstimates: readonly (number | undefined)[] }) => Promise<boolean | MixedProbeCompanion | 'defer-to-finalists' | 'unresolved-action-selection' | 'reselect-probe'>
   /** Whole-action-domain economic receipt from the current decision epoch. */
   jointEconomicStop?: () => NonNullable<Parameters<NonNullable<OptimStreamProbeOptions['onDecision']>>[0]['economicStop']> | undefined
+  /** The coordinator owns evidence production; scope identity is supplied independently and epoch is engine-owned. */
+  lowInnovationScope?: () => Omit<OptimizationStoppingScope, 'epoch' | 'catalogueKeys' | 'phase'> | undefined
+  lowInnovationEvidence?: (currentScope: OptimizationStoppingScope) => QualifiedLowInnovationBound | undefined
   initialConcurrentBatchCosts?: ReadonlyMap<string, readonly { elapsedMs: number; predictedMaxMs: number; scoreCapacity: number }[]>
   /** Observe the actual dispatched probe batch, with its pre-reveal state. */
   onConcurrentBatchStart?: (points: readonly CandidateEncodingParameters[], scoreCapacity: number) => void
@@ -265,6 +269,12 @@ export function createOptimizationEngine(deadline: number | (() => number), solv
   let noProbeFits = false
   let noSafeProbe = false
   let economicStop: Parameters<NonNullable<OptimStreamProbeOptions['onDecision']>>[0]['economicStop']
+  let economicStoppingActivated = false
+  let lowInnovationScope: OptimizationEngineRun['lowInnovationScope']
+  let lowInnovationEvidence: OptimizationEngineRun['lowInnovationEvidence']
+  let stoppingEpoch = 0
+  let currentLowInnovationBound: QualifiedLowInnovationBound | undefined
+  let currentLowInnovationScope: OptimizationStoppingScope | undefined
   let newCoordinateEconomicStop: typeof economicStop
   let deferredToFinalists = false
   let calibratedOptimalityGapUpperBound: number | undefined
@@ -295,6 +305,24 @@ export function createOptimizationEngine(deadline: number | (() => number), solv
   const unsupportedKeys = new Set<string>()
   const unresolvedReasons = new Map<string, string>()
   const activeCatalogueSizes = new Set<number>()
+  function shouldStopForQualifiedLowInnovation(catalogue: readonly CandidateEncodingParameters[], measurements: readonly MeasuredCandidate[],
+    sizeLowerBounds: readonly OptimStreamSizeLowerBound[] | undefined,maximumOutputBytesPerSecond:number|undefined): boolean {
+    if (!lowInnovationScope || !lowInnovationEvidence || lastRecommendationPhase !== 'recommendation-search') return false
+    const scope = lowInnovationScope()
+    if (!scope) return false
+    const currentScope: OptimizationStoppingScope = { ...scope, epoch: String(stoppingEpoch),
+      phase: 'recommendation-search', catalogueKeys: catalogue.map(candidateEncodingKey) }
+    const candidate = lowInnovationEvidence(currentScope)
+    const proofs=(sizeLowerBounds??[]).filter(row=>optimStreamSizeLowerBoundExceedsCap(row,maximumOutputBytesPerSecond))
+    const resolved = resolvedOptimizationCoordinateKeys(measurements, proofs, unsupportedKeys)
+    const stopping = decideOptimizationStopping({ catalogueSize: catalogue.length,
+      resolvedCount: currentScope.catalogueKeys.filter(key=>resolved.has(key)).length,
+      searchTimedOut: currentDeadline()<=performance.now(), noProbeFitsRemainingBudget: noProbeFits,
+      economicStop: economicStoppingActivated ? economicStop : undefined, currentScope, qualifiedLowInnovationBound: candidate })
+    currentLowInnovationBound = stopping.reason === 'low-innovation-bound' ? candidate : undefined
+    currentLowInnovationScope = currentLowInnovationBound ? currentScope : undefined
+    return stopping.reason === 'low-innovation-bound'
+  }
   const engine = {
     get unsupportedKeys(): ReadonlySet<string> { return unsupportedKeys },
     get activeCatalogueSizes(): readonly number[] { return [...activeCatalogueSizes].sort((a, b) => a - b) },
@@ -322,7 +350,9 @@ export function createOptimizationEngine(deadline: number | (() => number), solv
         catalogueSize, resolvedCount, searchTimedOut,
         noProbeFitsRemainingBudget: noProbeFits,
         noPredictedFeasibleCoordinate: noSafeProbe,
-        economicStop, calibratedOptimalityGapUpperBound, optimalityGapTolerance,
+        economicStop: economicStoppingActivated ? economicStop : undefined,
+        ...(!lowInnovationScope ? { calibratedOptimalityGapUpperBound, optimalityGapTolerance } : {}),
+        currentScope: currentLowInnovationScope, qualifiedLowInnovationBound: currentLowInnovationBound,
       })
     },
     async nextRound(
@@ -420,6 +450,12 @@ export function createOptimizationEngine(deadline: number | (() => number), solv
       }
       const { catalogue, measurements, attempted, admission, profile, maximumOutputBytesPerSecond,
         nativeBitDepth, signal, ordered, enforceBudget, maximumCandidates, probeWallMs, warmStarts } = options
+      economicStoppingActivated = options.feasibilityPolicy?.activateStopping === true
+      lowInnovationScope = options.lowInnovationScope
+      lowInnovationEvidence = options.lowInnovationEvidence
+      stoppingEpoch = 0
+      currentLowInnovationBound = undefined
+      currentLowInnovationScope = undefined
       const calibrated = options.feasibilityPolicy?.calibration !== undefined
       if (calibrated && (solver.kind !== 'current-adaptive' || ordered || Number.isFinite(currentDeadline()) || enforceBudget ||
         attempted.size || maximumCandidates !== undefined && maximumCandidates !== catalogue.length)) {
@@ -538,6 +574,9 @@ export function createOptimizationEngine(deadline: number | (() => number), solv
               dispatchEstimates:dispatchPoints.map(point=>batchDecisions.get(candidateEncodingKey(point))?.estimateMs)}):false
           if (alternative === 'reselect-probe') {
             if (boundedUnknownObservationAttempted) return []
+            stoppingEpoch++
+            currentLowInnovationBound = undefined
+            currentLowInnovationScope = undefined
             boundedUnknownObservationAttempted = true
             continue
           }
@@ -550,6 +589,8 @@ export function createOptimizationEngine(deadline: number | (() => number), solv
           }
           if (alternative === 'unresolved-action-selection') return []
           if (!alternative || alternative === 'defer-to-finalists') {
+            signal?.throwIfAborted()
+            if (!alternative && shouldStopForQualifiedLowInnovation(catalogue, measurements, options.sizeLowerBounds,maximumOutputBytesPerSecond)) return []
             if (options.refineBeforeProbe && solver.kind === 'anchored-replacement-experimental') {
               // Economic convergence is observational until its shadow
               // evidence has been validated. The caller owns activation.
@@ -573,6 +614,9 @@ export function createOptimizationEngine(deadline: number | (() => number), solv
           }
           signal?.throwIfAborted()
           // A completed alternative action invalidates the previous proposal.
+          stoppingEpoch++
+          currentLowInnovationBound=undefined
+          currentLowInnovationScope=undefined
           noProbeFits = false; noSafeProbe = false; economicStop = undefined
           }
         },
@@ -799,6 +843,9 @@ export function createOptimizationEngine(deadline: number | (() => number), solv
           }
           if(concurrent)options.deviceScheduler!.setScoreCapacity(1)
           if (completed) await options.afterMeasurement?.()
+          stoppingEpoch++
+          currentLowInnovationBound = undefined
+          currentLowInnovationScope = undefined
         },
         onExhausted: options.onExhausted,
       })

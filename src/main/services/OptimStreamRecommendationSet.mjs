@@ -2767,10 +2767,18 @@ export function jointEconomicStopReceipt(economics, sourceBytes) {
 /** Whole-action search status is separate from coordinate exhaustion and
  * export qualification. A supplied panel calibration is diagnostic until
  * independently qualified against the actual adaptive policy. */
-export function jointSearchCompletion({economics, catalogueExhausted, interrupted, economicStop, blockedReason}) {
+export function jointSearchCompletion({economics, catalogueExhausted, interrupted, economicStop, statisticalStop, blockedReason}) {
   const coordinateStatus=catalogueExhausted?'exhausted':'not-exhausted'
   if(blockedReason)return {status:'incomplete',reason:blockedReason,coordinateStatus,optimalityCertified:false}
   if(interrupted)return {status:'incomplete',reason:'operational-boundary',coordinateStatus,optimalityCertified:false}
+  if(statisticalStop?.reason==='low-innovation-bound'&&statisticalStop.shouldStop===true&&
+     statisticalStop.certification==='statistical-evidence-only'&&statisticalStop.optimalityCertified===false){
+    const evidence=statisticalStop.statisticalEvidence
+    if(evidence?.alpha===0.05&&Number.isFinite(evidence.gapIncludingNumericalError)&&evidence.gapIncludingNumericalError>=0&&
+      Number.isFinite(evidence.utilityResolution)&&evidence.gapIncludingNumericalError<=evidence.utilityResolution)
+      return {status:'calibrated-convergence',reason:'qualified-low-innovation-bound',coordinateStatus,
+        statisticalEvidence:evidence,economicEstimate:false,optimalityCertified:false}
+  }
   if(economics?.complete===true&&economics.adequate===true){
     if(economics.reason==='declared-action-domain-exhausted'&&catalogueExhausted)
       return {status:'catalogue-exhausted',reason:economics.reason,coordinateStatus,optimalityCertified:false}
