@@ -3216,12 +3216,14 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         record('failed')
         return ['Sample failed software decode: ' + error.stderr.trim()]
       }
-      if (reviewDirectory) {
+      if (reviewDirectory || modules.options.previewSampleIndex!==undefined) {
         const sampleMetadata = await readProbeMetadata(measurement, modules.ffprobe,
           ['-v', 'error', ...localInput, '-show_format', '-show_streams', '-of', 'json', filePath], requestSignal)
         const sampleAnalysis = modules.parser.parseFFprobeOutput(filePath, sampleMetadata)
         try { modules.verify.verifyPlannedVideo(sampleAnalysis, { optimizationMode: 'transcode', targetCodec }) }
         catch (error) { return [error.message] }
+      }
+      if (reviewDirectory) {
         const before = await lstat(filePath, { bigint: true })
         const identity = await hashOptimStreamSourceIdentity(filePath, before, requestSignal)
         const blockers = await reviewEvent('review-validate-sample', { phase, samplePath: filePath, sha256: identity.sha256 })
@@ -3709,7 +3711,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       }
       if (!await sourceUnchanged()) throw new Error('Source changed during review resumption')
     }
-    if(!sizeAuthorityBlock)progress?.('search-start')
+    if(!sizeAuthorityBlock)progress?.(modules.options.previewSampleIndex!==undefined?'selection-proof':'search-start')
     if(!sizeAuthorityBlock)trace?.('search-start', { searchBudgetMs: searchBudgetMs ?? null, finalistValidationReserveMs: budget.reserveMs, model: metricBasis?.model ?? measurement.VMAF_MODEL_VERSION,
       sourceIdentity, ...(contentSha256 ? { contentSha256 } : {}), measurementScope, qualityAcceptanceEvaluated: !absoluteQualityUnestablished, catalogueSize: catalogue.length, targetCodecs, windows: searchWindows,
       ...(adaptiveQualification ? { adaptiveQualification } : {}),
@@ -3853,6 +3855,57 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       }
       if(!await sourceUnchanged())throw new Error('Source changed before selected execution')
       trace?.('selection-admitted',{candidate:selection.candidateKey,measurementScope,auditMeasurementScope})
+      // Explicit preview is deliberately outside discovery, scoring and
+      // production-output qualification. The same durable admission above
+      // binds the candidate, source, capability, command and frozen windows.
+      if(modules.options.previewSampleIndex!==undefined){
+        const sampleIndex=modules.options.previewSampleIndex
+        const window=selection.auditPlan.windows[sampleIndex]
+        if(!Number.isSafeInteger(sampleIndex)||sampleIndex<0||!window||!modules.PreviewSampleEncoder)
+          throw new Error('Preview requires an admitted frozen audit window and native sample encoder')
+        if(await modules.recheckCapabilities()!==fingerprint)
+          throw new Error('Encoder capability changed before preview rendering')
+        const stage=await createOptimStreamOutputStage(path.dirname(output))
+        const staged=stage.candidatePath(outputExtension)
+        try {
+          const report=await stage.run(async()=>{
+            parentSignal?.throwIfAborted()
+            if(!await sourceUnchanged())throw new Error('Source changed before preview rendering')
+            progress?.('preview-encode')
+            const encoder=new modules.PreviewSampleEncoder(runner)
+            const rendered=await encoder.encode({binary:modules.ffmpeg,candidate:selectedAudit,
+              template:commandFor(selectedAudit),inputPath:sourcePath,window,outputPath:staged,signal:parentSignal})
+            progress?.('preview-decode')
+            const blockers=await validateReviewPlayback(staged,'audit',parentSignal,codecOf(selectedAudit))
+            if(blockers.length)throw new Error('Preview failed software decode: '+blockers.join('; '))
+            const info=await lstat(staged,{bigint:true})
+            if(!info.isFile()||info.size<=0n||info.size>BigInt(Number.MAX_SAFE_INTEGER))
+              throw new Error('Preview is not a nonempty regular sample')
+            const artifact=await hashOptimStreamSourceIdentity(staged,info,parentSignal)
+            parentSignal?.throwIfAborted()
+            if(!await sourceUnchanged())throw new Error('Source changed during preview rendering')
+            // Same exclusive hard-link delivery as selected output, but this
+            // is only a presentation artifact (never a verified full output).
+            await link(staged,output)
+            return {evidenceKind:'selection-preview-v1',sourceIdentity,
+              preview:{status:'decoded-sample',output,outputBytes:Number(info.size),sha256:artifact.sha256,
+                candidateKey:selection.candidateKey,sampleIndex,window,encodingDurationMs:rendered.encodingDurationMs,
+                measurementScope:selection.measurementScope,auditScope:selection.auditScope,
+                auditResponseFingerprint:selection.auditResponseFingerprint,commandFingerprint:selection.commandFingerprint,
+                publicationQualified:false,qualityMeasured:false}}
+          },error=>error instanceof measurement.OptimStreamTerminationError)
+          return report
+        } catch(error) {
+          terminationUnconfirmed ||= error instanceof measurement.OptimStreamTerminationError
+          throw error
+        } finally {
+          if(!terminationUnconfirmed&&!await stage.cleanup()){
+            terminationUnconfirmed=true
+            throw new measurement.OptimStreamTerminationError(new Error('Preview stage ownership cleanup could not be confirmed'))
+          }
+        }
+      }
+
     }
     const auditCache = { saved: 0 }
     const measureFinalist = async (candidate, auditSignal, block) => {
@@ -6627,7 +6680,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
             trace?.(event, { coordinate, ...details })
           }, () => outputStage.run(work, error => error instanceof measurement.OptimStreamTerminationError))
           const encodeScratch = outputStage.directory
-          const staged = path.join(encodeScratch, 'candidate' + outputExtension)
+          const staged = outputStage.candidatePath(outputExtension)
           trace?.('export-candidate-start', { coordinate })
           let sizeLimitBytes, selectedSizeEvidence, qualityRejection
           try {

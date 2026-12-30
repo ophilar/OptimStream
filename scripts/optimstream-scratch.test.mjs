@@ -29,7 +29,7 @@ async function abandonedStage(root, mode) {
     const [root, mode] = process.argv.slice(1)
     const stage = await createOptimStreamOutputStage(root)
     writeSync(1, JSON.stringify(stage.directory))
-    const candidate = path.join(stage.directory, 'candidate.mkv')
+    const candidate = stage.candidatePath('.mkv')
     try {
       await stage.run(async () => {
         await writeFile(candidate, 'synthetic-candidate')
@@ -134,6 +134,22 @@ test('dead owner with unconfirmed work is preserved; confirmed failure may be re
   assert.equal(await exists(confirmed), false)
   assert.equal(await readFile(path.join(crash, 'candidate.mkv'), 'utf8'), 'synthetic-candidate')
   assert.equal(await readFile(path.join(unconfirmed, 'candidate.mkv'), 'utf8'), 'synthetic-candidate')
+})
+
+test('canonical output-stage candidate path survives exclusive preview delivery and permits cleanup', async t => {
+  const root = await fixture(t)
+  const stage = await createOptimStreamOutputStage(root)
+  const candidate = stage.candidatePath('.mp4')
+  const preview = path.join(root, 'review-preview.mp4')
+  assert.equal(candidate, path.join(stage.directory, 'candidate.mp4'))
+  assert.throws(()=>stage.candidatePath('/other.mkv'), /Invalid output stage candidate extension/)
+  await stage.run(async()=>{
+    await writeFile(candidate,'sample artifact bytes')
+    await link(candidate,preview)
+  },()=>false)
+  assert.equal(await stage.cleanup(),true)
+  assert.equal(await exists(stage.directory),false)
+  assert.equal(await readFile(preview,'utf8'),'sample artifact bytes')
 })
 
 test('live owner and copied or absent receipts cannot authorize output staging cleanup', async t => {

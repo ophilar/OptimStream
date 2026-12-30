@@ -163,11 +163,12 @@ function hasOutputDirectoryIdentity(info, identity) {
 }
 // A caller may have placed unrelated data into a staging directory. Only
 // the files created by the actual output/assessment protocols are disposable.
+const outputCandidateNames = new Set(['candidate.mkv', 'candidate.mp4'])
 async function hasOnlyOutputStageArtifacts(directory) {
   const receiptTemporary = /^\.optimstream-stage-owner\.json-[0-9a-f-]{36}$/
   for (const entry of await readdir(directory, { withFileTypes: true })) {
     if (entry.isFile() && (entry.name === outputOwnerReceipt || receiptTemporary.test(entry.name) ||
-        /^candidate\.(?:mkv|mp4)$/.test(entry.name))) continue
+        outputCandidateNames.has(entry.name))) continue
     if (!entry.isDirectory() || !/^output-assessment-[A-Za-z0-9]{6}$/.test(entry.name)) return false
     for (const log of await readdir(path.join(directory, entry.name), { withFileTypes: true })) {
       if (!log.isFile() || !/^(?:window|structural)-\d+\.json$/.test(log.name)) return false
@@ -292,6 +293,11 @@ export async function createOptimStreamOutputStage(outputDirectory) {
   }
   return {
     directory,
+    candidatePath(extension) {
+      const name = 'candidate' + extension
+      if (!outputCandidateNames.has(name)) throw new Error('Invalid output stage candidate extension')
+      return path.join(directory, name)
+    },
     async run(work, isTerminationUnconfirmed) {
       if (active) throw new Error('Output stage media ownership has not been released')
       active = true

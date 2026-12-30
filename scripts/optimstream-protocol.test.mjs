@@ -117,6 +117,16 @@ test('selected execution has a strict producer receipt and rejects incompatible 
   const {calibrationFingerprint,...binding}=calibrated
   const staged={...binding,qualification:'audited-staging-recommendation'}
   assert.deepEqual(productionRequest.parse({...request,selection:staged}).selection,staged)
+  const preview={...request,operation:'preview-selection',selection:staged,sampleIndex:0,timeoutSeconds:300}
+  assert.deepEqual(productionRequest.parse(preview),preview)
+  assert.equal(resolveProductionDiscoverySolver(preview),undefined)
+  for(const invalid of [{...preview,sampleIndex:1},{...preview,sampleIndex:-1},
+    {...preview,sampleIndex:0.5},{...preview,timeoutSeconds:0},{...preview,timeoutSeconds:undefined},
+    {...preview,expectedSourceKey:'b'.repeat(64)},{...preview,outputPath:path.resolve('output.mp4')},
+    {...preview,selection}, {...preview,encodeTimeoutSeconds:300},{...preview,ffmpegArgs:['-y']}])
+    assert.equal(productionRequest.safeParse(invalid).success,false)
+  assert.deepEqual(requestErrorEnvelope.parse({protocolVersion,operation:'preview-selection',
+    error:{kind:'request-failed',message:'Source changed'}}).operation,'preview-selection')
   const removed={...staged,grainPolicy:'remove',encoderPolicy:'software'}
   assert.deepEqual(productionRequest.parse({...request,selection:removed}).selection,removed)
   for(const grainRemoval of [gpuGrainRequest,gpuGrainResolved])

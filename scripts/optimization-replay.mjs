@@ -183,6 +183,7 @@ export async function withPolicy(run, measure = false, localFile = null, replayE
         codec: await vite.ssrLoadModule('/src/main/services/transcoding/OptimizationCodecPolicy.ts'),
         command: await vite.ssrLoadModule('/src/main/services/transcoding/TranscodeCommandFactory.ts'),
         fullFileEncoder: new (await vite.ssrLoadModule('/src/main/services/transcoding/FullFileEncoder.ts')).FfmpegFullFileEncoder(),
+        ...(localFile.previewSampleIndex!==undefined?{ PreviewSampleEncoder: (await vite.ssrLoadModule('/src/main/services/transcoding/MeasuredSampleEncoder.ts')).FfmpegMeasuredSampleEncoder }:{}),
         verify: await vite.ssrLoadModule('/src/main/services/transcoding/VerifyPlannedStreams.ts'),
         cacheEvidence: localFile?.reviewResume ? await vite.ssrLoadModule('/src/main/services/transcoding/MeasuredCacheEvidence.ts') : undefined,
         eligibility: await vite.ssrLoadModule('/src/main/services/transcoding/OptimizationEncoderPolicy.ts'),
@@ -302,7 +303,8 @@ async function main() {
           return
         }
         const { sourcePath, outputPath, protocolVersion: version, ...requestOptions } = request
-        const selection = request.operation==='encode-selection'?request.selection:undefined
+        const preview = request.operation==='preview-selection'
+        const selection = request.operation==='encode-selection'||preview?request.selection:undefined
         const options = selection ? {
           expectedSourceKey:request.expectedSourceKey, ffmpegPath:request.ffmpegPath, ffprobePath:request.ffprobePath,
           measurementVersion:selection.measurementVersion, searchVersion:selection.searchVersion,
@@ -311,6 +313,7 @@ async function main() {
           grainPolicy:selection.grainPolicy, outputContainer:selection.outputContainer, qualityProfile:selection.qualityProfile,
           samplePositions:selection.samplePositions, sampleDurationSeconds:selection.sampleDurationSeconds,
           selectedExecution:selection,
+          ...(preview?{previewSampleIndex:request.sampleIndex}:{}),
           encodeTimeoutSeconds:request.encodeTimeoutSeconds, verificationTimeoutSeconds:request.verificationTimeoutSeconds,
         } : { ...requestOptions, solverKind: resolveProductionDiscoverySolver(request) }
         const onProgress = request.reviewDirectory ? undefined : progress
@@ -337,7 +340,9 @@ async function main() {
         let report
         try {
           report = await withPolicy((policy, measurement, _, modules) => measureLocalVideo(policy, measurement, modules, sourcePath),
-            true, { ...options, encodeTo: outputPath, signal: supervisor?.signal, reviewEvent, onProgress })
+            true, { ...options, encodeTo: outputPath,
+              signal: preview ? AbortSignal.any([AbortSignal.timeout(request.timeoutSeconds*1000),
+                ...(supervisor?[supervisor.signal]:[])]) : supervisor?.signal, reviewEvent, onProgress })
         } catch (error) {
           if (!acknowledgements) throw error
           const kind = error?.name === 'OptimStreamTerminationError' ? 'termination-unconfirmed'
@@ -351,8 +356,10 @@ async function main() {
         }
         if(!selection&&options.solverKind==='anchored-replacement-experimental')
           validateAnchoredDiscoveryReport(report,options.expectedSourceKey)
+        if(preview&&report.preview?.status!=='decoded-sample')
+          throw new Error('Selected preview did not deliver a decoded presentation sample')
         console.log(JSON.stringify({ protocolVersion: version,
-          ...(request.reviewDirectory?{operation:'review'}:selection?{operation:'encode-selection'}:{}), report }))
+          ...(request.reviewDirectory?{operation:'review'}:preview?{operation:'preview-selection'}:selection?{operation:'encode-selection'}:{}), report }))
         process.exitCode = optimizationResultExitCode(report)
       } finally {
         reviewAcknowledgements?.close()
@@ -388,6 +395,7 @@ async function main() {
 
 /** A complete keep-original verdict is successful; incomplete evidence is not. */
 export function optimizationResultExitCode(result) {
+  if(result.evidenceKind==='selection-preview-v1') return result.preview?.status==='decoded-sample'?0:2
   if(result.evidenceKind==='sample-to-full-quality-shadow-v1')return result.status==='shadow-evaluated'?0:2
   if(result.evidenceKind==='bounded-context-study')return result.partial?2:0
   if (result.evidenceKind === 'matched-recorded-search-comparison') return result.comparisonComplete ? 0 : 2

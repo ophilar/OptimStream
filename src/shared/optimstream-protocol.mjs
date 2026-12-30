@@ -153,15 +153,13 @@ export const qualifiedPanelSealedEvidence = z.strictObject({
     new Set(receipts.map(receipt=>receipt.candidateKey)).size!==receipts.length)
     ctx.addIssue({code:'custom',message:'Sealed panel receipts must be distinct audited staging selections for one source'})
 })
-export const encodeSelectionRequest = z.strictObject({
-  protocolVersion: z.literal(protocolVersion), operation: z.literal('encode-selection'),
+const selectedMediaRequest = {
+  protocolVersion: z.literal(protocolVersion),
   sourcePath: absoluteLocalPath, outputPath: absoluteLocalPath, expectedSourceKey: digest,
   selection: selectionReceipt,
-  encodeTimeoutSeconds: exportBudgetSeconds,
-  verificationTimeoutSeconds: exportBudgetSeconds,
-  ffmpegPath: ffmpegTool.optional(),
-  ffprobePath: ffprobeTool.optional(),
-}).superRefine((request,ctx)=>{
+  ffmpegPath: ffmpegTool.optional(), ffprobePath: ffprobeTool.optional(),
+}
+function validateSelectedMediaRequest(request,ctx) {
   if(request.selection.qualification==='independently-measured-relative-recommendation')
     ctx.addIssue({code:'custom',message:'Selected production execution requires an audited staging or calibrated full-file receipt'})
   if(request.expectedSourceKey!==request.selection.sourceKey)
@@ -171,6 +169,23 @@ export const encodeSelectionRequest = z.strictObject({
   if(request.selection.gpuId&&request.selection.encoderPolicy!=='hardware')
     ctx.addIssue({code:'custom',message:'Selected GPU requires hardware encoder policy'})
   mediaToolsPaired(request, ctx)
+}
+export const encodeSelectionRequest = z.strictObject({
+  ...selectedMediaRequest, operation: z.literal('encode-selection'),
+  encodeTimeoutSeconds: exportBudgetSeconds,
+  verificationTimeoutSeconds: exportBudgetSeconds,
+}).superRefine((request,ctx)=>{
+  validateSelectedMediaRequest(request, ctx)
+})
+/** A caller explicitly requests one presentation-only sample from the frozen
+ * audit plan. It never issues quality, selection or publication authority. */
+export const previewSelectionRequest = z.strictObject({
+  ...selectedMediaRequest, operation: z.literal('preview-selection'),
+  sampleIndex: z.number().int().nonnegative(), timeoutSeconds: z.number().int().min(1).max(86400),
+}).superRefine((request,ctx)=>{
+  validateSelectedMediaRequest(request, ctx)
+  if(request.sampleIndex>=request.selection.auditPlan.windows.length)
+    ctx.addIssue({code:'custom',message:'Preview index is outside the frozen audit plan'})
 })
 export const capabilitiesRequest = z.strictObject({
   protocolVersion: z.literal(protocolVersion),
@@ -179,7 +194,7 @@ export const capabilitiesRequest = z.strictObject({
   ffmpegPath: ffmpegTool.optional(),
   ffprobePath: ffprobeTool.optional(),
 }).superRefine(mediaToolsPaired)
-export const productionRequest = z.union([optimizeRequest, verifyOutputRequest, identifySourceRequest, encodeSelectionRequest, capabilitiesRequest])
+export const productionRequest = z.union([optimizeRequest, verifyOutputRequest, identifySourceRequest, encodeSelectionRequest, previewSelectionRequest, capabilitiesRequest])
 
 /** All production discovery, including ordinary review, uses the canonical anchored engine. */
 export function resolveProductionDiscoverySolver(request) {
@@ -192,7 +207,7 @@ export function resolveProductionDiscoverySolver(request) {
  * use "request" because their claimed operation is not authoritative. */
 export const requestErrorEnvelope = z.strictObject({
   protocolVersion: z.literal(protocolVersion),
-  operation: z.enum(['request', 'identify-source', 'capabilities', 'discover', 'review', 'encode', 'encode-selection', 'verify-output']),
+  operation: z.enum(['request', 'identify-source', 'capabilities', 'discover', 'review', 'encode', 'encode-selection', 'preview-selection', 'verify-output']),
   error: z.strictObject({
     kind: z.enum(['invalid-request', 'request-failed', 'verification-failed', 'review-failed', 'quality-regression', 'cancelled', 'termination-unconfirmed']),
     message: z.string().min(1),
