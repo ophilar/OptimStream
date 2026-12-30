@@ -12,6 +12,8 @@ export interface PacketByteRecord {
   sideData?: Record<string, string>[]
 }
 
+const packetTickFields = [['pts', 'ptsTicks'], ['dts', 'dtsTicks'], ['duration', 'durationTicks']] as const
+
 export function parsePacketByteLine(line: string, includeSideData = false): PacketByteRecord | null {
   const normalizedLine = line.trim()
   if (!normalizedLine) return null
@@ -22,16 +24,17 @@ export function parsePacketByteLine(line: string, includeSideData = false): Pack
   const sideData: Record<string, string>[] | undefined = includeSideData ? [] : undefined
   let insideSideData = false
   let side: Record<string, string> | undefined
-  for (const field of fields.slice(1)) {
+  for (let i = 1; i < fields.length; i++) {
+    const field = fields[i]
     if (!field) continue
-    if (!field.includes('=') && (field === 'side_data' || field.startsWith('side_data_'))) {
+    const separator = field.indexOf('=')
+    if (separator < 0 && (field === 'side_data' || field.startsWith('side_data_'))) {
       insideSideData = true
       if(sideData){side = Object.create(null) as Record<string, string>;sideData.push(side)}
       continue
     }
     if(insideSideData&&!sideData&&!field.startsWith('data_hash='))continue
-    if (!field.includes('=')) throw new Error(`Invalid FFprobe packet field '${field}': ${normalizedLine}`)
-    const separator = field.indexOf('=')
+    if (separator < 0) throw new Error(`Invalid FFprobe packet field '${field}': ${normalizedLine}`)
     const key = field.slice(0, separator)
     const value = field.slice(separator + 1)
     // FFprobe emits the packet's data_hash after nested side-data fields.
@@ -61,7 +64,7 @@ export function parsePacketByteLine(line: string, includeSideData = false): Pack
   if(sideData?.length)timing.sideData=sideData
   const dataHash = packetFields.get('data_hash')
   if (dataHash && /^SHA256:[a-f0-9]{64}$/i.test(dataHash)) timing.dataHash = dataHash.slice(7).toLowerCase()
-  for (const [field, property] of [['pts', 'ptsTicks'], ['dts', 'dtsTicks'], ['duration', 'durationTicks']] as const) {
+  for (const [field, property] of packetTickFields) {
     const value = packetFields.get(field)?.trim()
     if (value === undefined || value === '' || value === 'N/A') continue
     const ticks = Number(value)
@@ -208,17 +211,19 @@ export interface OrderedRetainedPacketIdentity extends OrderedPacketPayloadIdent
 
 // AC3 (not E-AC3): validate one complete frame per packet before reading bsmod.
 // FFmpeg n9.1 ac3_parser.c / aac_ac3_parser.c map bsmod 7 with >1 channel to karaoke.
+const ac3Bitrates = [32,40,48,56,64,80,96,112,128,160,192,224,256,320,384,448,512,576,640] as const
+const ac3Channels = [2,1,2,3,3,4,4,5] as const
+
 function ac3FrameServiceType(header:string,bytes:number|null):number|undefined{
   if(!/^[a-f0-9]{16}$/i.test(header))return undefined
   const b=Buffer.from(header,'hex'),fscod=b[4]>>6,frmsizecod=b[4]&63,bsid=b[5]>>3
-  const rates=[32,40,48,56,64,80,96,112,128,160,192,224,256,320,384,448,512,576,640]
   if(b[0]!==11||b[1]!==119||fscod===3||frmsizecod>=38||bsid>10)return undefined
-  const bitrate=rates[frmsizecod>>1]
+  const bitrate=ac3Bitrates[frmsizecod>>1]
   const words=fscod===0?2*bitrate:fscod===1?Math.floor(320*bitrate/147)+(frmsizecod&1):3*bitrate
   if(bytes!==2*words)return undefined
   const bsmod=b[5]&7,acmod=b[6]>>5
   const lfePosition=3+(acmod&1&&acmod!==1?2:0)+(acmod&4?2:0)+(acmod===2?2:0)
-  const channels=[2,1,2,3,3,4,4,5][acmod]+((b[6]>>(7-lfePosition))&1)
+  const channels=ac3Channels[acmod]+((b[6]>>(7-lfePosition))&1)
   return bsmod===7&&channels>1?8:bsmod
 }
 
