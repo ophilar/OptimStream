@@ -337,13 +337,13 @@ function candidateEncodingIndex(points: readonly CandidateEncodingParameters[], 
   return index
 }
 
-function encode(file: PersistedObservationFile): Buffer {
-  return Buffer.from(JSON.stringify(file) + '\n', 'utf8')
-}
-
 function trimToBounds(identity: string, input: readonly OptimStreamObservation[], maxEntries: number, maxBytes: number): OptimStreamObservation[] {
-  const observations = [...input].slice(-maxEntries)
-  while (observations.length && encode({ version: OPTIM_STREAM_OBSERVATION_STORE_VERSION, identity, observations }).byteLength > maxBytes) observations.shift()
+  const observations = input.slice(-maxEntries)
+  if (maxBytes !== Infinity) {
+    while (observations.length && Buffer.byteLength(JSON.stringify({
+      version: OPTIM_STREAM_OBSERVATION_STORE_VERSION, identity, observations,
+    }) + '\n', 'utf8') > maxBytes) observations.shift()
+  }
   return observations
 }
 
@@ -398,7 +398,7 @@ export function createOptimStreamObservationStore(directory: string, options: Op
           if (db.prepare('SELECT 1 FROM imported_observation_profiles WHERE filename = ?').get(filename)) return
           if (tables.has('observations')) {
             const rows = previous.prepare<[], { identity: string; candidate_key: string; payload: string }>(
-              'SELECT identity,candidate_key,payload FROM observations ORDER BY seq').all()
+              'SELECT identity,candidate_key,payload FROM observations ORDER BY seq').iterate()
             const insert = db.prepare('INSERT OR IGNORE INTO observations (identity,candidate_key,payload) VALUES (?,?,?)')
             const archive = db.prepare('INSERT INTO archived_observations (identity,candidate_key,payload,reason) VALUES (?,?,?,?)')
             for (const row of rows) {
@@ -411,13 +411,13 @@ export function createOptimStreamObservationStore(directory: string, options: Op
           }
           if (tables.has('archived_observations')) {
             const rows = previous.prepare<[], { identity: string; candidate_key: string; payload: string; reason: string }>(
-              'SELECT identity,candidate_key,payload,reason FROM archived_observations').all()
+              'SELECT identity,candidate_key,payload,reason FROM archived_observations').iterate()
             const archive = db.prepare('INSERT INTO archived_observations (identity,candidate_key,payload,reason) VALUES (?,?,?,?)')
             for (const row of rows) archive.run(row.identity,row.candidate_key,row.payload,row.reason)
           }
           if (tables.has('size_rejections')) {
             const rows = previous.prepare<[], IndexedSizeRejection>(
-              'SELECT identity,candidate_key,timing_mode,compatibility,source_sha256,source_rate,payload FROM size_rejections').all()
+              'SELECT identity,candidate_key,timing_mode,compatibility,source_sha256,source_rate,payload FROM size_rejections').iterate()
             const insert = db.prepare('INSERT OR IGNORE INTO size_rejections VALUES (?,?,?,?,?,?,?)')
             for (const row of rows) {
               decodeIndexedSizeRejection(row)
@@ -561,12 +561,14 @@ export function createOptimStreamObservationStore(directory: string, options: Op
   const select = (db: Database.Database, identity: string): OptimStreamObservation[] => {
     const rows = db.prepare<[string], { payload: string }>(
       'SELECT payload FROM observations WHERE identity = ? ORDER BY seq',
-    ).all(identity)
-    return rows.map(row => {
+    ).iterate(identity)
+    const observations: OptimStreamObservation[] = []
+    for (const row of rows) {
       const observation: unknown = JSON.parse(row.payload)
       if (!validateObservation(observation)) throw new Error('Invalid stored OptimStream observation')
-      return observation
-    })
+      observations.push(observation)
+    }
+    return observations
   }
 
   const readPrevious = async (identity: string): Promise<OptimStreamObservation[]> => {
@@ -1326,8 +1328,10 @@ export function createOptimStreamObservationStore(directory: string, options: Op
     const identity=optimStreamMeasurementKey(['ordinary-tuning-forecast-dispatch-v1',runIdentity,forecast.id,sourceKey,forecast.scope,forecast.coordinate,forecast.commandFingerprint])
     const row:TuningForecastDispatch={...input,identity,kind:'tuning-forecast-dispatch',preexistingSlots:0}
     const key=observationKey({candidate:forecast.coordinate,commandFingerprint:forecast.commandFingerprint,timingMode:forecast.timingMode})
-    await recordTransitionReceipt(scope,row,undefined,(db,retained)=>({...row,preexistingSlots:retained?.preexistingSlots??
-      plannedSlots.filter(s=>db.prepare('SELECT 1 FROM observations WHERE identity=? AND candidate_key=?').get(s.scope,key)).length}))
+    await recordTransitionReceipt(scope,row,undefined,(db,retained)=>{
+      const lookup=db.prepare('SELECT 1 FROM observations WHERE identity=? AND candidate_key=?')
+      return {...row,preexistingSlots:retained?.preexistingSlots??plannedSlots.filter(s=>lookup.get(s.scope,key)).length}
+    })
     return identity
   }
   type ExactTuningPanel={forecast:Pick<TuningForecast,'scope'|'coordinate'|'commandFingerprint'|'metricBasis'|'timingMode'|'windows'>;

@@ -696,6 +696,20 @@ describe('OptimStreamObservationStore', () => {
     await store.upsert(identity, second)
     expect((await store.read(identity))?.map(item => item.candidate.quality)).toEqual([20])
   })
+  it('retains the exact UTF-8 suffix at the configured byte boundary', async () => {
+    const rows = Array.from({ length: 4 }, (_, index) => ({ ...observation,
+      candidate: { ...candidate, quality: 18 + index, gpuId: 'gpu-測定' } }))
+    const suffix = rows.slice(-3)
+    const size = Buffer.byteLength(JSON.stringify({ version: 1, identity, observations: suffix }) + '\n', 'utf8')
+    for (const [maximum, expected] of [[size, suffix], [size - 1, rows.slice(-2)]] as const) {
+      const directory = await mkdtemp(path.join(os.tmpdir(), 'optimstream-byte-boundary-'))
+      const store = createOptimStreamObservationStore(directory, { maxBytes: maximum })
+      await store.upsertMany(identity, rows)
+      expect(await store.read(identity)).toEqual(expected)
+      expect(await createOptimStreamObservationStore(directory).read(identity)).toEqual(expected)
+    }
+  })
+
   it('does not overwrite a current observation when importing a stale prior', async () => {
     const directory = await mkdtemp(path.join(os.tmpdir(), 'optimstream-import-'))
     const store = createOptimStreamObservationStore(directory)
