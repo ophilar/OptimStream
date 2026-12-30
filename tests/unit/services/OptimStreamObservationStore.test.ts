@@ -317,6 +317,24 @@ describe('OptimStreamObservationStore', () => {
       .toMatchObject({vmafMean:97,vmafP5:94,cambiMean:2})
   })
 
+  it('prices untouched tuning windows once without changing observed-slot accounting', async () => {
+    const {createTuningWindowPricing}=await import('../../../scripts/optimization-measure-synthetic.mjs')
+    const slots=[4,1,7],durations=[1.001,2.003,3.007]
+    const pricing=createTuningWindowPricing(slots,durations)
+    expect(pricing.remainingSeconds(undefined)).toBe(durations.reduce((sum,duration)=>sum+duration,0))
+    expect(pricing.nextWindowSeconds(undefined)).toBe(durations[0])
+    for(let mask=0;mask<(1<<slots.length);mask++){
+      const observed=new Map(slots.filter((_,index)=>mask&(1<<index)).map(slot=>[slot,{}]))
+      expect(pricing.remainingSeconds(observed)).toBe(durations.reduce((sum,duration,index)=>sum+(observed.has(slots[index])?0:duration),0))
+      const nextIndex=slots.findIndex(slot=>!observed.has(slot))
+      expect(pricing.nextWindowSeconds(observed)).toBe(nextIndex<0?undefined:durations[nextIndex])
+    }
+    expect(createTuningWindowPricing([],durations).nextWindowSeconds(undefined)).toBeUndefined()
+    const unpriced=createTuningWindowPricing(slots,undefined)
+    expect(unpriced.remainingSeconds(undefined)).toBeUndefined()
+    expect(unpriced.nextWindowSeconds(undefined)).toBeUndefined()
+  })
+
   it('publishes strict pathless tuning windows exactly once without admitting them as full or audit observations', async () => {
     const directory = await mkdtemp(path.join(os.tmpdir(), 'optimstream-tuning-window-'))
     const command = ['-c:v','hevc_nvenc']

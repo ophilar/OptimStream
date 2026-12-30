@@ -1488,6 +1488,22 @@ export function scaleRemainingTuningCost(costMs, measuredSeconds, fullPanelSecon
   if(!Number.isFinite(costMs)||costMs<=0||!Number.isFinite(measuredSeconds)||measuredSeconds<=0||!Number.isFinite(fullPanelSeconds)||fullPanelSeconds<measuredSeconds)return undefined
   return costMs/measuredSeconds*fullPanelSeconds
 }
+/** Price untouched tuning panels once; observed candidates retain ordered slot accounting. */
+export function createTuningWindowPricing(slots,durations){
+  if(!durations)return {remainingSeconds:()=>undefined,nextWindowSeconds:()=>undefined}
+  const untouchedPanelSeconds=durations.reduce((sum,duration)=>sum+duration,0)
+  return {
+    remainingSeconds(present){
+      if(!present?.size)return untouchedPanelSeconds
+      return durations.reduce((sum,duration,index)=>sum+(present.has(slots[index])?0:duration),0)
+    },
+    nextWindowSeconds(present){
+      if(!present?.size)return slots.length?durations[0]:undefined
+      const index=slots.findIndex(slot=>!present.has(slot))
+      return index<0?undefined:durations[index]
+    }
+  }
+}
 /** Trace each export stage separately, without permitting publication after cancellation. */
 /** Exercise the actual atomic no-overwrite delivery operation before an encode.
  * Do not substitute a copy that exposes an incompletely written destination. */
@@ -3427,7 +3443,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       !referenceRun&&!experimentalMeasurement&&!modules.options.captureContextEvidence&&!modules.options.compareSolvers
       ?optimStreamMeasurementKey(['ordinary-tuning-forecast-diagnostic-v1',sizeRejectionSource.compatibility,policy.MEASUREMENT_VERSION,measurementFingerprint,timingMode]):undefined
     const windowCosts=new Map(), censoredWindowCosts=new Map()
-    let costCatalogueIndex, costWindowDurations
+    let costCatalogueIndex, costWindowDurations, costWindowPricing
     const screeningEnabled=strictWindowCosts&&Boolean(samplingPlanKey)&&costWindowSlots.length>1&&contentSampling?.probabilitySampling===true&&stagingDiscovery&&!selection
     const screeningProbabilities=screeningEnabled?contentSampling.strata.map(row=>row.inclusionProbability):undefined
     const screeningBound=receipt=>{
@@ -3463,11 +3479,8 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       }},
       *rightCensoredObservations(){for(const [key,state] of censoredWindowCosts)for(const row of state.rows.values())
         if(!windowCosts.get(key)?.windows.has(row.binding.slot))yield {point:state.point,elapsedMs:row.elapsedMs,durationSeconds:row.binding.sampledDurationSeconds,receiptIdentity:row.receiptIdentity}},
-      remainingSeconds(key){const present=windowCosts.get(key)?.windows
-        return costWindowDurations?.reduce((sum,duration,index)=>sum+(present?.has(costWindowSlots[index])?0:duration),0)},
-      nextWindowSeconds(key){const present=windowCosts.get(key)?.windows
-        const index=costWindowSlots.findIndex(slot=>!present?.has(slot))
-        return index<0?undefined:costWindowDurations?.[index]},
+      remainingSeconds(key){return costWindowPricing?.remainingSeconds(windowCosts.get(key)?.windows)},
+      nextWindowSeconds(key){return costWindowPricing?.nextWindowSeconds(windowCosts.get(key)?.windows)},
       isPending(key){const state=windowCosts.get(key);return Boolean(state?.windows.size&&!state.settled)},
       ...(screeningEnabled?{screening:{gates:selectedPanelGates,windowSeconds:()=>costWindowDurations?.[0],*observations(){
         for(const state of windowCosts.values()){
@@ -5256,7 +5269,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     // needs a distinct full-panel projection in the same actual timing units.
     const strictWindowFullPanelMs=(key,dispatchMs)=>{
       if(!costWindowDurations)return undefined
-      const total=costWindowDurations.reduce((sum,duration)=>sum+duration,0)
+      const total=costWindowPricing.remainingSeconds(undefined)
       const remaining=tuningWindowCosts.remainingSeconds(key)
       if(Number.isFinite(dispatchMs)&&dispatchMs>0&&remaining>0)return scaleRemainingTuningCost(dispatchMs,remaining,total)
       const rows=[...(windowCosts.get(key)?.windows.values()??[])]
@@ -5270,7 +5283,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       const key=policy.candidateEncodingKey(action.candidate)
       const timings=qualificationReceipts.completedTimings().filter(r=>policy.candidateDeviceKey(r.candidate)===policy.candidateDeviceKey(action.candidate))
       const rates=timings.map(r=>r.elapsedMs/1000/r.candidate.sampledDurationSeconds).filter(v=>Number.isFinite(v)&&v>0).sort((a,b)=>a-b)
-      const strictMs=strictWindowFullPanelMs(key),strictDuration=costWindowDurations?.reduce((sum,duration)=>sum+duration,0)
+      const strictMs=strictWindowFullPanelMs(key),strictDuration=costWindowPricing?.remainingSeconds(undefined)
       const rate=rates.length?rates[Math.floor(rates.length/2)]:Number.isFinite(strictMs)&&strictDuration>0?strictMs/1000/strictDuration:(action.probeMs??probeWallMsByCandidate.get(key))/1000/action.candidate.sampledDurationSeconds
       return rate*action.window.durationSeconds
     }
@@ -5408,6 +5421,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       if(!await sourceUnchanged())throw new Error('Source changed during tuning window hydration')
       costCatalogueIndex=policy.indexActiveOptimStreamSearchCatalogue(catalogue)
       costWindowDurations=sourcePreparation.samples.map(row=>row.source.durationSeconds)
+      costWindowPricing=createTuningWindowPricing(costWindowSlots,costWindowDurations)
       const authority=createTuningWindowReceiptAuthority({sourceKey,windows:searchWindows,slots:costWindowSlots,scopeForWindows,timingMode,
         observationStore:modules.observationStore,sourceUnchanged,...(screeningEnabled?{screeningBound}:{})})
       const resolvePoint=key=>{const position=costCatalogueIndex.exactPositions(key)[0];return position===undefined?undefined:catalogue[position]}
