@@ -1,6 +1,7 @@
 import type { GaussianUtilityAxis } from '@fluxcommon/optimization'
 
 export function projectedContainerBytes(videoRate:number,retainedRate:number,durationSeconds:number):number
+export function projectedSavingsPossible(bytes:number,sourceBytes:number):boolean
 export interface RecommendationPoint {
   key: string
   mean: number

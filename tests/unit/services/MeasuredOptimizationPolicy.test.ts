@@ -1001,6 +1001,23 @@ describe('selectMeasuredCandidate', () => {
     expect(SPACE_SAVER_MINIMUM_SAVINGS_FRACTION).toBe(.1)
   })
 
+  it('requires rounded whole-container savings before admitting a high anchor', () => {
+    const basis = { model: 'vmaf_v1.0.16_3d0h', domain: 'sdr', vmafMaximum: 100,
+      qualityContract: 'uncalibrated', colorEvidence: 'embedded', rangeEvidence: 'embedded' } as const
+    const high = candidate({metricBasis:basis,vmafMean:98,vmafP5:96,outputBytes:1,sampledDurationSeconds:1,
+      stratifiedPanelEvidence:{target:'declared-finite-panel',statisticalCoverage:false,estimatedPopulationSeconds:10,
+        videoBytesPerSecond:79.99,encodeSecondsPerSampleSecond:.2,vmafMean:98,vmafP5:96,
+        structural:{vmafMean:98,vmafP5:96}} as never})
+    const projection={sourceBytes:1000,durationSeconds:10,retainedBytesPerSecond:20}
+    expect(optimStreamRecommendationTier(high,'balanced',100,projection)).toBeUndefined()
+    const oneByteSavings={...high,stratifiedPanelEvidence:{...high.stratifiedPanelEvidence!,videoBytesPerSecond:79.9} as never}
+    expect(optimStreamRecommendationTier(oneByteSavings,'balanced',100,projection)).toBe('high')
+    const noSavings={...high,stratifiedPanelEvidence:{...high.stratifiedPanelEvidence!,videoBytesPerSecond:80,
+      target:'declared-finite-panel',statisticalCoverage:false,estimatedPopulationSeconds:10,encodeSecondsPerSampleSecond:.2,
+      vmafMean:98,vmafP5:96,structural:{vmafMean:98,vmafP5:96}} as never}
+    expect(optimStreamRecommendationTier(noSavings,'balanced',100,projection)).toBeUndefined()
+  })
+
   it('builds candidates only for the explicitly selected encoder policy', () => {
     expect(buildCandidateLadder('hevc', 'software').every(item => item.encoder === 'x265')).toBe(true)
     expect(buildCandidateLadder('hevc', 'hardware', 'nvenc_h265').every(item => item.encoder === 'nvenc_h265')).toBe(true)

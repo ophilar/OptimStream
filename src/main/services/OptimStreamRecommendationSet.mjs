@@ -304,7 +304,7 @@ function meetsPrimaryQualityValues(mean,p5,gate) {
  * separately; the cap itself is not the normalization denominator. */
 export const projectedContainerBytes=(videoRate,retainedRate,durationSeconds)=>(videoRate+retainedRate)*durationSeconds
 const validProjectedBytes=bytes=>Number.isFinite(bytes)&&bytes>0
-const projectedSavingsPossible=(bytes,sourceBytes)=>validProjectedBytes(bytes)&&Math.round(bytes)<sourceBytes
+export const projectedSavingsPossible=(bytes,sourceBytes)=>validProjectedBytes(bytes)&&Math.round(bytes)<sourceBytes
 
 export function measuredRecommendationPoints(measurements, { sourceBytes, durationSeconds, retainedBytesPerSecond,
   maximumVideoRate, candidateKey, comparable, effortReference, includeEffort = true, qualityBasis = 'primary-reference',

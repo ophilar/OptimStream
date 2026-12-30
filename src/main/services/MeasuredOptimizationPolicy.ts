@@ -18,7 +18,7 @@ import { normalizeVideoCodec } from './MediaNormalizer'
 import { OPTIMIZATION_QUALITY_PROFILES, OPTIMIZATION_QUALITY_PROFILE_LABELS, type OptimizationQualityProfile } from '../../shared/optimizationQualityProfiles'
 import { projectMeasuredOutputBytes } from './OptimizationSavingsService'
 import { candidateDeviceKey, candidateFamilyKey, candidateEncodingKey } from './transcoding/OptimStreamSourceIdentity.mjs'
-import { meetsPrimaryQualityGate, recommendationQuality, recommendationVideoRate, projectedContainerBytes } from './OptimStreamRecommendationSet.mjs'
+import { meetsPrimaryQualityGate, recommendationQuality, recommendationVideoRate, projectedContainerBytes, projectedSavingsPossible } from './OptimStreamRecommendationSet.mjs'
 export { candidateDeviceKey, candidateFamilyKey, candidateEncodingKey } from './transcoding/OptimStreamSourceIdentity.mjs'
 
 export { isOptimizationMetricBasis, sameOptimizationMetricContract } from './OptimizationMetricBasis'
@@ -1738,7 +1738,8 @@ export interface RecommendationContainerProjection {
 export type OptimStreamRecommendationTier = 'high' | 'space-saver'
 export function optimStreamRecommendationTier(candidate: MeasuredCandidate, profile: OptimizationQualityProfile,
   maximumOutputBytesPerSecond: number, projection?: RecommendationContainerProjection, tuning?: MeasuredCandidate): OptimStreamRecommendationTier | undefined {
-  const high = (row: MeasuredCandidate) => isEligibleOptimStreamRecommendation(row, optimStreamRecommendationQualityProfile(profile), maximumOutputBytesPerSecond)
+  const high = (row: MeasuredCandidate) => isEligibleOptimStreamRecommendation(row, optimStreamRecommendationQualityProfile(profile), maximumOutputBytesPerSecond) &&
+    (!projection || projectedSavingsPossible(projectedContainerBytes(recommendationVideoRate(row),projection.retainedBytesPerSecond,projection.durationSeconds),projection.sourceBytes))
   if(tuning&&(candidateEncodingKey(candidate)!==candidateEncodingKey(tuning)||!sameOptimizationMetricContract(candidate.metricBasis,tuning.metricBasis)))return undefined
   if (high(candidate) && (!tuning || high(tuning))) return 'high'
   if (!projection) return undefined
