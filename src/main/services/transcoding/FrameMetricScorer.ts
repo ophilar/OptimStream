@@ -175,7 +175,10 @@ export class FfmpegFrameMetricScorer implements FrameMetricScorer {
         await fs.rmdir(metricDirectory)
       }
     }
-    return Promise.all(requests.map(async ({ metric }, i) => {
+    // Scoring is already complete; retain only the result vectors while reading
+    // one full receipt at a time instead of overlapping full JSON buffers.
+    const results: { vmafScores: number[]; cambiScores: number[] }[] = []
+    for (const [i, { metric }] of requests.entries()) {
       const log = JSON.parse(await fs.readFile(absoluteLogPaths[i], 'utf8')) as {
         pooled_metrics: Record<string, { mean: number }>
         frames: Array<{ metrics: Record<string, number> }>
@@ -196,8 +199,15 @@ export class FfmpegFrameMetricScorer implements FrameMetricScorer {
         throw new Error('VMAF/CAMBI measurements are incomplete')
       }
       if (!Array.isArray(log.frames)) throw new Error('VMAF frame receipt is malformed')
-      return { vmafScores: log.frames.map(frame => frame.metrics.vmaf), cambiScores: log.frames.map(frame => frame.metrics[banding]) }
-    }))
+      const vmafScores = new Array<number>(log.frames.length), cambiScores = new Array<number>(log.frames.length)
+      for (let index = 0; index < log.frames.length; index++) {
+        const metrics = log.frames[index].metrics
+        vmafScores[index] = metrics.vmaf
+        cambiScores[index] = metrics[banding]
+      }
+      results.push({ vmafScores, cambiScores })
+    }
+    return results
   }
 }
 

@@ -195,6 +195,13 @@ it.skipIf(process.env.TOTALITY_FFMPEG_SMOKE !== '1')('matches independent primar
     ])
     expect(together).toEqual(separate)
     expect(together.every(scores => scores.vmafScores.length === 4 && scores.cambiScores.length === 4)).toBe(true)
+    for (const [index, name] of ['shared-primary.json', 'shared-structural.json'].entries()) {
+      const receipt = JSON.parse(await readFile(resolve(directory, name), 'utf8'))
+      const cambiKeys = Object.keys(receipt.pooled_metrics).filter(key => key.startsWith('cambi'))
+      expect(cambiKeys).toHaveLength(1)
+      expect(together[index]).toEqual({ vmafScores: receipt.frames.map((row: { metrics: Record<string, number> }) => row.metrics.vmaf),
+        cambiScores: receipt.frames.map((row: { metrics: Record<string, number> }) => row.metrics[cambiKeys[0]]) })
+    }
     // Reuse the actual native score vector to test the ordinary service's frame-count gate.
     const service = new MeasuredOptimizationService({ getFFmpegPath: () => 'ffmpeg' }, runner)
     const validator = service as unknown as {
