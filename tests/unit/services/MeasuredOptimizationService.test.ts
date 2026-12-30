@@ -1052,53 +1052,6 @@ it('refuses incomplete or non-finite timestamp evidence even when declared frame
   expect(() => verifySampleFrameAlignment(source, { ...source, timestampPrecisionSeconds: Number.NaN })).toThrow(/timestamp evidence/)
 })
 
-it('checks AV1 branch sequencing with injected decoder and score receipts (unit fixtures only)', async () => {
-  // Fabricated AV1 protocol receipts cover branch ordering and input flags; these are not native scoring or decoder qualification.
-  const directory = await mkdtemp(resolve(tmpdir(), 'optimstream-grain-vmaf-'))
-  const video = { ...measuredVideo }
-  const run = vi.fn(async (_binary: string, _args: string[]) => [0, 1].map(frame =>
-    [`frame:${frame} pts:${frame}`, 'lavfi.psnr.mse.y=4', 'lavfi.psnr.mse.u=0', 'lavfi.psnr.mse.v=1'].join('\n')).join('\n'))
-  const service = new MeasuredOptimizationService({ getFFmpegPath: () => 'ffmpeg' }, { run })
-  const internal = service as unknown as {
-    getFilterListing: () => Promise<string>
-    inspectWindow: (...args: unknown[]) => Promise<typeof video>
-    measureFrameMetrics: (...args: unknown[]) => Promise<{ vmafScores: number[]; cambiScores: number[] }>
-  }
-  vi.spyOn(internal, 'getFilterListing').mockResolvedValue(' ... libvmaf VV->V\n T.. vaguedenoiser V->V\n ... psnr VV->V\n ... metadata V->V')
-  const inspect = vi.spyOn(internal, 'inspectWindow').mockResolvedValueOnce(video).mockResolvedValueOnce(video)
-    .mockResolvedValueOnce({ ...video, grainObservation: { frameChecksums: ['AABBCCDD', '11223344'], observedAv1GrainSideDataRecords: 0 } } as typeof video)
-    .mockResolvedValueOnce({ ...video, grainObservation: { frameChecksums: ['AABBCCDD', '44332211'], observedAv1GrainSideDataRecords: 2 } } as typeof video)
-    .mockResolvedValueOnce(video)
-  const score = vi.spyOn(internal, 'measureFrameMetrics').mockResolvedValueOnce({ vmafScores: [90, 92], cambiScores: [1, 2] })
-    .mockResolvedValueOnce({ vmafScores: [91, 93], cambiScores: [1, 2] })
-    .mockResolvedValueOnce({ vmafScores: [94, 96], cambiScores: [1, 2] })
-    .mockResolvedValueOnce({ vmafScores: [98, 100], cambiScores: [1, 2] })
-  try {
-    const result = await service.compareGrainVmaf('ffmpeg', 'source.mkv', 'av1.mkv', directory, 2)
-    expect(result).toMatchObject({ acceptanceEvaluated: false, matchedGrain: false, grainSimilarityEvaluated: false })
-    expect(result.scores.map(row => row.vmafMean)).toEqual([91, 92, 95, 99])
-    expect(result.scores.at(-1)?.comparison).toBe('denoised-vs-denoised')
-    expect(score.mock.calls[3][13]).toBe(GRAIN_REMOVAL_FILTER)
-    expect(inspect.mock.calls[4][4]).toBe(GRAIN_REMOVAL_FILTER)
-    expect(result.residualEnergy.synthesized?.normalizedRms).toEqual({ y: 2 / 255, u: 0, v: 1 / 255 })
-    expect(run).toHaveBeenCalledTimes(4)
-    expect(run.mock.calls[1][1]).toContain('-noauto_conversion_filters')
-    expect(run.mock.calls[1][1]).toContain('[0:V:0]trim=duration=1,settb=AVTB,setpts=N,format=pix_fmts=yuv420p[a];[1:V:0]trim=duration=1,settb=AVTB,setpts=N,format=pix_fmts=yuv420p[b];[a][b]psnr=shortest=1:repeatlast=0,metadata=print:file=-:direct=1')
-    run.mockResolvedValueOnce('frame:0 pts:0\nlavfi.psnr.mse.y=4')
-    // A short or incomplete native diagnostic never becomes residual evidence.
-    await expect(import('@main/services/MeasuredOptimizationService').then(({ parseNativeResidualMse }) =>
-      parseNativeResidualMse('frame:0 pts:0\nlavfi.psnr.mse.y=4', 2, 8))).rejects.toThrow('complete native')
-    expect(result.grainEvidence).toEqual({ observedAv1GrainSideDataRecords: 2, differingDecodedFrameChecksums: 1, frames: 2 })
-    expect(inspect.mock.calls[3][5]).toEqual(['-c:v', 'libdav1d', '-export_side_data', '+film_grain'])
-    expect(score.mock.calls.map(args => [args[9], args[12]])).toEqual([
-      [undefined, ['-c:v', 'libdav1d', '-export_side_data', '-film_grain']],
-      [GRAIN_REMOVAL_FILTER, ['-c:v', 'libdav1d', '-export_side_data', '-film_grain']],
-      [GRAIN_REMOVAL_FILTER, ['-c:v', 'libdav1d', '-export_side_data', '+film_grain']],
-      [GRAIN_REMOVAL_FILTER, ['-c:v', 'libdav1d', '-export_side_data', '-film_grain']],
-    ])
-  } finally { await rm(directory, { recursive: true, force: true }) }
-})
-
 it('parses native AV1 grain side data receipts and requires decoded-frame checksums', () => {
   const first = '[Parsed_showinfo_0] n: 0 pts: 0 checksum:abcd1234'
   const second = '[Parsed_showinfo_0] n: 1 pts: 42 checksum:1234ABCD'
@@ -1109,6 +1062,11 @@ it('parses native AV1 grain side data receipts and requires decoded-frame checks
   expect(inspectGrainShowinfo([first, second].join('\n'), [first, second]).observedAv1GrainSideDataRecords).toBe(0)
   expect(() => inspectGrainShowinfo('n: 0', ['n: 0'])).toThrow('checksums')
   expect(() => inspectGrainShowinfo([grain, grain, grain].join('\n'), [first, second])).toThrow('ambiguous')
+})
+
+it('rejects truncated residual diagnostics instead of manufacturing plane evidence', async () => {
+  const { parseNativeResidualMse } = await import('@main/services/MeasuredOptimizationService')
+  expect(() => parseNativeResidualMse('frame:0 pts:0\nlavfi.psnr.mse.y=4', 2, 8)).toThrow('complete native')
 })
 
 it('rejects unavailable reference and overlapping windows before scoring or publication gates', async () => {
@@ -1195,7 +1153,7 @@ it('binds retained review samples to the exact prepared source control and frame
   }
 })
 
-it.skipIf(process.env.TOTALITY_FFMPEG_SMOKE !== '1')('scores a generated clip through the native symmetric grain diagnostic route', async () => {
+it.skipIf(process.env.TOTALITY_FFMPEG_SMOKE !== '1')('scores generated media through native symmetric and AV1 grain diagnostic routes', async () => {
   const directory = await mkdtemp(resolve(tmpdir(), 'optimstream-structural-vmaf-'))
   try {
     const runner = new ChildProcessMeasurementRunner()
@@ -1222,6 +1180,26 @@ it.skipIf(process.env.TOTALITY_FFMPEG_SMOKE !== '1')('scores a generated clip th
     await runner.run('ffmpeg', ['-v','error','-i',source,'-frames:v','3','-c:v','ffv1','-threads','1',shifted])
     await expect(service.compareGrainVmaf('ffmpeg', source, shifted, directory, 0, undefined, false, 1))
       .rejects.toThrow('frame count')
+
+    // Actual film grain is encoded from a generated noisy reference. The decoder's
+    // base/displayed checksums and residual must differ; no injected receipts.
+    const noisy = resolve(directory, 'noisy.mkv')
+    await runner.run('ffmpeg', ['-v','error','-i',source,'-vf','noise=alls=12:allf=t+u:all_seed=11',
+      '-c:v','ffv1','-threads','1',noisy])
+    const av1 = resolve(directory, 'av1.mkv')
+    await runner.run('ffmpeg', ['-v','error','-i',noisy,'-frames:v','4','-c:v','libsvtav1','-preset','11',
+      '-threads','1','-crf','30','-svtav1-params','film-grain=20:film-grain-denoise=1:lp=1',av1])
+    const av1Result = await service.compareGrainVmaf('ffmpeg', noisy, av1, directory, 0, undefined, true, 1)
+    expect(av1Result).toMatchObject({ evidenceKind:'av1-grain-vmaf-diagnostic', decoder:'libdav1d', frames:4,
+      acceptanceEvaluated:false, matchedGrain:false, grainSimilarityEvaluated:false })
+    expect(av1Result.scores.map(row => row.comparison)).toEqual([
+      'displayed-vs-original','displayed-vs-denoised-reference','grain-disabled-vs-denoised-reference','denoised-vs-denoised',
+    ])
+    expect(av1Result.grainEvidence).toMatchObject({ frames:4, observedAv1GrainSideDataRecords:4, differingDecodedFrameChecksums:4 })
+    expect(av1Result.residualEnergy.synthesized?.normalizedRms.y).toBeGreaterThan(0)
+    expect(av1Result.residualEnergy.synthesized).toMatchObject({ frames:4, bitDepth:8 })
+    expect(av1Result.scores.every(row => Number.isFinite(row.vmafMean) && Number.isFinite(row.vmafP5) &&
+      Number.isFinite(row.cambiMean))).toBe(true)
   } finally { await rm(directory, { recursive: true, force: true }) }
 }, 60_000)
 
