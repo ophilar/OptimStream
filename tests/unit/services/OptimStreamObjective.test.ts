@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { gaussianAxisIntegral } from '@fluxcommon/optimization'
 import * as recommendations from '@main/services/OptimStreamRecommendationSet.mjs'
 import { nextOptimStreamProbeAsync, candidateEncodingKey, candidateDeviceKey, candidateFamilyKey, isComparableOptimStreamObservation, sameOptimizationMetricContract, countResolvedOptimizationCoordinates, createOptimStreamRecommendationAdmission, optimStreamRecommendationTier } from '@main/services/MeasuredOptimizationPolicy'
-import { optimStreamObjectiveSteps, solveOptimStreamProbe, boundedQualityImprovement, createOptimStreamPosteriorCache, softCompressionSlope, calibratedAdaptiveParetoGap, titleLaneQualityPrior, strictLogRateFeasibilityProbability, optimStreamSizeLowerBoundExceedsCap, screeningSurvivalTarget, terminalAcquisitionCeiling } from '@main/services/OptimStreamObjective'
+import { optimStreamObjectiveSteps, solveOptimStreamProbe, boundedQualityImprovement, createOptimStreamPosteriorCache, includeOptimStreamCatalogueQualityRange, softCompressionSlope, calibratedAdaptiveParetoGap, titleLaneQualityPrior, strictLogRateFeasibilityProbability, optimStreamSizeLowerBoundExceedsCap, screeningSurvivalTarget, terminalAcquisitionCeiling } from '@main/services/OptimStreamObjective'
 import { createOptimizationSolver } from '@main/services/OptimizationSolver'
 import type { CandidateEncodingParameters, MeasuredCandidate, MeasuredCandidateSample } from '@main/services/MeasuredOptimizationPolicy'
 import { sameTuningWindowBinding, sameFrozenPanelBase } from '@main/services/transcoding/SamplePanelResponse'
@@ -622,6 +622,51 @@ describe('objective-driven OptimStream proposals', () => {
     expect(corrected.gainPerSecond).toBeLessThan(baseline.gainPerSecond!)
     const inconclusive = [{ ...bad, prefixOutputBytes: 90, plannedSampleDurationSeconds: 1 }]
     expect(solveOptimStreamProbe(domain, [next], [good, bad], observations, 100, undefined, false, undefined, inconclusive)).toEqual(baseline)
+  })
+
+  it('reuses exact immutable catalogue quality ranges across cold and partial objective decisions', () => {
+    const a = point('p1', 10), b = point('p1', 20), c = point('p2', 30), d = point('p2', 40)
+    const catalogue = [a, b, c, d]
+    const range = new Map<string, [number, number]>()
+    for (const candidate of catalogue) includeOptimStreamCatalogueQualityRange(range, candidate)
+    const run = (pending: CandidateEncodingParameters[], attempted: CandidateEncodingParameters[], rows: { point: MeasuredCandidate; probeMs: number }[],
+      catalogueQualityRange?: ReadonlyMap<string, readonly [number, number]>) => {
+      const forecasts: import('@main/services/OptimStreamObjective').OptimStreamAdaptiveForecast[] = []
+      let phase: import('@main/services/OptimStreamObjective').OptimStreamRecommendationPhase | undefined
+      const policy = {
+        history: [], recommendationAcquisition: true,
+        recommendationQualityBasis: 'primary-reference' as const,
+        recommendationSource: { sourceRate: 100, retainedRate: 0 },
+        economics: { sourceDurationSeconds: 180 }, collectForecastMarginals: true,
+        onForecast: (forecast: import('@main/services/OptimStreamObjective').OptimStreamAdaptiveForecast) => forecasts.push(forecast),
+        onRecommendationPhase: (receipt: import('@main/services/OptimStreamObjective').OptimStreamRecommendationPhase) => { phase = receipt },
+      }
+      let work = 0
+      const steps = optimStreamObjectiveSteps(catalogue, pending, attempted, rows, 100, undefined, attempted.length === 0,
+        undefined, [], policy, catalogueQualityRange)
+      for (let step = steps.next(); ; step = steps.next()) {
+        if (step.done) return { result: step.value, work, forecasts, phase }
+        work++
+      }
+    }
+    for (const [pending, attempted, rows] of [
+      [catalogue, [], []] as const,
+      [catalogue.slice(1), [a], [{ point: measured(a), probeMs: 1000 }]] as const,
+    ]) {
+      const cold = run([...pending], [...attempted], [...rows])
+      const reused = run([...pending], [...attempted], [...rows], range)
+      expect(reused.result).toEqual(cold.result)
+      expect(reused.forecasts).toEqual(cold.forecasts)
+      const withoutTiming = (receipt: typeof cold.phase) => {
+        if (!receipt) return receipt
+        const { objectiveTiming: _objectiveTiming, ...semanticReceipt } = receipt
+        return semanticReceipt
+      }
+      expect(withoutTiming(reused.phase)).toEqual(withoutTiming(cold.phase))
+      expect(cold.phase?.objectiveTiming).toBeDefined()
+      expect(reused.phase?.objectiveTiming).toBeDefined()
+      expect(cold.work - reused.work).toBe(catalogue.length)
+    }
   })
 
   it('reuses completed Cholesky rows while preserving cold-fit decisions and invalidating changed coordinates', () => {

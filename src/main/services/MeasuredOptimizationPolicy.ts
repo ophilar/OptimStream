@@ -1,7 +1,7 @@
 import { CandidateMeasurementError, UnsupportedEncoderControlError } from './transcoding/CandidateMeasurementError'
 import type { OptimizationStoppingDecision } from './OptimizationStoppingDecision'
 import { setImmediate } from 'node:timers/promises'
-import { availableOptimStreamProbeMs, optimStreamObjectiveSteps, type OptimStreamTimeBudget, type OptimStreamProbePrediction, type OptimStreamPosteriorCache, type OptimStreamSizeLowerBound, type OptimStreamFeasibilityPolicy, type OptimStreamEconomicStop, type OptimStreamEconomicAssessment, type OptimStreamRecommendationPhase, type TerminalAcquisitionBound } from './OptimStreamObjective'
+import { availableOptimStreamProbeMs, includeOptimStreamCatalogueQualityRange, optimStreamObjectiveSteps, type OptimStreamTimeBudget, type OptimStreamProbePrediction, type OptimStreamPosteriorCache, type OptimStreamSizeLowerBound, type OptimStreamFeasibilityPolicy, type OptimStreamEconomicStop, type OptimStreamEconomicAssessment, type OptimStreamRecommendationPhase, type TerminalAcquisitionBound } from './OptimStreamObjective'
 import { vmafIncludesCambi } from './OptimizationMetricContract.mjs'
 import { isComparableOptimStreamObservation, isOptimizationMetricBasis, sameOptimizationMetricContract, LEGACY_VMAF_MODEL, type OptimizationMetricBasis } from './OptimizationMetricBasis'
 import { isSdrVmafV1Model, type CambiEncoding } from './OptimizationMetricContract.mjs'
@@ -947,6 +947,7 @@ export async function nextOptimStreamProbeAsync(
   const pendingAdmitted: CandidateEncodingParameters[] = []
   const observations: MeasuredCandidate[] = []
   const activeKeys = new Set<string>()
+  const catalogueQualityRange = new Map<string, [number, number]>()
   const sliceMs = 8
   let yieldAt = performance.now() + sliceMs
   let calibratedGap: number | undefined
@@ -983,6 +984,7 @@ export async function nextOptimStreamProbeAsync(
       yieldAt = performance.now() + sliceMs
     }
     const key = candidateEncodingKey(point)
+    includeOptimStreamCatalogueQualityRange(catalogueQualityRange, point)
     if (options.unsupportedKeys?.has(key)) continue
     if (!attempted.has(key) || options.feasibilityPolicy?.tuningWindowCosts?.isPending(key)) {
       if (!options.candidateKeys || options.candidateKeys.has(key)) {
@@ -1057,7 +1059,7 @@ export async function nextOptimStreamProbeAsync(
     return optimStreamObjectiveSteps(catalogue, choices, explored, evidence, options.maximumOutputBytesPerSecond,
       budget && { ...budget, remainingMs: Math.max(0, deadline - performance.now()),
         onPredictedNoFit: () => { predictedNoFit++; budget.onPredictedNoFit?.() } },
-      firstProbe, options.posteriorCache, sizeLowerBounds, feasibilityPolicy)
+      firstProbe, options.posteriorCache, sizeLowerBounds, feasibilityPolicy, catalogueQualityRange)
   }
   objectiveStartedAt = performance.now()
   let steps = objective(choices)

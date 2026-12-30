@@ -24,6 +24,20 @@ export type OptimStreamWeightedSizeLowerBound = CandidateEncodingParameters & {
 
 export type OptimStreamSizeLowerBound = OptimStreamUnweightedSizeLowerBound | OptimStreamWeightedSizeLowerBound
 
+export type OptimStreamCatalogueQualityRange = ReadonlyMap<string, readonly [number, number]>
+
+/** Add one immutable catalogue coordinate to its encoder's normalization range. */
+export function includeOptimStreamCatalogueQualityRange(
+  ranges: Map<string, [number, number]>, point: CandidateEncodingParameters,
+): void {
+  const range = ranges.get(point.encoder)
+  if (range === undefined) ranges.set(point.encoder, [point.quality, point.quality])
+  else {
+    range[0] = Math.min(range[0], point.quality)
+    range[1] = Math.max(range[1], point.quality)
+  }
+}
+
 /** Return the one canonical rate proof carried by a size lower bound. */
 export function optimStreamSizeLowerBoundRate(bound: OptimStreamSizeLowerBound): number | undefined {
   if ('weightedPanelRateLowerBound' in bound)
@@ -2558,6 +2572,7 @@ export function* optimStreamObjectiveSteps(
   posteriorCache = createOptimStreamPosteriorCache(),
   sizeLowerBounds: readonly OptimStreamSizeLowerBound[] = [],
   feasibilityPolicy?: OptimStreamFeasibilityPolicy,
+  catalogueQualityRange?: OptimStreamCatalogueQualityRange,
 ): Generator<void, HierarchicalPrediction | undefined> {
   // Exhausting new coordinates does not exhaust the joint action domain.
   // The coordinator still needs the frozen measured utility and coverage.
@@ -2576,11 +2591,15 @@ export function* optimStreamObjectiveSteps(
   const candidates = hardwareQualityDiscovery && hardwareDiscoveryPending && !hasHardwareQualityAnchor
     ? pending.filter(point => point.gpuId !== undefined)
     : pending
-  const range = new Map<string, [number, number]>()
-  for (const p of catalogue) {
-    yield
-    const [min, max] = range.get(p.encoder) ?? [p.quality, p.quality]
-    range.set(p.encoder, [Math.min(min, p.quality), Math.max(max, p.quality)])
+  let range: OptimStreamCatalogueQualityRange
+  if (catalogueQualityRange !== undefined) range = catalogueQualityRange
+  else {
+    const computedRange = new Map<string, [number, number]>()
+    for (const p of catalogue) {
+      yield
+      includeOptimStreamCatalogueQualityRange(computedRange, p)
+    }
+    range = computedRange
   }
   const numericCoordinate = (point: CandidateEncodingParameters) => {
     const [min, max] = range.get(point.encoder)!
