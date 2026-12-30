@@ -2576,7 +2576,7 @@ it('leaves unsupported timing extrapolation unpriced and admits a newly supporte
   const run=(point:CandidateEncodingParameters,count:number)=>solveOptimStreamProbe(catalogue,[point],rows.slice(0,count),
     rows.slice(0,count).map((point,i)=>({point,probeMs:data[i][1]})),2000000,{remainingMs:300000,enforceDispatchFit:true},false,cache,[],{
       history:[],metricModel:'vmaf_v1.0.16_3d0h',recommendationQualityBasis:'primary-reference',
-      recommendationAcquisition:true,recommendationSource:{sourceRate:2000000,retainedRate:0},economics:{sourceDurationSeconds:2400},
+      recommendationAcquisition:true,traceDispatchedForecasts:true,recommendationSource:{sourceRate:2000000,retainedRate:0},economics:{sourceDurationSeconds:2400},
       tuningWindowCosts:{observations:()=>rows.slice(0,count).map((point,i)=>({point,elapsedMs:data[i][1],durationSeconds:1.001})),
         remainingSeconds:()=>3.003,nextWindowSeconds:()=>1.001,isPending:()=>false}
     })
@@ -2585,12 +2585,14 @@ it('leaves unsupported timing extrapolation unpriced and admits a newly supporte
   expect(unsupported?.expectedProbeMs).toBeUndefined()
   expect(unsupported?.prediction?.probeWallMs).toBeUndefined()
   expect(unsupported?.gainPerSecond).toBeUndefined()
+  expect(unsupported?.timingTrace).toMatchObject({predictionClass:'extrapolation-shadow',cqBracketDistance:25})
   expect(run(inside,2)?.expectedProbeMs).toBeUndefined()
   const supported=run(inside,3)
   expect(supported?.point).toEqual(inside)
   expect(supported?.expectedProbeMs).toBeGreaterThan(1000)
   expect(supported?.expectedProbeMs).toBeLessThan(30000)
   expect(supported?.completionProbability).toBeUndefined()
+  expect(supported?.timingTrace).toMatchObject({predictionClass:'bracket-supported',cqBracketDistance:0})
 })
 
 describe('strict ordinary feasibility probability', () => {

@@ -871,6 +871,7 @@ type OptimStreamProbeDecision = {
   reason: 'objective-coverage' | 'objective-improvement' |
     'objective-no-time-fit' | 'objective-warm-start' | 'objective-no-safe-coordinate' | 'objective-certified-gap' | 'objective-economic-stop' | 'no-eligible-coordinate'
   point?: CandidateEncodingParameters
+  timingTrace?: import('./OptimStreamObjective').OptimStreamTimingTrace
   pending: number
   observations: number
   priority?: number
@@ -957,7 +958,8 @@ export async function nextOptimStreamProbeAsync(
   let acquisitionScope: OptimStreamProbeDecision['acquisitionScope']
   const choose = (reason: OptimStreamProbeDecision['reason'], point?: CandidateEncodingParameters,
     model?: { gainPerSecond?: number; completionProbability?: number; expectedProbeMs?: number; terminalAcquisitionBound?: TerminalAcquisitionBound; coldUnpricedAlternativeCount?: 2;
-      boundedUnknownTiming?: OptimStreamProbeDecision['boundedUnknownTiming']; prediction?: OptimStreamProbePrediction; exploration?: OptimStreamProbeDecision['exploration'] }) => {
+      boundedUnknownTiming?: OptimStreamProbeDecision['boundedUnknownTiming']; prediction?: OptimStreamProbePrediction; exploration?: OptimStreamProbeDecision['exploration'];
+      timingTrace?: OptimStreamProbeDecision['timingTrace'] }) => {
     const totalMs = performance.now() - selectionStartedAt
     const objectiveMs = objectiveStartedAt === undefined ? 0 : performance.now() - objectiveStartedAt
     options.onDecision?.({ reason, point, pending: pending.length, observations: observations.length,
@@ -966,6 +968,7 @@ export async function nextOptimStreamProbeAsync(
       terminalAcquisitionBound: model?.terminalAcquisitionBound,
       coldUnpricedAlternativeCount: model?.coldUnpricedAlternativeCount,
       boundedUnknownTiming: model?.boundedUnknownTiming,
+      ...(model?.timingTrace?{timingTrace:model.timingTrace}:{}),
       prediction: model?.prediction, exploration: model?.exploration, economicAssessment, recommendationPhase, acquisitionScope, ...(reason === 'objective-economic-stop' ? { economicStop } : {}),
       ...(reason === 'objective-certified-gap' ? {
         calibratedOptimalityGapUpperBound: calibratedGap,

@@ -766,7 +766,21 @@ function* learnedHierarchicalChannel(rows: HierarchicalRow[], channel: 'rate' | 
   return yield* fitHierarchicalChannel(rows, channel, parameters, prior)
 }
 
+export type OptimStreamTimingTrace = { predictionClass:'bracket-supported'|'extrapolation-shadow';
+  cqBracketDistance:number; expectedMsPerSourceSecond:number }
+
+function tracePhysicalTiming(point:CandidateEncodingParameters,bracket:readonly number[]|undefined,
+  latent:Gaussian|undefined,enabled:boolean|undefined):OptimStreamTimingTrace|undefined {
+  if(!enabled||!bracket||!latent)return undefined
+  const cqBracketDistance=Math.max(bracket[0]-point.quality,0,point.quality-bracket[1])
+  const expectedMsPerSourceSecond=Math.exp(latent.mean+latent.sd**2/2)*1000
+  if(!Number.isFinite(cqBracketDistance)||!Number.isFinite(expectedMsPerSourceSecond)||expectedMsPerSourceSecond<=0)return undefined
+  return {predictionClass:cqBracketDistance===0?'bracket-supported':'extrapolation-shadow',
+    cqBracketDistance,expectedMsPerSourceSecond}
+}
+
 type HierarchicalPrediction = { point: CandidateEncodingParameters; gainPerSecond?: number; terminalAcquisitionBound?: TerminalAcquisitionBound;
+  timingTrace?: OptimStreamTimingTrace;
   completionProbability?: number; expectedProbeMs?: number; prediction?: OptimStreamProbePrediction;
   boundedUnknownTiming?: { protectedAction: { kind: 'probe'; candidateKey: string; costSeconds: number; gainPerSecond?: number;
     logGainPerSecond?: number; qualityGainPerSecond?: QualityAnchorValue } }
@@ -1734,6 +1748,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
           (!pendingCoverage || expectedProbeMs !== undefined &&
             (pendingCoverage.expectedProbeMs === undefined || expectedProbeMs < pendingCoverage.expectedProbeMs))) {
         pendingCoverage = { point: candidate, expectedProbeMs,
+          timingTrace:tracePhysicalTiming(candidate,timingBracket,channels.cost,policy.traceDispatchedForecasts),
           ...(nextActionSeconds !== undefined ? { coverageBootstrap: true } : {}),
           ...(!policy.tuningWindowCosts && expectedProbeMs !== undefined ? { completionProbability: Math.exp(logFinish) } : {}) }
       }
@@ -1744,6 +1759,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
     const proposal = (): HierarchicalPrediction => {
       const x = coordinate(candidate)
       return { point: candidate,
+      timingTrace:tracePhysicalTiming(candidate,timingBracket,channels.cost,policy.traceDispatchedForecasts),
       prediction: q && Number.isFinite(seconds) ? {
         p5: Math.max(0, Math.min(100, q.mean * 100)), qualityBasis: filtered ? 'symmetric-filtered' : 'primary-reference',
         outputBytesPerSecond: estimatedRate * cap, probeWallMs: seconds * 1000,
@@ -1963,7 +1979,8 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
             ? censorMs<priorCensorMs : prior!==undefined&&encodingKey<prior.candidateKey
         if(!prior||logSurvivalProbability>prior.logSurvivalProbability||
           logSurvivalProbability===prior.logSurvivalProbability&&tie){
-          let nomination:HierarchicalPrediction={point:candidate,coverageBootstrap:true}
+          let nomination:HierarchicalPrediction={point:candidate,coverageBootstrap:true,
+            timingTrace:tracePhysicalTiming(candidate,timingBracket,channels.cost,policy.traceDispatchedForecasts)}
           if(nextActionSeconds!==undefined&&expectedProbeMs!==undefined){
             const choice=proposal()
             const headroom=Math.max(0,cap/scope.sourceRate-(terminalSelection!.bounds.at(-1)?.lower??0))
@@ -2008,7 +2025,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
       // Admission and prefix-size evidence still protect actual execution.
       if (policy.economics && (!fallback || logP > fallbackProbability)) {
         fallbackProbability = logP
-        fallback = { point: candidate }
+        fallback = { point: candidate,timingTrace:tracePhysicalTiming(candidate,timingBracket,channels.cost,policy.traceDispatchedForecasts) }
       }
       continue
     }
