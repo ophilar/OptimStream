@@ -321,6 +321,111 @@ export function independentTitleUpperQuantile(values, alpha) {
   const rank = Math.ceil((values.length + 1) * (1 - alpha))
   return { rank, residual: [...values].sort((a,b)=>a-b)[rank-1] ?? null }
 }
+
+/** Fit a reusable timing reserve from the store's exact causal timing events.
+ * The caller must pass the immutable registered cohort plus independently
+ * established title-group provenance. This diagnostic never activates itself. */
+export function tuningQualificationCohortIdentity(cohort){
+  const plan=cohort?.plan
+  return Number.isSafeInteger(cohort?.planId)&&validHash(plan?.policyScope)&&validHash(plan?.scope)&&
+    validHash(plan?.priorEvidence?.fingerprint)&&validHash(plan?.independenceEvidenceIdentity)?
+    digest(['tuning-qualification-cohort-v1',cohort.planId,plan]):undefined
+}
+export function qualifyTuningTimingEnvelope({ timingEvidence, cohort, currentSourceKey,
+  timingEvidenceScope, compatibilityIdentity, predictionClass, maximumCqBracketDistance, alpha } = {}) {
+  const unavailable=(reason,details={})=>({status:'unavailable',reason,...details})
+  if(!cohort||!['collecting','installed'].includes(cohort.state)||!Number.isSafeInteger(cohort.planId)||
+    !validHash(cohort.plan?.policyScope)||!validHash(cohort.plan?.scope)||
+    ![cohort.plan.training,cohort.plan.calibration,cohort.plan.validation].every(Array.isArray)||
+    !validHash(currentSourceKey)||!validHash(timingEvidenceScope)||!validHash(compatibilityIdentity)||
+    !['bracket-supported','extrapolation-shadow'].includes(predictionClass)||
+    !Number.isFinite(maximumCqBracketDistance)||maximumCqBracketDistance<0||alpha!==.05)
+    return unavailable('invalid-or-unfrozen-qualification-contract')
+  const plan=cohort.plan, roles=['training','calibration','validation']
+  if(!plan.training.length||!plan.calibration.length||!plan.validation.length)
+    return unavailable('missing-frozen-role-groups')
+  const assigned=roles.flatMap(role=>plan[role])
+  if(assigned.some(key=>!validHash(key))||new Set(assigned).size!==assigned.length||assigned.includes(currentSourceKey))
+    return unavailable('missing-overlapping-or-current-title-role')
+  // Distinct content hashes do not establish independent titles. The plan
+  // roster must carry a separate, verified grouping attestation from its owner.
+  const groups=plan.independentTitleGroups, independenceIdentity=plan.independenceEvidenceIdentity
+  if(!validHash(independenceIdentity)||!groups||typeof groups!=='object'||
+    assigned.some(key=>typeof groups[key]!=='string'||!groups[key].trim())||
+    typeof groups[currentSourceKey]!=='string'||!groups[currentSourceKey].trim())
+    return unavailable('independent-title-group-provenance-unavailable')
+  const declaredPolicy=plan.timingPolicies?.find(policy=>policy.compatibilityIdentity===compatibilityIdentity&&
+    policy.predictionClass===predictionClass&&policy.maximumCqBracketDistance===maximumCqBracketDistance)
+  if(!declaredPolicy)return unavailable('timing-policy-not-in-frozen-cohort')
+  const groupByRole=Object.fromEntries(roles.map(role=>[role,plan[role].map(key=>groups[key])]))
+  if(new Set(roles.flatMap(role=>groupByRole[role])).size!==assigned.length)
+    return unavailable('title-groups-overlap-across-frozen-roles')
+  if(assigned.some(key=>groups[key]===groups[currentSourceKey]))return unavailable('current-title-group-overlaps-frozen-cohort')
+  if(Math.ceil((plan.calibration.length+1)*(1-alpha))>plan.calibration.length)
+    return unavailable('insufficient-independent-calibration-groups')
+  if(!timingEvidence||timingEvidence.completeMatchedEvidence!==false||!Array.isArray(timingEvidence.events)||
+    timingEvidence.timingScope!==timingEvidenceScope||timingEvidence.excludedSource!==currentSourceKey)
+    return unavailable('timing-evidence-unavailable')
+  const cohortIdentity=tuningQualificationCohortIdentity(cohort)
+  if(!cohortIdentity)return unavailable('missing-frozen-cohort-identity')
+  const eventSource=event=>event?.kind==='matched-window-timing'?event.residual?.dispatch?.sourceKey:event?.sourceKey
+  const eventCohort=event=>event?.kind==='matched-window-timing'?event.residual?.dispatch?.cohortIdentity:event?.cohortIdentity
+  const relevant=timingEvidence.events.filter(event=>assigned.includes(eventSource(event))&&eventCohort(event)===cohortIdentity)
+  const unresolved=relevant.filter(event=>event.kind==='unresolved'&&
+    (event.timingCompatibility===undefined||event.timingCompatibility===compatibilityIdentity)&&
+    (event.predictionClass===undefined||event.predictionClass===predictionClass)&&
+    (event.cqBracketDistance===undefined||event.cqBracketDistance<=maximumCqBracketDistance))
+  if(unresolved.length)return unavailable('unresolved-or-censored-relevant-timing-evidence',{unresolved:unresolved.length})
+  const residuals=new Map()
+  for(const event of relevant){
+    if(event.kind==='unresolved')continue
+    if(event.kind!=='matched-window-timing')return unavailable('unknown-timing-event-kind')
+    const r=event.residual, d=r?.dispatch, slot=r?.pricedSlot, settlement=r?.settlement, q=d?.timingQualification
+    if(q?.availability!=='available'||q.compatibilityIdentity!==compatibilityIdentity||q.predictionClass!==predictionClass||
+      !Number.isFinite(q.cqBracketDistance)||q.cqBracketDistance<0||q.cqBracketDistance>maximumCqBracketDistance||
+      (predictionClass==='bracket-supported'?q.cqBracketDistance!==0:q.cqBracketDistance===0))continue
+    if(!assigned.includes(d?.sourceKey)||!validHash(d?.sourceKey)||!validHash(d?.identity)||!validHash(d.scope)||
+      !validHash(settlement?.identity)||settlement?.newlyObserved!==true||settlement.timingCompatibility!==compatibilityIdentity||
+      !validHash(slot?.scope)||!Number.isSafeInteger(slot.slot)||!Number.isFinite(slot.expectedIncrementalMs)||slot.expectedIncrementalMs<=0||
+      !Number.isFinite(settlement.actualPhysicalElapsedMs)||settlement.actualPhysicalElapsedMs<=0||
+      !Number.isFinite(r.actualOverPredictedLogRatio)||
+      Math.abs(r.actualOverPredictedLogRatio-(Math.log(settlement.actualPhysicalElapsedMs)-Math.log(slot.expectedIncrementalMs)))>1e-12)
+      return unavailable('timing-evidence-compatibility-or-value-invalid')
+    const source=d.sourceKey, identity=JSON.stringify([source,d.identity,settlement.identity,slot.scope,slot.slot])
+    if(residuals.has(identity))return unavailable('reused-timing-evidence')
+    residuals.set(identity,{source,group:groups[source],ratio:r.actualOverPredictedLogRatio,distance:q.cqBracketDistance,
+      dispatchScope:d.scope,actualMs:settlement.actualPhysicalElapsedMs,predictedMs:slot.expectedIncrementalMs})
+  }
+  const calibrationGroups=new Set(groupByRole.calibration)
+  const byGroup=new Map()
+  for(const row of residuals.values())if(calibrationGroups.has(row.group)){
+    const values=byGroup.get(row.group)??[];values.push(row.ratio);byGroup.set(row.group,values)
+  }
+  if([...calibrationGroups].some(group=>!byGroup.has(group)))return unavailable('missing-calibration-group-timing-evidence')
+  const scores=[...calibrationGroups].map(group=>Math.max(0,...byGroup.get(group)))
+  const {rank,residual}=independentTitleUpperQuantile(scores,alpha)
+  if(residual===null)return unavailable('insufficient-independent-calibration-groups',{rank})
+  const multiplier=Math.exp(residual)
+  if(!Number.isFinite(multiplier)||multiplier<1)return unavailable('unrepresentable-timing-reserve')
+  const validationGroups=new Set(groupByRole.validation)
+  const validation=[...validationGroups].map(group=>{
+    const rows=[...residuals.values()].filter(row=>row.group===group)
+    return {group,covered:rows.length>0&&rows.every(row=>row.ratio<=residual),observations:rows.length}
+  })
+  if(validation.some(row=>!row.observations))return unavailable('missing-validation-group-timing-evidence')
+  if(validation.some(row=>!row.covered))return unavailable('independent-validation-exceeded-learned-bound',{rank,multiplier,validation})
+  // Do not extend the frozen envelope beyond the distance represented in
+  // every independent calibration and validation group.
+  const maximumObservedCqBracketDistance=Math.min(...[...calibrationGroups,...validationGroups].map(group=>
+    Math.max(...[...residuals.values()].filter(row=>row.group===group).map(row=>row.distance))))
+  const evidenceIdentity=digest(['qualified-tuning-timing-envelope-v1',cohort.planId,plan.scope,
+    independenceIdentity,groups[currentSourceKey],timingEvidenceScope,compatibilityIdentity,predictionClass,maximumCqBracketDistance,alpha,
+    [...residuals.entries()].sort(([a],[b])=>a.localeCompare(b)),rank,residual,validation])
+  return {status:'available',qualification:'qualified-independent-timing-reserve',predictionClass,
+    compatibilityIdentity,maximumCqBracketDistance,maximumObservedCqBracketDistance,alpha,rank,residualLogRatio:residual,multiplier,
+    calibrationGroups:calibrationGroups.size,validationGroups:validation.length,validation,
+    supportEvidenceIdentity:evidenceIdentity,liveQualification:false,publicationQualified:false}
+}
 const median=values=>{
   const v=[...values].sort((a,b)=>a-b)
   return v[Math.floor((v.length-1)/2)]/2+v[Math.floor(v.length/2)]/2
@@ -626,6 +731,8 @@ export function evaluateJointDecisionEnvelope(envelope, decision, excludedSource
     gapWithNumericalError<=envelope.utilityResolution
   return {evidenceKind:'joint-decision-replay',status:statisticallyAdequate?'statistical-criteria-met':'statistical-criteria-unresolved',
     envelope,bounds,gapWithNumericalError,numericalError,statisticallyAdequate,
+    coveredCoordinateKeys:intervals.map(row=>row.key),
+    coveredRawJointQualityKeys:bounds.covered?intervals.map(row=>row.key):[],
     liveQualification:false,economicStoppingEvaluated:false,replayComplete:true,
     provisional,selectedKeys:[...selectedKeys],feasibleSelectedKeys,feasibility,shadowOnly:true}
 }
@@ -1140,7 +1247,7 @@ export function boundFullFileQualificationScope(policyScope,priorEvidence,seedPo
   return digest(['full-file-qualification-v5-policy',policyScope,priorEvidence??'unrestricted-priors',seedPolicy])
 }
 
-export function assembleFullFileCalibration({training,calibration,validation,axes,alpha,numericalError,outputQualityPolicy}){
+export function assembleFullFileCalibration({training,calibration,validation,axes,alpha,numericalError,outputQualityPolicy,independentTitleGroups,independenceEvidenceIdentity}){
   if(!Array.isArray(training)||training.length<2||!Array.isArray(calibration)||!Array.isArray(validation)||!validation.length||
     !Array.isArray(axes)||!Number.isFinite(numericalError)||numericalError<0)
     throw new Error('Require separate full-file training, calibration, validation and numerical error evidence')
@@ -1175,6 +1282,7 @@ export function assembleFullFileCalibration({training,calibration,validation,axe
   const receipt={evidenceKind:'full-file-joint-calibration-v1',target:'complete-encoded-file',
     identityContract:'local-filesystem-source-v1',numericalErrorEvidence:'supplied-bound',numericalError,
     calibration:input,validation:validationTitles,priorEvidence,seedPolicy,...(policyScope!==undefined?{policyScope}:{}),
+    ...(independentTitleGroups!==undefined?{independentTitleGroups,independenceEvidenceIdentity}:{}),
     ...(outputQualityPolicy!==undefined?{outputQualityPolicy}:{})}
   // Use a synthetic *exclusion-check key*, never a data row or source
   // observation. This key is only needed to invoke the shared validator.
@@ -1186,7 +1294,8 @@ export function assembleFullFileCalibration({training,calibration,validation,axe
     calibrationFingerprint:qualification.fingerprint}
 }
 
-const validIndependentFullFileProof=proof=>validHash(proof?.contentSha256)&&proof.sourceIdentityKind===undefined&&
+const validIndependentFullFileProof=(proof,groupQualified=false)=>validHash(proof?.contentSha256)&&
+  (proof.sourceIdentityKind===undefined||groupQualified&&proof.sourceIdentityKind==='filesystem-v1')&&
   proof.target==='complete-encoded-file'&&proof.coverage==='all-aligned-frames'&&
   proof.rateBasis==='actual-container-bytes'&&proof.effortBasis==='actual-full-encode-wall-time'&&
   proof.catalogueComplete===true&&validHash(proof.referenceFingerprint)&&
@@ -1206,12 +1315,19 @@ export function prepareFullFileQualification(receipt,{scope,sourceKey}){
     throw new Error('Incompatible registered calibration scope')
   const input=receipt.calibration
   const all=[...input.training,...input.calibration,...(receipt.validation??[])]
+  const titleGroups=receipt.independentTitleGroups
+  const groupQualified=validHash(receipt.independenceEvidenceIdentity)&&titleGroups&&
+    all.every(title=>typeof titleGroups[title.sourceSha256]==='string'&&titleGroups[title.sourceSha256].trim())&&
+    new Set(all.map(title=>titleGroups[title.sourceSha256])).size===all.length
+  if(titleGroups!==undefined&&!groupQualified)throw new Error('Incomplete or overlapping independent title groups')
+  if(groupQualified&&titleGroups[sourceKey]!==undefined&&all.some(title=>titleGroups[title.sourceSha256]===titleGroups[sourceKey]))
+    throw new Error('Evaluation title group overlaps calibration cohort')
   const seen=new Set(),contentSeen=new Set()
   if(!Array.isArray(receipt.validation)||!receipt.validation.length)throw new Error('Missing independent full-file validation titles')
   for(const title of all){
     const proof=title.fullFileEvidence
     if(title.scope!==scope||title.complete!==true||!validHash(title.sourceSha256)||seen.has(title.sourceSha256)||
-      title.sourceSha256===sourceKey||!validIndependentFullFileProof(proof)||contentSeen.has(proof.contentSha256)||
+      title.sourceSha256===sourceKey||!validIndependentFullFileProof(proof,groupQualified)||contentSeen.has(proof.contentSha256)||
       !Number.isSafeInteger(title.epochs)||title.epochs<1||title.missingEpochs!==0||
       !Number.isSafeInteger(title.auditEpochs)||title.auditEpochs<1)
       throw new Error('Incomplete, overlapping or incompatible full-file reference trajectory')
@@ -1236,12 +1352,54 @@ export function prepareFullFileQualification(receipt,{scope,sourceKey}){
   const outputQuality=receipt.outputQualityPolicy===undefined?undefined:prepareCalibratedOutputQuality(
     input.training,input.calibration,receipt.validation,input.alpha,receipt.outputQualityPolicy)
   if(outputQuality&&outputQuality.status!=='available')return {status:'insufficient-calibration',reason:outputQuality.status,validation}
+  let empiricalResolution
+  if(groupQualified){
+    const declared=[...input.training,...input.calibration].map(title=>({sourceSha256:title.sourceSha256,titleGroup:titleGroups[title.sourceSha256]}))
+    const fitted=deriveEmpiricalPanelResolution(input,declared)
+    const keys=Object.keys(fitted.widths??{})
+    const physicallyCovered=keys.length>0&&receipt.validation.every(title=>{
+      const p=title.physicalPanelResolution
+      return p?.contract==='matched-physical-panel-resolution-v1'&&Number.isSafeInteger(p.epochs)&&p.epochs>0&&
+        positive(p.sourceBytes)&&positive(p.sourceDurationSeconds)&&keys.every(key=>Number.isFinite(p.widths?.[key])&&
+          p.widths[key]>=0&&p.widths[key]<=fitted.widths[key])
+    })
+    empiricalResolution=fitted.status==='finite-shadow-resolution'&&physicallyCovered?
+      {...fitted,status:'qualified-physical-resolution',independence:'frozen-title-group-held-out-validation'}:
+      {status:'unavailable',reason:fitted.reason??'physical-margin-validation-failed'}
+  }
   return {status:'available',target:receipt.target,envelope,excludedSources:[...seen],
-    numericalError:receipt.numericalError,validation,...(outputQuality?{outputQuality}:{}),
+    numericalError:receipt.numericalError,validation,...(outputQuality?{outputQuality}:{}),...(empiricalResolution?{empiricalResolution}:{}),
     fingerprint:digest([receipt.evidenceKind,receipt.identityContract,input,receipt.validation,receipt.numericalError,
+      ...(groupQualified?[titleGroups,receipt.independenceEvidenceIdentity]:[]),
       ...(receipt.priorEvidence!==undefined?[receipt.priorEvidence,receipt.seedPolicy]:[]),
       ...(receipt.policyScope!==undefined?[receipt.policyScope]:[]),
       ...(receipt.outputQualityPolicy!==undefined?[receipt.outputQualityPolicy]:[])])}
+}
+
+/** The ordinary route may consume only an installed receipt from its exact
+ * registered, disjoint title cohort. A historical/research envelope is not authority. */
+export function prepareRegisteredSearchCalibration(receipt,registration,currentSourceKey){
+  const unavailable=reason=>({status:'unavailable',reason})
+  const plan=registration?.plan,groups=plan?.independentTitleGroups
+  if(registration?.state!=='installed'||!plan||!validHash(currentSourceKey)||!validHash(plan.independenceEvidenceIdentity)||
+    !groups||typeof groups[currentSourceKey]!=='string'||!groups[currentSourceKey].trim()||plan.alpha!==.05||
+    JSON.stringify(plan.axes)!==JSON.stringify(['mean','p5','savings','encode-effort'])||
+    receipt?.policyScope!==plan.policyScope||receipt?.calibration?.scope!==plan.scope||
+    receipt.calibration.alpha!==plan.alpha||JSON.stringify(receipt.calibration.axes)!==JSON.stringify(plan.axes)||receipt.numericalError!==plan.numericalError||
+    receipt.independenceEvidenceIdentity!==plan.independenceEvidenceIdentity||
+    JSON.stringify(receipt.independentTitleGroups)!==JSON.stringify(groups)||
+    JSON.stringify(receipt.priorEvidence)!==JSON.stringify(plan.priorEvidence)||receipt.seedPolicy!==plan.seedPolicy)
+    return unavailable('no-compatible-installed-independent-cohort')
+  const roles=['training','calibration','validation']
+  if(roles.some(role=>JSON.stringify(plan[role])!==JSON.stringify((role==='validation'?receipt.validation:receipt.calibration[role])?.map(t=>t.sourceSha256))))
+    return unavailable('installed-cohort-role-mismatch')
+  const used=[...roles.flatMap(role=>plan[role]),...plan.priorEvidence.sourceKeys]
+  if(used.includes(currentSourceKey)||used.some(source=>typeof groups[source]!=='string'||!groups[source].trim()||groups[source]===groups[currentSourceKey]))
+    return unavailable('evaluation-title-independence-unavailable')
+  const prepared=prepareFullFileQualification(receipt,{scope:plan.scope,sourceKey:currentSourceKey})
+  if(prepared.status!=='available'||prepared.fingerprint!==receipt.calibrationFingerprint||
+    prepared.empiricalResolution?.status!=='qualified-physical-resolution')return unavailable(prepared.reason??prepared.empiricalResolution?.reason??'unqualified-physical-margins')
+  return {...prepared,group:groups[currentSourceKey],planId:registration.planId,priorEvidence:plan.priorEvidence,seedPolicy:plan.seedPolicy}
 }
 
 /** A configured calibration may be valid for another metric, container,
@@ -1292,7 +1450,8 @@ export async function registerFullFileCalibrationPlan(input,store){
       throw new Error('Choose a title roster or explicit role assignments, not both')
     input={...input,...assignFullFileCalibrationCohort(input)}
   }
-  const {policyScope,priorEvidence,seedPolicy,axes,alpha,numericalError,training,calibration,validation,outputQualityPolicy}=input??{}
+  const {policyScope,priorEvidence,seedPolicy,axes,alpha,numericalError,training,calibration,validation,outputQualityPolicy,
+    independentTitleGroups,independenceEvidenceIdentity,timingPolicies}=input??{}
   if(!validHash(policyScope)||!validReferencePriorEvidence(priorEvidence)||!['cold','cache'].includes(seedPolicy)||
     ![['mean','p5','savings'],['mean','p5','savings','encode-effort']].some(a=>JSON.stringify(a)===JSON.stringify(axes))||
     !positive(alpha)||alpha>=1||!Number.isFinite(numericalError)||numericalError<0||
@@ -1305,10 +1464,23 @@ export async function registerFullFileCalibrationPlan(input,store){
   const keys=[...training,...calibration,...validation]
   if(keys.some(key=>!validHash(key)||priorEvidence.sourceKeys.includes(key))||new Set(keys).size!==keys.length)
     throw new Error('Overlapping calibration plan title assignments')
+  if(independentTitleGroups!==undefined||independenceEvidenceIdentity!==undefined||timingPolicies!==undefined){
+    if(!validHash(independenceEvidenceIdentity)||!independentTitleGroups||typeof independentTitleGroups!=='object'||
+      keys.some(key=>typeof independentTitleGroups[key]!=='string'||!independentTitleGroups[key].trim())||
+      new Set(Object.values(independentTitleGroups)).size!==Object.keys(independentTitleGroups).length||!Array.isArray(timingPolicies)||!timingPolicies.length||
+      timingPolicies.some(policy=>!validHash(policy?.compatibilityIdentity)||
+        !['bracket-supported','extrapolation-shadow'].includes(policy.predictionClass)||
+        !Number.isFinite(policy.maximumCqBracketDistance)||policy.maximumCqBracketDistance<0)||
+      new Set(timingPolicies.map(policy=>JSON.stringify([policy.compatibilityIdentity,policy.predictionClass,
+        policy.maximumCqBracketDistance]))).size!==timingPolicies.length)
+      throw new Error('Invalid frozen timing cohort provenance or policy')
+  }
   if(await store.trainingPriorFingerprint(priorEvidence.sourceKeys)!==priorEvidence.fingerprint)
     throw new Error('Calibration plan prior corpus has changed')
   const plan={policyScope,scope:boundFullFileQualificationScope(policyScope,priorEvidence,seedPolicy),
     priorEvidence,seedPolicy,axes,alpha,numericalError,training:[...training],calibration:[...calibration],validation:[...validation],
+    ...(independentTitleGroups!==undefined?{independentTitleGroups:{...independentTitleGroups},independenceEvidenceIdentity,
+      timingPolicies:timingPolicies.map(policy=>({...policy}))}:{}),
     ...(outputQualityPolicy!==undefined?{outputQualityPolicy}:{})}
   const planId=await store.registerFullFileCalibrationPlan(policyScope,plan)
   return {status:'registered',planId,...plan}
@@ -1318,14 +1490,19 @@ export async function registerFullFileCalibrationPlan(input,store){
  * complete holdout cannot be replaced by rerunning it. */
 export async function collectFullFileCalibrationTrajectory(report,store){
   const policyScope=report?.fullFilePolicyScope
-  if(report?.jointReferenceTrajectory?.titles?.some(row=>row.fullFileEvidence?.sourceIdentityKind==='filesystem-v1'))
+  const filesystemProof=report?.jointReferenceTrajectory?.titles?.some(row=>row.fullFileEvidence?.sourceIdentityKind==='filesystem-v1')
+  if(filesystemProof&&(!validHash(policyScope)||typeof store?.readFullFileCalibrationPlan!=='function'))
     return {status:'research-only',reason:'independent-content-identity-unavailable'}
   if(!validHash(policyScope))return {status:'not-registered'}
   const registration=await store.readFullFileCalibrationPlan(policyScope)
-  if(!registration)return {status:'not-registered'}
+  if(!registration)return filesystemProof?{status:'research-only',reason:'independent-content-identity-unavailable'}:{status:'not-registered'}
   const {plan,expectedActiveFingerprint,planId}=registration
   const key=report.sourceIdentity?.key,groups=['training','calibration','validation']
   const assigned=groups.flatMap(group=>plan[group])
+  const groupQualified=validHash(plan.independenceEvidenceIdentity)&&plan.independentTitleGroups&&
+    assigned.every(source=>typeof plan.independentTitleGroups[source]==='string'&&plan.independentTitleGroups[source].trim())&&
+    new Set(assigned.map(source=>plan.independentTitleGroups[source])).size===assigned.length
+  if(filesystemProof&&!groupQualified)return {status:'research-only',reason:'independent-content-identity-unavailable'}
   if(!assigned.includes(key))return {status:'not-assigned'}
   if(report.fullFileQualificationScope!==plan.scope||report.referenceSeedPolicy!==plan.seedPolicy||
     JSON.stringify(report.referencePriorEvidence)!==JSON.stringify(plan.priorEvidence))
@@ -1336,7 +1513,7 @@ export async function collectFullFileCalibrationTrajectory(report,store){
     trajectory.sourceSha256!==key||trajectory.scope!==plan.scope||report.sourceIdentity.kind!=='filesystem-v1'||
     title?.length!==1||title[0].complete!==true||title[0].missingEpochs!==0)
     return {status:'incomplete-trajectory'}
-  if(!validIndependentFullFileProof(title[0].fullFileEvidence))
+  if(!validIndependentFullFileProof(title[0].fullFileEvidence,groupQualified))
     return {status:'research-only',reason:'independent-content-identity-unavailable'}
   const reports=await store.recordFullFileCalibrationTrajectory(policyScope,key,report,planId)
   const byKey=new Map(reports.map(row=>[row.sourceIdentity.key,row]))
@@ -1344,6 +1521,7 @@ export async function collectFullFileCalibrationTrajectory(report,store){
   if(missing.length)return {status:'collecting',remaining:missing.length,total:assigned.length}
   const receipt=assembleFullFileCalibration({axes:plan.axes,alpha:plan.alpha,numericalError:plan.numericalError,
     outputQualityPolicy:plan.outputQualityPolicy,
+    ...(groupQualified?{independentTitleGroups:plan.independentTitleGroups,independenceEvidenceIdentity:plan.independenceEvidenceIdentity}:{}),
     ...Object.fromEntries(groups.map(group=>[group,plan[group].map(key=>byKey.get(key))]))})
   if(receipt.qualificationStatus!=='available'){
     await store.rejectFullFileCalibrationPlan(policyScope,planId)

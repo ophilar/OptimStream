@@ -2894,7 +2894,9 @@ export function boundJointRecommendationGap({catalogueKeys, intervals, selectedK
     if(!domain.has(row.key)||rows.has(row.key)||!Array.isArray(row.lower)||!Array.isArray(row.upper)||
        row.lower.length!==dims||row.upper.length!==dims||
        row.lower.some((v,i)=>!Number.isFinite(v)||!Number.isFinite(row.upper[i])||
-         v>row.upper[i]||row.upper[i]>1||(i!==2&&v<0)))return undefined
+         v>row.upper[i]||(i<2&&(v<0||row.upper[i]>1))||
+         (i===2&&(row.upper[i]>1))||
+         (i===3&&(row.lower[i]<0||row.upper[i]>1))))return undefined
     rows.set(row.key,row)
   }
   const possible=intervals.filter(row=>row.upper[2]>0)
@@ -2927,8 +2929,9 @@ export function boundJointRecommendationGap({catalogueKeys, intervals, selectedK
     row.upper[0]<p.lower[0]||row.upper[1]<p.lower[1]||
     (row.upper[0]<=p.lower[0]+qualityResolution[0]&&row.upper[1]<=p.lower[1]+qualityResolution[1]))).map(p=>p.key))
   const anchored=anchorKeys.size>0
-  const utility=vectors=>vectors.reduce((sum,v,i)=>sum+marginal(v,uncoveredParetoBoxes(vectors.slice(0,i),dims)),0)
-  const optimistic=possible.map(row=>row.upper)
+  const project=v=>[Math.sqrt(v[0]*v[1]),...(dims===3?[v[2]]:[v[2],v[3]])]
+  const utility=vectors=>vectors.reduce((sum,v,i)=>sum+marginal(v,uncoveredParetoBoxes(vectors.slice(0,i),v.length)),0)
+  const optimistic=possible.map(row=>project(row.upper))
   // An anchor may be equivalent to ANY feasible quality-frontier point.
   // Exclude it only if a proven-feasible lower point dominates the entire
   // upper corner of its joint equivalence region. Dominance on one axis
@@ -2937,14 +2940,14 @@ export function boundJointRecommendationGap({catalogueKeys, intervals, selectedK
   const optimisticAnchors=possible.filter(row=>{
     const x=row.upper[0]+qualityResolution[0],y=row.upper[1]+qualityResolution[1]
     return !coveredByLower(x,y,false,true)&&!coveredByLower(x,y,true,false)
-  }).map(row=>row.upper)
+  }).map(row=>project(row.upper))
   // Enumerate only subsets of the <=3 returned coordinates. For each k,
   // the lower utility must have its own supported quality anchor.
   const subsets=[{keys:[],vectors:[],lower:0}]
   for(let mask=1;mask<2**selected.length;mask++){
     const rows=selected.filter((_,i)=>mask&(1<<i))
     if(!rows.some(row=>anchorKeys.has(row.key)))continue
-    const vectors=rows.map(row=>row.lower)
+    const vectors=rows.map(row=>project(row.lower))
     subsets.push({keys:rows.map(row=>row.key),vectors,lower:utility(vectors)})
   }
   const top=(values,k)=>values.sort((a,b)=>b-a).slice(0,k).reduce((sum,v)=>sum+v,0)
@@ -2953,7 +2956,7 @@ export function boundJointRecommendationGap({catalogueKeys, intervals, selectedK
   const anchorSingleton=largest(optimisticAnchors.map(volume))
   const cardinalityBounds=[1,2,3].map(k=>{
     const chosen=subsets.filter(s=>s.keys.length<=k).reduce((best,row)=>row.lower>best.lower?row:best)
-    const boxes=uncoveredParetoBoxes(chosen.vectors,dims)
+    const boxes=uncoveredParetoBoxes(chosen.vectors,chosen.vectors[0]?.length??(dims===4?3:2))
     // At least one slot must be an eligible quality anchor. Reusing
     // that anchor in unrestricted contributions only enlarges the bound.
     const residualGains=optimistic.map(v=>marginal(v,boxes))

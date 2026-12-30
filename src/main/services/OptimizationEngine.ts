@@ -413,7 +413,9 @@ export function createOptimizationEngine(deadline: number | (() => number), solv
             optimalityGapTolerance = decision.optimalityGapTolerance
             lastPrediction = decision.prediction
             lastRecommendationPhase = decision.recommendationPhase
-            dispatchEstimateMs = decision.prediction?.probeWallMs ?? decision.expectedProbeMs
+            const expectedDispatchMs=decision.prediction?.probeWallMs ?? decision.expectedProbeMs
+            const upperMultiplier=decision.timingTrace?.qualifiedSupport?.upperMultiplier
+            dispatchEstimateMs=expectedDispatchMs===undefined?undefined:expectedDispatchMs*(upperMultiplier??1)
             const proofs = (context.probeOptions?.sizeLowerBounds ?? []).filter(row =>
               optimStreamSizeLowerBoundExceedsCap(row, context.maximumOutputBytesPerSecond))
             const resolved = resolvedOptimizationCoordinateKeys(context.measurements, proofs, unsupportedKeys)

@@ -1183,6 +1183,34 @@ test('joint interval coverage requires the same feasible measured point and all 
  assert.equal(complete.possiblyFeasible,1)
 })
 
+test('joint recommendation bound projects simultaneous corners to grouped three-axis utility',()=>{
+ const interval={key:'anchor',lower:[.81,.64,.5],upper:[.81,.64,.5],measured:true,qualified:true}
+ const bound=boundJointRecommendationGap({catalogueKeys:['anchor'],intervals:[interval],selectedKeys:['anchor'],qualityResolution:[0,0]})
+ assert.equal(bound.dimensions,3)
+ assert.ok(Math.abs(bound.lower-.72*.5)<1e-12)
+ assert.equal(bound.gap,0)
+ const missing=boundJointRecommendationGap({catalogueKeys:['anchor','missing'],intervals:[interval],selectedKeys:['anchor'],qualityResolution:[0,0]})
+ assert.equal(missing,undefined)
+})
+
+test('joint grouped bound uses monotone simultaneous four-axis corners and signed savings',()=>{
+ const make=(lower,upper=lower)=>({key:'a',lower,upper,measured:true,qualified:true})
+ const interval=make([.9,.81,.4,.2],[1,.9,.6,.8])
+ const args={catalogueKeys:['a'],intervals:[interval],selectedKeys:['a'],qualityResolution:[0,0]}
+ const bound=boundJointRecommendationGap(args)
+ const midpoint=[.95,.855,.5,.5],projected=[Math.sqrt(midpoint[0]*midpoint[1]),midpoint[2],midpoint[3]]
+ const trueUtility=projected.reduce((p,v)=>p*v,1)
+ assert.ok(bound.lower<=trueUtility&&trueUtility<=bound.upper)
+ assert.ok(bound.lower<bound.upper)
+ const point=make([.9,.81,.4,.2])
+ const exact=boundJointRecommendationGap({...args,intervals:[point]})
+ assert.ok(Math.abs(exact.lower-Math.sqrt(.9*.81)*.4*.2)<1e-12)
+ const oversized=boundJointRecommendationGap({...args,catalogueKeys:['a','b'],intervals:[point,{...make([.9,.81,-.4,.2]),key:'b'}]})
+ assert.equal(oversized.possiblyFeasible,1)
+ const crossesZero=boundJointRecommendationGap({...args,catalogueKeys:['a','b'],intervals:[point,{...make([.9,.81,-.4,.2],[.9,.81,.4,.2]),key:'b'}]})
+ assert.equal(crossesZero.possiblyFeasible,2)
+})
+
 test('paired refinement nominates an oversized base coordinate without replacing its audit binding',async()=>{
  const metricBasis={model:'vmaf_v1.0.16_3d0h',domain:'sdr',vmafMaximum:100,
    qualityContract:'uncalibrated',colorEvidence:'embedded',rangeEvidence:'embedded'}
@@ -1850,6 +1878,7 @@ test('optimistic utility respects feasible quality anchors and bounds exhaustive
  assert.equal(uncertain.anchored,false)
  for(let seed=1;seed<=24;seed++){
    const rows=Array.from({length:6},(_,i)=>make(String(i),[.5+((seed*17+i*13)%47)/100,.5+((seed*23+i*7)%43)/100,.1+((seed*31+i*19)%83)/100]))
+   const utilityPoint=r=>[Math.sqrt(r.lower[0]*r.lower[1]),r.lower[2]]
    const anchors=rows.filter(p=>!rows.some(q=>q.lower[0]>=p.lower[0]&&q.lower[1]>=p.lower[1]&&
      (q.lower[0]>p.lower[0]||q.lower[1]>p.lower[1])))
    const selected=[anchors[0],...rows.filter(r=>r!==anchors[0]).slice(0,2)]
@@ -1861,7 +1890,7 @@ test('optimistic utility respects feasible quality anchors and bounds exhaustive
      let utility=0
      for(let sub=1;sub<2**chosen.length;sub++){
        const group=chosen.filter((_,i)=>sub&(1<<i))
-       const volume=[0,1,2].reduce((p,k)=>p*Math.min(...group.map(r=>r.lower[k])),1)
+       const volume=[0,1].reduce((p,k)=>p*Math.min(...group.map(r=>utilityPoint(r)[k])),1)
        utility+=(group.length%2?1:-1)*volume
      }
      for(let k=chosen.length;k<=3;k++)maxima[k-1]=Math.max(maxima[k-1],utility)
@@ -2695,6 +2724,41 @@ test('stage-pipelined acquisition counts same-device and mixed CPU/GPU pairs wit
   assert.equal(summarizeConcurrentActionDomain([{...devices[1]}],new Map(),1,true,true,true).pending,0)
 })
 
+
+test('registered calibration turns independently validated physical margins into a qualified search input',async()=>{
+  const {prepareRegisteredSearchCalibration}=await import('./optimstream-adaptive-calibration.mjs')
+  const key=i=>i.toString(16).padStart(64,'0'),policyScope=key(900),axes=['mean','p5','savings','encode-effort']
+  const priorEvidence={contract:'training-prior-corpus-v1',sourceKeys:[],fingerprint:key(901)},seedPolicy='cache'
+  const scope=boundFullFileQualificationScope(policyScope,priorEvidence,seedPolicy)
+  const widths={qualityMean:1,qualityP5:1,savingsRelative:.01,encodeEffortSecondsPerSourceSecond:.1,encodeTimeRelative:.1}
+  const title=i=>({sourceIdentity:{kind:'filesystem-v1',key:key(i)},fullFilePolicyScope:policyScope,fullFileQualificationScope:scope,
+    referencePriorEvidence:priorEvidence,referenceSeedPolicy:seedPolicy,referenceInitialEvidenceFingerprint:key(i),
+    jointReferenceTrajectory:{evidenceKind:'live-joint-reference-trajectory',target:'complete-encoded-file',liveQualification:false,statisticalCoverage:false,
+      scope,sourceSha256:key(i),titles:[{sourceSha256:key(i),scope,axes,complete:true,epochs:1,missingEpochs:0,auditEpochs:1,
+        counts:{panel:1,forecast:1,audit:1,utility:1},panelDifferences:[[.01,.01,.01,.01]],residuals:[[.02,.02,.02,.02]],
+        auditPrefixResiduals:[[.01,.01,.01,.01]],utilityDifferences:[[.01,.01,.01]],
+        physicalPanelResolution:{contract:'matched-physical-panel-resolution-v1',epochs:1,sourceBytes:1000,sourceDurationSeconds:10,widths},
+        fullFileEvidence:{target:'complete-encoded-file',coverage:'all-aligned-frames',rateBasis:'actual-container-bytes',
+          effortBasis:'actual-full-encode-wall-time',catalogueComplete:true,coordinateCount:3,sourceIdentityKind:'filesystem-v1',
+          contentSha256:key(i+200),referenceFingerprint:key(i+400)}}]}})
+  const training=[title(1),title(2)],calibration=Array.from({length:19},(_,i)=>title(i+3)),validation=[title(22)]
+  const independentTitleGroups=Object.fromEntries(Array.from({length:23},(_,i)=>[key(i+1),`title-${i+1}`]))
+  const input={training,calibration,validation,axes,alpha:.05,numericalError:.001,independentTitleGroups,independenceEvidenceIdentity:key(902)}
+  const receipt=assembleFullFileCalibration(input)
+  assert.equal(receipt.qualificationStatus,'available')
+  const plan={policyScope,scope,axes,alpha:.05,numericalError:.001,priorEvidence,seedPolicy,independentTitleGroups,independenceEvidenceIdentity:key(902),
+    ...Object.fromEntries(['training','calibration','validation'].map(role=>[role,input[role].map(row=>row.sourceIdentity.key)]))}
+  const registration={plan,planId:1,state:'installed'}
+  const actual=prepareRegisteredSearchCalibration(receipt,registration,key(23))
+  assert.equal(actual.status,'available')
+  assert.equal(actual.empiricalResolution.status,'qualified-physical-resolution')
+  assert.equal(actual.empiricalResolution.widths.qualityMean,1)
+  assert.equal(prepareRegisteredSearchCalibration(receipt,registration,key(24)).status,'unavailable')
+  assert.equal(prepareRegisteredSearchCalibration(receipt,{...registration,state:'collecting'},key(23)).status,'unavailable')
+  const bad=title(22);bad.jointReferenceTrajectory.titles[0].physicalPanelResolution.widths={...widths,qualityMean:2}
+  const badReceipt=assembleFullFileCalibration({...input,validation:[bad]})
+  assert.equal(prepareRegisteredSearchCalibration(badReceipt,registration,key(23)).reason,'physical-margin-validation-failed')
+})
 
 test('whole-file assembly preserves explicit title splits and rejects panel-only trajectories',async()=>{
   const scope='a'.repeat(64),axes=['mean','p5','savings']

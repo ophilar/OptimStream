@@ -97,14 +97,16 @@ export type TuningTimingQualification =
       cqBracketDistance: number; compatibilityIdentity: string;
       pricedSlots: readonly { scope: string; slot: number; expectedIncrementalMs: number }[] }
   | { version: 1; availability: 'available'; origin: 'pre-dispatch';
-      qualification: 'independently-qualified-extrapolation'; predictionClass: 'independently-qualified-extrapolation';
+      qualification: 'independently-qualified-extrapolation' | 'independently-qualified-bracket';
+      predictionClass: 'independently-qualified-extrapolation' | 'independently-qualified-bracket';
       cqBracketDistance: number; compatibilityIdentity: string;
-      verifiedIndependentTitleGroups: number; supportEvidenceIdentity: string;
+      verifiedIndependentTitleGroups: number; supportEvidenceIdentity: string; upperMultiplier: number;
       pricedSlots: readonly { scope: string; slot: number; expectedIncrementalMs: number }[] }
 
 export interface TuningTimingResidual {
   dispatch: { identity: string; sourceKey: string; runIdentity: string; scope: string; coordinate: string;
     commandFingerprint: string; timingMode: NonNullable<OptimStreamObservation['timingMode']>;
+    cohortIdentity?: string;
     timingQualification: Extract<TuningTimingQualification, { availability: 'available' }> }
   pricedSlot: { scope: string; slot: number; expectedIncrementalMs: number }
   settlement: { identity: string; panelStatus: string; slot: { scope: string; binding: TuningWindowBinding };
@@ -116,12 +118,16 @@ export interface TuningTimingResidual {
 export type TuningTimingEvidenceEvent =
   | { kind: 'matched-window-timing'; residual: TuningTimingResidual }
   | { kind: 'unresolved'; dispatchIdentity: string; sourceKey: string;
+      cohortIdentity?: string;
       reason: 'missing-settlement' | 'legacy-or-unavailable-prediction' | 'non-fresh-settlement' |
         'right-censored' | 'incomplete-settlement' | 'timing-compatibility-mismatch' | 'invalid-exact-evidence' |
         'preexisting-priced-slot' | 'missing-priced-slot';
-      status?: string; elapsedMs?: number; censorReason?: string; timingCompatibility?: string; detail?: string }
+      status?: string; elapsedMs?: number; censorReason?: string; timingCompatibility?: string; actualTimingCompatibility?: string;
+      predictionClass?: Extract<TuningTimingQualification,{availability:'available'}>['predictionClass']; cqBracketDistance?: number; detail?: string }
 
 export interface TuningTimingEvidenceResult {
+  timingScope: string
+  excludedSource: string
   events: readonly TuningTimingEvidenceEvent[]
   completeMatchedEvidence: false
 }
@@ -1345,7 +1351,7 @@ export function createOptimStreamObservationStore(directory: string, options: Op
   }
   type TuningForecastDispatch={identity:string;kind:'tuning-forecast-dispatch';sourceKey:string;runIdentity:string;forecast:TuningForecast;
     plannedSlots:readonly {scope:string;slot:number}[];sourceDurationSeconds:number;samplingPlanKey?:string;preexistingSlots:number;
-    timingQualification?:TuningTimingQualification;preexistingPricedSlots?:readonly {scope:string;slot:number;observationKey:string}[]}
+    cohortIdentity?:string;timingQualification?:TuningTimingQualification;preexistingPricedSlots?:readonly {scope:string;slot:number;observationKey:string}[]}
   const forecastAxes=['logRate','mean','p5','logEncodeEffort']
   const validTuningForecast=(f:TuningForecast)=>Boolean(f&&f.version===1&&Number.isSafeInteger(f.id)&&f.id>0&&f.phase==='tuning'&&
     f.coordinate&&[f.scope,f.commandFingerprint].every(v=>SHA256.test(v))&&
@@ -1366,10 +1372,11 @@ export function createOptimStreamObservationStore(directory: string, options: Op
     value.availability==='available'&&value.origin==='pre-dispatch'&&value.qualification==='unqualified'&&
     ['bracket-supported','extrapolation-shadow'].includes(value.predictionClass)&&
     isFiniteNonnegative(value.cqBracketDistance)&&SHA256.test(value.compatibilityIdentity??'')&&validPricedTimingSlots(value.pricedSlots)||
-    value.availability==='available'&&value.origin==='pre-dispatch'&&value.qualification==='independently-qualified-extrapolation'&&
-    value.predictionClass==='independently-qualified-extrapolation'&&
+    value.availability==='available'&&value.origin==='pre-dispatch'&&
+    (value.qualification==='independently-qualified-extrapolation'||value.qualification==='independently-qualified-bracket')&&value.predictionClass===value.qualification&&
     isFiniteNonnegative(value.cqBracketDistance)&&SHA256.test(value.compatibilityIdentity??'')&&
-    Number.isSafeInteger(value.verifiedIndependentTitleGroups)&&value.verifiedIndependentTitleGroups>=2&&
+    Number.isSafeInteger(value.verifiedIndependentTitleGroups)&&value.verifiedIndependentTitleGroups>=Math.ceil(1/.05)-1&&
+    isFinitePositive(value.upperMultiplier)&&value.upperMultiplier>=1&&
     SHA256.test(value.supportEvidenceIdentity??'')&&validPricedTimingSlots(value.pricedSlots)))
   const recordTuningForecastDispatch=async(scope:string,input:Omit<TuningForecastDispatch,'identity'|'kind'|'preexistingSlots'>)=>{
     const {sourceKey,runIdentity,forecast,plannedSlots,sourceDurationSeconds,samplingPlanKey,timingQualification}=input
@@ -1381,7 +1388,7 @@ export function createOptimStreamObservationStore(directory: string, options: Op
       plannedSlots.some(s=>!SHA256.test(s.scope)||!Number.isSafeInteger(s.slot)||s.slot<0)||
       (timingQualification?.availability==='available'&&timingQualification.pricedSlots.some(priced=>
         !plannedSlots.some(planned=>planned.scope===priced.scope&&planned.slot===priced.slot)))||
-      samplingPlanKey!==undefined&&!SHA256.test(samplingPlanKey)||!validTuningTimingQualification(timingQualification))throw new Error('Invalid tuning dispatch forecast')
+      samplingPlanKey!==undefined&&!SHA256.test(samplingPlanKey)||input.cohortIdentity!==undefined&&!SHA256.test(input.cohortIdentity)||!validTuningTimingQualification(timingQualification))throw new Error('Invalid tuning dispatch forecast')
     const identity=optimStreamMeasurementKey(['ordinary-tuning-forecast-dispatch-v1',runIdentity,forecast.id,sourceKey,forecast.scope,forecast.coordinate,forecast.commandFingerprint])
     const row:TuningForecastDispatch={...input,identity,kind:'tuning-forecast-dispatch',preexistingSlots:0}
     const key=observationKey({candidate:forecast.coordinate,commandFingerprint:forecast.commandFingerprint,timingMode:forecast.timingMode})
@@ -1611,11 +1618,12 @@ export function createOptimStreamObservationStore(directory: string, options: Op
             const verified=verifyExactFreshTimingSlot(db,dispatch,reference)
             events.push({kind:'matched-window-timing',residual:{dispatch:{identity:dispatch.identity,sourceKey:dispatch.sourceKey,
               runIdentity:dispatch.runIdentity,scope:dispatch.forecast.scope,coordinate:dispatch.forecast.coordinate,
-              commandFingerprint:dispatch.forecast.commandFingerprint,timingMode:dispatch.forecast.timingMode,timingQualification:timing},
+              commandFingerprint:dispatch.forecast.commandFingerprint,timingMode:dispatch.forecast.timingMode,timingQualification:timing,
+              ...(dispatch.cohortIdentity?{cohortIdentity:dispatch.cohortIdentity}:{})},
               pricedSlot:verified.priced,settlement:{identity:settlement.identity,panelStatus:settlement.status,
                 slot:{scope:reference.scope,binding:reference.binding},newlyObserved:true,
                 actualPhysicalElapsedMs:verified.actualPhysicalElapsedMs,timingCompatibility:settlement.timingCompatibility},
-              actualOverPredictedLogRatio:Math.log(verified.actualPhysicalElapsedMs/verified.priced.expectedIncrementalMs),
+              actualOverPredictedLogRatio:Math.log(verified.actualPhysicalElapsedMs)-Math.log(verified.priced.expectedIncrementalMs),
               statisticalCredit:'none-store-does-not-activate'}})
           }catch(error){
             events.push({kind:'unresolved',dispatchIdentity:dispatch.identity,sourceKey:dispatch.sourceKey,pricedSlot,
@@ -1626,7 +1634,15 @@ export function createOptimStreamObservationStore(directory: string, options: Op
       }
       for(const [identity,dispatch] of dispatches)if(!settled.has(identity))events.push({kind:'unresolved',dispatchIdentity:identity,
         sourceKey:dispatch.sourceKey,reason:'missing-settlement'})
-      return {events,completeMatchedEvidence:false}
+      return {timingScope:scope,excludedSource,completeMatchedEvidence:false,events:events.map(event=>{
+        if(event.kind!=='unresolved')return event
+        const dispatch=dispatches.get(event.dispatchIdentity),timing=dispatch?.timingQualification
+        const bound={...event,...(dispatch?.cohortIdentity?{cohortIdentity:dispatch.cohortIdentity}:{})}
+        if(timing?.availability!=='available')return bound
+        return {...bound,timingCompatibility:timing.compatibilityIdentity,predictionClass:timing.predictionClass,
+          cqBracketDistance:timing.cqBracketDistance,...(event.timingCompatibility&&event.timingCompatibility!==timing.compatibilityIdentity?
+            {actualTimingCompatibility:event.timingCompatibility}:{})}
+      })}
     })
   }
   type AuditTargetVector={primaryMean:number;primaryP5:number;structuralMean?:number;structuralP5?:number;logRate:number;logEncodeEffort:number}

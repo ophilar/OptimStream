@@ -42,6 +42,52 @@ test('historical full-file calibration cannot pass production approval', async (
     reason: 'historical-content-qualification-not-compatible-with-filesystem-identity', liveQualification: false })
 })
 
+test('qualified timing reserve uses one maximum residual per frozen calibration group and checks validation', async()=>{
+  const {qualifyTuningTimingEnvelope,tuningQualificationCohortIdentity}=await import('./optimstream-adaptive-calibration.mjs')
+  const hash=n=>n.toString(16).padStart(64,'0')
+  const training=[hash(1),hash(2)],calibration=Array.from({length:19},(_,i)=>hash(i+3)),validation=[hash(22)]
+  const groups=Object.fromEntries([...training,...calibration,...validation,hash(95)].map((key,i)=>[key,`declared-group-${i}`]))
+  const compatibilityIdentity=hash(90)
+  const cohort={state:'collecting',planId:1,plan:{policyScope:hash(92),scope:hash(93),training,calibration,validation,independentTitleGroups:groups,
+    priorEvidence:{sourceKeys:[],fingerprint:hash(92)},independenceEvidenceIdentity:hash(94),
+    timingPolicies:[{compatibilityIdentity,predictionClass:'extrapolation-shadow',maximumCqBracketDistance:2}]}}
+  const cohortIdentity=tuningQualificationCohortIdentity(cohort)
+  const event=(source,index,ratio)=>{
+    const expectedIncrementalMs=1000,actualPhysicalElapsedMs=expectedIncrementalMs*Math.exp(ratio)
+    const dispatch={identity:hash(100+index),sourceKey:source,scope:hash(96+index),cohortIdentity,timingQualification:{availability:'available',
+      compatibilityIdentity,predictionClass:'extrapolation-shadow',cqBracketDistance:2}}
+    const pricedSlot={scope:hash(91),slot:index,expectedIncrementalMs}
+    const settlement={identity:hash(200+index),newlyObserved:true,actualPhysicalElapsedMs,timingCompatibility:compatibilityIdentity}
+    return {kind:'matched-window-timing',residual:{dispatch,pricedSlot,settlement,
+      actualOverPredictedLogRatio:Math.log(actualPhysicalElapsedMs/expectedIncrementalMs)}}
+  }
+  const events=[...calibration.map((key,i)=>event(key,i,.1)),event(validation[0],30,.05)]
+  const base={timingEvidence:{timingScope:hash(97),excludedSource:hash(95),events,completeMatchedEvidence:false},cohort,
+    currentSourceKey:hash(95),compatibilityIdentity,
+    timingEvidenceScope:hash(97),predictionClass:'extrapolation-shadow',maximumCqBracketDistance:2,alpha:.05}
+  const qualified=qualifyTuningTimingEnvelope(base)
+  assert.equal(qualified.status,'available')
+  assert.equal(qualified.rank,19)
+  assert.ok(Math.abs(qualified.residualLogRatio-.1)<1e-12)
+  assert.ok(Math.abs(qualified.multiplier-Math.exp(.1))<1e-12)
+  assert.equal(qualified.validation[0].covered,true)
+  assert.equal(qualifyTuningTimingEnvelope({...base,timingEvidence:{...base.timingEvidence,events:events.slice(0,-1)}}).reason,
+    'missing-validation-group-timing-evidence')
+  assert.equal(qualifyTuningTimingEnvelope({...base,maximumCqBracketDistance:1}).reason,
+    'timing-policy-not-in-frozen-cohort')
+  assert.equal(qualifyTuningTimingEnvelope({...base,timingEvidence:{...base.timingEvidence,timingScope:hash(98)}}).reason,
+    'timing-evidence-unavailable')
+  assert.equal(qualifyTuningTimingEnvelope({...base,cohort:{...base.cohort,plan:{...base.cohort.plan,
+    independentTitleGroups:{...groups,[calibration[1]]:groups[calibration[0]]}}}}).reason,'title-groups-overlap-across-frozen-roles')
+  assert.equal(qualifyTuningTimingEnvelope({...base,timingEvidence:{...base.timingEvidence,events:[...events,
+    {kind:'unresolved',sourceKey:calibration[0],cohortIdentity,reason:'right-censored'}]}}).reason,
+    'unresolved-or-censored-relevant-timing-evidence')
+  assert.equal(qualifyTuningTimingEnvelope({...base,timingEvidence:{...base.timingEvidence,events:events.slice(1)}}).reason,
+    'missing-calibration-group-timing-evidence')
+  const failed=qualifyTuningTimingEnvelope({...base,timingEvidence:{...base.timingEvidence,events:[...events.slice(0,-1),event(validation[0],31,.2)]}})
+  assert.equal(failed.reason,'independent-validation-exceeded-learned-bound')
+})
+
 test('built-in CUDA scorer preserves ordinary packet accounting and observation scope, explicit sampling experiments do not', async () => {
   const previous = process.env.OPTIMSTREAM_VMAFX_BACKEND
   process.env.OPTIMSTREAM_VMAFX_BACKEND = 'cuda'

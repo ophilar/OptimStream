@@ -2573,12 +2573,13 @@ it('leaves unsupported timing extrapolation unpriced and admits a newly supporte
     {outputBytes,vmafMean,vmafP5,sampledDurationSeconds:1.001}))
   const outside={...base,quality:.5},inside={...base,quality:13.5}
   const catalogue=[...data.map(([quality])=>({...base,quality})),inside],cache=createOptimStreamPosteriorCache()
-  const run=(point:CandidateEncodingParameters,count:number)=>solveOptimStreamProbe(catalogue,[point],rows.slice(0,count),
+  const run=(point:CandidateEncodingParameters,count:number,groups?:number,multiplier=2)=>solveOptimStreamProbe(catalogue,[point],rows.slice(0,count),
     rows.slice(0,count).map((point,i)=>({point,probeMs:data[i][1]})),2000000,{remainingMs:300000,enforceDispatchFit:true},false,cache,[],{
       history:[],metricModel:'vmaf_v1.0.16_3d0h',recommendationQualityBasis:'primary-reference',
       recommendationAcquisition:true,traceDispatchedForecasts:true,recommendationSource:{sourceRate:2000000,retainedRate:0},economics:{sourceDurationSeconds:2400},
       tuningWindowCosts:{observations:()=>rows.slice(0,count).map((point,i)=>({point,elapsedMs:data[i][1],durationSeconds:1.001})),
-        remainingSeconds:()=>3.003,nextWindowSeconds:()=>1.001,isPending:()=>false}
+        remainingSeconds:()=>3.003,nextWindowSeconds:()=>1.001,isPending:()=>false,
+        ...(groups!==undefined?{qualifiedTimingSupport:()=>({upperMultiplier:multiplier,verifiedIndependentTitleGroups:groups,supportEvidenceIdentity:'a'.repeat(64)})}:{})}
     })
   const unsupported=run(outside,2)
   expect(unsupported?.point).toEqual(outside)
@@ -2586,6 +2587,11 @@ it('leaves unsupported timing extrapolation unpriced and admits a newly supporte
   expect(unsupported?.prediction?.probeWallMs).toBeUndefined()
   expect(unsupported?.gainPerSecond).toBeUndefined()
   expect(unsupported?.timingTrace).toMatchObject({predictionClass:'extrapolation-shadow',cqBracketDistance:25})
+  expect(run(outside,2,18)?.expectedProbeMs).toBeUndefined()
+  const independentlyQualified=run(outside,2,19)
+  expect(independentlyQualified?.expectedProbeMs).toBeGreaterThan(0)
+  expect(independentlyQualified?.timingTrace?.qualifiedSupport?.upperMultiplier).toBe(2)
+  expect(run(outside,2,19,1e9)).toBeUndefined()
   expect(run(inside,2)?.expectedProbeMs).toBeUndefined()
   const supported=run(inside,3)
   expect(supported?.point).toEqual(inside)

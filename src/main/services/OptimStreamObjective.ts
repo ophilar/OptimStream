@@ -263,6 +263,8 @@ export type OptimStreamFeasibilityPolicy = {
     remainingSeconds(key: string): number | undefined
     nextWindowSeconds?(key: string): number | undefined
     isPending(key: string): boolean
+    /** Independently qualified upper timing support for the exact physical family and CQ distance. */
+    qualifiedTimingSupport?(point: CandidateEncodingParameters, predictionClass: OptimStreamTimingTrace['predictionClass'], cqBracketDistance: number): QualifiedTimingSupport | undefined
     screening?: { gates: readonly PrimaryQualityGate[]; windowSeconds(): number | undefined; observations(): Iterable<{point: CandidateEncodingParameters; upperMean: number; upperP5: number; elapsedMs: number; durationSeconds: number; videoRateLowerBound?: number}> }
   }
   /** Actual matched same-family unresolved size brackets; only for ordinary first-admission coverage. */
@@ -298,6 +300,8 @@ export type OptimStreamFeasibilityPolicy = {
   onEconomicAssessment?: (assessment: OptimStreamEconomicAssessment) => void
   /** Explicit practical resolution. Absent means materiality is unresolved. */
   outcomeResolution?: OptimizationOutcomeResolution
+  /** True only for the separately validated registered empirical resolution. */
+  qualifiedOutcomeResolution?: boolean
 }
 
 export type OptimStreamProbePrediction = {
@@ -766,17 +770,18 @@ function* learnedHierarchicalChannel(rows: HierarchicalRow[], channel: 'rate' | 
   return yield* fitHierarchicalChannel(rows, channel, parameters, prior)
 }
 
+export type QualifiedTimingSupport = { upperMultiplier:number; verifiedIndependentTitleGroups:number; supportEvidenceIdentity:string }
 export type OptimStreamTimingTrace = { predictionClass:'bracket-supported'|'extrapolation-shadow';
-  cqBracketDistance:number; expectedMsPerSourceSecond:number }
+  cqBracketDistance:number; expectedMsPerSourceSecond:number; qualifiedSupport?:QualifiedTimingSupport }
 
 function tracePhysicalTiming(point:CandidateEncodingParameters,bracket:readonly number[]|undefined,
-  latent:Gaussian|undefined,enabled:boolean|undefined):OptimStreamTimingTrace|undefined {
+  latent:Gaussian|undefined,enabled:boolean|undefined,qualifiedSupport?:QualifiedTimingSupport):OptimStreamTimingTrace|undefined {
   if(!enabled||!bracket||!latent)return undefined
   const cqBracketDistance=Math.max(bracket[0]-point.quality,0,point.quality-bracket[1])
   const expectedMsPerSourceSecond=Math.exp(latent.mean+latent.sd**2/2)*1000
   if(!Number.isFinite(cqBracketDistance)||!Number.isFinite(expectedMsPerSourceSecond)||expectedMsPerSourceSecond<=0)return undefined
   return {predictionClass:cqBracketDistance===0?'bracket-supported':'extrapolation-shadow',
-    cqBracketDistance,expectedMsPerSourceSecond}
+    cqBracketDistance,expectedMsPerSourceSecond,...(qualifiedSupport?{qualifiedSupport}:{})}
 }
 
 type HierarchicalPrediction = { point: CandidateEncodingParameters; gainPerSecond?: number; terminalAcquisitionBound?: TerminalAcquisitionBound;
@@ -1093,7 +1098,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
       }) : []
   const qualityDiscoveryPoints = projectedEvidence.map(entry => entry.projection)
   const terminalContract = Boolean(anchoredDomain && policy.recommendationTier !== undefined &&
-    !policy.jointPayoffIntegration && !payoffResolution)
+    !policy.jointPayoffIntegration && (!payoffResolution||policy.qualifiedOutcomeResolution===true))
   const admittedEvidence=(policy.recommendationAdmission?projectedEvidence.filter(entry=>policy.recommendationAdmission!(entry.row)):projectedEvidence)
     .filter(entry=>!terminalContract || policy.recommendationTier!(entry.row)!==undefined)
   const recommendationPoints=admittedEvidence.map(entry=>entry.projection)
@@ -1223,7 +1228,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
       rateScale: cap / scope.sourceRate,
       rateProjection: 'container-savings-v2' as const,
       objective,
-      ...(terminalContract||resolution&&!payoffResolution?{payoffBasis:'raw' as const}:{}),
+      ...(terminalContract&&!payoffResolution||resolution&&!payoffResolution?{payoffBasis:'raw' as const}:{}),
       costSeconds: probeSeconds,
       ...(firstAdmissibleDiscovery&&objective==='quality-discovery'?{mode:'acquisition' as const,integrationMethod:'gauss-hermite' as const}:{}),
       ...(policy.jointPayoffIntegration ? {
@@ -1503,8 +1508,14 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
     } else cachedPredictions++
     const { rate, q, mean, banding, encode, primaryMean, primaryP5 } = channels as HierarchicalChannels
     const timingBracket = policy.tuningWindowCosts ? timingSupport.get(candidateFamilyKey(candidate)) : undefined
-    const cost = !policy.tuningWindowCosts || timingBracket &&
-      candidate.quality >= timingBracket[0] && candidate.quality <= timingBracket[1] ? channels.cost : undefined
+    const bracketDistance=timingBracket?Math.max(timingBracket[0]-candidate.quality,0,candidate.quality-timingBracket[1]):undefined
+    const proposedTimingSupport=bracketDistance!==undefined&&channels.cost?policy.tuningWindowCosts?.qualifiedTimingSupport?.(
+      candidate,bracketDistance===0?'bracket-supported':'extrapolation-shadow',bracketDistance):undefined
+    const qualifiedTimingSupport=proposedTimingSupport&&Number.isFinite(proposedTimingSupport.upperMultiplier)&&proposedTimingSupport.upperMultiplier>=1&&
+      Number.isSafeInteger(proposedTimingSupport.verifiedIndependentTitleGroups)&&proposedTimingSupport.verifiedIndependentTitleGroups>=Math.ceil(1/.05)-1&&
+      /^[a-f0-9]{64}$/.test(proposedTimingSupport.supportEvidenceIdentity)?proposedTimingSupport:undefined
+    const cost = !policy.tuningWindowCosts || bracketDistance===0||qualifiedTimingSupport ? channels.cost : undefined
+    const timingTrace=()=>tracePhysicalTiming(candidate,timingBracket,channels.cost,policy.traceDispatchedForecasts||Boolean(qualifiedTimingSupport),qualifiedTimingSupport)
     // No unmeasured fidelity-error inflation is assigned to the additional admission axes.
     const primaryChannels=primaryMean&&primaryP5?[primaryMean,primaryP5]:undefined
     const z = 1.6448536269514722
@@ -1724,10 +1735,11 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
     const nextActionSeconds = cost && nextDuration && nextDuration>0
       ? Math.exp(cost.mean+cost.sd**2/2)*nextDuration : undefined
     const dispatchSeconds = nextActionSeconds ?? seconds
-    const fullPanelFits = !budget?.enforceDispatchFit || !optimStreamDispatchBudgetBlock(available, seconds * 1000)
+    const reserveMultiplier=qualifiedTimingSupport?.upperMultiplier??1
+    const fullPanelFits = !budget?.enforceDispatchFit || !optimStreamDispatchBudgetBlock(available, seconds * 1000*reserveMultiplier)
     // Keep the complete economic forecast above, including coordinates that
     // cannot fit today. Only dispatch eligibility uses the shared time gate.
-    if (budget?.enforceDispatchFit && optimStreamDispatchBudgetBlock(available, dispatchSeconds * 1000)) {
+    if (budget?.enforceDispatchFit && optimStreamDispatchBudgetBlock(available, dispatchSeconds * 1000*reserveMultiplier)) {
       budget.onPredictedNoFit?.()
       continue
     }
@@ -1748,7 +1760,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
           (!pendingCoverage || expectedProbeMs !== undefined &&
             (pendingCoverage.expectedProbeMs === undefined || expectedProbeMs < pendingCoverage.expectedProbeMs))) {
         pendingCoverage = { point: candidate, expectedProbeMs,
-          timingTrace:tracePhysicalTiming(candidate,timingBracket,channels.cost,policy.traceDispatchedForecasts),
+          timingTrace:timingTrace(),
           ...(nextActionSeconds !== undefined ? { coverageBootstrap: true } : {}),
           ...(!policy.tuningWindowCosts && expectedProbeMs !== undefined ? { completionProbability: Math.exp(logFinish) } : {}) }
       }
@@ -1759,7 +1771,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
     const proposal = (): HierarchicalPrediction => {
       const x = coordinate(candidate)
       return { point: candidate,
-      timingTrace:tracePhysicalTiming(candidate,timingBracket,channels.cost,policy.traceDispatchedForecasts),
+      timingTrace:timingTrace(),
       prediction: q && Number.isFinite(seconds) ? {
         p5: Math.max(0, Math.min(100, q.mean * 100)), qualityBasis: filtered ? 'symmetric-filtered' : 'primary-reference',
         outputBytesPerSecond: estimatedRate * cap, probeWallMs: seconds * 1000,
@@ -1927,7 +1939,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
         const jointPayoffShadow = useJointReplacementPayoff
           ? buildJointPayoffShadow(encodingKey, acquisitionChannels, probeSeconds, 'anchored-replacement', terminalReference,primaryChannels) : undefined
         const jointGain = jointPayoffShadow
-          ? (terminalContract || !payoffResolution ? jointPayoffShadow.expectedRawGain : jointPayoffShadow.expectedMeaningfulGain)
+          ? (!payoffResolution||terminalContract&&!jointPayoffShadow.replayInputs.baselinePoints.length ? jointPayoffShadow.expectedRawGain : jointPayoffShadow.expectedMeaningfulGain)
           : undefined
         const marginalGain = jointGain===undefined&&!terminalContract&&!useJointReplacementPayoff&&replacement
           ? expectedGainWithMatchedOutputErrors(matchedOutputError, signedAcquisitionChannels, axes => replacement.expectedGain(axes)) : undefined
@@ -1980,7 +1992,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
         if(!prior||logSurvivalProbability>prior.logSurvivalProbability||
           logSurvivalProbability===prior.logSurvivalProbability&&tie){
           let nomination:HierarchicalPrediction={point:candidate,coverageBootstrap:true,
-            timingTrace:tracePhysicalTiming(candidate,timingBracket,channels.cost,policy.traceDispatchedForecasts)}
+            timingTrace:timingTrace()}
           if(nextActionSeconds!==undefined&&expectedProbeMs!==undefined){
             const choice=proposal()
             const headroom=Math.max(0,cap/scope.sourceRate-(terminalSelection!.bounds.at(-1)?.lower??0))
@@ -2025,7 +2037,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
       // Admission and prefix-size evidence still protect actual execution.
       if (policy.economics && (!fallback || logP > fallbackProbability)) {
         fallbackProbability = logP
-        fallback = { point: candidate,timingTrace:tracePhysicalTiming(candidate,timingBracket,channels.cost,policy.traceDispatchedForecasts) }
+        fallback = { point: candidate,timingTrace:timingTrace() }
       }
       continue
     }

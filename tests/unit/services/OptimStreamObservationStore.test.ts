@@ -532,14 +532,14 @@ describe('OptimStreamObservationStore', () => {
         cqBracketDistance:0,predictionClass:'bracket-supported',qualification:'unqualified'})}),
       pricedSlot:expect.objectContaining({scope:slots[0].scope,slot:slots[0].binding.slot,expectedIncrementalMs:75}),
       settlement:expect.objectContaining({actualPhysicalElapsedMs:42,newlyObserved:true,panelStatus:'matched-fresh-tuning'}),
-      actualOverPredictedLogRatio:Math.log(42/75),statisticalCredit:'none-store-does-not-activate'})}))
+      actualOverPredictedLogRatio:expect.closeTo(Math.log(42/75),12),statisticalCredit:'none-store-does-not-activate'})}))
     expect(timingEvidence.events).toContainEqual(expect.objectContaining({kind:'matched-window-timing',residual:expect.objectContaining({
       dispatch:expect.objectContaining({identity:partialIdentity}),
       settlement:expect.objectContaining({actualPhysicalElapsedMs:42,panelStatus:'incomplete-tuning-samples'}),
       statisticalCredit:'none-store-does-not-activate'})}))
     expect(timingEvidence.events.filter(event=>event.kind==='unresolved'&&event.dispatchIdentity===partialIdentity)).toEqual([])
     expect(timingEvidence.events).toContainEqual(expect.objectContaining({kind:'unresolved',dispatchIdentity:mismatchIdentity,
-      reason:'timing-compatibility-mismatch',timingCompatibility:'8'.repeat(64)}))
+      reason:'timing-compatibility-mismatch',timingCompatibility:'7'.repeat(64),actualTimingCompatibility:'8'.repeat(64)}))
     expect(timingEvidence.events).toContainEqual(expect.objectContaining({kind:'unresolved',dispatchIdentity:legacyIdentity,
       reason:'legacy-or-unavailable-prediction'}))
     const reusedIdentity=await restartStore.recordTuningForecastDispatch(diagnosticScope,{...legacyDispatchInput,forecast:{...forecast,id:2}})

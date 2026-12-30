@@ -476,7 +476,7 @@ function compactComparisonCheckpointReport(report, catalogue) {
   return compact
 }
 
-import { planColdTemporalContextPilot, observeMatchedContextCorpus, pairTemporalContextTrial, parseTemporalContextFrameHashes, sameTemporalContextFrames, fullFileCalibrationPolicyScope, boundFullFileQualificationScope, adaptiveCalibrationScope, adaptiveCatalogueDigest, prepareAdaptiveCalibration, calibrateJointDecisionResolution, evaluateLiveJointEpoch, createJointReferenceObserver, usesIsolatedJointEvidence, calibratedPanelEconomicHeadroom, evaluateFullFileApproval, evaluateAuditedStagingApproval, captureFullFileReference, createFullFileReferenceObserver, canonicalPriorSourceKeys, assertReferenceTrainingContext, evaluateResearchAuditStop, collectFullFileCalibrationTrajectory } from './optimstream-adaptive-calibration.mjs'
+import { planColdTemporalContextPilot, observeMatchedContextCorpus, pairTemporalContextTrial, parseTemporalContextFrameHashes, sameTemporalContextFrames, fullFileCalibrationPolicyScope, boundFullFileQualificationScope, adaptiveCalibrationScope, adaptiveCatalogueDigest, prepareAdaptiveCalibration, calibrateJointDecisionResolution, evaluateLiveJointEpoch, createJointReferenceObserver, usesIsolatedJointEvidence, calibratedPanelEconomicHeadroom, evaluateFullFileApproval, evaluateAuditedStagingApproval, captureFullFileReference, createFullFileReferenceObserver, canonicalPriorSourceKeys, assertReferenceTrainingContext, evaluateResearchAuditStop, collectFullFileCalibrationTrajectory, qualifyTuningTimingEnvelope, prepareRegisteredSearchCalibration,tuningQualificationCohortIdentity } from './optimstream-adaptive-calibration.mjs'
 import { calibratedOutputQualityBinding, resolveSelectedOutputQuality } from './optimstream-adaptive-calibration.mjs'
 
 const localInput = ['-protocol_whitelist','fd']
@@ -1506,6 +1506,9 @@ export function createTuningWindowPricing(slots,durations){
 }
 /** Capture only the physical slots this action intends to measure, before dispatch.
  * The rate is diagnostic, including outside-bracket extrapolation; no admission or rank changes. */
+export function tuningTimingCompatibilityIdentity({scope,family,timingMode,durations,contentContract}){
+  return optimStreamMeasurementKey(['tuning-timing-compatibility-v1',scope,family,timingMode,durations,contentContract])
+}
 export function causalTuningTimingQualification({point,decision,scope,family,timingMode,plannedSlots,durations,contentContract,present,pauseAfterFreshWindow}) {
   const timing=decision?.point && candidateEncodingKey(decision.point)===candidateEncodingKey(point) ? decision.timingTrace : undefined
   if(!timing||!['bracket-supported','extrapolation-shadow'].includes(timing.predictionClass)||
@@ -1514,8 +1517,13 @@ export function causalTuningTimingQualification({point,decision,scope,family,tim
   const missing=plannedSlots.flatMap((slot,index)=>present?.has(slot.slot)?[]:[{...slot,expectedIncrementalMs:durations[index]*timing.expectedMsPerSourceSecond}])
   const pricedSlots=pauseAfterFreshWindow?missing.slice(0,1):missing
   if(!pricedSlots.length||!pricedSlots.every(slot=>Number.isFinite(slot.expectedIncrementalMs)&&slot.expectedIncrementalMs>0))return undefined
-  return {version:1,availability:'available',origin:'pre-dispatch',qualification:'unqualified',predictionClass:timing.predictionClass,
-    cqBracketDistance:timing.cqBracketDistance,compatibilityIdentity:optimStreamMeasurementKey(['tuning-timing-compatibility-v1',scope,family,timingMode,durations,contentContract]),pricedSlots}
+  const qualified=timing.qualifiedSupport
+  const qualifiedClass=timing.predictionClass==='extrapolation-shadow'?'independently-qualified-extrapolation':'independently-qualified-bracket'
+  return {version:1,availability:'available',origin:'pre-dispatch',
+    ...(qualified?{qualification:qualifiedClass,predictionClass:qualifiedClass,upperMultiplier:qualified.upperMultiplier,
+      verifiedIndependentTitleGroups:qualified.verifiedIndependentTitleGroups,supportEvidenceIdentity:qualified.supportEvidenceIdentity}:
+      {qualification:'unqualified',predictionClass:timing.predictionClass}),
+    cqBracketDistance:timing.cqBracketDistance,compatibilityIdentity:tuningTimingCompatibilityIdentity({scope,family,timingMode,durations,contentContract}),pricedSlots}
 }
 /** Index one immutable completedTimings() snapshot for repeated audit-action pricing. */
 export function createAuditTimingPricingIndex(timings){
@@ -3402,6 +3410,25 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       experimentalMeasurement||session||capture||modules.options.anchoredSearch
     const anchoredSolver = modules.options.solverKind === 'anchored-replacement-experimental' && !capture
     const stagingDiscovery=anchoredSolver&&!calibrationResearchMode&&!modules.options.jointCalibrationShadow
+    const registeredCohort=stagingDiscovery&&!selection&&modules.observationStore?
+      await modules.observationStore.readFullFileCalibrationPlan(fullFilePolicyScope):undefined
+    const cohortPlan=registeredCohort?.plan
+    const cohortAssigned=cohortPlan?[...cohortPlan.training,...cohortPlan.calibration,...cohortPlan.validation]:[]
+    const cohortGroups=cohortPlan?.independentTitleGroups
+    const assignedGroups=new Set(cohortAssigned.map(key=>cohortGroups?.[key]))
+    const timingCohortIdentity=registeredCohort?.state==='collecting'&&cohortPlan.seedPolicy==='cache'&&cohortAssigned.includes(sourceKey)&&
+      cohortGroups&&assignedGroups.size===cohortAssigned.length&&!assignedGroups.has(undefined)&&
+      cohortPlan.priorEvidence.sourceKeys.every(key=>cohortGroups[key]&&!assignedGroups.has(cohortGroups[key]))&&
+      await modules.observationStore.trainingPriorFingerprint(cohortPlan.priorEvidence.sourceKeys)===cohortPlan.priorEvidence.fingerprint?
+      tuningQualificationCohortIdentity(registeredCohort):undefined
+    let qualifiedSearchCalibration
+    if(registeredCohort?.state==='installed'){
+      const receipt=await modules.observationStore.readActiveFullFileCalibration(fullFilePolicyScope)
+      const prepared=prepareRegisteredSearchCalibration(receipt,registeredCohort,sourceKey)
+      if(prepared.status==='available'&&prepared.seedPolicy==='cache'&&await modules.observationStore.trainingPriorFingerprint(prepared.priorEvidence.sourceKeys)===prepared.priorEvidence.fingerprint)
+        qualifiedSearchCalibration=prepared
+      trace?.('registered-search-calibration',{status:qualifiedSearchCalibration?'available':'unavailable',reason:prepared.reason??(!qualifiedSearchCalibration?(prepared.seedPolicy!=='cache'?'ordinary-cache-policy-mismatch':'training-prior-changed'):undefined)})
+    }
     const sizeAuthorityBlock=ordinaryStagingSizeAuthorityBlock(stagingDiscovery,selection,maximumOutputBytesPerSecond)
     const spaceSaverProjection=(stagingDiscovery&&!selection||selection?.recommendationTier==='space-saver')&&
       modules.options.videoRateCeiling===undefined&&(sourceSizeProjection?.status==='observed-packet-budget'||retainedStreams.length===0&&retainedBytesPerSecond===0)
@@ -3431,7 +3458,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       return tier
     }
     const auditAdmission=row=>auditTier(row)!==undefined
-    const declaredReferenceSeedPolicy=modules.options.referenceSeedPolicy??modules.options.fullFileReference?.referenceSeedPolicy??'cold'
+    const declaredReferenceSeedPolicy=qualifiedSearchCalibration?.seedPolicy??modules.options.referenceSeedPolicy??modules.options.fullFileReference?.referenceSeedPolicy??'cold'
     if(referenceRun&&!['cold','cache'].includes(declaredReferenceSeedPolicy))throw new Error('Invalid reference seed policy')
     const freshReference=referenceRun&&declaredReferenceSeedPolicy==='cold'
     const calibrationFile=process.env.OPTIMSTREAM_FULL_FILE_CALIBRATION
@@ -3445,9 +3472,9 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         configuredFullFileCalibration=JSON.parse(await readFile(calibrationFile,'utf8'))
       }
     }
-    const trainingSources=referenceRun?canonicalPriorSourceKeys(modules.options.referencePriorSources??
+    const trainingSources=qualifiedSearchCalibration?.priorEvidence.sourceKeys??(timingCohortIdentity?cohortPlan.priorEvidence.sourceKeys:undefined)??(referenceRun?canonicalPriorSourceKeys(modules.options.referencePriorSources??
       modules.options.fullFileReference?.referencePriorEvidence?.sourceKeys??[]):
-      configuredFullFileCalibration?.priorEvidence?canonicalPriorSourceKeys(configuredFullFileCalibration.priorEvidence.sourceKeys):undefined
+      configuredFullFileCalibration?.priorEvidence?canonicalPriorSourceKeys(configuredFullFileCalibration.priorEvidence.sourceKeys):undefined)
     if(referenceRun&&trainingSources.includes(sourceKey))throw new Error('Reference title belongs to training prior corpus')
     const referencePriorEvidence=trainingSources===undefined?undefined:{contract:'training-prior-corpus-v1',sourceKeys:trainingSources,
       fingerprint:await modules.observationStore.trainingPriorFingerprint(trainingSources)}
@@ -3500,6 +3527,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       ?optimStreamMeasurementKey(['ordinary-tuning-forecast-diagnostic-v1',sizeRejectionSource.compatibility,policy.MEASUREMENT_VERSION,measurementFingerprint,timingMode]):undefined
     const windowCosts=new Map(), censoredWindowCosts=new Map()
     let costCatalogueIndex, costWindowDurations, costWindowPricing
+    let timingQualificationByFamily, timingQualificationLoaded=false
     const screeningEnabled=strictWindowCosts&&Boolean(samplingPlanKey)&&costWindowSlots.length>1&&contentSampling?.probabilitySampling===true&&stagingDiscovery&&!selection
     const screeningProbabilities=screeningEnabled?contentSampling.strata.map(row=>row.inclusionProbability):undefined
     const screeningBound=receipt=>{
@@ -3528,6 +3556,12 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       return proof
     }
     const tuningWindowCosts={
+      qualifiedTimingSupport(point,predictionClass,distance){
+        const envelope=timingQualificationByFamily?.get(policy.candidateFamilyKey(point))?.get(predictionClass)
+        if(!envelope||distance>envelope.maximumCqBracketDistance||distance>envelope.maximumObservedCqBracketDistance)return undefined
+        return {upperMultiplier:envelope.multiplier,verifiedIndependentTitleGroups:envelope.calibrationGroups,
+          supportEvidenceIdentity:envelope.supportEvidenceIdentity}
+      },
       *observations(){for(const state of windowCosts.values()){
         const values=[...state.windows.values()]
         if(values.length)yield {point:state.point,elapsedMs:values.reduce((sum,row)=>sum+row.elapsedMs,0),
@@ -3977,6 +4011,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         excludedSource:sourceKey,metricBasis,windows:auditPlan.windows,sameMetricContract:policy.sameOptimizationMetricContract})
       :new Map()
     let latestJointEconomics
+    let qualifiedAlternativeCoverage
     let previousConvergence
     const probeAdmission = policy.createOptimStreamControlVerification(smokeControl, measured, nativeBitDepth, ({ point, ...outcome }) => {
       const row = { ...point, ...outcome }
@@ -3996,7 +4031,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       sampledSavingsRejections,[...probeWallMsByCandidate],warmStarts,initialBatchCosts])
     const priorSnapshotStable=referencePriorEvidence===undefined||
       referencePriorEvidence.fingerprint===await modules.observationStore.trainingPriorFingerprint(trainingSources)
-    if(referenceRun&&!priorSnapshotStable)throw new Error('Training prior corpus changed while reading evidence')
+    if((referenceRun||qualifiedSearchCalibration||timingCohortIdentity)&&!priorSnapshotStable)throw new Error('Training prior corpus changed while reading evidence')
     const referenceTrainingContext={referencePriorEvidence,referenceSeedPolicy,referenceInitialEvidenceFingerprint}
     if(modules.options.fullFileReference)assertReferenceTrainingContext(modules.options.fullFileReference,referenceTrainingContext)
     const fullFileQualificationScope=boundFullFileQualificationScope(fullFilePolicyScope,referencePriorEvidence,referenceSeedPolicy)
@@ -4089,6 +4124,12 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       reason:'historical-content-qualification-not-compatible-with-filesystem-identity'}
     const jointInput=modules.options.jointCalibrationShadow
     let jointEnvelope, jointExcludedSources, latestJointDecision, latestJointPanelDecision
+    const jointNumericalError=qualifiedSearchCalibration?.numericalError??jointInput?.numericalError
+    const jointEvaluationScope=qualifiedSearchCalibration?.envelope.scope??jointDecisionScope
+    if(qualifiedSearchCalibration){
+      jointEnvelope=qualifiedSearchCalibration.envelope
+      jointExcludedSources=qualifiedSearchCalibration.excludedSources
+    }
     if(jointInput){
       if(modules.options.jointAuditStop&&(jointInput.evidenceKind!=='joint-reference-calibration'||jointInput.target!=='terminal-reserved-panel'||
         jointInput.shadowOnly!==true||jointInput.liveQualification!==false||jointInput.numericalErrorEvidence!=='supplied-bound'||
@@ -4218,7 +4259,11 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     projectionRun.select(measuredRecommendationPoints(fidelityProgress.project(measured),initialRecommendationOptions),initialRecommendationOptions)
     // Historical four-axis sensitivity is explicit research, never a
     // default or a consequence of the approved VMAF review bands.
-    const outcomeTopologyPolicy = modules.options.outcomeTopologyPolicy
+    const qualifiedWidths=qualifiedSearchCalibration?.empiricalResolution.widths
+    const outcomeTopologyPolicy = qualifiedWidths?{qualityMean:qualifiedWidths.qualityMean,qualityP5:qualifiedWidths.qualityP5,
+      savingsRelative:qualifiedWidths.savingsRelative,savingsAbsoluteBytes:qualifiedWidths.savingsRelative*Number(input.size),
+      encodeTimeRelative:qualifiedWidths.encodeTimeRelative,encodeTimeAbsoluteSeconds:qualifiedWidths.encodeEffortSecondsPerSourceSecond*analysis.durationMs/1000,
+      policyId:qualifiedSearchCalibration.fingerprint}:modules.options.outcomeTopologyPolicy
     const outcomeResolution = outcomeTopologyPolicy
       ? createOptimizationOutcomeResolution({
         policy: outcomeTopologyPolicy,
@@ -4226,7 +4271,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       })
       : undefined
     const spaceSaverAdmission=spaceSaverProjection?policy.optimStreamSpaceSaverAdmission(qualityProfile,Number(input.size)):undefined
-    const terminalPolicy=anchoredAudit&&!modules.options.jointPayoffIntegration&&!outcomeResolution&&
+    const terminalPolicy=anchoredAudit&&!modules.options.jointPayoffIntegration&&(!outcomeResolution||qualifiedSearchCalibration)&&
       Math.abs((maximumOutputBytesPerSecond+retainedBytesPerSecond)*analysis.durationMs/1000/Number(input.size)-1)<=1e-12
     const fidelityOptions={...initialRecommendationOptions,
       ...(spaceSaverAdmission?{spaceSaverAdmission}:{}),
@@ -4237,6 +4282,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     const learnFidelity = async (decision,probeNomination) => {
       continuationProjection=undefined
       latestJointEconomics=undefined
+      qualifiedAlternativeCoverage=undefined
       latestJointPanelDecision=undefined
       const boundedTiming=decision?.boundedUnknownTiming
       if (decision?.reason === 'objective-no-time-fit'&&!boundedTiming) return contextGate('new-coordinate-time-boundary')
@@ -4315,8 +4361,8 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
             includeEffort:set.axes.includes('encode-effort')})
           if(jointEnvelope&&auditSet?.keys.length&&JSON.stringify(auditSet.axes)===JSON.stringify(set.axes))
             latestJointPanelDecision=evaluateLiveJointEpoch({envelope:jointEnvelope,excludedSources:jointExcludedSources,
-              scope:jointDecisionScope,sourceSha256:sourceKey,catalogue,measured,forecasts:lastJointEpoch.forecasts,
-              ...options,numericalError:jointInput.numericalError,auditRows,auditSelectedKeys:auditSet.keys,
+              scope:jointEvaluationScope,sourceSha256:sourceKey,catalogue,measured,forecasts:lastJointEpoch.forecasts,
+              ...options,numericalError:jointNumericalError,auditRows,auditSelectedKeys:auditSet.keys,
               effortReference:set.effortReference})
         }
       }
@@ -4610,6 +4656,17 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
           priced:modelSnapshot?.complete===true||numericalGap===0?0:modelPriced.length,
           minimumCostSeconds:modelPriced[0]?.costSeconds},
       ]
+      if(qualifiedSearchCalibration&&latestJointPanelDecision?.statisticallyAdequate&&latestJointPanelDecision.provisional===false&&
+        decision?.recommendationPhase?.phase==='recommendation-search'&&actionDomains[0].complete===true&&
+        actionDomains.slice(1).every(domain=>domain?.complete===true&&domain.pending===0)&&
+        !committedAuditPanel?.pendingWork&&!protectedAuditPanel?.pendingWork&&!pendingAuditExpansion?.pendingWork){
+        const resolved=policy.resolvedOptimizationCoordinateKeys(measured,sampledSavingsRejections,search.unsupportedKeys)
+        const pendingKeys=catalogue.map(policy.candidateEncodingKey).filter(key=>!resolved.has(key))
+        const covered=new Set(latestJointPanelDecision.coveredCoordinateKeys)
+        if(pendingKeys.length>0&&pendingKeys.length===pricing.total&&pendingKeys.every(key=>covered.has(key)))
+          qualifiedAlternativeCoverage={measuredCount:measured.length,attemptedCount:attempted.size,
+            evaluation:latestJointPanelDecision,coveredEvidenceActionKeys:pendingKeys.map(key=>`probe:${key}`)}
+      }
       latestJointEconomics=controlContrast||qualityProbe?undefined:evaluateJointActionEconomics({
         remainingUtility,domains:actionDomains,
       })
@@ -5476,6 +5533,30 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       costCatalogueIndex=policy.indexActiveOptimStreamSearchCatalogue(catalogue)
       costWindowDurations=sourcePreparation.samples.map(row=>row.source.durationSeconds)
       costWindowPricing=createTuningWindowPricing(costWindowSlots,costWindowDurations)
+      if(tuningForecastScope&&!timingQualificationLoaded){
+        timingQualificationLoaded=true
+        const cohort=registeredCohort
+        if(cohort?.plan?.policyScope===fullFilePolicyScope&&cohort.plan.independentTitleGroups?.[sourceKey]&&cohort.plan.timingPolicies?.length){
+          const timingEvidence=await modules.observationStore.readTuningTimingEvidence(tuningForecastScope,sourceKey)
+          const qualified=new Map()
+          for(const family of families.keys()){
+            const compatibilityIdentity=tuningTimingCompatibilityIdentity({scope:tuningForecastScope,family,timingMode,
+              durations:costWindowDurations,contentContract:sourceContent?.contract})
+            const byClass=new Map()
+            for(const predictionClass of ['bracket-supported','extrapolation-shadow']){
+              const declared=cohort.plan.timingPolicies.filter(p=>p.compatibilityIdentity===compatibilityIdentity&&p.predictionClass===predictionClass)
+              if(declared.length!==1)continue
+              const envelope=qualifyTuningTimingEnvelope({timingEvidence,cohort,currentSourceKey:sourceKey,
+                timingEvidenceScope:tuningForecastScope,compatibilityIdentity,predictionClass,maximumCqBracketDistance:declared[0].maximumCqBracketDistance,alpha:cohort.plan.alpha})
+              trace?.('timing-qualification',{family,predictionClass,status:envelope.status,reason:envelope.reason})
+              if(envelope.status==='available'&&envelope.qualification==='qualified-independent-timing-reserve'&&
+                Number.isFinite(envelope.maximumObservedCqBracketDistance))byClass.set(predictionClass,envelope)
+            }
+            if(byClass.size)qualified.set(family,byClass)
+          }
+          if(qualified.size)timingQualificationByFamily=qualified
+        }
+      }
       const authority=createTuningWindowReceiptAuthority({sourceKey,windows:searchWindows,slots:costWindowSlots,scopeForWindows,timingMode,
         observationStore:modules.observationStore,sourceUnchanged,...(screeningEnabled?{screeningBound}:{})})
       const resolvePoint=key=>{const position=costCatalogueIndex.exactPositions(key)[0];return position===undefined?undefined:catalogue[position]}
@@ -5684,6 +5765,27 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     // The exact window receipt is the only pending-coordinate and timing authority.
     // The run-local view contains only catalogue references and original slot timings.
     const runSearch=()=>search.run({
+      ...(qualifiedSearchCalibration?{
+        lowInnovationScope:()=>{
+          if(!qualifiedAlternativeCoverage||qualifiedAlternativeCoverage.measuredCount!==measured.length||
+            qualifiedAlternativeCoverage.attemptedCount!==attempted.size)return undefined
+          const resolved=policy.resolvedOptimizationCoordinateKeys(measured,sampledSavingsRejections,search.unsupportedKeys)
+          const activeKeys=catalogue.map(policy.candidateEncodingKey),actions=activeKeys.filter(key=>!resolved.has(key)).map(key=>`probe:${key}`)
+          return {title:sourceKey,group:qualifiedSearchCalibration.group,policyScope:fullFilePolicyScope,
+            qualificationIdentity:qualifiedSearchCalibration.fingerprint,evidenceActionKeys:actions,
+            rawJointQualityKeys:activeKeys,sizeCapActionKeys:actions,protectedFinalistActionKeys:[]}
+        },
+        lowInnovationEvidence:scope=>{
+          const coverage=qualifiedAlternativeCoverage
+          if(!coverage)return undefined
+          const evaluation=coverage.evaluation
+          return {scope:{title:scope.title,group:scope.group,epoch:scope.epoch,phase:scope.phase,
+            policyScope:scope.policyScope,qualificationIdentity:scope.qualificationIdentity},alpha:.05,
+            lower:evaluation.bounds.lower,upper:evaluation.bounds.upper,numericalError:evaluation.numericalError,
+            epsilonH:evaluation.envelope.utilityResolution,coveredCoordinateKeys:evaluation.coveredCoordinateKeys,
+            coveredRawJointQualityKeys:evaluation.coveredRawJointQualityKeys,coveredEvidenceActionKeys:coverage.coveredEvidenceActionKeys}
+        }
+      }:{}),
       resumeAfterFinalistAudit:Boolean(reentryState),
       deviceScheduler: modules.deviceScheduler, concurrentProbes, pipelinedPairs:automaticPipeline,
       initialConcurrentBatchCosts:historyForKind('probe'),
@@ -5727,6 +5829,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
           recommendationSource: projectionRun.source,
           ...(modules.options.jointPayoffIntegration ? { jointPayoffIntegration: modules.options.jointPayoffIntegration } : {}),
           ...(outcomeResolution ? { outcomeResolution } : {}),
+          ...(qualifiedSearchCalibration?{qualifiedOutcomeResolution:true}:{}),
           economics: qualification || capture ? undefined : policy.optimStreamEconomicSearch(analysis.durationMs / 1000),
           ...((jointEnvelope||referenceObserver)?
             {onForecast:forecast=>jointForecasts.set(policy.candidateEncodingKey(forecast.point),forecast.jointCenter)}:{}) },
@@ -5744,9 +5847,10 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
           }
           referenceObserver?.observe({measured,forecasts:jointForecasts,eligible})
           if(jointEnvelope&&eligible)latestJointDecision=evaluateLiveJointEpoch({envelope:jointEnvelope,excludedSources:jointExcludedSources,
-            scope:jointDecisionScope,sourceSha256:sourceKey,catalogue,measured,forecasts:jointForecasts,
+            scope:jointEvaluationScope,sourceSha256:sourceKey,catalogue,measured,forecasts:jointForecasts,
             sourceBytes:Number(input.size),durationSeconds:analysis.durationMs/1000,retainedBytesPerSecond,
-            maximumVideoRate:maximumOutputBytesPerSecond,numericalError:jointInput.numericalError,
+            maximumVideoRate:maximumOutputBytesPerSecond,numericalError:jointNumericalError,
+            ...(qualifiedSearchCalibration?{effortReference:projectionRun.source.effortReference}:{}),
             comparable:policy.isComparableOptimStreamObservation,qualityBasis:grainPolicy==='remove'?'primary-reference':'symmetric-filtered'})
           jointForecasts.clear()
           if(jointEnvelope&&eligible)trace?.('joint-shadow-decision',{status:latestJointDecision.status,reason:latestJointDecision.reason,
@@ -5834,7 +5938,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
           present:windowCosts.get(coordinate)?.windows,pauseAfterFreshWindow})
         const durableDispatch=forecast&&tuningForecastScope?await modules.observationStore.recordTuningForecastDispatch(tuningForecastScope,{
           runIdentity:tuningForecastRunIdentity,sourceKey,forecast,sourceDurationSeconds:analysis.durationMs/1000,
-          ...(samplingPlanKey?{samplingPlanKey}:{}),plannedSlots,...(timingQualification?{timingQualification}:{})}):undefined
+          ...(samplingPlanKey?{samplingPlanKey}:{}),...(timingCohortIdentity?{cohortIdentity:timingCohortIdentity}:{}),plannedSlots,...(timingQualification?{timingQualification}:{})}):undefined
         let durableSettlementStarted=false
         let actionCensorReason
         const settleDurable=async(status,elapsedMs,result)=>{
@@ -6079,8 +6183,8 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
           referenceObserver?.observe({measured,forecasts,auditRows:rows,effortReference:tuningRecommendationSet.effortReference})
           if(!jointEnvelope)return undefined
           const evaluation=evaluateLiveJointEpoch({envelope:jointEnvelope,excludedSources:jointExcludedSources,
-            scope:jointDecisionScope,sourceSha256:sourceKey,catalogue,measured,forecasts,
-            ...recommendationOptions,numericalError:jointInput.numericalError,
+            scope:jointEvaluationScope,sourceSha256:sourceKey,catalogue,measured,forecasts,
+            ...recommendationOptions,numericalError:jointNumericalError,
             auditRows:rows,auditSelectedKeys:set.keys,effortReference:tuningRecommendationSet.effortReference})
           const laneRates=new Map()
           for(const receipt of qualificationReceipts.completedTimings()){
