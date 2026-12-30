@@ -277,7 +277,7 @@ The following protocol 2 wire contract evolves the existing OptimStream and Tota
 
 | Operation | Existing invocation / request | Result |
 | --- | --- | --- |
-| Version | `--version` | `{name, protocolVersion}` |
+| Version | `--version` | `{name, version, protocolVersion}`; `version` is the package release, `protocolVersion` is the wire-contract version |
 | Identify | `--request <json-file\|->` with `operation: "identify-source"` | `{protocolVersion, operation, sourceIdentity}`; metadata only |
 | Capabilities | `--capabilities`, optionally `--refresh-capabilities` | `{fingerprint, detectedAt, deviceEncoders}` |
 | Discover | `--request <json-file\|->` with `sourcePath` | `{protocolVersion, report}` |
@@ -476,7 +476,7 @@ The smallest release is reliable configuration discovery for one video; folder p
 
 ## 7. Reconciliation before release
 
-- Remove independent CAMBI objective/gates for the verified VMAF v1 metric contracts, while preserving diagnostic and historical evidence. Align measured feasible frontier and full-file size accounting; current discovery cap subtracts retained rate only on output requests.
+- Remove independent CAMBI objective/gates for the verified VMAF v1 metric contracts, while preserving diagnostic and historical evidence. Ordinary anchored discovery already subtracts the measured retained-stream rate from the source-rate ceiling before applying the video-rate cap, and uses the retained-stream plan plus target-container mux evidence in projected full-file size accounting. Keep capture-specific observations distinct from ordinary search and selected-output verification; remaining work is to align and qualify the measured feasible frontier and full-file size estimates against actual outputs.
 - Implement and qualify the joint-quality envelope, empirical resolutions, cardinality-aware utility, replacement-aware acquisition and combined convergence against the existing solver. Calibrated two-axis receipts remain valid only in their original scope.
 - Reuse one independent finalist panel and matched-output verification path. Qualify up to three distinct configurations and report actual evidence; legacy relative profile thresholds are baseline, not new target selection policy.
 - Finish independent cache ownership and verify compatibility and reuse. Keep filesystem identity, measurement contracts, exact evidence and priors distinct.

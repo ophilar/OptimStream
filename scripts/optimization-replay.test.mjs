@@ -14,6 +14,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import packageManifest from '../package.json' with { type: 'json' }
 import { withPolicy, optimizationResultExitCode, verifyOutputTerminal, encodingCapabilityScope } from './optimization-replay.mjs'
 import { parseMeasurementOptions, replayOptimizationEvidence, replayOptimizationFixture, replayOptimStreamBenchmark, replayOptimStreamCapture, replaySingleFamilyBenchmark, replayOptimStreamStopping, replayOptimStreamSeed, compareOptimStreamSeedPolicies } from './optimization-research.mjs'
 
@@ -1202,14 +1203,14 @@ test('installed executable entry point works through a symlink', { skip: process
     symlinkSync(path.resolve(import.meta.dirname, 'optimization-replay.mjs'), executable)
     const result = spawnSync(process.execPath, [executable, '--version'], { encoding: 'utf8', timeout: 45_000 })
     assert.equal(result.status, 0, result.stderr)
-    assert.deepEqual(JSON.parse(result.stdout), { name: 'OptimStream', protocolVersion: 2 })
+    assert.deepEqual(JSON.parse(result.stdout), { name: 'OptimStream', version: packageManifest.version, protocolVersion: 2 })
   } finally { rmSync(directory, { recursive: true, force: true }) }
 })
 
 test('versioned OptimStream requests reject incompatible contracts before running media work', () => {
   const version = runStandalone(['--version'])
   assert.equal(version.status, 0)
-  assert.deepEqual(JSON.parse(version.stdout), { name: 'OptimStream', protocolVersion: 2 })
+  assert.deepEqual(JSON.parse(version.stdout), { name: 'OptimStream', version: packageManifest.version, protocolVersion: 2 })
   const request = { protocolVersion: 2, sourcePath: path.resolve('missing.mkv') }
   const directlyValidated = [
     { ...request, targetCodec: 'h264' },

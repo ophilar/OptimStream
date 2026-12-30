@@ -3,6 +3,7 @@ import { realpathSync } from 'node:fs'
 import { readFile, stat } from 'node:fs/promises'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
+import packageManifest from '../package.json' with { type: 'json' }
 import { createServer } from 'vite'
 import { z } from 'zod'
 import { createInterface } from 'node:readline'
@@ -232,7 +233,7 @@ export async function discoverCapabilities(options) {
 async function main() {
   const args = process.argv.slice(2)
   if (args.length === 1 && args[0] === '--version') {
-    console.log(JSON.stringify({ name: 'OptimStream', protocolVersion }))
+    console.log(JSON.stringify({ name: 'OptimStream', version: packageManifest.version, protocolVersion }))
     return
   }
   if (args[0] === '--request' && (args.length === 2 || args.length === 3 && args[2] === '--supervised' && args[1] !== '-')) {
