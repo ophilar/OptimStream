@@ -1427,6 +1427,20 @@ test('matched panel evidence keeps signed savings and rejects incomplete coordin
   assert.equal(matchedRecommendationPanelEvidence(tuning,audit,{...opts,includeEffort:true}),undefined)
   const four=matchedRecommendationPanelEvidence(tuning,audit,{...opts,includeEffort:true,effortReference:1})
   assert.equal(four.pairs[0].audit.length,4)
+  // Numerical contract: clipping the hypervolume effort axis must not hide
+  // differences in the original physical effort coordinate. No calibration
+  // or independent-title claim is made by these arithmetic inputs.
+  const clipped=matchedRecommendationPanelEvidence(tuning,
+    [{...audit[0],encodingDurationMs:200},audit[1]],
+    {...opts,includeEffort:true,effortReference:.05})
+  assert.equal(clipped.pairs[0].tuning[3],0)
+  assert.equal(clipped.pairs[0].audit[3],0)
+  assert.equal(clipped.physicalPanelResolution.widths.encodeEffortSecondsPerSourceSecond,.1)
+  assert.equal(clipped.physicalPanelResolution.widths.encodeTimeRelative,1)
+  assert.ok(Math.abs(clipped.physicalPanelResolution.widths.qualityMean-2)<1e-12)
+  assert.equal(clipped.statisticalCoverage,false)
+  assert.equal(matchedRecommendationPanelEvidence(tuning.slice(0,1),audit.slice(0,1),
+    {...opts,includeEffort:true,effortReference:1}).physicalPanelResolution,undefined)
   assert.equal(matchedRecommendationPanelEvidence(tuning,[{...audit[0],encodingDurationMs:undefined},audit[1]],
     {...opts,includeEffort:true,effortReference:1}),undefined)
 })
@@ -1925,6 +1939,12 @@ test('assemble independent reference titles and isolate research cache reads',()
  assert.equal(out.shadowOnly,true)
  assert.equal(out.liveQualification,false)
  assert.equal(out.calibration.training.length,2)
+ assert.equal(out.empiricalResolution.reason,'missing-declared-title-groups')
+ const titleGroups=[...args.training,...args.calibration].map((r,i)=>({sourceSha256:r.sourceIdentity.sha256,titleGroup:String(i)}))
+ assert.equal(assembleJointReferenceCalibration({...args,titleGroups}).empiricalResolution.reason,
+   'missing-compatible-physical-panel-evidence')
+ assert.equal(assembleJointReferenceCalibration({...args,titleGroups:titleGroups.map((x,i)=>i===1?{...x,titleGroup:titleGroups[0].titleGroup}:x)}).empiricalResolution.reason,
+   'invalid-or-overlapping-title-groups')
  assert.equal(assembleJointReferenceCalibration({...args,calibration:args.calibration.slice(1)}).envelope.status,'insufficient-independent-titles')
  assert.throws(()=>assembleJointReferenceCalibration({...args,calibration:[report(1),...args.calibration]}),/overlapping/)
  const bad=report(3);bad.jointReferenceTrajectory.titles[0].missingEpochs=1

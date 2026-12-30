@@ -321,6 +321,10 @@ export function independentTitleUpperQuantile(values, alpha) {
   const rank = Math.ceil((values.length + 1) * (1 - alpha))
   return { rank, residual: [...values].sort((a,b)=>a-b)[rank-1] ?? null }
 }
+const median=values=>{
+  const v=[...values].sort((a,b)=>a-b)
+  return v[Math.floor((v.length-1)/2)]/2+v[Math.floor(v.length/2)]/2
+}
 export const ADAPTIVE_CALIBRATION_REVISION = 65
 export const adaptiveCatalogueDigest = catalogue => digest(catalogue.map(candidateEncodingKey))
 export const adaptiveCalibrationScope = (source, timingMode, samplePositions, sampleDurationSeconds) =>
@@ -536,10 +540,6 @@ export function calibrateJointDecisionResolution({scope, axes, training, calibra
   }
   const train=training.map(maxima), held=calibration.map(maxima)
   // One vote per title, irrespective of trajectory length.
-  const median=values=>{
-    const v=[...values].sort((a,b)=>a-b)
-    return v[Math.floor((v.length-1)/2)]/2+v[Math.floor(v.length/2)]/2
-  }
   // Fit distinct scales before examining held-out titles. Large predictive
   // errors must not automatically enlarge the empirical quality tolerance.
   const panelScales=axes.map((_,i)=>median(train.map(t=>t.panel[i])))
@@ -737,6 +737,7 @@ function createReferenceTrajectory({scope,sourceSha256,keys,truth,options,truthO
       const axes=set.axes,dims=axes.length,key=axes.join(',')
       const group=groups.get(key)??{axes,epochs:0,missingEpochs:0,auditEpochs:0,
         panel:Array(dims).fill(0),forecast:Array(dims).fill(0),audit:Array(dims).fill(0),
+        physicalPanelResolution:undefined,physicalEpochs:0,missingPhysicalEpochs:0,
         outputQuality:[0,0,0,0],outputQualityCount:0,
         utility:[0,0,0],counts:{panel:0,forecast:0,audit:0,utility:0}}
       groups.set(key,group);group.epochs++
@@ -779,7 +780,20 @@ function createReferenceTrajectory({scope,sourceSha256,keys,truth,options,truthO
             return Math.max(Math.abs(x.lower-y.upper),Math.abs(x.upper-y.lower))
           })
         }
-      }else differences=matchedRecommendationPanelEvidence(panelRows,truthRows,projection)?.utilityDifferenceUpperEstimates
+      }else {
+        const matched=matchedRecommendationPanelEvidence(panelRows,truthRows,projection)
+        differences=matched?.utilityDifferenceUpperEstimates
+        if(dims===4&&panelRows.length>1&&!audited.size){
+          const physical=matched?.physicalPanelResolution
+          if(!physical)group.missingPhysicalEpochs++
+          else {
+            group.physicalEpochs++
+            if(!group.physicalPanelResolution)group.physicalPanelResolution={...physical.widths}
+            else for(const k of Object.keys(physical.widths))
+              group.physicalPanelResolution[k]=Math.max(group.physicalPanelResolution[k],physical.widths[k])
+          }
+        }
+      }
       if(!differences)missing=true
       else {maximum(group.utility,differences);group.counts.utility++}
       if(missing)group.missingEpochs++
@@ -791,6 +805,9 @@ function createReferenceTrajectory({scope,sourceSha256,keys,truth,options,truthO
           sourceSha256,scope,axes:g.axes,...(fullFileEvidence?{fullFileEvidence}:{}),complete:!interrupted&&auditCompleted===true&&g.missingEpochs===0&&
             g.auditEpochs>0&&Object.values(g.counts).every(n=>n>0),
           panelDifferences:[g.panel],residuals:[g.forecast],auditPrefixResiduals:[g.audit],utilityDifferences:[g.utility],
+          ...(g.physicalEpochs>0&&g.missingPhysicalEpochs===0?{physicalPanelResolution:{
+            contract:'matched-physical-panel-resolution-v1',widths:g.physicalPanelResolution,
+            epochs:g.physicalEpochs,sourceBytes:options.sourceBytes,sourceDurationSeconds:options.durationSeconds}}:{}),
           ...(fullFileEvidence&&outputQualityBinding&&g.outputQualityCount>0&&g.outputQualityCount===g.counts.audit?
             {outputQualityBinding,outputQualityOverstatement:g.outputQuality}:{}),
           epochs:g.epochs,missingEpochs:g.missingEpochs,auditEpochs:g.auditEpochs,counts:g.counts
@@ -810,7 +827,7 @@ export function usesIsolatedJointEvidence(options) {
 /** Assemble a shadow-only calibration receipt from explicitly assigned,
  * source-disjoint live trajectory reports. No automatic reassignment,
  * selection of favorable residuals, or fabricated missing evidence. */
-export function assembleJointReferenceCalibration({training,calibration,axes,alpha,numericalError}) {
+export function assembleJointReferenceCalibration({training,calibration,axes,alpha,numericalError,titleGroups}) {
   if(numericalError!==undefined&&(!Number.isFinite(numericalError)||numericalError<0))throw new Error('Invalid supplied numerical error bound')
   if(!Array.isArray(training)||!Array.isArray(calibration)||
     !Array.isArray(axes)||training.length<2)throw new Error('Require explicit training and calibration reports')
@@ -834,13 +851,55 @@ export function assembleJointReferenceCalibration({training,calibration,axes,alp
       !['panel','forecast','audit','utility'].every(k=>Number.isSafeInteger(t.counts?.[k])&&t.counts[k]>0))
       throw new Error('Incomplete live reference trajectory')
     return {sourceSha256:t.sourceSha256,scope,complete:true,panelDifferences:t.panelDifferences,
-      residuals:t.residuals,auditPrefixResiduals:t.auditPrefixResiduals,utilityDifferences:t.utilityDifferences}
+      residuals:t.residuals,auditPrefixResiduals:t.auditPrefixResiduals,utilityDifferences:t.utilityDifferences,
+      ...(t.physicalPanelResolution?{physicalPanelResolution:t.physicalPanelResolution}:{})}
   }
   const trainingTitles=training.map(extract),calibrationTitles=calibration.map(extract)
   const input={scope,axes,alpha,training:trainingTitles,calibration:calibrationTitles}
   const envelope=calibrateJointDecisionResolution(input)
+  const empiricalResolution=deriveEmpiricalPanelResolution(input,titleGroups)
   return {evidenceKind:'joint-reference-calibration',target:'terminal-reserved-panel',
-    calibration:input,envelope,...(numericalError!==undefined?{numericalError,numericalErrorEvidence:'supplied-bound'}:{}),shadowOnly:true,liveQualification:false}
+    calibration:input,envelope,empiricalResolution,...(numericalError!==undefined?{numericalError,numericalErrorEvidence:'supplied-bound'}:{}),shadowOnly:true,liveQualification:false}
+}
+
+/** Read the physical paired-panel evidence already retained by the reference
+ * observer. A caller must supply an explicit source-to-content-group roster;
+ * unique file hashes alone are not independent. This is a shadow estimate,
+ * not an authorized production preference or convergence certificate. */
+function deriveEmpiricalPanelResolution({scope,alpha,training,calibration},titleGroups){
+  const base={contract:'empirical-panel-resolution-shadow-v1',scope,alpha,liveQualification:false}
+  const unavailable=reason=>({...base,status:'unavailable',reason})
+  if(!Array.isArray(titleGroups))return unavailable('missing-declared-title-groups')
+  const all=[...training,...calibration],sources=new Set(all.map(t=>t.sourceSha256))
+  const bySource=new Map(),groups=new Set()
+  for(const row of titleGroups){
+    if(!sources.has(row?.sourceSha256)||bySource.has(row.sourceSha256)||
+      typeof row.titleGroup!=='string'||!row.titleGroup.trim()||groups.has(row.titleGroup))
+      return unavailable('invalid-or-overlapping-title-groups')
+    bySource.set(row.sourceSha256,row.titleGroup);groups.add(row.titleGroup)
+  }
+  if(bySource.size!==sources.size)return unavailable('incomplete-title-group-roster')
+  const keys=['qualityMean','qualityP5','savingsRelative','encodeEffortSecondsPerSourceSecond','encodeTimeRelative']
+  const physical=title=>{
+    const p=title.physicalPanelResolution
+    if(p?.contract!=='matched-physical-panel-resolution-v1'||!Number.isSafeInteger(p.epochs)||p.epochs<1||
+      !positive(p.sourceBytes)||!positive(p.sourceDurationSeconds)||!p.widths)return undefined
+    const v=keys.map(k=>p.widths[k])
+    return v.every(x=>Number.isFinite(x)&&x>=0)?v:undefined
+  }
+  const fit=training.map(physical),held=calibration.map(physical)
+  if(fit.some(v=>!v)||held.some(v=>!v))return unavailable('missing-compatible-physical-panel-evidence')
+  const scales=keys.map((_,i)=>median(fit.map(v=>v[i])))
+  if(!scales.every(positive))return unavailable('unresolved-training-resolution')
+  const scores=held.map(v=>Math.max(...v.map((x,i)=>x/scales[i])))
+  const {rank,residual}=independentTitleUpperQuantile(scores,alpha)
+  if(residual===null)return {...unavailable('insufficient-independent-titles'),rank}
+  const widths=scales.map(s=>s*residual)
+  if(!widths.every(positive))return unavailable('unrepresentable-or-degenerate-resolution')
+  return {...base,status:'finite-shadow-resolution',independence:'declared-title-group-research-only',
+    trainingGroups:training.map(t=>bySource.get(t.sourceSha256)),
+    calibrationGroups:calibration.map(t=>bySource.get(t.sourceSha256)),rank,residual,
+    widths:Object.fromEntries(keys.map((key,i)=>[key,widths[i]]))}
 }
 
 

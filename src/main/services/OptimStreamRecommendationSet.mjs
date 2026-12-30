@@ -527,6 +527,29 @@ export function matchedRecommendationPanelEvidence(tuning, audit, options) {
     low[k]=Math.min(low[k],delta);high[k]=Math.max(high[k],delta)
   }
   const qualityContrastDifferences=pairs.length>1?[high.map((v,k)=>v-low[k])]:[]
+  // The clipped utility effort coordinate is not a physical time margin.
+  // Preserve directly matched, un-clipped raw contrasts in source-normalized
+  // units. A single coordinate cannot establish paired comparison resolution.
+  let physicalPanelResolution
+  if(dims===4&&pairs.length>1&&a.every(row=>Number.isFinite(row.effort)&&row.effort>0)&&
+      b.every(row=>Number.isFinite(row.effort)&&row.effort>0)){
+    const differences=a.map(row=>{
+      const other=lookup.get(row.key)
+      return [100*(row.mean-other.mean),100*(row.p5-other.p5),
+        row.savings-other.savings,row.effort-other.effort,
+        (row.effort-other.effort)/Math.min(row.effort,other.effort)]
+    })
+    const minima=[Infinity,Infinity,Infinity,Infinity,Infinity]
+    const maxima=[-Infinity,-Infinity,-Infinity,-Infinity,-Infinity]
+    for(const row of differences)row.forEach((v,i)=>{
+      minima[i]=Math.min(minima[i],v);maxima[i]=Math.max(maxima[i],v)
+    })
+    const widths=maxima.map((v,i)=>Math.max(Math.abs(v),Math.abs(minima[i]),...(i<2?[v-minima[i]]:[])))
+    if(widths.every(Number.isFinite))
+      physicalPanelResolution={contract:'matched-physical-panel-resolution-v1',count:pairs.length,
+        widths:{qualityMean:widths[0],qualityP5:widths[1],savingsRelative:widths[2],
+          encodeEffortSecondsPerSourceSecond:widths[3],encodeTimeRelative:widths[4]}}
+  }
   const tuningSet=measuredRecommendationSet(tuning,options),auditSet=measuredRecommendationSet(audit,options)
   const utilityAxes=recommendationUtilityAxes(reference)
   if(!tuningSet||!auditSet||[tuningSet,auditSet].some(s=>s.keys.length&&JSON.stringify(s.utilityAxes)!==JSON.stringify(utilityAxes)))return undefined
@@ -537,6 +560,7 @@ export function matchedRecommendationPanelEvidence(tuning, audit, options) {
   })
   return {axes:['mean','p5','savings',...(dims===4?['encode-effort']:[])],utilityAxes,effortReference:reference,
     pairs,panelDifferences,qualityContrastDifferences,utilityDifferenceUpperEstimates,
+    ...(physicalPanelResolution?{physicalPanelResolution}:{}),
     evidence:'matched-candidate-panel-prefix',completeCalibrationTrajectory:false,statisticalCoverage:false}
 }
 

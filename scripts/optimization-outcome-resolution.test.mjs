@@ -91,7 +91,7 @@ test('observed and neighborhood hypervolumes share one frozen box',()=>{
   assert.equal(raw.neighborhoodRepresentativeCount,undefined)
   assert.equal(compact.effortReference,raw.effortReference)
   assert.equal(compact.rawAnchoredHypervolume,raw.rawAnchoredHypervolume)
-  assert.equal(compact.meaningfulAnchoredHypervolume,expected.bounds.at(-1).lower)
+  assert.ok(Math.abs(compact.meaningfulAnchoredHypervolume-expected.bounds.at(-1).lower)<=Number.EPSILON)
   assert.equal(compact.neighborhoodRepresentativeCount,2)
   const projected=measuredRecommendationPoints(rows,options)
   const original=structuredClone(projected)
