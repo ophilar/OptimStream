@@ -1028,6 +1028,9 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
   if (separatePrimary) channelNames.push('primaryMean','primaryP5')
   const candidateKeys = new Set<string>()
   for (const candidate of candidates) candidateKeys.add(candidateEncodingKey(candidate))
+  // Reuse membership during the forecast census; equal cardinality alone does
+  // not prove that the candidate domain contains every forecast coordinate.
+  let fullProbeDomain = candidateKeys.size === forecastPoints.length
   const measuredCoordinates = measured.map(row => coordinate(row.point))
   const forecasts: OptimStreamAdaptiveForecast[] = []
   let economicForecastCount = 0
@@ -1395,6 +1398,8 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
     yield
     candidatesVisited++
     const key = conditionalModelLaneKey(candidate), encodingKey = candidateEncodingKey(candidate)
+    const eligible = candidateKeys.has(encodingKey)
+    fullProbeDomain &&= eligible
     const sampleSeconds = policy.tuningWindowCosts?.remainingSeconds(encodingKey) ?? meanSampleSeconds
     const numeric = numericCoordinate(candidate)
     let cached = laneCache.get(key)
@@ -1626,7 +1631,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
           minimumFirstCost = Math.min(minimumFirstCost, probeCost)
         }
         net = bayesianProbeValue(gain, probeCost)
-        if (boundedLookahead && candidateKeys.has(encodingKey)) {
+        if (boundedLookahead && eligible) {
           boundedAxes = axes
           boundedCost = probeCost
         }
@@ -1659,7 +1664,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
             lookaheadBins.set(bin, entries)
             lookaheadEntry = entry()
           }
-          if (candidateKeys.has(encodingKey) && policy.acquisitionNominations?.has(encodingKey)) {
+          if (eligible && policy.acquisitionNominations?.has(encodingKey)) {
             nominatedLookahead.push(entry())
             lookaheadEntry = entry()
           }
@@ -1672,7 +1677,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
       }
       utilityMs += performance.now() - utilityStart
     }
-    if (!candidateKeys.has(encodingKey)) continue
+    if (!eligible) continue
     const available = availableOptimStreamProbeMs(candidate, budget)
     if (!(available > 0) || !Number.isFinite(rate.mean) || !Number.isFinite(rate.sd)) continue
     const logP = strictLogRateFeasibilityProbability(rate.mean, rate.sd)
@@ -2394,8 +2399,6 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
         }}
       }else if(coverage&&selected===coverage)chosen=pendingChoice
     }
-    const fullProbeDomain = candidateKeys.size === forecastPoints.length &&
-      forecastPoints.every(p => candidateKeys.has(candidateEncodingKey(p)))
     // A caller wall budget is not missing evidence. A completed unrestricted
     // census may supply model headroom to the all-action coordinator; a
     // partial census, the legacy direct stop and statistical coverage retain

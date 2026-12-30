@@ -2378,6 +2378,40 @@ it('skips only excluded forecasts once a restricted quality blocker proves nonco
   expect(noBlocker.phase.objectiveTiming.deferredForecasts).toBeUndefined()
 })
 
+it('reuses forecast membership while preserving complete and deferred census receipts', () => {
+  const run = (partial: boolean, restricted: boolean, countKeys: boolean, mismatched=false) => {
+    let identities = 0
+    const domain = [point('a',20),point('b',24),point('a',21),point('a',22)]
+    if (countKeys) for (const candidate of domain) {
+      const quality = candidate.quality
+      Object.defineProperty(candidate,'quality',{enumerable:true,get(){
+        if (new Error().stack?.includes('candidateEncodingKey')) identities++
+        return quality
+      }})
+    }
+    const rows = partial ? [measured(domain[0])] : []
+    const eligible = restricted ? domain.slice(2) : domain.slice(partial ? 1 : 0)
+    if(mismatched)eligible[0]=point('different',20)
+    let receipt: OptimStreamRecommendationPhase | undefined
+    const selected=solveOptimStreamProbe(domain,eligible,rows,rows.map(point=>({point,probeMs:1000})),100,
+      undefined,false,createOptimStreamPosteriorCache(),[],{
+        history:[],recommendationAcquisition:true,metricModel:'vmaf_v1.0.16_3d0h',
+        recommendationQualityBasis:'primary-reference',recommendationSource:{sourceRate:100,retainedRate:0},
+        economics:{sourceDurationSeconds:10},deferRestrictedForecasts:restricted,onRecommendationPhase:phase=>{receipt=phase}})
+    const {objectiveTiming,...semantic}=receipt!
+    return {selected,semantic,identities,visited:objectiveTiming!.candidatesVisited}
+  }
+  for(const [partial,restricted,expectedKeyReads] of [[false,false,12],[true,false,10],[true,true,11]] as const){
+    const normal=run(partial,restricted,false), counted=run(partial,restricted,true)
+    expect(counted.selected).toEqual(normal.selected)
+    expect(counted.semantic).toEqual(normal.semantic)
+    expect(counted.semantic.recommendationStability?.fullDomain).toBe(!restricted)
+    expect(counted.identities).toBe(expectedKeyReads)
+  }
+  // Even equal cardinality must not certify a domain containing a different key.
+  expect(run(false,false,false,true).semantic.recommendationStability?.fullDomain).toBe(false)
+})
+
 
 it('normalizes constrained target to its own source and masks inactive rate coordinates', async () => {
   const { normalizedTargetLogRate, constrainedRateDistanceSquared } = await import('@main/services/OptimStreamObjective')
