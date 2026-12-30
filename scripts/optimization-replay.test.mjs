@@ -2692,7 +2692,12 @@ test('real Matroska attachment survives the canonical full-file encoder mapping'
       const analysis = modules.parser.parseFFprobeOutput(source, metadata)
       const options = { encoder: 'x265', targetCodec: 'hevc', preset: 'ultrafast', crf: 28 }
       const template = modules.command.TranscodeCommandFactory.buildMeasuredCandidateTemplate(options, analysis, '.mkv')
-      run('ffmpeg', template.map(arg => arg === '<input>' ? source : arg === '<output>' ? target : arg))
+      const progress = []
+      assert.equal(await modules.fullFileEncoder.encode({binary:modules.ffmpeg,inputPath:source,outputPath:target,
+        template,outputMode:'new',inputArgs:['-protocol_whitelist','fd'],durationMs:analysis.durationMs,
+        onProgress:value=>progress.push(value)}),true)
+      assert.ok(progress.length > 0)
+      assert.ok(progress.every(value=>value.status==='encoding'&&Number.isFinite(value.percent)&&value.percent>=0&&value.percent<=99.9))
       const packetMetrics = await modules.packetScanner.scanFFprobePacketMetrics('ffprobe', source)
       const budget = projectRetainedPacketBudget({ ...packetMetrics, sourceBytes: statSync(source).size,
         durationMs: analysis.durationMs, videoIndex: analysis.video.index, retainedIndexes: fixed.timed,
@@ -2700,7 +2705,7 @@ test('real Matroska attachment survives the canonical full-file encoder mapping'
       assert.equal(budget.status, 'observed-packet-budget')
       assert.equal(budget.retainedPayloadBytes, fixed.fixedBytes)
       assert.deepEqual(retainedAttachmentSignature(probe(target).streams), retainedAttachmentSignature(metadata.streams))
-    }, false, { software: true })
+    }, true, { software: true })
   } finally { rmSync(temp, { recursive: true, force: true }) }
 })
 

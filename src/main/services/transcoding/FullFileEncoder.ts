@@ -77,21 +77,21 @@ export class FfmpegFullFileEncoder implements FullFileEncoder {
     }
     if (outputLimit !== undefined) poll = setTimeout(checkOutput, 1000)
 
+    const durationSeconds = durationMs === undefined ? 0 : durationMs / 1000
     try {
       await runOptimStreamMediaProcess(binary, withOptimStreamCpuBudget([
         ...FFMPEG_PROGRESS_ARGS, ...args,
       ]), lifetime, undefined, {
         inactivityTimeoutMs: APP_CONFIG.transcoding.encodeProgressWatchdogMs,
         stderrTailBytes: 256 * 1024,
-        onStdout: createFfmpegProgressReader(({ outputTimeUs, fps, speed }) => {
+        onStdout: createFfmpegProgressReader(onProgress && (({ outputTimeUs, fps, speed }) => {
           const elapsedSeconds = Math.max(0, outputTimeUs / 1_000_000)
-          const durationSeconds = durationMs === undefined ? 0 : durationMs / 1000
           const rate = Number.parseFloat(speed ?? '')
           const secondsLeft = rate > 0 && durationSeconds > elapsedSeconds ? (durationSeconds - elapsedSeconds) / rate : undefined
           const eta = secondsLeft === undefined ? undefined : `${Math.floor(secondsLeft / 60)}m ${Math.floor(secondsLeft % 60)}s`
-          onProgress?.({ percent: durationSeconds ? Math.min(99.9, elapsedSeconds * 100 / durationSeconds) : 0,
+          onProgress({ percent: durationSeconds ? Math.min(99.9, elapsedSeconds * 100 / durationSeconds) : 0,
             fps, speed, eta, status: 'encoding' })
-        }),
+        })),
       })
       return true
     } catch (error) {

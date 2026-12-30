@@ -35,11 +35,6 @@ export interface TranscodeOptions {
   qsvDiagnosticSoftwareDecode?: boolean
   targetHdrFormat?: 'SDR' | 'HDR10'
   targetConversion?: TargetTranscodePlan
-  /** Internal calibration control; normal optimization uses the configured sample duration. */
-  measurementSampleDurationSeconds?: number
-  /** Internal calibration control; normal optimization uses the configured search budget. */
-  measurementCandidateBudget?: number
-  measurementSamplePositions?: readonly number[]
 }
 
 export interface ITranscodeCommandBuilder {
