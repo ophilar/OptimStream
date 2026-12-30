@@ -952,6 +952,24 @@ it('reads same-title parameters across compatible historical profiles without ac
   expect(await historic.read(identity)).toHaveLength(1)
 })
 
+it('ranks same-source warm starts by the winning stored receipt and preserves exact ties', async () => {
+  const store = createOptimStreamObservationStore(await mkdtemp(path.join(os.tmpdir(), 'optimstream-same-source-ranking-')))
+  const source = { sourceSha256: 'b'.repeat(64), compatibility: 'f'.repeat(64), maximumVideoRate: 500 }
+  const put = (key: string, quality: number, vmafP5: number, probeWallMs = 42, outputBytes = 1234) => store.upsert(key.repeat(64), {
+    ...observation, warmSource: source, probeWallMs, candidate: { ...candidate, quality, vmafP5, outputBytes },
+  })
+  await put('1', 18, 92)
+  await put('2', 19, 96)
+  await put('3', 18, 96) // replaces the first receipt, ties the earlier quality 19
+  await put('4', 20, 97, 42, 1800) // exceeds the source/current rate cap
+  await put('5', 21, 96, 50) // equal quality and rate, slower probe
+  await put('6', 19, 95, 10) // worse quality cannot displace the best receipt
+  const { candidateEncodingKey } = await import('@main/services/MeasuredOptimizationPolicy')
+  expect(await store.readSameSourceWarmStarts(source, 500)).toEqual([19, 18, 21].map(quality => ({
+    candidateKey: candidateEncodingKey({ ...candidate, quality }), probeWallMs: quality === 21 ? 50 : 42, sameSource: true,
+  })))
+})
+
 
 it('applies the same censored-size numeric contract to writes and persisted transfer receipts', async () => {
   const directory = await mkdtemp(path.join(os.tmpdir(), 'optimstream-censored-contract-'))

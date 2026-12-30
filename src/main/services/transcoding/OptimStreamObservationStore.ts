@@ -810,31 +810,33 @@ export function createOptimStreamObservationStore(directory: string, options: Op
     assertIdentity(source.sourceSha256)
     if (!SHA256.test(source.compatibility)) throw new Error('Invalid current compatibility for OptimStream historical warm starts')
     if (!isFinitePositive(currentVideoCap)) throw new Error('Invalid current video rate for OptimStream historical warm starts')
-    const collect = (db: Database.Database) => {
+    return withDatabase(db => {
+      type RankedSuggestion = { candidateKey: string; probeWallMs: number; p5: number; mean: number; rate: number; order: number }
+      const compare = (a: RankedSuggestion, b: RankedSuggestion) =>
+        b.p5 - a.p5 || b.mean - a.mean || a.rate - b.rate || a.probeWallMs - b.probeWallMs || a.order - b.order
+      const best = new Map<string, RankedSuggestion>()
+      let order = 0
       const tables = db.prepare<[], { name: string }>(
         "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('observations','archived_observations')").all()
-      return tables.flatMap(({ name }) => {
-        const rows = db.prepare<[string], { payload: string }>(
-          `SELECT payload FROM ${name} WHERE json_extract(payload, '$.warmSource.sourceSha256') = ? AND json_extract(payload, '$.warmSource.compatibility') = ?`).all(source.sourceSha256, source.compatibility)
-        return rows.map(({ payload }) => {
+      for (const { name } of tables) {
+        const rows = db.prepare<[string, string], { payload: string }>(
+          `SELECT payload FROM ${name} WHERE json_extract(payload, '$.warmSource.sourceSha256') = ? AND json_extract(payload, '$.warmSource.compatibility') = ?`).iterate(source.sourceSha256, source.compatibility)
+        for (const { payload } of rows) {
           const value: unknown = JSON.parse(payload)
           if (!validateObservation(value) && !lacksLegacyColorRangeEvidence(value)) throw new Error('Invalid historical OptimStream observation')
-          return value as OptimStreamObservation
-        })
-      })
-    }
-    const rows = await withDatabase(collect)
-    const rate = (row: OptimStreamObservation) => row.candidate.outputBytes / row.candidate.sampledDurationSeconds
-    const eligible = rows.filter(row => row.candidate.gpuId !== undefined &&
-      rate(row) <= Math.min(currentVideoCap, row.warmSource!.maximumVideoRate))
-      .sort((a, b) => b.candidate.vmafP5 - a.candidate.vmafP5 || b.candidate.vmafMean - a.candidate.vmafMean ||
-        rate(a) - rate(b) || a.probeWallMs - b.probeWallMs)
-    const seen = new Set<string>()
-    return eligible.flatMap(row => {
-      const candidateKey = candidateEncodingKey(row.candidate)
-      if (seen.has(candidateKey)) return []
-      seen.add(candidateKey)
-      return [{ candidateKey, probeWallMs: row.probeWallMs, sameSource: true as const }]
+          const row = value as OptimStreamObservation
+          const rate = row.candidate.outputBytes / row.candidate.sampledDurationSeconds
+          if (row.candidate.gpuId === undefined || !(rate <= Math.min(currentVideoCap, row.warmSource!.maximumVideoRate))) continue
+          const candidateKey = candidateEncodingKey(row.candidate)
+          const ranked = { candidateKey, probeWallMs: row.probeWallMs, p5: row.candidate.vmafP5, mean: row.candidate.vmafMean, rate, order: order++ }
+          const previous = best.get(candidateKey)
+          if (!previous || compare(ranked, previous) < 0) best.set(candidateKey, ranked)
+        }
+      }
+      // Keep one compact winning receipt per coordinate. Its original row
+      // order preserves the prior stable-sort tie behavior, including a
+      // later duplicate that supersedes that coordinate's first receipt.
+      return [...best.values()].sort(compare).map(({ candidateKey, probeWallMs }) => ({ candidateKey, probeWallMs, sameSource: true as const }))
     })
   }
 
