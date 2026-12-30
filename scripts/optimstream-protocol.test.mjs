@@ -108,6 +108,12 @@ test('selected execution has a strict producer receipt and rejects incompatible 
   const calibrated={...selection,qualification:'calibrated-full-file-recommendation',qualificationScope:h,
     calibrationFingerprint:h,qualificationObservationFingerprint:h,samplingPlanKey:h,qualificationTimingMode:'parallel-source-adaptive-pipeline-v1'}
   assert.deepEqual(productionRequest.parse({...request,selection:calibrated}).selection,calibrated)
+  const paired={...request,selection:calibrated,ffmpegPath:'ffmpeg',ffprobePath:'ffprobe'}
+  assert.deepEqual(productionRequest.parse(paired),paired)
+  for(const field of ['ffmpegPath','ffprobePath']){
+    const {[field]:omitted,...unpaired}=paired
+    assert.equal(productionRequest.safeParse(unpaired).success,false)
+  }
   const {calibrationFingerprint,...binding}=calibrated
   const staged={...binding,qualification:'audited-staging-recommendation'}
   assert.deepEqual(productionRequest.parse({...request,selection:staged}).selection,staged)

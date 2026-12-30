@@ -9,28 +9,34 @@ export const protocolVersion = 2
 const absoluteLocalPath = z.string().refine(value => path.isAbsolute(value), 'Expected an absolute path')
 const exportBudgetSeconds = z.number().int().min(1).max(86400).optional()
 const digest = z.string().regex(/^[a-f0-9]{64}$/)
+const ffmpegTool = z.union([absoluteLocalPath, z.literal('ffmpeg')])
+const ffprobeTool = z.union([absoluteLocalPath, z.literal('ffprobe')])
+const mediaToolsPaired = (request, ctx) => {
+  if (Boolean(request.ffmpegPath) !== Boolean(request.ffprobePath))
+    ctx.addIssue({ code: 'custom', message: 'FFmpeg and FFprobe paths must be supplied together' })
+}
 export const optimizeRequest = z.strictObject({
   protocolVersion: z.literal(protocolVersion),
   sourcePath: absoluteLocalPath,
-  expectedSourceKey: z.string().regex(/^[a-f0-9]{64}$/).optional(),
+  expectedSourceKey: digest.optional(),
   reviewDirectory: absoluteLocalPath.optional(),
   reviewResume: z.strictObject({
-    scope: z.string().regex(/^[a-f0-9]{64}$/),
-    commands: z.array(z.tuple([z.string(), z.string().regex(/^[a-f0-9]{64}$/)])),
+    scope: digest,
+    commands: z.array(z.tuple([z.string(), digest])),
     checkpoint: z.looseObject({
       version: z.number().int().positive(), searchVersion: z.number().int().positive(),
-      cacheKey: z.string().regex(/^[a-f0-9]{64}$/), sourceSha256: z.string().regex(/^[a-f0-9]{64}$/),
+      cacheKey: digest, sourceSha256: digest,
       complete: z.boolean(), candidates: z.array(z.looseObject({ samplePaths: z.array(absoluteLocalPath) })),
-      sampleHashes: z.array(z.array(z.string().regex(/^[a-f0-9]{64}$/))),
-      sourcePreparation: z.looseObject({ identity: z.string().regex(/^[a-f0-9]{64}$/), samples: z.array(z.unknown()) }),
+      sampleHashes: z.array(z.array(digest)),
+      sourcePreparation: z.looseObject({ identity: digest, samples: z.array(z.unknown()) }),
       partialSamples: z.array(z.looseObject({ samplePath: absoluteLocalPath, sampleIndex: z.number().int().nonnegative() })),
-      partialSampleHashes: z.array(z.string().regex(/^[a-f0-9]{64}$/)),
+      partialSampleHashes: z.array(digest),
     }),
   }).optional(),
   measurementVersion: z.number().int().positive().optional(),
   searchVersion: z.number().int().positive().optional(),
-  expectedCapabilityFingerprint: z.string().regex(/^[a-f0-9]{64}$/).optional(),
-  expectedMeasurementFingerprint: z.string().regex(/^[a-f0-9]{64}$/).optional(),
+  expectedCapabilityFingerprint: digest.optional(),
+  expectedMeasurementFingerprint: digest.optional(),
   samplePositions: z.array(z.number().min(0).max(1)).min(1).optional(),
   sampleDurationSeconds: z.number().positive().optional(),
   targetCodec: codec.optional(),
@@ -39,8 +45,8 @@ export const optimizeRequest = z.strictObject({
   qualityProfile: z.enum(['transparent', 'balanced', 'maximum_savings']).optional(),
   grainPolicy: z.enum(['preserve', 'remove']).optional(),
   outputContainer: z.enum(['mkv', 'mp4']).optional(),
-  ffmpegPath: z.union([absoluteLocalPath, z.literal('ffmpeg')]).optional(),
-  ffprobePath: z.union([absoluteLocalPath, z.literal('ffprobe')]).optional(),
+  ffmpegPath: ffmpegTool.optional(),
+  ffprobePath: ffprobeTool.optional(),
   timeoutSeconds: z.number().int().min(1).max(86400).optional(),
 }).superRefine((request, ctx) => {
   if (request.reviewDirectory && !request.expectedSourceKey)
@@ -49,8 +55,7 @@ export const optimizeRequest = z.strictObject({
     ctx.addIssue({ code: 'custom', message: 'Resume evidence requires a review workspace' })
   if (request.gpuId && request.encoderPolicy !== 'hardware')
     ctx.addIssue({ code: 'custom', message: 'A GPU ID requires hardware encoder policy' })
-  if (Boolean(request.ffmpegPath) !== Boolean(request.ffprobePath))
-    ctx.addIssue({ code: 'custom', message: 'FFmpeg and FFprobe paths must be supplied together' })
+  mediaToolsPaired(request, ctx)
 })
 export const verifyOutputRequest = z.strictObject({
   protocolVersion: z.literal(protocolVersion),
@@ -84,8 +89,8 @@ export const verifyOutputRequest = z.strictObject({
       metricBasis: z.looseObject({ model: z.string() }),
     }),
   }),
-  ffmpegPath: z.union([absoluteLocalPath, z.literal('ffmpeg')]),
-  ffprobePath: z.union([absoluteLocalPath, z.literal('ffprobe')]),
+  ffmpegPath: ffmpegTool,
+  ffprobePath: ffprobeTool,
 }).superRefine((request,ctx)=>{
   if(Boolean(request.recommendationTier)!==Boolean(request.minimumSavingsFraction)||request.recommendationTier&&request.qualityProfile==='transparent')
     ctx.addIssue({code:'custom',message:'Space-saver verification requires an explicit saving margin and non-transparent profile'})
@@ -94,7 +99,7 @@ export const identifySourceRequest = z.strictObject({
   protocolVersion: z.literal(protocolVersion),
   operation: z.literal('identify-source'),
   sourcePath: absoluteLocalPath,
-  expectedSourceKey: z.string().regex(/^[a-f0-9]{64}$/).optional(),
+  expectedSourceKey: digest.optional(),
 })
 /** Selected execution consumes producer evidence, not executable arguments.
  * The engine re-resolves every binding and loads exact authoritative rows. */
@@ -153,8 +158,8 @@ export const encodeSelectionRequest = z.strictObject({
   selection: selectionReceipt,
   encodeTimeoutSeconds: exportBudgetSeconds,
   verificationTimeoutSeconds: exportBudgetSeconds,
-  ffmpegPath: z.union([absoluteLocalPath,z.literal('ffmpeg')]).optional(),
-  ffprobePath: z.union([absoluteLocalPath,z.literal('ffprobe')]).optional(),
+  ffmpegPath: ffmpegTool.optional(),
+  ffprobePath: ffprobeTool.optional(),
 }).superRefine((request,ctx)=>{
   if(request.selection.qualification==='independently-measured-relative-recommendation')
     ctx.addIssue({code:'custom',message:'Selected production execution requires an audited staging or calibrated full-file receipt'})
@@ -164,19 +169,15 @@ export const encodeSelectionRequest = z.strictObject({
     ctx.addIssue({code:'custom',message:'Selected output container mismatch'})
   if(request.selection.gpuId&&request.selection.encoderPolicy!=='hardware')
     ctx.addIssue({code:'custom',message:'Selected GPU requires hardware encoder policy'})
-  if(Boolean(request.ffmpegPath)!==Boolean(request.ffprobePath))
-    ctx.addIssue({code:'custom',message:'FFmpeg and FFprobe paths must be supplied together'})
+  mediaToolsPaired(request, ctx)
 })
 export const capabilitiesRequest = z.strictObject({
   protocolVersion: z.literal(protocolVersion),
   operation: z.literal('capabilities'),
   refreshCapabilities: z.boolean().optional(),
-  ffmpegPath: z.union([absoluteLocalPath, z.literal('ffmpeg')]).optional(),
-  ffprobePath: z.union([absoluteLocalPath, z.literal('ffprobe')]).optional(),
-}).superRefine((request, ctx) => {
-  if (Boolean(request.ffmpegPath) !== Boolean(request.ffprobePath))
-    ctx.addIssue({ code: 'custom', message: 'FFmpeg and FFprobe paths must be supplied together' })
-})
+  ffmpegPath: ffmpegTool.optional(),
+  ffprobePath: ffprobeTool.optional(),
+}).superRefine(mediaToolsPaired)
 export const productionRequest = z.union([optimizeRequest, verifyOutputRequest, identifySourceRequest, encodeSelectionRequest, capabilitiesRequest])
 
 /** All production discovery, including ordinary review, uses the canonical anchored engine. */
