@@ -117,6 +117,8 @@ describe('objective-driven OptimStream proposals', () => {
           history:[],metricModel:'vmaf_v1.0.16_3d0h',recommendationAcquisition:true,
           recommendationQualityBasis:'primary-reference',recommendationSource:{sourceRate:100,retainedRate:0},
           economics:{sourceDurationSeconds:180},collectForecastMarginals:true,onForecast:x=>{forecasts.push(x)},
+          tuningWindowCosts:{observations:()=>rows.map(row=>({point:row.point,elapsedMs:row.probeMs,durationSeconds:1})),
+            remainingSeconds:()=>3,nextWindowSeconds:()=>1,isPending:()=>false},
           onRecommendationPhase:x=>{timing=x.objectiveTiming},
         })
       return {evidence:{decision,forecasts},timing:timing!}
@@ -125,14 +127,14 @@ describe('objective-driven OptimStream proposals', () => {
     const initial=run(seed)
     expect(initial.evidence.forecasts).toHaveLength(4)
     for(const forecast of initial.evidence.forecasts)expect(forecast.jointMarginals).toEqual(initial.evidence.forecasts[0].jointMarginals)
-    expect(initial.timing).toMatchObject({freshPredictions:1,cachedPredictions:3})
+    expect(initial.timing).toMatchObject({freshPredictions:1,cachedPredictions:3,candidatesVisited:4,timingFamilyLookups:0})
     const changedPrior=[{point:measured(a,{vmafMean:99,vmafP5:98}),probeMs:1000}]
     const changed=run(changedPrior)
     expect(changed.evidence).toEqual(run(changedPrior,createOptimStreamPosteriorCache()).evidence)
     expect(changed.evidence.forecasts[0].jointMarginals).not.toEqual(initial.evidence.forecasts[0].jointMarginals)
     const seen=[...changedPrior,{point:measured(cold[0],{outputBytes:45}),probeMs:1000}]
     const observed=run(seen)
-    expect(observed.timing.freshPredictions).toBe(3)
+    expect(observed.timing).toMatchObject({freshPredictions:3,candidatesVisited:3,timingFamilyLookups:3})
     expect(observed.evidence).toEqual(run(seen,createOptimStreamPosteriorCache()).evidence)
     expect(run(changedPrior).evidence).toEqual(changed.evidence)
   })
@@ -2700,12 +2702,14 @@ it('uses distinct actual local-censor elapsed exposure only to break unpriced su
   const c1={point:a(1),elapsedMs:282101,durationSeconds:1,receiptIdentity:'physical-a1'}
   const c2={point:a(11),elapsedMs:129960,durationSeconds:1,receiptIdentity:'physical-a2'}
   const other={point:b(1),elapsedMs:400000,durationSeconds:1,receiptIdentity:'comparison-b1'}
+  let timing:OptimStreamRecommendationPhase['objectiveTiming']
   const run=(censors:typeof c1[],eligible=candidates)=>solveOptimStreamProbe(catalogue,eligible,[anchor],[{point:anchorMeasurement,probeMs:785.705}],
     2000000,{remainingMs:600000,enforceDispatchFit:true},false,createOptimStreamPosteriorCache(),[],{
       history:[],metricModel:'vmaf_v1.0.16_3d0h',recommendationQualityBasis:'primary-reference',
       recommendationAcquisition:true,primaryQualityGate:gate,
       recommendationTier:row=>optimStreamRecommendationTier(row,'balanced',2000000),
       recommendationSource:{sourceRate:2000000,retainedRate:0},economics:{sourceDurationSeconds:2400},
+      onRecommendationPhase:phase=>{timing=phase.objectiveTiming},
       tuningWindowCosts:{observations:()=>[{point:observed,elapsedMs:785.705,durationSeconds:1}],
         rightCensoredObservations:()=>censors,remainingSeconds:()=>3,nextWindowSeconds:()=>1,isPending:()=>false,
         screening:{gates:[gate],windowSeconds:()=>1,observations:()=>[
@@ -2719,7 +2723,9 @@ it('uses distinct actual local-censor elapsed exposure only to break unpriced su
   expect(reads).toBeLessThan(11)
   expect(initial?.point).toEqual(a(10))
   expect(run([c1])?.point).toEqual(b(10))
+  expect(timing).toMatchObject({timingFamilyLookups:1,screeningCensorLookups:2})
   expect(run([c1],[...candidates].reverse())?.point).toEqual(b(10))
+  expect(timing).toMatchObject({timingFamilyLookups:1,screeningCensorLookups:2})
   expect(run([other,c1,c1])?.point).toEqual(a(10))
   expect(run([other,c1,c2])?.point).toEqual(b(10))
   expect(run([c1])?.expectedProbeMs).toBeUndefined()

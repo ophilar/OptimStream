@@ -175,6 +175,10 @@ export type OptimStreamRecommendationPhase = {
     economicUtilityMs: number; discoveryUtilityMs: number; replacementUtilityMs: number; unattributedMs: number;
     candidatesVisited: number; freshPredictions: number; cachedPredictions: number; freshChannels: number;
     cachedChannels: number; freshFits: number; cachedFits: number;
+    /** Family key work is needed only in lanes with strict timing evidence. */
+    timingFamilyLookups?: number;
+    /** Screening tie-break exposure reads, reusing the already resolved lane. */
+    screeningCensorLookups?: number;
     /** Forecast-domain coordinates deferred from this pass after a blocker; not resolved or removed. */
     deferredForecasts?: number }
   probePricing?: { priced: number; total: number; minimumCostSeconds?: number;
@@ -819,7 +823,7 @@ export function terminalAcquisitionCeiling(headroom:number,logSurvivalProbabilit
 }
 type ScreeningEvidence=NonNullable<NonNullable<OptimStreamFeasibilityPolicy['tuningWindowCosts']>['screening']>
 
-type SurvivalNomination = { nomination: HierarchicalPrediction; logSurvivalProbability: number; candidateKey: string }
+type SurvivalNomination = { nomination: HierarchicalPrediction; logSurvivalProbability: number; candidateKey: string; censorMs?: number }
 type SurvivalRanking = { priced?: SurvivalNomination; unpriced?: SurvivalNomination }
 
 // Each target owns its lane fits because the union margin loses high-tier information.
@@ -1000,13 +1004,16 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
   // Each coordinate contributes one aggregate, never independent copies per slot.
   // Timing smoothness is conditional within an observed compatible CQ bracket;
   // numerical GP regularization is not measured timing noise.
-  const timingSupport = new Map<string, [number, number]>()
+  const timingSupport = new Map<string, Map<string, [number, number]>>()
   for (const row of policy.tuningWindowCosts?.observations() ?? []) {
     if (Number.isFinite(row.elapsedMs) && row.elapsedMs > 0 && Number.isFinite(row.durationSeconds) && row.durationSeconds > 0) {
-      group(conditionalModelLaneKey(row.point)).time.push({ ...current(row.point), value: Math.log(row.elapsedMs / 1000 / row.durationSeconds) })
+      const lane = conditionalModelLaneKey(row.point)
+      group(lane).time.push({ ...current(row.point), value: Math.log(row.elapsedMs / 1000 / row.durationSeconds) })
+      const families = timingSupport.get(lane) ?? new Map<string, [number, number]>()
       const key = candidateFamilyKey(row.point)
-      const [lo, hi] = timingSupport.get(key) ?? [row.point.quality, row.point.quality]
-      timingSupport.set(key, [Math.min(lo, row.point.quality), Math.max(hi, row.point.quality)])
+      const [lo, hi] = families.get(key) ?? [row.point.quality, row.point.quality]
+      families.set(key, [Math.min(lo, row.point.quality), Math.max(hi, row.point.quality)])
+      timingSupport.set(lane, families)
     }
   }
   const rightCensoredTiming = new Map<string, { point: CandidateEncodingParameters; value: number }>()
@@ -1024,7 +1031,6 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
     group(conditionalModelLaneKey(point)).time.push({ ...current(point), value, censored: true })
   const unpricedCensorTotals = new Map(Array.from(unpricedCensorCost, ([lane, receipts]) =>
     [lane, [...receipts.values()].reduce((sum, value) => sum + value, 0)] as const))
-  const unpricedCensorMs = (point: CandidateEncodingParameters) => unpricedCensorTotals.get(conditionalModelLaneKey(point)) ?? 0
   for (const row of bounds) {
     const proofRate = optimStreamSizeLowerBoundRate(row)
     const ratio = proofRate === undefined ? Number.NaN : proofRate / cap
@@ -1385,6 +1391,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
   let fittingMs = 0, predictionMs = 0, utilityMs = 0, cachedPredictions = 0, freshPredictions = 0, cachedChannels = 0, freshChannels = 0
   let cachedFits = 0, freshFits = 0
   let discoveryUtilityMs = 0, replacementUtilityMs = 0, candidatesVisited = 0
+  let timingFamilyLookups = 0, screeningCensorLookups = 0
   // Count priced anchored probes, not the unrelated legacy economic branch.
   const qualityMaterialRates={priced:0,positive:0,largest:0},replacementMaterialRates={priced:0,positive:0,largest:0}
   const observeMaterialRate=(summary: typeof qualityMaterialRates, rate: number) => {
@@ -1507,7 +1514,10 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
       predictionMs += performance.now() - predictStart
     } else cachedPredictions++
     const { rate, q, mean, banding, encode, primaryMean, primaryP5 } = channels as HierarchicalChannels
-    const timingBracket = policy.tuningWindowCosts ? timingSupport.get(candidateFamilyKey(candidate)) : undefined
+    // An exact family belongs to one conditional lane. No observed strict
+    // timing in that lane means no family bracket, without serializing its key.
+    const laneTiming = policy.tuningWindowCosts ? timingSupport.get(key) : undefined
+    const timingBracket = laneTiming ? (timingFamilyLookups++, laneTiming.get(candidateFamilyKey(candidate))) : undefined
     const bracketDistance=timingBracket?Math.max(timingBracket[0]-candidate.quality,0,candidate.quality-timingBracket[1]):undefined
     const proposedTimingSupport=bracketDistance!==undefined&&channels.cost?policy.tuningWindowCosts?.qualifiedTimingSupport?.(
       candidate,bracketDistance===0?'bracket-supported':'extrapolation-shadow',bracketDistance):undefined
@@ -1974,7 +1984,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
       ? nextActionSeconds*1000 : undefined
     if(firstWindowEvidence && scope &&
       (!pricedWinner||policy.allowBoundedUnknownObservation===true&&expectedProbeMs===undefined)){
-      let x:SourceCoordinate|undefined
+      let x:SourceCoordinate|undefined, censorMs:number|undefined
       const screeningCoordinate=()=>x??=current(candidate)
       for(const channel of firstWindowEvidence.channels){
         const survival=yield* channel.predict(encodingKey,key,screeningCoordinate)
@@ -1984,8 +1994,11 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
         const slot=expectedProbeMs===undefined?'unpriced':'priced'
         const prior=channel.ranking[slot]
         const priorCost=prior?.nomination.expectedProbeMs
-        const censorMs=expectedProbeMs===undefined ? unpricedCensorMs(candidate) : undefined
-        const priorCensorMs=prior?.nomination.point ? unpricedCensorMs(prior.nomination.point) : undefined
+        if(expectedProbeMs===undefined && censorMs===undefined){
+          screeningCensorLookups++
+          censorMs=unpricedCensorTotals.get(key)??0
+        }
+        const priorCensorMs=prior?.censorMs
         const tie=prior&&expectedProbeMs!==undefined&&priorCost!==undefined&&expectedProbeMs!==priorCost
           ? expectedProbeMs<priorCost : prior&&expectedProbeMs===undefined&&censorMs!==undefined&&priorCensorMs!==undefined&&censorMs!==priorCensorMs
             ? censorMs<priorCensorMs : prior!==undefined&&encodingKey<prior.candidateKey
@@ -2000,7 +2013,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
             nomination={...choice,coverageBootstrap:true,expectedProbeMs,terminalAcquisitionBound:quote,
               prediction:choice.prediction&&{...choice.prediction,probeWallMs:expectedProbeMs}}
           }
-          channel.ranking[slot]={nomination,logSurvivalProbability,candidateKey:encodingKey}
+          channel.ranking[slot]={nomination,logSurvivalProbability,candidateKey:encodingKey,censorMs}
         }
       }
     }
@@ -2498,6 +2511,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
         economicUtilityMs: utilityMs, discoveryUtilityMs, replacementUtilityMs,
         unattributedMs: Math.max(0, wallMs - fittingMs - predictionMs - measuredUtilityMs),
         candidatesVisited, freshPredictions, cachedPredictions, freshChannels, cachedChannels, freshFits, cachedFits,
+        timingFamilyLookups, screeningCensorLookups,
         ...(deferredForecasts ? { deferredForecasts } : {}) },
       ...(valuation ? { marginalValuation: { ...valuation, effortReference: valuationReference, phase: valuationPhase } } : {}),
       phase: recommendationPhaseActive ? 'recommendation-search' : anchoredDomain ? 'quality-discovery' : 'fallback',
