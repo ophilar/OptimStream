@@ -1343,7 +1343,8 @@ export function createOptimStreamObservationStore(directory: string, options: Op
     const f=panel.forecast
     if(slots.length!==f.windows.length||slots.length!==panel.plannedSlots.length)throw new Error('Incomplete exact tuning panel')
     const key=observationKey({candidate:f.coordinate,commandFingerprint:f.commandFingerprint,timingMode:f.timingMode})
-    const observation=(identity:string)=>db.prepare<[string,string],{payload:string}>('SELECT payload FROM observations WHERE identity=? AND candidate_key=?').get(identity,key)
+    const lookup=db.prepare<[string,string],{payload:string}>('SELECT payload FROM observations WHERE identity=? AND candidate_key=?')
+    const observation=(identity:string)=>lookup.get(identity,key)
     const parent=observation(f.scope)
     if(!parent&&allowMissingParent)return undefined
     const aggregate:unknown=parent&&JSON.parse(parent.payload)
@@ -1456,7 +1457,8 @@ export function createOptimStreamObservationStore(directory: string, options: Op
     await recordTransitionReceipt(scope,row,undefined,(db,retained)=>{
       if(retained){disposition=!retained.baseline?'unsupported-tuning-lineage':retained.preexistingBlocks?'prior-audit-exposure':'ready'
         return {...row,preexistingBlocks:retained.preexistingBlocks,family:retained.family,baseline:retained.baseline,signed:retained.signed}}
-      const preexistingBlocks=auditBlocks.filter(b=>db.prepare('SELECT 1 FROM observations WHERE identity=? AND candidate_key=?').get(b.scope,key)).length
+      const lookup=db.prepare('SELECT 1 FROM observations WHERE identity=? AND candidate_key=?')
+      const preexistingBlocks=auditBlocks.filter(b=>lookup.get(b.scope,key)).length
       const verified=verifyExactTuningPanel(db,sourceKey,tuning,responseFingerprint,slots,true)
       // A prior quality-only aggregate can be reused while a current-timing
       // panel parent remains absent after an interrupted run. Diagnostic
@@ -1504,10 +1506,11 @@ export function createOptimStreamObservationStore(directory: string, options: Op
       if(input.status!=='paired-complete-audit')return row
       if(dispatch.preexistingBlocks||!dispatch.baseline||input.blocks!.length!==dispatch.auditBlocks.length)throw new Error('Audit panel was not prospectively fresh')
       const f=dispatch.tuning.forecast,key=observationKey({candidate:f.coordinate,commandFingerprint:f.commandFingerprint,timingMode:f.timingMode})
+      const lookup=db.prepare<[string,string],{payload:string}>('SELECT payload FROM observations WHERE identity=? AND candidate_key=?')
       const blocks=input.blocks!.map((block,index)=>{
         const expected=dispatch.auditBlocks[index]
         if(block.scope!==expected.scope||!SHA256.test(block.responseFingerprint))throw new Error('Audit target block geometry changed')
-        const stored=db.prepare<[string,string],{payload:string}>('SELECT payload FROM observations WHERE identity=? AND candidate_key=?').get(block.scope,key)
+        const stored=lookup.get(block.scope,key)
         const existing:unknown=stored&&JSON.parse(stored.payload)
         if(!validateObservation(existing)||existing.tuningWindow||!existing.auditSample||existing.candidate.sampleResponseFingerprint!==block.responseFingerprint||
           !sameOptimizationMetricContract(existing.candidate.metricBasis,f.metricBasis)||existing.candidate.qualityWindows?.length!==1||
