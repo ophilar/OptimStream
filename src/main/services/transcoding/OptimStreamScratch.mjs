@@ -16,6 +16,7 @@ const pattern = /^totality-optimstream-scratch-([1-9]\d*)-[A-Za-z0-9]{6}$/
 const outputPrefix = '.totality-encode-'
 const outputPattern = /^\.totality-encode-([1-9]\d*)-[A-Za-z0-9]{6}$/
 const outputOwnerReceipt = '.optimstream-stage-owner.json'
+const measurementSchema = 'optimstream-measurement-stage-v1'
 const lastPruned = new Map()
 const execute = promisify(execFile)
 const nativeTimeoutMs = 3000
@@ -115,7 +116,11 @@ export async function selectOptimStreamScratchRoot({ mode = 'auto', candidateRoo
       !Array.isArray(candidateRoots) || candidateRoots.some(root => typeof root !== 'string' || !path.isAbsolute(root)))
     throw new Error('Invalid OptimStream scratch selection options')
   const system = os.tmpdir()
-  if (mode === 'system') return system
+  if (mode === 'system') {
+    const candidate = await writableRoot(system, minimumFreeBytes)
+    if (!candidate) throw new Error('System OptimStream scratch must be writable and have enough free space')
+    return candidate.root
+  }
   const configured = configuredOptimStreamDataDirectory()
   if (configured) {
     const candidate = await writableRoot(path.join(configured, 'scratch'), minimumFreeBytes)
@@ -129,7 +134,7 @@ export async function selectOptimStreamScratchRoot({ mode = 'auto', candidateRoo
   }
   const knownSSD = candidate => candidate && ssdDevices.has(candidate.dev)
   const ordinary = await writableRoot(system, minimumFreeBytes)
-  if (knownSSD(ordinary)) return system
+  if (knownSSD(ordinary)) return ordinary.root
   const suitable = []
   for (const root of new Set(candidateRoots)) {
     const candidate = await writableRoot(root, minimumFreeBytes)
@@ -143,7 +148,7 @@ export async function selectOptimStreamScratchRoot({ mode = 'auto', candidateRoo
   }
   suitable.sort((a,b) => a.available === b.available ? a.root.localeCompare(b.root) : a.available > b.available ? -1 : 1)
   if (suitable.length) return suitable[0].root
-  if (ordinary || minimumFreeBytes === 0) return system
+  if (ordinary) return ordinary.root
   throw new Error('No writable scratch root meets the requested free-space requirement')
 }
 
@@ -170,7 +175,7 @@ async function hasOnlyOutputStageArtifacts(directory) {
   }
   return true
 }
-async function quiescentOutputStage(directory, name, owner, info) {
+async function readOwnerReceipt(directory) {
   try {
     const receiptPath = path.join(directory, outputOwnerReceipt)
     const receiptInfo = await lstat(receiptPath, { bigint: true })
@@ -182,13 +187,27 @@ async function quiescentOutputStage(directory, name, owner, info) {
       const bytes = Buffer.alloc(4097)
       const { bytesRead } = await file.read(bytes, 0, bytes.length, 0)
       if (bytesRead > 4096) return false
-      const receipt = JSON.parse(bytes.subarray(0, bytesRead).toString('utf8'))
-      return receipt.schema === 'optimstream-output-stage-v1' && receipt.name === name &&
-        receipt.ownerPid === owner && Number.isFinite(receipt.ownerStartedAt) && receipt.ownerStartedAt > 0 &&
-        receipt.state === 'quiescent' && hasOutputDirectoryIdentity(info, receipt.directoryIdentity) &&
-        await hasOnlyOutputStageArtifacts(directory)
+      return JSON.parse(bytes.subarray(0, bytesRead).toString('utf8'))
     } finally { await file.close() }
   } catch { return false } // Missing, malformed, or inaccessible evidence cannot authorize cleanup.
+}
+function ownsDirectory(receipt, schema, name, owner, info) {
+  return receipt?.schema === schema && receipt.name === name &&
+    receipt.ownerPid === owner && Number.isFinite(receipt.ownerStartedAt) && receipt.ownerStartedAt > 0 &&
+    hasOutputDirectoryIdentity(info, receipt.directoryIdentity)
+}
+async function quiescentOutputStage(directory, name, owner, info) {
+  const receipt = await readOwnerReceipt(directory)
+  return ownsDirectory(receipt, 'optimstream-output-stage-v1', name, owner, info) &&
+    receipt.state === 'quiescent' && await hasOnlyOutputStageArtifacts(directory)
+}
+async function writeOwnerReceipt(directory, receipt, state) {
+  if (!hasOutputDirectoryIdentity(await lstat(directory, { bigint: true }), receipt.directoryIdentity))
+    throw new Error('OptimStream scratch directory creation identity is not verified')
+  // A partial write never replaces a valid ownership receipt.
+  const pending = path.join(directory, outputOwnerReceipt + '-' + randomUUID())
+  await writeFile(pending, JSON.stringify({ ...receipt, state }), { flag: 'wx' })
+  await rename(pending, path.join(directory, outputOwnerReceipt))
 }
 
 function scratchOwnerAbsent(owner) {
@@ -212,18 +231,20 @@ export async function pruneOptimStreamScratch(root = os.tmpdir(), now = Date.now
       throw error
     })
     if (!info?.isDirectory() || now - Number(info.mtimeMs) < graceMs) continue
-    if (output) {
-      // A filesystem without creation-time evidence cannot qualify automatic
-      // recovery after process death, even though live cleanup is usable.
-      if (info.birthtimeNs <= 0n || !await quiescentOutputStage(directory, entry.name, owner, info)) continue
-      // Recheck the identity immediately before removing. In particular a
-      // matching name copied to a newly created directory is not ownership.
-      const current = await lstat(directory, { bigint: true }).catch(error => {
-        if (error?.code === 'ENOENT') return undefined
-        throw error
-      })
-      if (!current || !hasOutputDirectoryIdentity(current, outputDirectoryIdentity(info)) || !scratchOwnerAbsent(owner)) continue
+    const receipt = output ? undefined : await readOwnerReceipt(directory)
+    const quiescent = output ? await quiescentOutputStage(directory, entry.name, owner, info) :
+      ownsDirectory(receipt, measurementSchema, entry.name, owner, info) && receipt.state === 'quiescent'
+    if (info.birthtimeNs <= 0n || !quiescent) {
+      process.emitWarning('Preserved OptimStream scratch without verified quiescent ownership: ' + directory)
+      continue
     }
+    // Recheck the identity immediately before removing. In particular a
+    // matching name copied to a newly created directory is not ownership.
+    const current = await lstat(directory, { bigint: true }).catch(error => {
+      if (error?.code === 'ENOENT') return undefined
+      throw error
+    })
+    if (!current || !hasOutputDirectoryIdentity(current, outputDirectoryIdentity(info)) || !scratchOwnerAbsent(owner)) continue
     await rm(directory, { recursive: true, force: true })
     removed++
   }
@@ -232,20 +253,19 @@ export async function pruneOptimStreamScratch(root = os.tmpdir(), now = Date.now
 
 export async function createOptimStreamScratch(options) {
   const root = await selectOptimStreamScratchRoot(options)
-  const create = async directory => {
-    const now = Date.now()
-    if (now - (lastPruned.get(directory) ?? 0) >= graceMs) {
-      await pruneOptimStreamScratch(directory)
-      lastPruned.set(directory, now)
-    }
-    return mkdtemp(path.join(directory, prefix + process.pid + '-'))
+  const now = Date.now()
+  if (now - (lastPruned.get(root) ?? 0) >= graceMs) {
+    await pruneOptimStreamScratch(root)
+    lastPruned.set(root, now)
   }
-  try { return await create(root) }
-  catch (error) {
-    if (configuredOptimStreamDataDirectory() || root === os.tmpdir() || !['EACCES', 'EPERM', 'ENOSPC', 'ENOENT', 'EROFS'].includes(error?.code)) throw error
-    if (options?.minimumFreeBytes && !await writableRoot(os.tmpdir(), options.minimumFreeBytes)) throw error
-    return create(os.tmpdir())
-  }
+  const directory = await mkdtemp(path.join(root, prefix + process.pid + '-'))
+  const info = await lstat(directory, { bigint: true })
+  const receipt = { schema: measurementSchema, name: path.basename(directory), ownerPid: process.pid,
+    ownerStartedAt: performance.timeOrigin, directoryIdentity: outputDirectoryIdentity(info) }
+  // The path API grants active ownership until its existing explicit disposal
+  // call. Death alone cannot prove that spawned media processes have terminated.
+  await writeOwnerReceipt(directory, receipt, 'active')
+  return directory
 }
 
 /** A full output stage is recoverable only when no media process can still
@@ -259,12 +279,7 @@ export async function createOptimStreamOutputStage(outputDirectory) {
     ownerPid: process.pid, ownerStartedAt: performance.timeOrigin, directoryIdentity: outputDirectoryIdentity(info) }
   let active = false
   const setState = async state => {
-    if (!hasOutputDirectoryIdentity(await lstat(directory, { bigint: true }), receipt.directoryIdentity))
-      throw new Error('Output stage directory creation identity is not verified')
-    // A partial write never replaces a valid ownership receipt.
-    const pending = path.join(directory, outputOwnerReceipt + '-' + randomUUID())
-    await writeFile(pending, JSON.stringify({ ...receipt, state }), { flag: 'wx' })
-    await rename(pending, path.join(directory, outputOwnerReceipt))
+    await writeOwnerReceipt(directory, receipt, state)
   }
   try { await setState('quiescent') }
   catch (error) {
@@ -307,5 +322,18 @@ export async function createOptimStreamOutputStage(outputDirectory) {
 }
 
 export async function cleanOptimStreamScratch(directory) {
+  const name = path.basename(directory)
+  if (pattern.test(name)) {
+    const info = await lstat(directory, { bigint: true }).catch(error => {
+      if (error?.code === 'ENOENT') return undefined
+      throw error
+    })
+    if (!info) return
+    const receipt = await readOwnerReceipt(directory)
+    if (!ownsDirectory(receipt, measurementSchema, name, process.pid, info) ||
+        receipt.ownerStartedAt !== performance.timeOrigin)
+      throw new Error('Cannot dispose OptimStream measurement scratch without current ownership: ' + directory)
+    await writeOwnerReceipt(directory, receipt, 'quiescent')
+  }
   await rm(directory, { recursive: true, force: true })
 }
