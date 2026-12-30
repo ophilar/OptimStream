@@ -5,6 +5,7 @@ import { nextOptimStreamProbeAsync, candidateEncodingKey, candidateDeviceKey, ca
 import { optimStreamObjectiveSteps, solveOptimStreamProbe, boundedQualityImprovement, createOptimStreamPosteriorCache, includeOptimStreamCatalogueQualityRange, softCompressionSlope, calibratedAdaptiveParetoGap, titleLaneQualityPrior, strictLogRateFeasibilityProbability, optimStreamSizeLowerBoundExceedsCap, screeningSurvivalTarget, terminalAcquisitionCeiling } from '@main/services/OptimStreamObjective'
 import { createOptimizationSolver } from '@main/services/OptimizationSolver'
 import type { CandidateEncodingParameters, MeasuredCandidate, MeasuredCandidateSample } from '@main/services/MeasuredOptimizationPolicy'
+import type { OptimStreamRecommendationPhase } from '@main/services/OptimStreamObjective'
 import { sameTuningWindowBinding, sameFrozenPanelBase } from '@main/services/transcoding/SamplePanelResponse'
 import { isFinitePanelBounds } from '@main/services/transcoding/MeasuredSamplePlan'
 
@@ -1201,7 +1202,7 @@ it('keeps joint-action pricing available after the new-coordinate catalogue is e
     probePricing:{total:0,priced:0}})
   expect(decision.recommendationPhase.recommendationStability).toMatchObject({
     status:'model-covered', fullDomain:true, qualityBlockers:0, unresolvedCandidates:0,
-    posteriorRegretScope:'frozen-domain',
+    posteriorRegretScope:'unavailable',
     jointOutcomeModel:{axes:['mean','p5','log-rate','log-encode-effort'],observations:1,covarianceAvailable:false},
   })
   expect(decision.recommendationPhase.remainingUtility).toBeCloseTo(1-.96*.9*.2)
@@ -1217,6 +1218,39 @@ it('keeps joint-action pricing available after the new-coordinate catalogue is e
   expect(failed.recommendationPhase?.coverage).not.toBe('model-covered')
   expect(failed.recommendationPhase?.remainingUtility).toBeUndefined()
   expect(failed.economicStop).toBeUndefined()
+})
+
+it('keeps regret telemetry scoped to measured evidence when the remaining domain is enumerated but pending', async () => {
+  const measuredPoint=point('p5',20), pendingPoint=point('p5',21)
+  const rows=[measured(measuredPoint,{outputBytes:40,vmafMean:97,vmafP5:94})]
+  const options={maximumOutputBytesPerSecond:100,
+    feasibilityPolicy:{history:[],metricModel:'vmaf_v1.0.16_3d0h' as const,
+      recommendationQualityBasis:'primary-reference' as const,recommendationAcquisition:true,jointActionAcquisition:true,
+      recommendationTier:()=> 'high' as const,
+      recommendationSource:{sourceRate:100,retainedRate:0},economics:{sourceDurationSeconds:10}}}
+  let captured:OptimStreamRecommendationPhase|undefined
+  let baselineDecision:{point?:CandidateEncodingParameters;priority?:number;prediction?:unknown}|undefined
+  let instrumentedDecision:{point?:CandidateEncodingParameters;priority?:number;prediction?:unknown}|undefined
+  const run=(capture:boolean)=>nextOptimStreamProbeAsync(undefined,[measuredPoint,pendingPoint],rows,
+    new Set([candidateEncodingKey(measuredPoint)]),{
+      ...options,
+      onDecision:decision=>{if(capture)instrumentedDecision=decision;else baselineDecision=decision},
+      ...(capture?{feasibilityPolicy:{...options.feasibilityPolicy,onRecommendationPhase:receipt=>{captured=receipt}}}:{}),
+    })
+  const baseline=await run(false)
+  const instrumented=await run(true)
+  expect(baseline).toEqual(pendingPoint)
+  expect(instrumented).toEqual(baseline)
+  expect(instrumentedDecision?.point).toEqual(baselineDecision?.point)
+  expect(instrumentedDecision?.priority).toBe(baselineDecision?.priority)
+  expect(instrumentedDecision?.prediction).toEqual(baselineDecision?.prediction)
+  expect(captured).toBeDefined()
+  expect(captured?.recommendationStability).toMatchObject({
+    fullDomain:true,
+    posteriorRegretScope:'measured-subset',
+  })
+  expect(captured?.total).toBe(1)
+  expect(instrumentedDecision).toMatchObject({pending:1,observations:1})
 })
 
 it('uses the explicit joint-payoff acquisition mode without changing the default', () => {

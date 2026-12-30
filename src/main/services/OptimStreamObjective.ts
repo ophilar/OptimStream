@@ -165,14 +165,18 @@ export type OptimStreamRecommendationPhase = {
   /** Cold first-admissible discovery has a different utility from the raw structural frontier. */
   firstAdmissibleDiscovery?: { evaluated: number; boundedNumericalOmissions: number; unpriced: number }
   boundaryCoverage?: BoundaryCoverageQuote
+  /** Model forecasts actually produced; not completed measurements. */
   forecasts: number
   blocking: number
+  /** Unresolved forecast-domain size presented to this objective pass. */
   total: number
   missingMeasuredQuality?: number
   objectiveTiming?: { wallMs: number; fittingMs: number; predictionMs: number; utilityMs: number;
     economicUtilityMs: number; discoveryUtilityMs: number; replacementUtilityMs: number; unattributedMs: number;
     candidatesVisited: number; freshPredictions: number; cachedPredictions: number; freshChannels: number;
-    cachedChannels: number; freshFits: number; cachedFits: number; deferredForecasts?: number }
+    cachedChannels: number; freshFits: number; cachedFits: number;
+    /** Forecast-domain coordinates deferred from this pass after a blocker; not resolved or removed. */
+    deferredForecasts?: number }
   probePricing?: { priced: number; total: number; minimumCostSeconds?: number;
     devices?: { gpuId: string | null; pending: number; priced: number; minimumCostSeconds?: number }[] }
   optimalityCertified: false
@@ -188,13 +192,20 @@ export type OptimStreamRecommendationPhase = {
     /** Upper bound on regret within the reported anchored scope. This is a
      * diagnostic, not a global optimality or stopping certificate. */
     posteriorRegretUpper?: number
-    posteriorRegretScope: 'frozen-domain' | 'measured-subset' | 'unavailable'
+    /** The regret bound is computed from measured/admitted recommendation rows;
+     * catalogue enumeration alone never promotes it to a frozen-domain bound. */
+    posteriorRegretScope: 'measured-subset' | 'unavailable'
+    /** Forecast-domain rows absent from the supplied candidate set; not a
+     * count of unobserved candidates or pending measurements. */
     unresolvedCandidates: number
     qualityBlockers: number
+    /** Candidate-key enumeration matches this forecast domain; this says
+     * nothing about whether those candidates have been measured. */
     fullDomain: boolean
     jointOutcomeModel?: {
       axes: readonly ('mean' | 'p5' | 'log-rate' | 'primary-mean' | 'primary-p5' | 'log-encode-effort')[]
       covarianceAxes: readonly string[]
+      /** Complete measured outcomes used to fit this title's joint model. */
       observations: number
       pairedEffortObservations: number
       missingEffortObservations: number
@@ -2413,7 +2424,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
       ...(measuredUtility===undefined ? {} : { measuredUtility }),
       ...(measuredSubsetGap===undefined ? {} : { measuredSubsetGap }),
       ...(measuredSubsetGap===undefined ? {} : { posteriorRegretUpper: measuredSubsetGap }),
-      posteriorRegretScope: fullProbeDomain ? 'frozen-domain' as const : measuredSubsetGap === undefined ? 'unavailable' as const : 'measured-subset' as const,
+      posteriorRegretScope: measuredSubsetGap === undefined ? 'unavailable' as const : 'measured-subset' as const,
       unresolvedCandidates: Math.max(0, forecastPoints.length-candidateKeys.size),
       qualityBlockers,
       fullDomain: fullProbeDomain,
