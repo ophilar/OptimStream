@@ -1792,6 +1792,7 @@ it('uses actual matched adjacent BSG size brackets as unresolved coverage withou
     }
     return progression
   }
+  const retainedPosterior=createOptimStreamPosteriorCache()
   for(const prefix of [24,39]){
     const rows=allRows.slice(0,prefix),measuredPoints=rows.map(r=>r.point)
     const attempted=new Set(measuredPoints.map(candidateEncodingKey)),eligible=domain.filter(point=>!attempted.has(candidateEncodingKey(point)))
@@ -1811,9 +1812,9 @@ it('uses actual matched adjacent BSG size brackets as unresolved coverage withou
     expect(brackets).toHaveLength(prefix===24?4:5)
     expect(brackets.every(b=>b.fit.rate<cap&&b.over.rate>=cap&&b.over.mean>b.fit.mean&&b.over.p5>b.fit.p5&&
       b.slots.every((slot,i)=>slot===slots[i]))).toBe(true)
-    const run=(enable:boolean,pending=eligible,remainingMs=300000)=>{
+    const run=(enable:boolean,pending=eligible,remainingMs=300000,posteriorCache=createOptimStreamPosteriorCache())=>{
       let phase:import('@main/services/OptimStreamObjective').OptimStreamRecommendationPhase|undefined
-      const result=solveOptimStreamProbe(catalogue,pending,measuredPoints,rows,cap,{remainingMs,enforceDispatchFit:true},false,createOptimStreamPosteriorCache(),[],
+      const result=solveOptimStreamProbe(catalogue,pending,measuredPoints,rows,cap,{remainingMs,enforceDispatchFit:true},false,posteriorCache,[],
       {history:[],metricModel:'vmaf_v1.0.16_3d0h',recommendationQualityBasis:'symmetric-filtered',recommendationAcquisition:true,
         primaryQualityGate:{vmafMean:95,vmafP5:92},recommendationSource:{sourceRate,retainedRate:sourceRate-cap},
         economics:{sourceDurationSeconds:245.2,observedResiduals:retainedBsgMiss},
@@ -1822,6 +1823,21 @@ it('uses actual matched adjacent BSG size brackets as unresolved coverage withou
       return {result,phase}
     }
     const old=run(false),current=run(true)
+    // Replay the identical recorded prefix through a retained posterior, not
+    // a different evidence history. The second prefix extends the first.
+    const retained=run(true,eligible,300000,retainedPosterior)
+    const reused=run(true,eligible,300000,retainedPosterior)
+    const {objectiveTiming: coldTiming,...coldReceipt}=current.phase!
+    const {objectiveTiming: retainedTiming,...retainedReceipt}=retained.phase!
+    const {objectiveTiming: reusedTiming,...reusedReceipt}=reused.phase!
+    expect(retained.result).toEqual(current.result)
+    expect(reused.result).toEqual(current.result)
+    expect(retainedReceipt).toEqual(coldReceipt)
+    expect(reusedReceipt).toEqual(coldReceipt)
+    expect(retainedTiming!.candidatesVisited).toBe(coldTiming!.candidatesVisited)
+    expect(reusedTiming!.candidatesVisited).toBe(coldTiming!.candidatesVisited)
+    expect(reusedTiming!.cachedPredictions).toBeGreaterThan(0)
+    expect(reusedTiming!.freshPredictions).toBe(0)
     expect(eligible).toContainEqual(old.result?.point)
     expect(old.result?.gainPerSecond).toBeUndefined()
     expect(current.result?.point).toMatchObject({encoder:'nvenc_h265',preset:'p1',measuredBitDepth:8,quality:24.5})
