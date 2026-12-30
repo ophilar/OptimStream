@@ -556,11 +556,15 @@ export function createProgressiveAuditReceiptCache(measureBlock, readBlock, pool
       for(let index=0;index<blockCount;index++){
         const key=JSON.stringify([coordinate,index]),existing=receipts.get(key)
         if(!existing&&cacheMisses.has(key))break
-        const entry=existing??{pending:readPersisted(candidate,index,signal,key)}
+        const entry=existing??{index,pending:readPersisted(candidate,index,signal,key)}
         if(!existing)receipts.set(key,entry)
         try{
           const receipt=await entry.pending
-          if(!usable(receipt?.result,candidate)||rejected(receipt.result.candidate)){
+          // Newly restored receipts and already settled entries have passed
+          // the canonical admission check. Only an in-flight existing entry
+          // may still need validation; do not repeatedly pool accepted frames.
+          if(!receipt?.result||rejected(receipt.result.candidate)||
+              (existing&&!entry.receipt&&!usable(receipt.result,candidate))){
             if(!existing&&receipts.get(key)===entry)receipts.delete(key)
             break
           }
@@ -575,7 +579,8 @@ export function createProgressiveAuditReceiptCache(measureBlock, readBlock, pool
       }
     },
     hasPersistedExposure(){
-      return [...receipts.values()].some(entry=>entry.receipt?.persisted)
+      for(const entry of receipts.values())if(entry.receipt?.persisted)return true
+      return false
     },
     async measure(candidate,index,signal){
       const coordinate=candidateEncodingKey(candidate),key=JSON.stringify([coordinate,index])
@@ -594,7 +599,7 @@ export function createProgressiveAuditReceiptCache(measureBlock, readBlock, pool
         const result=await measureBlock(candidate,index,signal)
         return {result,elapsedMs:performance.now()-started,reused:false}
       })()
-      const entry={pending}
+      const entry={index,pending}
       receipts.set(key,entry)
       try{
         const receipt=await pending
@@ -612,12 +617,14 @@ export function createProgressiveAuditReceiptCache(measureBlock, readBlock, pool
       return count
     },
     completedTimings(){
-      return [...receipts.entries()].flatMap(([key,entry])=>{
+      const timings=[]
+      for(const entry of receipts.values()){
         const receipt=entry.receipt,row=receipt?.result?.candidate
         if(!receipt?.result?.sample||!row||row.qualityRejectedReason||row.playbackBlockers?.length||row.incompleteMeasurement||
-          !Number.isFinite(receipt.elapsedMs)||receipt.elapsedMs<=0)return []
-        return [{candidate:row,block:JSON.parse(key)[1],elapsedMs:receipt.elapsedMs}]
-      })
+          !Number.isFinite(receipt.elapsedMs)||receipt.elapsedMs<=0)continue
+        timings.push({candidate:row,block:entry.index,elapsedMs:receipt.elapsedMs})
+      }
+      return timings
     },
     /** The cache owns frame receipts and derives only contiguous pooled
      * prefixes. A missing block cannot be replaced by a later block. */

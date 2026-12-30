@@ -1,4 +1,4 @@
-import { approvedAuditScope, approvedTuningScope, qualifiedObservationFingerprint, createOptimizationTimeBudget, persistQualifiedSelectionApprovals, recycleProgressiveAuditReserve, selectionApprovalBinding } from '@main/services/OptimizationFinalistValidation.mjs'
+import { createProgressiveAuditReceiptCache, approvedAuditScope, approvedTuningScope, qualifiedObservationFingerprint, createOptimizationTimeBudget, persistQualifiedSelectionApprovals, recycleProgressiveAuditReserve, selectionApprovalBinding } from '@main/services/OptimizationFinalistValidation.mjs'
 import Database from 'better-sqlite3'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
@@ -270,7 +270,7 @@ describe('OptimStreamObservationStore', () => {
 
   it('restores only exact pathless progressive audit blocks', async () => {
     const directory = await mkdtemp(path.join(os.tmpdir(), 'optimstream-audit-block-'))
-    const { samplePanelResponseFingerprint } = await import('@main/services/transcoding/SamplePanelResponse')
+    const { samplePanelResponseFingerprint, poolProgressiveAuditCandidate } = await import('@main/services/transcoding/SamplePanelResponse')
     const command = ['-c:v','hevc_nvenc']
     const sample = { encoder:candidate.encoder,gpuId:candidate.gpuId,preset:candidate.preset,quality:candidate.quality,
       measuredBitDepth:candidate.measuredBitDepth,measuredEncoderControl:candidate.measuredEncoderControl,
@@ -286,6 +286,21 @@ describe('OptimStreamObservationStore', () => {
     const reopened=createOptimStreamObservationStore(directory)
     expect(await reopened.readProgressiveAuditBlock(identity,row,row.metricBasis,'isolated',command))
       .toMatchObject({elapsedMs:42,reused:true,result:{sample:{...sample,samplePath:''}}})
+    // The actual reopened SQLite receipt enters the canonical cache.
+    // Repeated hydration keeps the exact settled evidence and timing.
+    const cache=createProgressiveAuditReceiptCache(
+      async () => { throw new Error('Persisted hydration must not dispatch encoding') },
+      (point,index) => reopened.readProgressiveAuditBlock(index===0?identity:'c'.repeat(64),point,row.metricBasis,'isolated',command),
+      poolProgressiveAuditCandidate)
+    await cache.hydratePrefix(row,2)
+    const prefix=cache.progress(row,2,poolProgressiveAuditCandidate)
+    await cache.hydratePrefix(row,2)
+    expect(cache.progress(row,2,poolProgressiveAuditCandidate)).toEqual(prefix)
+    expect(prefix).toMatchObject({nextBlock:1,persistedBlocks:1,elapsedMs:42,paidElapsedMs:0,complete:false,
+      pooled:{vmafMean:97,vmafP5:94}})
+    expect(cache.settledCount()).toBe(1)
+    expect(cache.hasPersistedExposure()).toBe(true)
+    expect(cache.completedTimings()).toEqual([{candidate:row,block:0,elapsedMs:42}])
     const missing={...row,quality:row.quality+1}
     const batch=await reopened.readProgressiveAuditBlocks(identity,[missing,row],row.metricBasis,'isolated',()=>command)
     expect([...batch.values()]).toMatchObject([{elapsedMs:42,reused:true,result:{sample:{samplePath:''}}}])

@@ -101,3 +101,22 @@ export function auditProgressiveRecommendationSet(options: {
 
 export function approvedAuditScope(panelScope:string,observationFingerprint?:string,pinsTuning?:boolean):string
 export function approvedTuningScope(measurementScope:string,auditScope:string):string
+
+type AuditBlock = { candidate: MeasuredCandidate; sample: import('./MeasuredOptimizationPolicy').MeasuredCandidateSample }
+type AuditPool = (blocks: readonly AuditBlock[]) => MeasuredCandidate | undefined
+type AuditReceipt = { result: AuditBlock; elapsedMs: number | undefined; reused: boolean; persisted?: boolean }
+export function createProgressiveAuditReceiptCache(
+  measureBlock: (candidate: CandidateEncodingParameters, index: number, signal?: AbortSignal) => Promise<Partial<AuditBlock> | undefined>,
+  readBlock: (candidate: CandidateEncodingParameters, index: number, signal?: AbortSignal) => Promise<AuditReceipt | undefined>,
+  poolBlocks: AuditPool,
+): {
+  hydratePrefix(candidate: CandidateEncodingParameters, count: number, signal?: AbortSignal): Promise<void>
+  measure(candidate: CandidateEncodingParameters, index: number, signal?: AbortSignal): Promise<Omit<AuditReceipt, 'result'> & { result: Partial<AuditBlock> | undefined }>
+  hasPersistedExposure(): boolean
+  settledCount(): number
+  completedTimings(): { candidate: MeasuredCandidate; block: number; elapsedMs: number }[]
+  progress(candidate: CandidateEncodingParameters, count: number, poolBlocks: AuditPool): {
+    nextBlock: number; pooled?: MeasuredCandidate; elapsedMs: number; paidElapsedMs: number
+    persistedBlocks: number; rejected: boolean; complete: boolean; usable: boolean
+  }
+}
