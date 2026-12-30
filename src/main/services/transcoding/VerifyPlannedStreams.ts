@@ -87,7 +87,10 @@ export function verifyPlannedStreams(sourceAnalysis: FileAnalysisResult, outputA
       const source = sourceAnalysis.audioTracks.find(track => track.index === sourceIndex)!
       const output = outputAnalysis.audioTracks[index]
       const conversion = options.targetConversion?.audio.find(track => track.sourceIndex === sourceIndex) ?? options.audioConversions?.find(track => track.sourceIndex === sourceIndex)
-      if (output.codec !== (conversion?.codec ?? source.codec) || output.channels !== source.channels || retainedLanguageIdentity(output.language) !== retainedLanguageIdentity(source.language) || output.title !== source.title || output.hasObjectAudio !== source.hasObjectAudio) {
+      if (output.codec !== (conversion?.codec ?? source.codec) || output.channels !== source.channels || retainedLanguageIdentity(output.language) !== retainedLanguageIdentity(source.language) || output.title !== source.title || output.hasObjectAudio !== source.hasObjectAudio ||
+          source.isCommentary !== undefined && output.isCommentary !== source.isCommentary ||
+          source.isAudioDescription !== undefined && output.isAudioDescription !== source.isAudioDescription ||
+          source.isAccessibility !== undefined && output.isAccessibility !== source.isAccessibility) {
         throw new RetainedStreamVerificationError(`Retained audio stream ${sourceIndex} changed unexpectedly: ${JSON.stringify({ expected: { ...source, codec: conversion?.codec ?? source.codec }, actual: output })}`)
       }
     }
@@ -95,7 +98,8 @@ export function verifyPlannedStreams(sourceAnalysis: FileAnalysisResult, outputA
       const source = sourceAnalysis.subtitleTracks.find(track => track.index === sourceIndex)!, output = outputAnalysis.subtitleTracks[index]
       const expectedDefault = streamPlan.defaultSubtitle === 'preserve' ? source.isDefault : sourceIndex === streamPlan.defaultSubtitle
       if (output.isDefault !== expectedDefault) throw new RetainedStreamVerificationError(`Retained subtitle stream ${sourceIndex} default disposition does not match the approved plan`)
-      if (output.codec !== source.codec || retainedLanguageIdentity(output.language) !== retainedLanguageIdentity(source.language) || output.title !== source.title || output.isForced !== source.isForced) {
+      if (output.codec !== source.codec || retainedLanguageIdentity(output.language) !== retainedLanguageIdentity(source.language) || output.title !== source.title || output.isForced !== source.isForced ||
+          source.isHearingImpaired !== undefined && output.isHearingImpaired !== source.isHearingImpaired) {
         throw new RetainedStreamVerificationError(`Retained subtitle stream ${sourceIndex} changed unexpectedly: ${JSON.stringify({ expected: source, actual: output })}`)
       }
     }

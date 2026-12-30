@@ -47,6 +47,7 @@ export interface AnalyzedSubtitleStream {
   title?: string
   isDefault: boolean
   isForced: boolean
+  isHearingImpaired?: boolean
 }
 
 export interface EmbeddedArtwork {

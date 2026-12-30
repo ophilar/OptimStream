@@ -34,18 +34,18 @@ interface FFprobeStream extends FFprobeMetadata {
     [key: string]: string | undefined
   }
   disposition?: {
-    default: number
-    dub: number
-    original: number
-    comment: number
-    lyrics: number
-    karaoke: number
-    forced: number
-    hearing_impaired: number
-    visual_impaired: number
-    clean_effects: number
-    attached_pic: number
-    timed_thumbnails: number
+    default?: number
+    dub?: number
+    original?: number
+    comment?: number
+    lyrics?: number
+    karaoke?: number
+    forced?: number
+    hearing_impaired?: number
+    visual_impaired?: number
+    clean_effects?: number
+    attached_pic?: number
+    timed_thumbnails?: number
   }
   side_data_list?: Array<{
     side_data_type: string
@@ -74,7 +74,11 @@ export interface FFprobeOutput {
   format: FFprobeFormat
 }
 
-export const FFPROBE_METADATA_VERSION = 2
+export const FFPROBE_METADATA_VERSION = 3
+
+function parseDispositionFlag(value: number | undefined): boolean | undefined {
+  return value === 0 ? false : value === 1 ? true : undefined
+}
 
 export function parseFFprobeOutput(filePath: string, output: FFprobeOutput, log?: (message: string) => void): FileAnalysisResult {
   const result: FileAnalysisResult = {
@@ -312,6 +316,9 @@ function parseAudioStream(stream: FFprobeStream, durationMs?: number, log?: (mes
     title: stream.tags?.title,
     isDefault: stream.disposition?.default === 1,
     hasObjectAudio: objectAudio,
+    isCommentary: parseDispositionFlag(stream.disposition?.comment),
+    isAudioDescription: parseDispositionFlag(stream.disposition?.visual_impaired),
+    isAccessibility: parseDispositionFlag(stream.disposition?.hearing_impaired),
   }
 }
 
@@ -323,6 +330,7 @@ function parseSubtitleStream(stream: FFprobeStream): AnalyzedSubtitleStream {
     title: stream.tags?.title,
     isDefault: stream.disposition?.default === 1,
     isForced: stream.disposition?.forced === 1,
+    isHearingImpaired: parseDispositionFlag(stream.disposition?.hearing_impaired),
   }
 }
 

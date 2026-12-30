@@ -5,6 +5,7 @@ import { parseFFprobeOutput, type FFprobeOutput } from '@main/services/utils/ffp
 import { buildMeasuredCandidateArgs } from '@main/services/transcoding/MeasuredSampleEncoder'
 import { assertVideoCodecConversion, measuredOptimizationTargetCodecs } from '@main/services/transcoding/OptimizationCodecPolicy'
 import { TranscodeCommandFactory } from '@main/services/transcoding/TranscodeCommandFactory'
+import { buildStreamSelectionPlan } from '@main/services/transcoding/StreamSelectionPlan'
 import { describeRetainedStreamRejection, RetainedStreamVerificationError, verifyCompletedOutputStreams, verifyPlannedStreams } from '@main/services/transcoding/VerifyPlannedStreams'
 import { buildTranscodingCapabilities, encoderDeviceInitializationArgs } from '@main/services/TranscodingCapabilities'
 import { declaredPresetDomain, hasDeclaredPresetDomains, verifiedOptimizationDevices } from '@main/services/transcoding/OptimizationEncoderPolicy'
@@ -434,4 +435,53 @@ it('binds exact declared presets into the same capability snapshot identity', ()
   const fingerprint = (snapshot: typeof base) => EncoderCapabilityService.prototype.getCapabilitySnapshotFingerprint(snapshot)
   expect(fingerprint(base)).not.toBe(fingerprint({ ...base, declaredPresetDomains: { svt_av1: ['0','1','2'] } }))
   expect(fingerprint(base)).not.toBe(fingerprint({ ...base, declaredPresetDomains: undefined }))
+})
+
+it('preserves known accessibility dispositions through analysis, policy selection, and retained-output verification', () => {
+  const sourceProbe: FFprobeOutput = {
+    streams: [
+      { index: 0, codec_type: 'video', codec_name: 'h264', width: 160, height: 120, pix_fmt: 'yuv420p', avg_frame_rate: '4/1' },
+      { index: 1, codec_type: 'audio', codec_name: 'aac', channels: 2, tags: { language: 'eng' }, disposition: { default: 1, comment: 0, visual_impaired: 0, hearing_impaired: 0 } },
+      { index: 2, codec_type: 'audio', codec_name: 'aac', channels: 2, tags: { language: 'fra' }, disposition: { default: 0, comment: 1, visual_impaired: 0, hearing_impaired: 0 } },
+      { index: 3, codec_type: 'audio', codec_name: 'aac', channels: 2, disposition: { default: 0, comment: 0, visual_impaired: 1, hearing_impaired: 1 } },
+      { index: 4, codec_type: 'subtitle', codec_name: 'subrip', tags: { language: 'eng', title: 'CC' }, disposition: { default: 0, forced: 0, hearing_impaired: 1 } },
+      { index: 5, codec_type: 'subtitle', codec_name: 'subrip', tags: { language: 'eng' }, disposition: { default: 0, forced: 0, hearing_impaired: 0 } },
+    ],
+    format: { filename: 'accessibility.mkv', nb_streams: 6, nb_programs: 0, format_name: 'matroska,webm', format_long_name: 'Matroska / WebM', duration: '2', size: '30000', probe_score: 100 },
+  }
+  const source = parseFFprobeOutput('accessibility.mkv', sourceProbe)
+  expect(source.metadataProbeVersion).toBe(3)
+  expect(source.audioTracks.map(({ isCommentary, isAudioDescription, isAccessibility }) => [isCommentary, isAudioDescription, isAccessibility]))
+    .toEqual([[false, false, false], [true, false, false], [false, true, true]])
+  expect(source.subtitleTracks.map(({ isHearingImpaired }) => isHearingImpaired)).toEqual([true, false])
+  const options = { optimizationMode: 'remux_only' as const, streamSelection: {
+    audio: 'original-and-protected' as const, originalLanguage: 'eng', subtitle: 'all' as const,
+    defaultSubtitle: { language: 'eng', hearingImpaired: true },
+  } }
+  const plan = buildStreamSelectionPlan(source, options)
+  expect(plan.audioStreamIndexes).toEqual([1, 2, 3])
+  expect(plan.defaultSubtitle).toBe(4)
+  const command = TranscodeCommandFactory.buildCommandTemplate(undefined, options, source, '.mkv')
+  const mapIndexes = command.flatMap((arg, index) => arg === '-map' ? [index] : [])
+  expect(mapIndexes.map(index => command[index + 1])).toEqual(['0:0', '0:1', '0:2', '0:3', '0:4', '0:5', '0:t?'])
+  const output = parseFFprobeOutput('accessibility-output.mkv', { ...sourceProbe,
+    streams: sourceProbe.streams.map(stream => stream.index === 4
+      ? { ...stream, disposition: { ...stream.disposition, default: 1 } } : stream),
+  })
+  expect(() => verifyPlannedStreams(source, output, options, { encoder: 'copy' })).not.toThrow()
+  const changed = parseFFprobeOutput('accessibility-output.mkv', {
+    ...sourceProbe,
+    streams: sourceProbe.streams.map(stream => stream.index === 2 ? { ...stream, disposition: { ...stream.disposition, comment: 0 } } : stream),
+  })
+  expect(() => verifyPlannedStreams(source, changed, options, { encoder: 'copy' })).toThrow(/Retained audio stream 2 changed unexpectedly/)
+  const changedSubtitle = parseFFprobeOutput('accessibility-output.mkv', {
+    ...sourceProbe,
+    streams: sourceProbe.streams.map(stream => stream.index === 4 ? { ...stream, disposition: { ...stream.disposition, default: 1, hearing_impaired: 0 } } : stream),
+  })
+  expect(() => verifyPlannedStreams(source, changedSubtitle, options, { encoder: 'copy' })).toThrow(/Retained subtitle stream 4 changed unexpectedly/)
+  const unknownSubtitle = parseFFprobeOutput('unknown.mkv', {
+    ...sourceProbe,
+    streams: sourceProbe.streams.map(stream => stream.index === 4 ? { ...stream, disposition: { default: 0, forced: 0 } } : stream),
+  })
+  expect(() => buildStreamSelectionPlan(unknownSubtitle, options)).toThrow(/requires known hearing-impaired disposition/)
 })

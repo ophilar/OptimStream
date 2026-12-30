@@ -89,8 +89,12 @@ function resolvePolicySubtitle(policy: StreamSelectionPolicy, analysis: FileAnal
     .filter(track => choice.language === undefined || normalizeLanguage(track.language) === normalizeLanguage(choice.language))
     .filter(track => choice.forced === undefined || track.isForced === choice.forced)
     .filter(track => choice.title === undefined || track.title === choice.title)
-  if (candidates.length !== 1) throw new Error(`Subtitle policy resolved to ${candidates.length} tracks; exactly one is required`)
-  return candidates[0].index
+  if (choice.hearingImpaired !== undefined && candidates.some(track => track.isHearingImpaired === undefined)) {
+    throw new Error('Subtitle policy requires known hearing-impaired disposition for every matching candidate')
+  }
+  const matching = choice.hearingImpaired === undefined ? candidates : candidates.filter(track => track.isHearingImpaired === choice.hearingImpaired)
+  if (matching.length !== 1) throw new Error(`Subtitle policy resolved to ${matching.length} tracks; exactly one is required`)
+  return matching[0].index
 }
 
 function selectIndexes(

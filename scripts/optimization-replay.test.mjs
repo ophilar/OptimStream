@@ -2709,6 +2709,54 @@ test('real Matroska attachment survives the canonical full-file encoder mapping'
   } finally { rmSync(temp, { recursive: true, force: true }) }
 })
 
+
+test('real Matroska remux preserves protected audio and selected hearing-impaired subtitles', {
+  skip: process.env.TOTALITY_FFMPEG_SMOKE !== '1' && 'set TOTALITY_FFMPEG_SMOKE=1 for the real FFmpeg smoke',
+}, async () => {
+  const temp = mkdtempSync(path.join(os.tmpdir(), 'optimstream-disposition-'))
+  const source = path.join(temp, 'source.mkv'), target = path.join(temp, 'output.mkv')
+  const subtitle = path.join(temp, 'subtitle.srt')
+  const run = (binary, args) => {
+    const result = spawnSync(binary, args, { encoding: 'utf8', timeout: 30_000 })
+    assert.equal(result.status, 0, result.stderr || result.error?.message)
+    return result.stdout
+  }
+  const probe = file => JSON.parse(run('ffprobe', ['-v', 'error', '-show_streams', '-show_format', '-of', 'json', file]))
+  try {
+    writeFileSync(subtitle, '1\n00:00:00,000 --> 00:00:01,000\nTest subtitle\n')
+    run('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=size=64x64:rate=4:duration=1',
+      '-f', 'lavfi', '-i', 'sine=frequency=440:duration=1', '-i', subtitle,
+      '-map', '0:v', '-map', '1:a', '-map', '1:a', '-map', '1:a', '-map', '1:a', '-map', '1:a',
+      '-map', '2:s', '-map', '2:s', '-c:v', 'ffv1', '-threads', '1', '-c:a', 'pcm_s16le', '-c:s', 'srt',
+      '-metadata:s:a:0', 'language=eng', '-disposition:a:0', 'default',
+      '-metadata:s:a:1', 'language=fra', '-disposition:a:1', 'comment',
+      '-metadata:s:a:2', 'language=fra', '-disposition:a:2', 'visual_impaired+hearing_impaired',
+      '-metadata:s:a:3', 'language=fra', '-metadata:s:a:3', 'title=Director commentary', '-disposition:a:3', '0',
+      '-metadata:s:a:4', 'language=fra', '-disposition:a:4', '0',
+      '-metadata:s:s:0', 'language=eng', '-disposition:s:0', 'hearing_impaired',
+      '-metadata:s:s:1', 'language=eng', '-disposition:s:1', 'default', source])
+    await withPolicy(async (_, __, ___, modules) => {
+      const analysis = modules.parser.parseFFprobeOutput(source, probe(source))
+      assert.deepEqual(analysis.audioTracks.map(track => [track.isCommentary, track.isAudioDescription, track.isAccessibility]),
+        [[false,false,false],[true,false,false],[false,true,true],[false,false,false],[false,false,false]])
+      assert.deepEqual(analysis.subtitleTracks.map(track => [track.isDefault, track.isHearingImpaired]), [[false,true],[true,false]])
+      const options = { optimizationMode: 'remux_only', streamSelection: { audio: 'original-and-protected', originalLanguage: 'eng',
+        subtitle: 'all', defaultSubtitle: { language: 'eng', hearingImpaired: true } } }
+      const template = modules.command.TranscodeCommandFactory.buildCommandTemplate(undefined, options, analysis, '.mkv')
+      assert.equal(await modules.fullFileEncoder.encode({ binary: modules.ffmpeg, inputPath: source, outputPath: target,
+        template, outputMode: 'new', inputArgs: ['-protocol_whitelist','fd'], durationMs: analysis.durationMs }), true)
+      const output = modules.parser.parseFFprobeOutput(target, probe(target))
+      const plan = modules.verify.verifyPlannedStreams(analysis, output, options, { encoder: 'copy' })
+      assert.deepEqual(plan.audioStreamIndexes, [1,2,3,4])
+      assert.equal(plan.defaultSubtitle, 6)
+      assert.deepEqual(output.audioTracks.map(track => [track.isCommentary, track.isAudioDescription, track.isAccessibility]),
+        [[false,false,false],[true,false,false],[false,true,true],[false,false,false]])
+      assert.equal(output.audioTracks[3].title, 'Director commentary')
+      assert.deepEqual(output.subtitleTracks.map(track => [track.isDefault, track.isHearingImpaired]), [[true,true],[false,false]])
+    }, true, { software: true })
+  } finally { rmSync(temp, { recursive: true, force: true }) }
+})
+
 test('real low-resolution SDR measurement does not manufacture a calibrated quality contract', {
   skip: process.env.TOTALITY_FFMPEG_SMOKE !== '1' && 'set TOTALITY_FFMPEG_SMOKE=1 for the real FFmpeg smoke',
 }, () => {
