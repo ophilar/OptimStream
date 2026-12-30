@@ -193,9 +193,10 @@ test('anchored discovery validates bounded recommendations, projection, source a
     solverKind:'anchored-replacement-experimental',searchCompleteness:'incomplete',partial:true,decision:'sample-relative-recommendation',
     stopReason:'measurement-deadline',
     measurementScope:h,measurementFingerprint:h,hardwareSnapshotFingerprint:h,measurementVersion:1,searchVersion:1,scoringEvidence:metricBasis,
-    recommendations:[candidate],recommendationSet:{keys:[candidate.candidateKey],qualityAnchorKeys:[candidate.candidateKey],axes:['mean','p5','savings'],
+    recommendations:[candidate],recommendationSet:{keys:[candidate.candidateKey],qualityAnchorKeys:[candidate.candidateKey],axes:['mean','p5','savings'],utilityAxes:['quality','savings'],
       bounds:[1,2,3].map(k=>({k,lower:.1,upper:.1,gap:0}))},recommendationQualification:'relative-sample-recommendation'}
   assert.equal(validateAnchoredDiscoveryReport(report,h),report)
+  assert.throws(()=>validateAnchoredDiscoveryReport({...report,recommendationSet:{...report.recommendationSet,utilityAxes:['mean','p5','savings']}}),/measured recommendation set binding/)
   assert.throws(()=>validateAnchoredDiscoveryReport({...report,qualityChoices:[]}),/duplicate quality tier choices/)
   assert.throws(()=>validateAnchoredDiscoveryReport({...report,recommendationRoles:{
     ...report.recommendationRoles,quality:{candidateKey:'not-selected'}}}),/recommendation roles/)

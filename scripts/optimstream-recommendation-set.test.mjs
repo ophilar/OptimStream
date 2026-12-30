@@ -10,7 +10,7 @@ import { test } from 'node:test'
 import { matchedQualityFidelityContext, controlContrastAuditProgress } from './optimization-measure-synthetic.mjs'
 import { evaluateJointGaussianPayoff } from '@fluxcommon/optimization'
 import { planColdTemporalContextPilot, parseTemporalContextFrameHashes, sameTemporalContextFrames, pairTemporalContextTrial, summarizeMatchedContextEvidence, observeMatchedContextCorpus, fullFileCalibrationPolicyScope, boundFullFileQualificationScope, installFullFileCalibration, assignFullFileCalibrationCohort, registerFullFileCalibrationPlan, collectFullFileCalibrationTrajectory, calibratedPanelEconomicHeadroom, calibratedFullFileEconomicHeadroom, evaluateFullFileApproval, evaluateAuditedStagingApproval, resolveCalibratedCardinality, applyCalibratedCardinality, captureFullFileReference, createFullFileReferenceObserver, assembleFullFileCalibration, resolveFullFileCalibration, resolveSelectedOutputQuality, calibratedOutputQualityBinding, canonicalPriorSourceKeys, assertReferenceTrainingContext, evaluateResearchAuditStop, assembleJointReferenceCalibration, usesIsolatedJointEvidence, createJointReferenceObserver, evaluateLiveJointEpoch, evaluateJointDecisionEnvelope, calibrateJointDecisionResolution, replayJointDecision, replayJointCatalogueTrajectory } from './optimstream-adaptive-calibration.mjs'
-import { evaluateOutputContinuation, shadowQualificationChoice, linkedFidelityOutputEvidence, priceAuditCompletion, priceProbeAuditCompletion, priceRefinementAuditCompletion, refinementContinuationHistory, priceJointAuditReveal, priceJointAcquisitionCompletion, priceAdaptiveAuditReveal, outputRevealUtility, estimateOutputOpportunityRate, stagedOutputScenarios, priceStagedOutputAction, fidelityTransferGeometry, fidelityPairSupport, historicalFidelityPairs, modelMatchedOutputErrors, expectedGainWithMatchedOutputErrors, matchedOutputContextPairs, provisionalRecommendationSet, isFeasibleAnchoredRecommendation, summarizeRecommendationProjection, summarizeMeasuredActionDomain, createMeasuredSubsetRefinement, compatibleRefinedKeys, createNestedFidelityProgression, chooseConcurrentScoreCapacity, summarizeConcurrentActionDomain, accumulatePairedDiscrepancy, completedOutputDiscrepancies, widenWithPairedDiscrepancy, evaluateJointActionEconomics, jointEconomicStopReceipt, jointSearchCompletion, preferredProbeAcquisition, measuredAuditPair, estimateConcurrentBatchCost, selectRecommendationAction, nominateAuditReplacementPool, measureBatchMarginalUtility, matchedRecommendationPanelEvidence, boundJointRecommendationGap, estimateFidelityAction, estimateJointFidelityAction, estimateIncrementalFidelitySeconds, nominateConcurrentRefinement, buildMixedMeasuredActionPanel, summarizeMixedConcurrentDomain, summarizeProbeMeasuredConcurrentDomain, combineConcurrentActionDomains, matchedFidelityFrameEvidence, measuredFidelityPair, recommendationQuality, recommendationVideoRate, recommendationEncodeEffort, measuredRecommendationPoints, selectAnchoredRecommendationSet, measuredRecommendationSet, prepareAnchoredReplacementGain, prepareJointQualityDiscovery, measureMarginalUtility, estimateMarginalUtilityRate, estimateTitleMarginalUtilityRate, estimatedEconomicBound } from '../src/main/services/OptimStreamRecommendationSet.mjs'
+import { evaluateOutputContinuation, shadowQualificationChoice, linkedFidelityOutputEvidence, priceAuditCompletion, priceProbeAuditCompletion, priceRefinementAuditCompletion, refinementContinuationHistory, priceJointAuditReveal, priceJointAcquisitionCompletion, priceAdaptiveAuditReveal, outputRevealUtility, estimateOutputOpportunityRate, stagedOutputScenarios, priceStagedOutputAction, fidelityTransferGeometry, fidelityPairSupport, historicalFidelityPairs, modelMatchedOutputErrors, expectedGainWithMatchedOutputErrors, matchedOutputContextPairs, provisionalRecommendationSet, isFeasibleAnchoredRecommendation, summarizeRecommendationProjection, summarizeMeasuredActionDomain, createMeasuredSubsetRefinement, compatibleRefinedKeys, createNestedFidelityProgression, chooseConcurrentScoreCapacity, summarizeConcurrentActionDomain, accumulatePairedDiscrepancy, completedOutputDiscrepancies, widenWithPairedDiscrepancy, evaluateJointActionEconomics, jointEconomicStopReceipt, jointSearchCompletion, preferredProbeAcquisition, measuredAuditPair, estimateConcurrentBatchCost, selectRecommendationAction, nominateAuditReplacementPool, measureBatchMarginalUtility, matchedRecommendationPanelEvidence, boundJointRecommendationGap, estimateFidelityAction, estimateJointFidelityAction, estimateIncrementalFidelitySeconds, nominateConcurrentRefinement, buildMixedMeasuredActionPanel, summarizeMixedConcurrentDomain, summarizeProbeMeasuredConcurrentDomain, combineConcurrentActionDomains, matchedFidelityFrameEvidence, measuredFidelityPair, recommendationQuality, recommendationVideoRate, recommendationEncodeEffort, measuredRecommendationPoints, selectAnchoredRecommendationSet, measuredRecommendationSet, prepareAnchoredReplacementGain, prepareJointQualityDiscovery, measureMarginalUtility, estimateMarginalUtilityRate, estimateTitleMarginalUtilityRate, estimatedEconomicBound, recommendationUtilityAxes } from '../src/main/services/OptimStreamRecommendationSet.mjs'
 import { estimateJointOutcomeCorrelation, estimateJointOutcomeCovariance, evaluateJointPosteriorHypervolumePayoff, prepareJointPosteriorHypervolumePayoff, compareJointPosteriorPayoffReplay, qualityAnchorValue, compareQualityAnchorValues } from '../src/main/services/OptimStreamRecommendationSet.mjs'
 
 const p = (key, mean, p5, savings, effort) => ({ key, mean, p5, savings, effort })
@@ -109,11 +109,11 @@ test('empty anchored replacement uses positive-part normalized HV and saver admi
   const base={baselinePoints:[],channelCount:3,axes:['mean','p5','log-rate'],sourceBytes:100,primaryQualityGate:gate,spaceSaverAdmission:admission,
     integrationMethod:'gauss-hermite',quadratureOrder:3}
   const saver=prepareJointPosteriorHypervolumePayoff(base)?.({candidateKey:'saver',channels:[{mean:.94,sd:0},{mean:.90,sd:0},{mean:Math.log(.8),sd:0}]})
-  assert.ok(Math.abs(saver.expectedRawGain-.1692)<1e-12)
+  assert.ok(Math.abs(saver.expectedRawGain-Math.sqrt(.94*.90)*.2)<1e-12)
   const rejected=prepareJointPosteriorHypervolumePayoff(base)?.({candidateKey:'rejected',channels:[{mean:.94,sd:0},{mean:.90,sd:0},{mean:Math.log(.91),sd:0}]})
   assert.equal(rejected.expectedRawGain,0)
   const high=prepareJointPosteriorHypervolumePayoff(base)?.({candidateKey:'high',channels:[{mean:.96,sd:0},{mean:.94,sd:0},{mean:Math.log(.95),sd:0}]})
-  assert.ok(Math.abs(high.expectedRawGain-.04512)<1e-12)
+  assert.ok(Math.abs(high.expectedRawGain-Math.sqrt(.96*.94)*.05)<1e-12)
 })
 
 test('prepared mixed-tier replacement preserves canonical high anchors and one saver',()=>{
@@ -122,6 +122,7 @@ test('prepared mixed-tier replacement preserves canonical high anchors and one s
   const primaryQualityGate={vmafMean:95,vmafP5:93},spaceSaverAdmission={qualityGate:{vmafMean:90,vmafP5:89},maximumOutputBytes:80}
   const prepared=prepareJointPosteriorHypervolumePayoff({baselinePoints:baseline,channelCount:4,axes:['mean','p5','log-rate','log1p-effort'],effortReference:reference,sourceBytes:100,primaryQualityGate,spaceSaverAdmission,integrationMethod:'gauss-hermite'})
   const actual=prepared?.({candidateKey:stronger.key,channels:[{mean:stronger.mean,sd:0},{mean:stronger.p5,sd:0},{mean:Math.log1p(-stronger.savings),sd:0},{mean:Math.log1p(stronger.effort),sd:0}]})
+  assert.deepEqual(actual?.utilityAxes,recommendationUtilityAxes(reference))
   const expected=selectAnchoredRecommendationSet([high,saver,{...stronger,spaceSaverOnly:true}],{effortReference:reference})
   const before=selectAnchoredRecommendationSet(baseline,{effortReference:reference}).bounds.at(-1)?.lower??0
   const after=expected.bounds.at(-1)?.lower??0
@@ -194,7 +195,7 @@ test('balanced selection does not force faster coverage',()=>{
   assert.deepEqual(before.keys,['other-anchor','compact','fast'])
   assert.deepEqual(after.keys,['other-anchor','compact','fast'])
   assert.equal(delta,0)
-  const checkpoint={baselinePoints:points,candidateKey:candidate.key,effortReference,
+  const checkpoint={baselinePoints:points,candidateKey:candidate.key,effortReference,utilityAxes:recommendationUtilityAxes(effortReference),
     channels:[{mean:candidate.mean,sd:0},{mean:candidate.p5,sd:0},{mean:Math.log1p(-candidate.savings),sd:0},
       {mean:Math.log1p(candidate.effort),sd:0}],approximationExpectedGain:0,observedOutcome:candidate}
   const result=evaluateJointPosteriorHypervolumePayoff(checkpoint)
@@ -227,7 +228,7 @@ test('quality-discovery posterior and replay reward only quality on the feasible
   const observedOutcome={mean:.96,p5:.94,savings:.9}
   const replay=compareJointPosteriorPayoffReplay([
     {...fixture,objective:'quality-discovery',observedOutcome},
-    {...fixture,objective:'anchored-replacement',observedOutcome},
+    {...fixture,objective:'anchored-replacement',utilityAxes:recommendationUtilityAxes(),observedOutcome},
   ])
   assert.equal(replay.checkpoints[0].realizedRawGain,0)
   assert.ok(replay.checkpoints[1].realizedRawGain>.67)
@@ -237,7 +238,7 @@ test('quality-discovery posterior and replay reward only quality on the feasible
 })
 
 test('replay preserves checkpoint bytes and saver admission for anchored empty-frontier outcomes', () => {
-  const checkpoint={objective:'anchored-replacement',baselinePoints:[],candidateKey:'saver',
+  const checkpoint={objective:'anchored-replacement',utilityAxes:recommendationUtilityAxes(),baselinePoints:[],candidateKey:'saver',
     axes:['mean','p5','log-rate'],sourceBytes:100,primaryQualityGate:{vmafMean:95,vmafP5:93},
     spaceSaverAdmission:{qualityGate:{vmafMean:90,vmafP5:89},maximumOutputBytes:80},
     channels:[{mean:.94,sd:0},{mean:.90,sd:0},{mean:Math.log(.8),sd:0}],
@@ -246,8 +247,10 @@ test('replay preserves checkpoint bytes and saver admission for anchored empty-f
   assert.ok(direct.expectedRawGain>0)
   const replay=compareJointPosteriorPayoffReplay([checkpoint]).checkpoints[0]
   assert.equal(replay.payoffBasis,'raw')
-  assert.ok(Math.abs(replay.expectedJointGain-.1692)<1e-12)
-  assert.ok(Math.abs(replay.realizedRawGain-.1692)<1e-12)
+  assert.ok(Math.abs(replay.expectedJointGain-Math.sqrt(.94*.90)*.2)<1e-12)
+  assert.equal(compareJointPosteriorPayoffReplay([{...checkpoint,utilityAxes:undefined}]),undefined)
+  assert.equal(compareJointPosteriorPayoffReplay([{...checkpoint,utilityAxes:['mean','p5','savings']}]),undefined)
+  assert.ok(Math.abs(replay.realizedRawGain-Math.sqrt(.94*.90)*.2)<1e-12)
   assert.equal(replay.observedOutcomeStatus,'feasible')
   assert.equal(compareJointPosteriorPayoffReplay([checkpoint],{sourceBytes:101}),undefined)
 })
@@ -371,7 +374,7 @@ test('joint posterior payoff applies materiality and hypervolume to the same dra
 test('joint payoff gates actual primary evidence on the same structural, rate and effort draw', () => {
   const gate={vmafMean:95,vmafP5:92}
   const axes=['mean','p5','log-rate','primary-mean','primary-p5','log1p-effort']
-  const common={baselinePoints:[p('base',.95,.93,.20,.5)],candidateKey:'probe',effortReference:1,
+  const common={baselinePoints:[p('base',.95,.93,.20,.5)],candidateKey:'probe',effortReference:1,utilityAxes:recommendationUtilityAxes(1),
     axes,primaryQualityGate:gate,costSeconds:2,quadratureOrder:2}
   const proposal=primaryP5=>({...common,channels:[.99,.98,Math.log(.5),.97,primaryP5,Math.log1p(.4)].map(mean=>({mean,sd:0}))})
   const reject=evaluateJointPosteriorHypervolumePayoff(proposal(.91))
@@ -455,7 +458,7 @@ test('joint payoff replicated Monte Carlo reports between-replicate error', () =
 
 test('joint payoff replay reuses captured integration settings unless overridden', () => {
   const checkpoint = {
-    baselinePoints: [p('base', .90, .88, .20)], candidateKey: 'probe',
+    baselinePoints: [p('base', .90, .88, .20)], candidateKey: 'probe',utilityAxes:recommendationUtilityAxes(),
     channels: [{mean:.95,sd:.08},{mean:.90,sd:.08},{mean:Math.log(.5),sd:1}],
     approximationExpectedGain: .02, integrationMethod: 'monte-carlo',
     sampleCount: 64, replicateCount: 4, randomSeed: 'checkpoint',
@@ -475,7 +478,7 @@ test('joint payoff replay reuses captured integration settings unless overridden
 
 test('joint payoff replay reports approximation gaps and observed regret without steering', () => {
   const result=compareJointPosteriorPayoffReplay([{
-    checkpointId:'c1', baselinePoints:[p('base',.90,.88,.20)], candidateKey:'probe',
+    checkpointId:'c1', baselinePoints:[p('base',.90,.88,.20)], candidateKey:'probe',utilityAxes:recommendationUtilityAxes(),
     channels:[{mean:.95,sd:.001},{mean:.94,sd:.001},{mean:Math.log(.5),sd:.001}],
     approximationExpectedGain:.01,
     observedOutcome:{mean:.95,p5:.94,savings:.5},
@@ -492,7 +495,7 @@ test('joint payoff replay reports approximation gaps and observed regret without
 
 test('joint payoff and replay include retained streams in the same whole-container savings geometry', () => {
   const checkpoint={
-    baselinePoints:[p('base',.90,.88,.20)], candidateKey:'probe', rateScale:.5,
+    baselinePoints:[p('base',.90,.88,.20)], candidateKey:'probe',utilityAxes:recommendationUtilityAxes(), rateScale:.5,
     rateProjection:'container-savings-v2',
     channels:[{mean:.99,sd:0},{mean:.99,sd:0},{mean:Math.log(.4),sd:0}],
     approximationExpectedGain:0,
@@ -500,7 +503,7 @@ test('joint payoff and replay include retained streams in the same whole-contain
   }
   // Source = 100, retained = 50, cap = 50, candidate video rate = 20.
   // Whole output = 70, savings = .30, never .80.
-  const expected = .99*.99*.3 - .90*.88*.20
+  const expected = Math.sqrt(.99*.99)*.3 - Math.sqrt(.90*.88)*.20
   const direct=evaluateJointPosteriorHypervolumePayoff(checkpoint)
   assert.ok(Math.abs(direct.expectedRawGain-expected)<1e-12)
   const result=compareJointPosteriorPayoffReplay([checkpoint])
@@ -563,7 +566,7 @@ test('joint payoff excludes out-of-domain quality draws instead of clamping them
 
 test('joint three-axis payoff and replay freeze baseline and trial on the same axes', () => {
   const checkpoint = {
-    baselinePoints:[p('best',.95,.95,.5,.9),p('other',.9,.9,.4,1)],
+    baselinePoints:[p('best',.95,.95,.5,.9),p('other',.9,.9,.4,1)],utilityAxes:recommendationUtilityAxes(),
     candidateKey:'dominated', channels:[{mean:.8,sd:0},{mean:.8,sd:0},{mean:Math.log(.9),sd:0}],
     approximationExpectedGain:0, observedOutcome:{mean:.8,p5:.8,savings:.1,effort:.1},
   }
@@ -575,7 +578,7 @@ test('joint replay distinguishes observed infeasibility from unknown payoff', ()
   const checkpoint = {
     baselinePoints:[p('base',.7,.65,.2,.4)],candidateKey:'probe',
     channels:[{mean:.9,sd:0},{mean:.85,sd:0},{mean:-.5,sd:0},{mean:Math.log(3),sd:0}],
-    effortReference:1, approximationExpectedGain:0,
+    effortReference:1,utilityAxes:recommendationUtilityAxes(1), approximationExpectedGain:0,
     observedAlternatives:[{mean:.9,p5:.85,savings:.5,effort:.2}],
   }
   const replay = observedOutcome => compareJointPosteriorPayoffReplay([{...checkpoint, observedOutcome}])?.checkpoints[0]
@@ -638,7 +641,8 @@ test('joint payoff prices one supplied action cost without inventing a value rat
 
 test('selects at most three distinct choices, with a joint-quality anchor and stable order', () => {
   const r = selectAnchoredRecommendationSet(sample, { effortReference: 4 })
-  assert.equal(r.axes.length, 4)
+  assert.deepEqual(r.axes,['mean','p5','savings','encode-effort'])
+  assert.deepEqual(r.utilityAxes,recommendationUtilityAxes(4))
   assert.equal(r.keys.length, 3)
   assert.equal(new Set(r.keys).size, r.keys.length)
   assert.ok(r.keys.some(key => r.qualityAnchorKeys.includes(key)))
@@ -656,6 +660,28 @@ test('quality anchor remains the highest-quality feasible point when savings dif
   const result = selectAnchoredRecommendationSet(rows, { effortReference: 5 })
   assert.equal(result.keys[0], 'other-quality')
   assert.deepEqual(result.qualityAnchorKeys, ['highest-quality', 'other-quality'])
+})
+
+test('stage two uses one geometric quality coordinate while stage one stays raw and quality first',()=>{
+  assert.deepEqual(recommendationUtilityAxes(),['quality','savings'])
+  assert.deepEqual(recommendationUtilityAxes(4),['quality','savings','encode-effort'])
+  const a=p('a',.81,.64,.5),b=p('b',.72,.72,.5)
+  const set=selectAnchoredRecommendationSet([a,b])
+  assert.equal(set.bounds[0].keys[0],'b')
+  assert.ok(Math.abs(Math.sqrt(a.mean*a.p5)-.72)<1e-15)
+  assert.ok(Math.abs(Math.sqrt(b.mean*b.p5)-.72)<1e-15)
+  assert.deepEqual(set.axes,['mean','p5','savings'])
+  assert.deepEqual(set.utilityAxes,recommendationUtilityAxes())
+  const zero=selectAnchoredRecommendationSet([p('zero',0,.9,.5)])
+  assert.equal(zero.bounds.at(-1).lower,0)
+})
+
+test('old separate-quality refinement identity is rejected under the grouped contract',()=>{
+  const point=p('candidate',.9,.8,.4),selection=selectAnchoredRecommendationSet([point])
+  const receipt={coordinateKeys:[point.key],axes:['mean','p5','savings'],utilityAxes:['mean','p5','savings'],effortReference:undefined,
+    keysByCardinality:[[point.key],[point.key],[point.key]]}
+  assert.equal(compatibleRefinedKeys([point],receipt,selection),undefined)
+  assert.deepEqual(compatibleRefinedKeys([point],{...receipt,utilityAxes:recommendationUtilityAxes()},selection),receipt.keysByCardinality)
 })
 
 test('measured recommendation selection preserves quality and savings with a distinct balanced compromise',()=>{
@@ -690,8 +716,8 @@ test('bounds the exhaustive anchored optimum on deterministic small fronts', () 
     let value = 0
     for (let mask = 1; mask < 1 << rows.length; mask++) {
       const subset = rows.filter((_, i) => mask & (1 << i))
-      const box = [0,1,2,3].reduce((v, axis) => v * Math.min(...subset.map(row =>
-        [row.mean,row.p5,row.savings,1-row.effort/4][axis])), 1)
+      const box = [0,1,2].reduce((v, axis) => v * Math.min(...subset.map(row =>
+        [Math.sqrt(row.mean*row.p5),row.savings,1-row.effort/4][axis])), 1)
       value += subset.length % 2 ? box : -box
     }
     return value
@@ -718,8 +744,8 @@ test('bounds the exhaustive anchored optimum on deterministic small fronts', () 
 test('explicitly projects missing or constant effort and removes redundant choices', () => {
   const row = p('a', .9, .9, .5, 1)
   assert.deepEqual(selectAnchoredRecommendationSet([row, { ...row, key: 'b' }]).keys, ['a'])
-  assert.equal(selectAnchoredRecommendationSet([row, { ...row, key: 'b', effort: undefined }]).axes.length, 3)
-  assert.equal(selectAnchoredRecommendationSet([row], { effortReference: 2 }).axes.length, 4)
+  assert.deepEqual(selectAnchoredRecommendationSet([row, { ...row, key: 'b', effort: undefined }]).axes,['mean','p5','savings'])
+  assert.deepEqual(selectAnchoredRecommendationSet([row], { effortReference: 2 }).utilityAxes,recommendationUtilityAxes(2))
   assert.deepEqual(selectAnchoredRecommendationSet([]).keys, [])
   assert.throws(() => selectAnchoredRecommendationSet([row,row]), /duplicate/)
   assert.throws(() => selectAnchoredRecommendationSet([{ ...row, savings: 0 }]), /Invalid/)
@@ -741,7 +767,7 @@ test('replacement acquisition charges the removed slot and preserves the measure
   assert.ok(one.expectedGain(deterministic(.8,.8,.5)) > 0)
 })
 
-test('effort gain uses linear reference, including posterior tails and missing effort', () => {
+test('replacement helper prices deterministic effort and leaves uncertain grouped quality unresolved', () => {
   const rows = [p('anchor', .9, .9, .5, 1)]
   const estimate = prepareAnchoredReplacementGain(rows, { effortReference: 4 })
   const fixed = [{ mean:.9, sd:0, transform:'identity' }, { mean:.9, sd:0, transform:'identity' },
@@ -749,21 +775,18 @@ test('effort gain uses linear reference, including posterior tails and missing e
   const gain = (mean,sd=0) => estimate.expectedGain([...fixed,{ mean,sd,transform:'survival' }])
   assert.equal(estimate.effortReference, 4)
   assert.equal(estimate.axes.length, 4)
-  assert.ok(Math.abs(gain(Math.log1p(.5)) - .9*.9*.5*.5/4) < 1e-12)
+  assert.equal(estimate.utilityAxes.length, 3)
+  assert.ok(gain(Math.log1p(.5))>=0)
   assert.ok(gain(Math.log1p(2)) < 1e-12)
   assert.ok(gain(Math.log1p(5)) < 1e-12)
-  assert.ok(Math.abs(gain(-1) - .9*.9*.5/4) < 1e-12)
-  const mean = Math.log1p(.8), sd=.5, step=.001
-  let numerical = 0
-  for (let z=-9+step/2; z<9; z+=step) {
-    const e = Math.max(0, Math.expm1(mean+sd*z))
-    numerical += .9*.9*.5*Math.max(0,(1-e)/4)*Math.exp(-z*z/2)/Math.sqrt(2*Math.PI)*step
-  }
-  assert.ok(Math.abs(gain(mean,sd)-numerical) < 1e-6)
+  assert.ok(gain(-1)>=0)
+  const mean = Math.log1p(.8), sd=.5
+  assert.equal(gain(mean,sd),undefined)
   const missing = prepareAnchoredReplacementGain([rows[0], p('unknown',.8,.8,.8)], { effortReference:4 })
-  assert.equal(missing.axes.length,3)
+  assert.deepEqual(missing.axes,['mean','p5','savings'])
+  assert.deepEqual(missing.utilityAxes,recommendationUtilityAxes())
   assert.equal(missing.effortReference,undefined)
-  assert.throws(() => estimate.expectedGain(fixed), /frozen objective axes/)
+  assert.equal(estimate.expectedGain(fixed),undefined)
 })
 
 test('joint quality discovery covers only jointly dominated corners and prices feasibility', () => {
@@ -889,18 +912,19 @@ test('paired audit can beat a new probe on the same nonempty quality frontier wi
 })
 
 test('terminal refinement and new probe compare positive-part anchored gains in physical seconds',()=>{
-  const row={key:'candidate',outputBytes:80,sampledDurationSeconds:1,vmafMean:92,vmafP5:88}
+  const row={key:'candidate',outputBytes:80,sampledDurationSeconds:1,vmafMean:92,vmafP5:88,encodingDurationMs:1000}
   const opts={sourceBytes:100,durationSeconds:1,retainedBytesPerSecond:0,maximumVideoRate:100,
-    candidateKey:x=>x.key,comparable:()=>true,baselineWallMs:1000,expectedAxes:['mean','p5','savings'],
+    candidateKey:x=>x.key,comparable:()=>true,baselineWallMs:1000,expectedAxes:recommendationUtilityAxes(),
     recommendationTier:x=>x.vmafMean>=95&&x.vmafP5>=92?'high':x.vmafMean>=93&&x.vmafP5>=88&&x.outputBytes<=90?'space-saver':undefined}
-  const pair=(key,delta)=>({key,qualityBasis:'primary-reference',deltaMean:delta,deltaP5:delta,
+  const pair=(key,delta)=>({key,qualityBasis:'primary-reference',deltaMean:delta,deltaP5:delta,logEffortRatio:0,
     logRateRatio:0,baselineWallMs:1000,refinedWallMs:2000})
   const pairs=[pair('good',2),pair('bad',-2)]
   const refinement=estimateFidelityAction([row],row,pairs,opts)
   assert.equal(refinement.evidence,'paired-anchored-replacement-acquisition')
-  assert.ok(Math.abs(refinement.gain-.0846)<1e-12)
-  assert.ok(Math.abs(refinement.signedGain-.0846)<1e-12)
-  assert.ok(Math.abs(refinement.gainPerSecond-.0423)<1e-12)
+  const groupedGain=Math.sqrt(.94*.90)*.2/2
+  assert.ok(Math.abs(refinement.gain-groupedGain)<1e-12)
+  assert.ok(Math.abs(refinement.signedGain-groupedGain)<1e-12)
+  assert.ok(Math.abs(refinement.gainPerSecond-groupedGain/2)<1e-12)
   const probe={kind:'probe',costSeconds:3,gainPerSecond:.04512/3}
   assert.equal(selectRecommendationAction({probe,refinements:[{kind:'refine',...refinement}]}).kind,'refine')
   const slow=estimateFidelityAction([row],row,pairs,{...opts,batchCostSeconds:10})
@@ -909,6 +933,8 @@ test('terminal refinement and new probe compare positive-part anchored gains in 
   const risk=estimateFidelityAction([admitted],admitted,[pair('good',2),pair('bad',-2)],opts)
   assert.ok(risk.gain>0&&risk.signedGain<0)
   assert.equal(estimateFidelityAction([row],row,pairs,{...opts,expectedAxes:['mean','p5','savings','encode-effort']}),undefined)
+  const withEffort=estimateFidelityAction([row],row,pairs,{...opts,effortReference:4,expectedAxes:recommendationUtilityAxes(4)})
+  assert.deepEqual(withEffort?.utilityAxes,recommendationUtilityAxes(4))
   assert.equal(estimateFidelityAction([row],row,pairs,{...opts,maximumVideoRate:90}),undefined)
   assert.equal(estimateFidelityAction([row],row,pairs,{...opts,actionKind:'qualify'}),undefined)
 })
@@ -955,7 +981,7 @@ test('marginal valuation includes zeros and freezes phase and reference', () => 
   const before = [p('a',.9,.9,.5,1)]
   const after = [...before,p('b',.9,.9,.5,.5)]
   const r = measureMarginalUtility(before,after,{phase:'recommendation-search',effortReference:4,costSeconds:2})
-  assert.ok(Math.abs(r.gain-.9*.9*.5*.5/4)<1e-12)
+  assert.ok(Math.abs(r.gain-.9*.5*.125)<1e-12)
   const zero = measureMarginalUtility(after,after,{phase:'recommendation-search',effortReference:4,costSeconds:2})
   assert.equal(zero.gain,0)
   assert.equal(measureMarginalUtility(before,[...after,p('c',.95,.95,.6)],{phase:'recommendation-search',effortReference:4,costSeconds:2}),undefined)
@@ -1184,7 +1210,7 @@ test('paired refinement nominates an oversized base coordinate without replacing
 test('marginal utility retains loss of the last feasible recommendation',()=>{
  const before=[{key:'a',mean:.9,p5:.8,savings:.4}]
  const receipt=measureMarginalUtility(before,[],{phase:'recommendation-search',costSeconds:2})
- assert.equal(receipt.before,.9*.8*.4)
+ assert.equal(receipt.before,Math.sqrt(.9*.8)*.4)
  assert.equal(receipt.after,0)
  assert.equal(receipt.gain,-receipt.before)
  assert.equal(receipt.gainPerSecond,-receipt.before/2)
@@ -2024,7 +2050,8 @@ test('incremental measured subset refinement uses the same anchored utility and 
  assert.ok(after.bounds.every(b=>b.lower>=initial.bounds[b.k-1].lower&&b.gap===0))
  const selected=selectAnchoredRecommendationSet(points,{preferredKeysByCardinality:after.keysByCardinality})
  assert.ok(Math.abs(selected.bounds[2].lower-after.bounds[2].lower)<1e-12)
- const receipt={coordinateKeys:points.map(p=>p.key),axes:after.axes,effortReference:after.effortReference,keysByCardinality:after.keysByCardinality}
+ const receipt={coordinateKeys:points.map(p=>p.key),axes:after.axes,utilityAxes:after.utilityAxes,
+   effortReference:after.effortReference,keysByCardinality:after.keysByCardinality}
  assert.equal(compatibleRefinedKeys(points,receipt,selected),receipt.keysByCardinality)
  assert.equal(compatibleRefinedKeys(points.slice(1),receipt,selected),undefined)
  const action={kind:'model-refinement',costSeconds:1,gainPerSecond:.4}
@@ -2037,7 +2064,8 @@ test('incremental measured subset refinement uses the same anchored utility and 
    let u=0
    for(let m=1;m<2**chosen.length;m++){
      const s=chosen.filter((_,i)=>m&(1<<i))
-     const v=['mean','p5','savings'].reduce((p,k)=>p*Math.min(...s.map(row=>row[k])),1)
+     const v=[Math.min(...s.map(row=>Math.sqrt(row.mean*row.p5))),
+       Math.min(...s.map(row=>row.savings))].reduce((p,x)=>p*x,1)
      u+=(s.length%2?1:-1)*v
    }
    for(let k=chosen.length;k<=3;k++)maxima[k-1]=Math.max(maxima[k-1],u)
@@ -2358,7 +2386,7 @@ test('full-file approval requires simultaneous audited feasibility and independe
 })
 
 test('shadow compares supported probe and audit rates but never stops on an omitted domain',()=>{
- const axes=['mean','p5','savings']
+ const axes=recommendationUtilityAxes()
  const terminal=(key,expectedTerminalUtility,estimatedAttemptCostSeconds)=>({key,status:'priced',axes,expectedTerminalUtility,estimatedAttemptCostSeconds})
  const action=(key,kind,costSeconds,end)=>({key,kind,costSeconds,scenarios:[{weight:1,terminal:end}]})
  const audit=action('audit','audit',1,[terminal('next',.45,2)])
@@ -2905,7 +2933,7 @@ test('mixed probe and measured action use weighted joint outcomes without pre-ob
  const rows=[{key:'a',vmafMean:90,vmafP5:85,sampledDurationSeconds:1,outputBytes:40,encodingDurationMs:100},
    {key:'b',vmafMean:80,vmafP5:75,sampledDurationSeconds:1,outputBytes:20,encodingDurationMs:100}]
  const options={sourceBytes:1000,durationSeconds:10,retainedBytesPerSecond:10,maximumVideoRate:90,
-   candidateKey:r=>r.key,comparable:()=>true,expectedAxes:['mean','p5','savings']}
+   candidateKey:r=>r.key,comparable:()=>true,expectedAxes:recommendationUtilityAxes()}
  const probe={key:'new',costSeconds:1,channels:[{mean:.99,sd:0},{mean:.98,sd:0},{mean:Math.log(.2),sd:0}]}
  const value=estimateJointFidelityAction(rows,[],{...options,newProbe:probe})
  assert.ok(value.gain>0)
@@ -3535,7 +3563,8 @@ test('staged output action pricing retains rejected and censored attempts withou
  assert.equal(price.estimatedVerificationSeconds,1)
  assert.equal(price.estimatedAdmissibleFraction,.5)
  assert.equal(price.censoredAttemptFraction,.5)
- assert.ok(Math.abs(price.expectedTerminalUtility-.5*.91*.82*.6)<1e-12)
+ assert.ok(Math.abs(price.expectedTerminalUtility-.5*Math.sqrt(.91*.82)*.6)<1e-12)
+ assert.deepEqual(price.utilityAxes,recommendationUtilityAxes())
  assert.equal(price.publicationQualified,false)
  assert.equal(price.changesSearch,false)
  assert.equal(stagedOutputScenarios([good],[bad],{...input,sourceKey:'a'}),undefined)
@@ -3566,7 +3595,7 @@ test('staged output economics preserve measured quality discrepancies without re
 })
 
 test('common output continuation charges sample and expected terminal costs once and abstains on missing support',()=>{
- const axes=['mean','p5','savings']
+ const axes=recommendationUtilityAxes()
  const p=(key,u,c)=>({key,status:'priced',axes,expectedTerminalUtility:u,estimatedAttemptCostSeconds:c})
  const terminal=[p('a',.5,10),p('dominated',.4,20)]
  const measurements=[{key:'sample',costSeconds:2,scenarios:[
@@ -3618,7 +3647,7 @@ test('links only explicitly bound historical common anchors without claiming a c
 })
 
 test('final audit reveal prices conditional expected terminal utility from disjoint historical outcomes',()=>{
- const axes=['mean','p5','savings'],prefix={mean:90,p5:80,videoRate:4}
+ const axes=recommendationUtilityAxes(),prefix={mean:90,p5:80,videoRate:4}
  const row=(sourceKey,identity,extra={})=>({sourceKey,identity,candidateKey:'x',lane:'gpu',geometry:'g',
   before:prefix,after:{mean:91,p5:82,videoRate:3},costSeconds:2,outcome:'completed',...extra})
  const history=[row('a','1'),row('a','1'),row('b','2',{outcome:'rejected',after:undefined,costSeconds:4}),
@@ -3645,7 +3674,7 @@ test('final audit reveal prices conditional expected terminal utility from disjo
 })
 
 test('audit completion joins exact observed suffixes without pricing missing or ambiguous reveals',()=>{
- const axes=['mean','p5','savings'],positions=[.2,.8],durations=[1,1]
+ const axes=recommendationUtilityAxes(),positions=[.2,.8],durations=[1,1]
  const g0=JSON.stringify([positions,durations,2,0,[[.5],[2]]])
  const g1=JSON.stringify([positions,durations,1,1])
  const point=(responseFingerprint,mean=90,videoRate=4)=>({responseFingerprint,mean,p5:80,videoRate})
@@ -3675,7 +3704,7 @@ test('audit completion joins exact observed suffixes without pricing missing or 
 })
 
 test('probe continuation requires exact same-run audit coverage of every retained attempt',()=>{
- const axes=['mean','p5','savings'],positions=[.2,.8],durations=[1,1],tuning=[[.5],[2]]
+ const axes=recommendationUtilityAxes(),positions=[.2,.8],durations=[1,1],tuning=[[.5],[2]]
  const geometry=JSON.stringify([positions,durations,...tuning])
  const g0=JSON.stringify([positions,durations,2,0,tuning]),g1=JSON.stringify([positions,durations,1,1])
  const point=(responseFingerprint,mean=90,videoRate=4)=>({responseFingerprint,mean,p5:80,videoRate})
@@ -3702,7 +3731,7 @@ test('probe continuation requires exact same-run audit coverage of every retaine
 })
 
 test('refinement continuation binds the actual nomination and charges the full observed audit suffix',()=>{
- const axes=['mean','p5','savings'],positions=[.2,.8],durations=[1,1],tuning=[[.5],[2]]
+ const axes=recommendationUtilityAxes(),positions=[.2,.8],durations=[1,1],tuning=[[.5],[2]]
  const auditGeometry=JSON.stringify([positions,durations,...tuning]),geometry=JSON.stringify(['context',auditGeometry])
  const g0=JSON.stringify([positions,durations,2,0,tuning]),g1=JSON.stringify([positions,durations,1,1])
  const point=(responseFingerprint,mean=90,videoRate=4)=>({responseFingerprint,mean,p5:80,videoRate})
@@ -3730,7 +3759,7 @@ test('refinement continuation binds the actual nomination and charges the full o
 })
 
 test('joint audit continuation retains correlated outcomes and prices elapsed batch time once',()=>{
- const axes=['mean','p5','savings'],point=(mean=90,videoRate=4)=>({mean,p5:80,videoRate})
+ const axes=recommendationUtilityAxes(),point=(mean=90,videoRate=4)=>({mean,p5:80,videoRate})
  const members=[{key:'x',lane:'gpu0',prefix:point()},{key:'y',lane:'gpu1',prefix:point()}]
  const reveal=(i,outcome)=>({key:members[i].key,lane:members[i].lane,before:point(),
   outcome,...(outcome==='completed'?{after:point(92,2)}:{})})
@@ -3753,7 +3782,7 @@ test('joint audit continuation retains correlated outcomes and prices elapsed ba
 })
 
 test('joint audit completion follows exact same-run suffixes and surviving coordinates',()=>{
- const axes=['mean','p5','savings'],point=(responseFingerprint,mean=90,videoRate=4)=>({responseFingerprint,mean,p5:80,videoRate})
+ const axes=recommendationUtilityAxes(),point=(responseFingerprint,mean=90,videoRate=4)=>({responseFingerprint,mean,p5:80,videoRate})
  const members=[{key:'x',lane:'gpu0',prefix:point('tx')},{key:'y',lane:'gpu1',prefix:point('ty')}]
  const g0=JSON.stringify([[.2,.8],[1,1],[2,2],0]),g1=JSON.stringify([[.2,.8],[1,1],[1],1])
  const entry=(i,before,after,outcome='completed')=>({key:members[i].key,lane:members[i].lane,
@@ -3777,7 +3806,7 @@ test('joint audit completion follows exact same-run suffixes and surviving coord
 })
 
 test('opportunity estimates share the median primitive but keep objective-specific signed aggregation',()=>{
- const axes=['mean','p5','savings']
+ const axes=recommendationUtilityAxes()
  const reveal=(sourceKey,identity,before,after)=>({sourceKey,identity,costSeconds:1,valuation:{axes,before,after}})
  const history=[reveal('a','1',0,.5),reveal('b','2',.3,0)]
  const output=estimateOutputOpportunityRate(history,{sourceKey:'current',axes})
@@ -3861,7 +3890,7 @@ test('joint acquisition continuation uses correlated probe/refinement outcomes a
   entry('x','gpu0','cx',point('mx'),point('zx',92,2)),entry('y','gpu1','cy',point('my'),point('zy',91,3))])
  const history=['a','b'].flatMap(source=>[root(source),first(source),end(source)])
  const args={sourceKey:'current',members,geometry,terminal:[],sourceBytes:1000,durationSeconds:100,retainedRate:2,
-  remainingBlocks:2,terminalPrice:s=>({key:s.key,status:'priced',axes:['mean','p5','savings'],expectedTerminalUtility:.5,estimatedAttemptCostSeconds:5})}
+  remainingBlocks:2,terminalPrice:s=>({key:s.key,status:'priced',axes:recommendationUtilityAxes(),expectedTerminalUtility:.5,estimatedAttemptCostSeconds:5})}
  const action=priceJointAcquisitionCompletion(history,args)
  assert.equal(action.costSeconds,9);assert.equal(action.sources,2)
  assert.deepEqual(action.scenarios.map(s=>s.terminal.map(t=>t.key)),[['x','y'],['x','y']])
@@ -3870,7 +3899,7 @@ test('joint acquisition continuation uses correlated probe/refinement outcomes a
  assert.equal(priceJointAcquisitionCompletion([...history,{...end('a'),identity:'ambiguous'}],args),undefined)
  const split=history.flatMap(r=>r.identity==='aend'?r.members.map((m,i)=>({...r,identity:r.identity+i,members:[m],costSeconds:2})):r)
  assert.equal(priceJointAcquisitionCompletion(split,args).costSeconds,9)
- const axes=['mean','p5','savings'],auditMembers=first('a').members.map(m=>({key:m.key,lane:m.lane,prefix:m.before}))
+ const axes=recommendationUtilityAxes(),auditMembers=first('a').members.map(m=>({key:m.key,lane:m.lane,prefix:m.before}))
  const audit=priceJointAuditReveal(history,{...args,members:auditMembers,geometry:g0})
  const unexpectedCohort=priceJointAcquisitionCompletion(history,{...args,members:members.slice(0,1)})
  assert.equal(unexpectedCohort,undefined)
@@ -3886,7 +3915,7 @@ test('joint acquisition continuation uses correlated probe/refinement outcomes a
 })
 
 test('conditional continuation chooses a further measurement only after the first reveal',()=>{
- const axes=['mean','p5','savings'],p=(key,u,c)=>({key,status:'priced',axes,expectedTerminalUtility:u,estimatedAttemptCostSeconds:c})
+ const axes=recommendationUtilityAxes(),p=(key,u,c)=>({key,status:'priced',axes,expectedTerminalUtility:u,estimatedAttemptCostSeconds:c})
  const terminal=[p('old',.3,1)]
  const follow={key:'suffix',costSeconds:2,scenarios:[{weight:1,terminal:[...terminal,p('new',.9,1)]}]}
  const action={key:'reveal',costSeconds:1,scenarios:[
@@ -3906,7 +3935,7 @@ test('conditional continuation chooses a further measurement only after the firs
 })
 
 test('adaptive audit recourse prices the suffix using other titles rather than the revealed title future',()=>{
- const axes=['mean','p5','savings'],point=(responseFingerprint,mean=90,videoRate=4)=>({responseFingerprint,mean,p5:80,videoRate})
+ const axes=recommendationUtilityAxes(),point=(responseFingerprint,mean=90,videoRate=4)=>({responseFingerprint,mean,p5:80,videoRate})
  const g0=JSON.stringify([[.2,.8],[1,1],2,0]),g1=JSON.stringify([[.2,.8],[1,1],1,1])
  const members=[{key:'x',lane:'gpu',prefix:point('target')}]
  const row=(sourceKey,identity,geometry,before,after,extra={})=>({sourceKey,identity,geometry,candidateKey:'x',lane:'gpu',

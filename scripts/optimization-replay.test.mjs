@@ -6,7 +6,7 @@ import { usesOrdinaryPacketAccounting, optimStreamReportBinding, isTemporalConte
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { StreamByteAccumulator } from '../src/main/services/transcoding/StreamByteAccounting.ts'
-import { createNestedFidelityProgression, measuredRecommendationSet, measuredRecommendationPoints, evaluateJointActionEconomics, jointSearchCompletion } from '../src/main/services/OptimStreamRecommendationSet.mjs'
+import { createNestedFidelityProgression, recommendationUtilityAxes, measuredRecommendationSet, measuredRecommendationPoints, evaluateJointActionEconomics, jointSearchCompletion } from '../src/main/services/OptimStreamRecommendationSet.mjs'
 import { requestErrorEnvelope, productionRequest, validateAnchoredDiscoveryReport } from '../src/shared/optimstream-protocol.mjs'
 import { nativeOptimStreamCacheDirectory, resolveOptimStreamStorage } from '../src/main/services/transcoding/OptimStreamDataDirectory.mjs'
 import { closeSync, openSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, rmdirSync, writeFileSync, statSync, symlinkSync } from 'node:fs'
@@ -16,6 +16,11 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { withPolicy, optimizationResultExitCode, verifyOutputTerminal, encodingCapabilityScope } from './optimization-replay.mjs'
 import { parseMeasurementOptions, replayOptimizationEvidence, replayOptimizationFixture, replayOptimStreamBenchmark, replayOptimStreamCapture, replaySingleFamilyBenchmark, replayOptimStreamStopping, replayOptimStreamSeed, compareOptimStreamSeedPolicies } from './optimization-research.mjs'
+
+test('recommendation utility axes stay distinct from physical measurement axes', () => {
+  assert.deepEqual(recommendationUtilityAxes(undefined), ['quality', 'savings'])
+  assert.deepEqual(recommendationUtilityAxes(4), ['quality', 'savings', 'encode-effort'])
+})
 
 test('review retains ordinary packet accounting', () => {
   assert.equal(usesOrdinaryPacketAccounting({
@@ -1044,6 +1049,7 @@ test('standalone CLI separates invalid input, successful replay, and incomplete 
 test('joint payoff replay CLI reports matched checkpoint evidence without certification', () => {
   const input={checkpoints:[{baselinePoints:[{key:'base',mean:.9,p5:.88,savings:.2}],candidateKey:'probe',
     channels:[{mean:.95,sd:.001},{mean:.94,sd:.001},{mean:Math.log(.5),sd:.001}],
+    utilityAxes:['quality','savings'],
     approximationExpectedGain:.01,observedOutcome:{mean:.95,p5:.94,savings:.5},
     observedAlternatives:[{mean:.95,p5:.94,savings:.5},{mean:.99,p5:.99,savings:.5}]}],options:{quadratureOrder:2}}
   const run=runResearch(['--replay-joint-payoff','-'],{input:JSON.stringify(input)})
@@ -1059,7 +1065,7 @@ test('joint payoff replay binds rendered traces to exact checkpoints and same-ba
   const shadow=(candidateKey,sd,identity,cost)=>({event:'joint-payoff-shadow',candidateKey,
     ...identity,approximationExpectedGain:.01,jointPayoff:{replayInputs:{
       baselinePoints:[{key:'base',mean:.9,p5:.88,savings:.2}],candidateKey,
-      channels:[{mean:.95,sd},{mean:.94,sd},{mean:Math.log(.5),sd}],...cost,
+      channels:[{mean:.95,sd},{mean:.94,sd},{mean:Math.log(.5),sd}],utilityAxes:['quality','savings'],...cost,
     }}})
   const observed=(candidateKey,identity,mean,p5)=>({event:'joint-payoff-observed',candidateKey,
     ...identity,observedOutcome:{mean,p5,logRate:Math.log(.5)}})

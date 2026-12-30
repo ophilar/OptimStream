@@ -1205,7 +1205,7 @@ it('keeps joint-action pricing available after the new-coordinate catalogue is e
     posteriorRegretScope:'unavailable',
     jointOutcomeModel:{axes:['mean','p5','log-rate','log-encode-effort'],observations:1,covarianceAvailable:false},
   })
-  expect(decision.recommendationPhase.remainingUtility).toBeCloseTo(1-.96*.9*.2)
+  expect(decision.recommendationPhase.remainingUtility).toBeCloseTo(1-Math.sqrt(.96*.9)*.2)
   expect(decision.economicStop).toBeUndefined()
   const budgeted = { ...options, timeBudget: { remainingMs: 10_000 } }
   expect(await nextOptimStreamProbeAsync(undefined,[a],rows,new Set([candidateEncodingKey(a)]),budgeted)).toBeUndefined()
@@ -1902,7 +1902,7 @@ it('uses joint quality gain before finding any feasible incumbent when scored ab
   expect(acquisition?.expectedGain).toBe(payoff?.expectedRawGain)
 })
 
-it('reports actual joint covariance axes and requested four-axis fallback for mixed timing evidence', async () => {
+it('keeps raw covariance axes and leaves unavailable grouped timing unresolved', async () => {
   const a=point('p5',20), b=point('p5',25), c=point('p5',30), d=point('p5',22)
   const complete=[
     measured(a,{outputBytes:50,vmafMean:100,vmafP5:100,encodingDurationMs:3000}),
@@ -1929,8 +1929,8 @@ it('reports actual joint covariance axes and requested four-axis fallback for mi
     fourAxisUnavailableReason:'missing-or-unqualified-encode-effort',
   })
   expect(mixedModel.conditionalUnavailableReason).toBe('insufficient-paired-degrees-of-freedom')
-  expect(incomplete.prediction?.recommendationAcquisition?.jointPayoffFallbackReason)
-    .toBe('insufficient-paired-degrees-of-freedom')
+  expect(incomplete.prediction?.recommendationAcquisition?.utilityAxes).toBeUndefined()
+  expect(incomplete.prediction?.recommendationAcquisition?.jointPayoffFallbackReason).toBeUndefined()
   expect(incomplete.prediction?.recommendationAcquisition?.jointPayoffShadow).toBeUndefined()
   const shadow=await run(mixed,'shadow')
   expect(shadow.prediction?.recommendationAcquisition?.jointPayoffFallbackReason).toBeUndefined()
@@ -1982,7 +1982,7 @@ it('identifies the mixed four-axis conditional model using qualified effort and 
   expect(gains?.jointPayoffShadow?.replayInputs?.channels).toHaveLength(4)
 })
 
-it('preserves the marginal and labels rank-deficient paired effort as unidentifiable in the real objective',async()=>{
+it('preserves the raw marginal and leaves rank-deficient grouped effort unresolved',async()=>{
   const rows=Array.from({length:6},(_,i)=>measured(point('p5',20+i),{vmafMean:100-i,vmafP5:100-i,
     outputBytes:100*Math.exp(-.5-.1*i),encodingDurationMs:1000*(3+i)}))
   rows.push(measured(point('p5',30),{vmafMean:95,vmafP5:91,outputBytes:120,encodingDurationMs:undefined}))
@@ -2000,7 +2000,8 @@ it('preserves the marginal and labels rank-deficient paired effort as unidentifi
     pairedEffortObservations:6,missingEffortObservations:1,covarianceAvailable:true,
     conditionalUnavailableReason:'rank-deficient-paired-predictors'})
   expect(model.conditionalEvidence).toBeUndefined()
-  expect(decision.prediction?.recommendationAcquisition?.jointPayoffFallbackReason).toBe('rank-deficient-paired-predictors')
+  expect(decision.prediction?.recommendationAcquisition?.utilityAxes).toBeUndefined()
+  expect(decision.prediction?.recommendationAcquisition?.jointPayoffFallbackReason).toBeUndefined()
   expect(decision.prediction?.recommendationAcquisition?.jointPayoffShadow).toBeUndefined()
   const matched: recommendations.MatchedOutputErrorModel = { scenarios:[{mean:.01,p5:.02,weight:1}],
     mean:[.01,.02],covariance:[[0,0],[0,0]],sources:2,evidence:'matched-audit-empirical-transfer',statisticalCoverage:false }
@@ -2010,9 +2011,8 @@ it('preserves the marginal and labels rank-deficient paired effort as unidentifi
   await run({matchedOutputErrors,completedOutputDiscrepancies:new Map([[candidateDeviceKey(next),
     {samples:2,mean:.02,p5:.03,logRate:0,logEncodeEffort:0}]])})
   const signedWithResidual=onDecision.mock.lastCall![0].prediction?.recommendationAcquisition
-  expect(signed).toBeDefined()
-  expect(signedWithResidual?.jointPayoffShadow).toBeUndefined()
-  expect(signedWithResidual?.expectedGainLower).toBeCloseTo(signed.expectedGainLower,12)
+  expect(signed).toBeUndefined()
+  expect(signedWithResidual).toBeUndefined()
 })
 
 it('estimates joint outcome dependence from complete scored above-cap rows without making them incumbents', async () => {
@@ -2047,7 +2047,7 @@ it('estimates joint outcome dependence from complete scored above-cap rows witho
   const variance=rates.reduce((sum,value)=>sum+(value-center)**2,0)/(rates.length-1)
   expect(joint.covariance[2][2]).toBeCloseTo(variance,12)
   // Only the 80-byte candidate contributes to measured terminal utility.
-  expect(stability.measuredUtility).toBeCloseTo(.96*.9*.2,12)
+  expect(stability.measuredUtility).toBeCloseTo(Math.sqrt(.96*.9)*.2,12)
   // A later fidelity projection may update the incumbent but not the tuning covariance.
   await nextOptimStreamProbeAsync(undefined,catalogue,evidence,attempted,{
     ...options,feasibilityPolicy:{...options.feasibilityPolicy,
@@ -2056,7 +2056,7 @@ it('estimates joint outcome dependence from complete scored above-cap rows witho
   })
   const refined=onDecision.mock.lastCall![0].recommendationPhase.recommendationStability
   expect(refined.jointOutcomeModel).toEqual(joint)
-  expect(refined.measuredUtility).toBeCloseTo(.96*.9*.4,12)
+  expect(refined.measuredUtility).toBeCloseTo(Math.sqrt(.96*.9)*.4,12)
 })
 
 it('binds the live joint-payoff baseline to whole-file savings with retained streams', () => {
@@ -2228,7 +2228,7 @@ it('does not rank a full-panel quality action that fits only its first window', 
   expect(chosen?.expectedProbeMs).toBeLessThan(5000)
 })
 
-it('evaluates joint-payoff shadow only for the dispatched forecast, without changing its ranking', () => {
+it('uses the joint grouped payoff to rank each forecast and retains its receipt', () => {
   const a = point('p5', 20), b = point('p5', 25)
   const alternatives = [22, 27, 30, 34].map(quality => point('p5', quality))
   const rows = [
@@ -2261,14 +2261,18 @@ it('evaluates joint-payoff shadow only for the dispatched forecast, without chan
   })
   try {
     const shadow = run('shadow')
-    expect(evaluatedKeys).toEqual([candidateEncodingKey(shadow!.point)])
+    expect(evaluatedKeys.slice(0,-1).sort()).toEqual(alternatives.map(candidateEncodingKey).sort())
+    expect(evaluatedKeys.at(-1)).toBe(candidateEncodingKey(shadow!.point))
     const receipt = shadow?.prediction?.qualityDiscoveryAcquisition?.jointPayoffShadow ??
       shadow?.prediction?.recommendationAcquisition?.jointPayoffShadow
     expect(receipt?.replayInputs?.candidateKey).toBe(candidateEncodingKey(shadow!.point))
+    expect(receipt?.utilityAxes).toEqual(receipt?.replayInputs?.objective==='anchored-replacement'
+      ? ['quality','savings'] : ['mean','p5'])
     expect(receipt?.scenarios).toBe(64)
     evaluatedKeys.length = 0
     const defaultMode = run()
-    expect(evaluatedKeys).toEqual([candidateEncodingKey(defaultMode!.point)])
+    expect(evaluatedKeys.slice(0,-1).sort()).toEqual(alternatives.map(candidateEncodingKey).sort())
+    expect(evaluatedKeys.at(-1)).toBe(candidateEncodingKey(defaultMode!.point))
     expect(defaultMode?.point).toEqual(shadow?.point)
     expect(defaultMode?.gainPerSecond).toBe(shadow?.gainPerSecond)
     evaluatedKeys.length = 0

@@ -11,7 +11,10 @@ export interface RecommendationPoint {
   spaceSaverOnly?: boolean
 }
 export interface RecommendationSet {
+  /** Physical measurement axes used to construct the recommendation points. */
   axes: string[]
+  /** Stage-two grouped utility coordinates used for selector geometry. */
+  utilityAxes: string[]
   effortReference?: number
   keys: string[]
   qualityAnchorKeys: string[]
@@ -25,8 +28,9 @@ export interface RecommendationSet {
   equivalenceClassCount?: number
   neighborhoodRepresentativeCount?: number
 }
+export function recommendationUtilityAxes(effortReference?: number): string[]
 export interface RecommendationRefinementReceipt {
-  coordinateKeys: readonly string[]; axes: readonly string[]; effortReference?: number; keysByCardinality: readonly (readonly string[])[]
+  coordinateKeys: readonly string[]; axes: readonly string[]; utilityAxes: readonly string[]; effortReference?: number; keysByCardinality: readonly (readonly string[])[]
 }
 export function selectAnchoredRecommendationSet(points: readonly RecommendationPoint[], options?: { effortReference?: number; preferredKeysByCardinality?: readonly (readonly string[])[] }): RecommendationSet
 export function collapseEquivalentRecommendationPoints(points: readonly RecommendationPoint[], options?: { sourceBytes?: number; durationSeconds?: number; outcomeResolution?: unknown }): RecommendationPoint[]
@@ -48,8 +52,9 @@ export function prepareAnchoredReplacementGain(points: readonly RecommendationPo
   keys: string[]
   baseline: number
   axes: string[]
+  utilityAxes: string[]
   effortReference?: number
-  expectedGain(axes: readonly GaussianUtilityAxis[]): number
+  expectedGain(axes: readonly GaussianUtilityAxis[]): number | undefined
 } | undefined
 export type RecommendationQualityBasis = 'primary-reference' | 'symmetric-filtered'
 type StratifiedPanelProjection = { target: 'declared-finite-panel'; estimatedPopulationSeconds: number;
@@ -124,6 +129,7 @@ export function evaluateJointPosteriorHypervolumePayoff(options: {
   candidateKey: string
   channels: readonly { mean: number; sd: number }[]
   axes?: readonly string[]
+  utilityAxes?: readonly string[]
   primaryQualityGate?: PrimaryQualityGate
   spaceSaverAdmission?: SpaceSaverAdmission
   correlation?: readonly (readonly number[])[]
@@ -160,6 +166,7 @@ export function evaluateJointPosteriorHypervolumePayoff(options: {
   monteCarloStandardError?: { rawGain: number; meaningfulGain?: number }
   replicateCount?: number
   axes: string[]
+  utilityAxes: string[]
   evidence: 'joint-posterior-hypervolume-payoff-replay'
   statisticalCoverage: false
   optimalityCertified: false
@@ -177,6 +184,7 @@ export function compareJointPosteriorPayoffReplay(checkpoints: readonly {
   candidateKey: string
   channels: readonly { mean: number; sd: number }[]
   axes?: readonly string[]
+  utilityAxes?: readonly string[]
   primaryQualityGate?: PrimaryQualityGate
   spaceSaverAdmission?: SpaceSaverAdmission
   correlation?: readonly (readonly number[])[]

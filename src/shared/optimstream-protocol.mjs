@@ -1,5 +1,6 @@
 import path from 'node:path'
 import { z } from 'zod'
+import { recommendationUtilityAxes } from '../main/services/OptimStreamRecommendationSet.mjs'
 import { candidateEncodingKey, optimStreamCommandFingerprint } from '../main/services/transcoding/OptimStreamSourceIdentity.mjs'
 import { isOptimizationMetricBasis, sameOptimizationMetricContract, isComparableOptimStreamObservation } from '../main/services/OptimizationMetricContract.mjs'
 
@@ -375,6 +376,7 @@ export function validateAnchoredDiscoveryReport(report,expectedSourceKey){
       (set.balancedKey!==undefined&&(!nonempty(set.balancedKey)||!set.keys.includes(set.balancedKey)))||
       ![['mean','p5','savings'],['mean','p5','savings','encode-effort']].some(axes=>JSON.stringify(axes)===JSON.stringify(set.axes))||
       (set.axes.length===4?!positive(set.effortReference):set.effortReference!==undefined)||
+      JSON.stringify(set.utilityAxes)!==JSON.stringify(recommendationUtilityAxes(set.effortReference))||
       !Array.isArray(set.bounds)||set.bounds.length!==(set.keys.length?3:0)||
       set.bounds.some((b,i)=>b.k!==i+1||![b.lower,b.upper,b.gap].every(Number.isFinite)||
         b.lower<0||b.upper>1+Number.EPSILON*16||b.upper<b.lower||b.gap!==b.upper-b.lower))

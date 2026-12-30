@@ -1,4 +1,4 @@
-import { measuredRecommendationSet, isFeasibleAnchoredRecommendation, recommendationQuality, recommendationEncodeEffort, matchedRecommendationPanelEvidence, nominateAuditReplacementPool, estimateConcurrentBatchCost } from './OptimStreamRecommendationSet.mjs'
+import { measuredRecommendationSet, isFeasibleAnchoredRecommendation, recommendationQuality, recommendationEncodeEffort, recommendationUtilityAxes, matchedRecommendationPanelEvidence, nominateAuditReplacementPool, estimateConcurrentBatchCost } from './OptimStreamRecommendationSet.mjs'
 import { candidateEncodingKey, optimStreamMeasurementKey } from './transcoding/OptimStreamSourceIdentity.mjs'
 import { sameOptimizationMetricContract } from './OptimizationMetricContract.mjs'
 
@@ -790,9 +790,11 @@ export function selectSealedFinalistUnion(previous,next,options) {
   const old=previous.panel?.set, replacement=next.panel?.set
   if(!old||!replacement||!Array.isArray(old.axes)||!Array.isArray(replacement.axes)||
       previous.stagingApproval.scope!==next.stagingApproval.scope)return undefined
-  const threeAxes=set=>JSON.stringify(set.axes)===JSON.stringify(['mean','p5','savings'])&&set.effortReference===undefined
+  const threeAxes=set=>JSON.stringify(set.axes)===JSON.stringify(['mean','p5','savings'])&&
+    JSON.stringify(set.utilityAxes)===JSON.stringify(recommendationUtilityAxes())&&set.effortReference===undefined
   const fourAxes=set=>JSON.stringify(set.axes)===JSON.stringify(['mean','p5','savings','encode-effort'])&&
-    Number.isFinite(set.effortReference)&&set.effortReference>0
+    Number.isFinite(set.effortReference)&&set.effortReference>0&&
+    JSON.stringify(set.utilityAxes)===JSON.stringify(recommendationUtilityAxes(set.effortReference))
   // Reproject measured coordinates under the retained reference. Bounds
   // computed with a different observed extent are never compared.
   const sameProjection=threeAxes(old)&&threeAxes(replacement)||fourAxes(old)&&fourAxes(replacement)
@@ -863,7 +865,9 @@ export function selectSealedFinalistUnion(previous,next,options) {
     // Existing feasible cardinality subsets remain candidates of the same
     // canonical selector when protected roles and axes still permit them.
     preferredKeysByCardinality:old.bounds?.map(bound=>bound.keys)})
-  if(!set?.keys.length||JSON.stringify(set.axes)!==JSON.stringify(replacement.axes)||set.effortReference!==effortReference||
+  if(!set?.keys.length||JSON.stringify(set.axes)!==JSON.stringify(replacement.axes)||
+      JSON.stringify(set.utilityAxes)!==JSON.stringify(recommendationUtilityAxes(effortReference))||
+      JSON.stringify(replacement.utilityAxes)!==JSON.stringify(recommendationUtilityAxes(effortReference))||set.effortReference!==effortReference||
       roleMatured&&!set.qualityAnchorKeys.length||set.keys.some(key=>!receipts.has(key)))return undefined
   return {set,recommendations:set.keys.map(key=>rows.get(key)),sealedReceipts:set.keys.map(key=>receipts.get(key))}
 }
@@ -949,10 +953,11 @@ export async function auditProgressiveRecommendationSet({tuningCandidates,nomina
     // admissible candidate, not only the raw three-slot shortlist.
     const rows=lastRows.filter(auditAdmission)
     const set=measuredRecommendationSet(rows,{...projection,recommendationTier:auditTier})
-    if(!set||(set.keys.length&&JSON.stringify(set.axes)!==JSON.stringify(tuningSet.axes)))
+    if(!set||(set.keys.length&&(JSON.stringify(set.axes)!==JSON.stringify(tuningSet.axes)||
+        JSON.stringify(set.utilityAxes)!==JSON.stringify(tuningSet.utilityAxes))))
       return incomplete('incompatible-admitted-objective-projection')
     const audited=new Map(rows.map(row=>[candidateEncodingKey(row),row]))
-    return {...result,set:{...set,axes:tuningSet.axes,effortReference:tuningSet.effortReference},
+    return {...result,set,
       recommendations:set.keys.map(key=>audited.get(key))}
   }
   const incomplete=(reason,status='panel-incomplete')=>({status,reason,observations,prefixes,
@@ -1026,7 +1031,8 @@ export async function auditProgressiveRecommendationSet({tuningCandidates,nomina
       rows.push(pooled)
     }
     const set=measuredRecommendationSet(rows,projection)
-    if(!set||(set.keys.length&&set.axes.length!==tuningSet.axes.length))
+    if(!set||(set.keys.length&&(JSON.stringify(set.axes)!==JSON.stringify(tuningSet.axes)||
+        JSON.stringify(set.utilityAxes)!==JSON.stringify(tuningSet.utilityAxes))))
       return incomplete('incompatible-objective-projection')
     const audited=new Map(rows.map(row=>[candidateEncodingKey(row),row]))
     last={set,recommendations:set.keys.map(key=>audited.get(key))}

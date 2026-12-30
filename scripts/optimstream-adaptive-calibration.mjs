@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { boundJointRecommendationGap, matchedRecommendationPanelEvidence, measuredRecommendationSet, recommendationQuality, recommendationVideoRate, recommendationEncodeEffort } from '../src/main/services/OptimStreamRecommendationSet.mjs'
+import { boundJointRecommendationGap, matchedRecommendationPanelEvidence, measuredRecommendationSet, recommendationUtilityAxes, recommendationQuality, recommendationVideoRate, recommendationEncodeEffort } from '../src/main/services/OptimStreamRecommendationSet.mjs'
 import { candidateEncodingKey } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
 import { sameOptimizationMetricContract, SDR_VMAF_V1_MODEL } from '../src/main/services/OptimizationMetricContract.mjs'
 
@@ -644,6 +644,9 @@ export function evaluateLiveJointEpoch({envelope,excludedSources,scope,sourceSha
   if(!positive(sourceBytes)||!positive(durationSeconds)||!positive(maximumVideoRate)||
     !Number.isFinite(retainedBytesPerSecond)||retainedBytesPerSecond<0||
     !Number.isFinite(numericalError)||numericalError<0)return incomplete('unavailable-source-projection-or-numerical-bound')
+  const utilityAxes=recommendationUtilityAxes(effortReference)
+  const physicalAxes=['mean','p5','savings',...(effortReference===undefined?[]:['encode-effort'])]
+  if(JSON.stringify(envelope.axes)!==JSON.stringify(physicalAxes))return incomplete('incompatible-physical-calibration-axes')
   const options={sourceBytes,durationSeconds,retainedBytesPerSecond,maximumVideoRate,candidateKey:candidateEncodingKey,
     comparable,qualityBasis,includeEffort:envelope.axes.length===4,effortReference}
   const byKey=new Map(measured.filter(comparable).map(row=>[candidateEncodingKey(row),row]))
@@ -662,7 +665,8 @@ export function evaluateLiveJointEpoch({envelope,excludedSources,scope,sourceSha
   }
   // An independently observed feasible coordinate can rescue an oversized
   // base estimate. Keep base centers for unaudited coordinates.
-  const compatibleSelection=set=>set?.keys.length&&JSON.stringify(set.axes)===JSON.stringify(envelope.axes)
+  const compatibleSelection=set=>set?.keys.length&&JSON.stringify(set.axes)===JSON.stringify(physicalAxes)&&
+    JSON.stringify(set.utilityAxes)===JSON.stringify(utilityAxes)
   const baseSelection=measuredRecommendationSet(measured,options)
   const selection=compatibleSelection(baseSelection)?baseSelection:auditRows&&measuredRecommendationSet(auditRows,options)
   if(!compatibleSelection(selection))return incomplete('unavailable-compatible-measured-set')
@@ -677,7 +681,7 @@ export function evaluateLiveJointEpoch({envelope,excludedSources,scope,sourceSha
   }
   const evaluation=evaluateJointDecisionEnvelope(envelope,{scope,sourceSha256,catalogueKeys:catalogue.map(candidateEncodingKey),
     coordinates:centers,selectedKeys:auditSelectedKeys??selection.keys,numericalError},excludedSources,{provisional:auditRows===undefined})
-  return {...evaluation,effortReference:selection.effortReference}
+  return {...evaluation,axes:[...envelope.axes],utilityAxes:[...utilityAxes],effortReference:selection.effortReference}
 }
 
 
@@ -1469,6 +1473,7 @@ export async function replayJointCatalogueTrajectory(report, {nextProbe,comparab
     maximumVideoRate:p.maximumVideoRate,candidateKey:candidateEncodingKey,comparable,
     qualityBasis:'symmetric-filtered',includeEffort:p.evidence?.axes?.length===4,effortReference:p.evidence?.effortReference})
   if(!evidence)return incomplete('incompatible-audit-panel')
+  const utilityAxes=recommendationUtilityAxes(evidence.effortReference)
   const truth=new Map(evidence.pairs.map(row=>[row.key,row.audit]))
   const observations=[],attempted=new Set(),probeWallMs=new Map(),liveObservationOrder=new Map()
   const maxima=Array(evidence.axes.length).fill(0),epochs=[]
@@ -1497,7 +1502,7 @@ export async function replayJointCatalogueTrajectory(report, {nextProbe,comparab
     if(!domain.has(key)||attempted.has(key))throw new Error('Replay proposed invalid coordinate')
     liveObservationOrder.set(key,attempted.size);attempted.add(key);observations.push(tuning.get(key));probeWallMs.set(key,costs.get(key))
   }
-  return {evidenceKind:'joint-catalogue-trajectory',sourceSha256:report.sourceIdentity.sha256,axes:evidence.axes,
+  return {evidenceKind:'joint-catalogue-trajectory',sourceSha256:report.sourceIdentity.sha256,axes:evidence.axes,utilityAxes,
     forecastResidualMaxima:maxima,missingForecasts,epochs,stop,observed:attempted.size,
     replayComplete:attempted.size===keys.length&&missingForecasts===0,completeCalibrationTrajectory:false,
     evidenceScope:'fixed-fidelity-current-title-replay; retrospective effort projection',statisticalCoverage:false}

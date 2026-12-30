@@ -5,6 +5,7 @@ import { meaningfulSavingsDifference, meaningfulEncodeTimeDifference, meaningful
   minimumMeaningfulSavingsBytes, minimumMeaningfulEncodeSeconds, materiallyImprovesOutcome } from './OptimizationOutcomeResolution.mjs'
 
 const volume = point => point.reduce((product, axis) => product * axis, 1)
+export const recommendationUtilityAxes = effortReference => ['quality','savings',...(effortReference===undefined?[]:['encode-effort'])]
 const keyOrder = (a, b) => a.key < b.key ? -1 : a.key > b.key ? 1 : 0
 
 /** Experimental measured-domain selector. Coordinates are normalized quality
@@ -30,7 +31,7 @@ function validateMeasuredRecommendationPoints(points) {
 }
 
 function projectMeasuredRecommendationPoint(point, reference) {
-  const values = [point.mean, point.p5, point.savings,
+  const values = [Math.sqrt(point.mean*point.p5), point.savings,
     ...(reference === undefined ? [] : [Math.max(0, 1 - point.effort / reference)])]
   return { ...point, values, singleton: volume(values) }
 }
@@ -78,11 +79,12 @@ function selectMeasuredRecommendationSet(points, { effortReference, preferredKey
     minEffort = Math.min(minEffort, point.effort)
     maxEffort = Math.max(maxEffort, point.effort)
   }
-  const reference = completeEffort
+  const reference = points.length===0 ? effortReference : completeEffort
     ? effortReference ?? (maxEffort > minEffort ? maxEffort + (maxEffort - minEffort) : undefined)
     : undefined
   if (reference !== undefined && !Number.isFinite(reference)) throw new Error('Unrepresentable effort reference')
-  const axes = ['mean', 'p5', 'savings', ...(reference === undefined ? [] : ['encode-effort'])]
+  const axes = ['mean','p5','savings',...(reference===undefined?[]:['encode-effort'])]
+  const utilityAxes = recommendationUtilityAxes(reference)
   const rows = points.map(point => projectMeasuredRecommendationPoint(point, reference))
   // Pareto envelope identifies joint quality anchors, including all ties at
   // the same quality pair. Stable configuration keys break equal gains.
@@ -96,16 +98,16 @@ function selectMeasuredRecommendationSet(points, { effortReference, preferredKey
   // savings or effort. The remaining slots still use anchored hypervolume.
   const seed = highRows.length?anchors.sort(qualityOrder)[0]:[...rows].sort((a,b)=>b.savings-a.savings||qualityOrder(a,b))[0]
   const fastest=fastestMeasuredPoint(highRows,reference)
-  return selectProjectedRecommendationSet(rows, { axes, reference, seed, fastest, anchors:highRows.length?anchors:seed?[seed]:[], preferredKeysByCardinality }, true)
+  return selectProjectedRecommendationSet(rows, { axes:utilityAxes, physicalAxes:axes, reference, seed, fastest, anchors:highRows.length?anchors:seed?[seed]:[], preferredKeysByCardinality }, true)
 }
 
 /** One greedy selector for public diagnostics and a prepared posterior draw.
  * A cached prefix is reusable only while the actual selected rows are
  * identical to the baseline prefix; then existing candidates' marginal
  * gains are unchanged and only the new candidate needs evaluation. */
-function selectProjectedRecommendationSet(rows, { axes, reference, seed, fastest, anchors, preferredKeysByCardinality }, includeBounds, prepared) {
+function selectProjectedRecommendationSet(rows, { axes, physicalAxes=axes, reference, seed, fastest, anchors, preferredKeysByCardinality }, includeBounds, prepared) {
   const dimensions = axes.length
-  if (!seed) return includeBounds ? { axes, effortReference: reference, keys: [], selectedSet: [],
+  if (!seed) return includeBounds ? { axes:physicalAxes, utilityAxes:axes, effortReference: reference, keys: [], selectedSet: [],
     roles: {}, value: null, qualityAnchorKeys: [], bounds: [], evidence: 'measured-domain-only',
     optimalityCertified: false } : 0
   // A linear number of candidate gain evaluations per slot, even when
@@ -184,7 +186,7 @@ function selectProjectedRecommendationSet(rows, { axes, reference, seed, fastest
   const roles = { ...(seed.spaceSaverOnly ? {'space-saver': seed.key} : { quality: seed.key }),
     ...(saverKey && saverKey !== seed.key ? {'space-saver': saverKey} : {}),
     ...(balancedRow ? { balanced: balancedRow.key } : {}) }
-  return { axes, effortReference: reference, keys: terminalKeys, selectedSet: terminalKeys,
+  return { axes:physicalAxes, utilityAxes:axes, effortReference: reference, keys: terminalKeys, selectedSet: terminalKeys,
     roles, value: [seed.spaceSaverOnly ? 0 : 1, seed.p5, seed.mean, bounds.at(-1)?.lower ?? 0],
     qualityAnchorKeys: seed.spaceSaverOnly?[]:anchors.map(row => row.key).sort(),
     ...(bounds.at(-1).keys.includes(saver?.key)?{spaceSaverKey:saver.key}:{}),
@@ -203,9 +205,9 @@ export function createMeasuredSubsetRefinement(points,{effortReference}={}){
   const anchors=new Set(initial.qualityAnchorKeys)
   const protectedAnchor=initial.bounds[0]?.keys[0]
   const saver=initial.spaceSaverKey
-  const rows=[...points].sort(keyOrder).map(row=>({...row,values:[row.mean,row.p5,row.savings,
+  const rows=[...points].sort(keyOrder).map(row=>({...row,values:[Math.sqrt(row.mean*row.p5),row.savings,
     ...(initial.effortReference===undefined?[]:[Math.max(0,1-row.effort/initial.effortReference)])]}))
-  const dims=initial.axes.length
+  const dims=initial.utilityAxes.length
   const best=initial.bounds.map(b=>({...b,keys:[...b.keys]}))
   let i=0,j=1,units=0
   const done=()=>rows.length<2||i>=rows.length-1||best.every(b=>b.gap===0)
@@ -222,7 +224,7 @@ export function createMeasuredSubsetRefinement(points,{effortReference}={}){
   }
   // The incremental units already enumerate every admissible pair and triple.
   // A terminal powerset sweep would defeat the work budget and break 32-bit masks.
-  const snapshot=()=>({axes:initial.axes,effortReference:initial.effortReference,
+  const snapshot=()=>({axes:initial.axes,utilityAxes:initial.utilityAxes,effortReference:initial.effortReference,
     bounds:best.map(b=>({...b,keys:[...b.keys],...(done()?{upper:b.lower,gap:0}:{})})),
     keysByCardinality:best.map(b=>[...b.keys]),complete:done(),units,
     optimalityCertified:false,evidence:'measured-subset-enumeration'})
@@ -254,6 +256,7 @@ export function createMeasuredSubsetRefinement(points,{effortReference}={}){
 export function compatibleRefinedKeys(points,receipt,selection){
   if(!receipt||receipt.effortReference!==selection.effortReference||
     JSON.stringify(receipt.axes)!==JSON.stringify(selection.axes)||
+    JSON.stringify(receipt.utilityAxes)!==JSON.stringify(selection.utilityAxes)||
     points.length!==receipt.coordinateKeys.length)return undefined
   const keys=new Set(points.map(row=>row.key))
   if(keys.size!==points.length||receipt.coordinateKeys.some(key=>!keys.has(key)))return undefined
@@ -525,13 +528,14 @@ export function matchedRecommendationPanelEvidence(tuning, audit, options) {
   }
   const qualityContrastDifferences=pairs.length>1?[high.map((v,k)=>v-low[k])]:[]
   const tuningSet=measuredRecommendationSet(tuning,options),auditSet=measuredRecommendationSet(audit,options)
-  if(!tuningSet||!auditSet||[tuningSet,auditSet].some(s=>s.keys.length&&s.axes.length!==dims))return undefined
+  const utilityAxes=recommendationUtilityAxes(reference)
+  if(!tuningSet||!auditSet||[tuningSet,auditSet].some(s=>s.keys.length&&JSON.stringify(s.utilityAxes)!==JSON.stringify(utilityAxes)))return undefined
   const bounds=(set,k)=>set.bounds.find(row=>row.k===k)??{lower:0,upper:0}
   const utilityDifferenceUpperEstimates=[1,2,3].map(k=>{
     const x=bounds(tuningSet,k),y=bounds(auditSet,k)
     return Math.max(Math.abs(x.lower-y.upper),Math.abs(x.upper-y.lower))
   })
-  return {axes:['mean','p5','savings',...(dims===4?['encode-effort']:[])],effortReference:reference,
+  return {axes:['mean','p5','savings',...(dims===4?['encode-effort']:[])],utilityAxes,effortReference:reference,
     pairs,panelDifferences,qualityContrastDifferences,utilityDifferenceUpperEstimates,
     evidence:'matched-candidate-panel-prefix',completeCalibrationTrajectory:false,statisticalCoverage:false}
 }
@@ -546,7 +550,8 @@ export function nominateAuditReplacementPool(measurements, tuningSet, options, {
   const keys=new Set(tuningSet.keys)
   for(const excluded of tuningSet.keys){
     const alternative=selectAnchoredRecommendationSet(points.filter(p=>p.key!==excluded),{effortReference:tuningSet.effortReference})
-    if(alternative.keys.length&&alternative.axes.length!==tuningSet.axes.length)continue
+    if(alternative.keys.length&&(JSON.stringify(alternative.axes)!==JSON.stringify(tuningSet.axes)||
+        JSON.stringify(alternative.utilityAxes)!==JSON.stringify(tuningSet.utilityAxes)))continue
     for(const key of alternative.keys)keys.add(key)
   }
   return {keys:[...keys],initialKeys:[...tuningSet.keys],measuredDomainSize:points.length,
@@ -578,7 +583,7 @@ function prepareMeasuredRecommendationUtility(points, baseline) {
   if (!baseline.bounds.length) return point => selectAnchoredRecommendationSet([point], {
     effortReference: baseline.effortReference,
   }).bounds.at(-1)?.lower ?? 0
-  const { axes, effortReference: reference } = baseline
+  const { utilityAxes:axes, effortReference: reference } = baseline
   const rows = points.map(point => projectMeasuredRecommendationPoint(point, reference))
   const byKey = new Map(rows.map(row => [row.key, row]))
   const originalSeed = byKey.get(baseline.bounds[0].keys[0])
@@ -719,7 +724,7 @@ export function evaluateJointPosteriorHypervolumePayoff({candidateKey,channels,c
 /** Prepare one comparable decision scope. The caller must not mutate baseline,
  * covariance, axis layout, gate or resolution during this evaluator's lifetime. */
 export function prepareJointPosteriorHypervolumePayoff({
-  baselinePoints, channelCount, axes, primaryQualityGate, spaceSaverAdmission, correlation, covariance, effortReference, objective='anchored-replacement',
+  baselinePoints, channelCount, axes, utilityAxes, primaryQualityGate, spaceSaverAdmission, correlation, covariance, effortReference, objective='anchored-replacement',
   sourceBytes, sourceDurationSeconds, outcomeResolution, rateScale = 1, quadratureOrder = 3,
   integrationMethod = 'gauss-hermite', sampleCount, replicateCount,
 } = {}) {
@@ -731,6 +736,8 @@ export function prepareJointPosteriorHypervolumePayoff({
   if(!layout)return undefined
   const {dimensions,separatePrimary,names}=layout
   if(!['quality-discovery','anchored-replacement'].includes(objective))return undefined
+  const expectedUtilityAxes=objective==='anchored-replacement'?recommendationUtilityAxes(effortReference):['mean','p5']
+  if(utilityAxes!==undefined&&JSON.stringify(utilityAxes)!==JSON.stringify(expectedUtilityAxes))return undefined
   if(integrationMethod!=='gauss-hermite'&&integrationMethod!=='monte-carlo')return undefined
   if(integrationMethod==='gauss-hermite'&&![2,3,5].includes(quadratureOrder))return undefined
   if(integrationMethod==='monte-carlo'&&(!Number.isInteger(sampleCount)||sampleCount<1))return undefined
@@ -793,7 +800,7 @@ export function prepareJointPosteriorHypervolumePayoff({
       ...(scored.qualityGain?{baselineQualityAnchor:baselineQuality,...(priced?{qualityGainPerSecond:scored.qualityGain.map(value=>value/costSeconds)}:{})}:{}),
       ...(priced?{expectedRawGainPerSecond:scored.expectedRawGain/costSeconds,...(trackMeaningful?{expectedMeaningfulGainPerSecond:scored.expectedMeaningfulGain/costSeconds}:{}),costSeconds}:{}),
       quadratureOrder,integrationMethod,...(integrationMethod==='monte-carlo'?{sampleCount}:{}),
-      axes:names,
+      axes:names,utilityAxes:expectedUtilityAxes,
       evidence:'joint-posterior-hypervolume-payoff-replay',statisticalCoverage:false,optimalityCertified:false}
   }
 }
@@ -821,6 +828,7 @@ export function compareJointPosteriorPayoffReplay(checkpoints, {
   const rows=[]
   for (const checkpoint of checkpoints) {
     if (!checkpoint || !Number.isFinite(checkpoint.approximationExpectedGain)) return undefined
+    if(checkpoint.objective!=='quality-discovery'&&JSON.stringify(checkpoint.utilityAxes)!==JSON.stringify(recommendationUtilityAxes(checkpoint.effortReference)))return undefined
     const checkpointRateScale=rateScale ?? checkpoint.rateScale ?? 1
     if (sourceBytes!==undefined && checkpoint.sourceBytes!==undefined && sourceBytes!==checkpoint.sourceBytes) return undefined
     const effectiveSourceBytes=sourceBytes ?? checkpoint.sourceBytes
@@ -942,56 +950,29 @@ export function prepareJointQualityDiscovery(points, { correlation } = {}) {
   }
 }
 
-/** Acquisition uses the same frozen linear effort reference and normalized
- * boxes as selection. The candidate's savings is relative to the full video
- * ceiling; the caller scales by video ceiling/source rate for file utility.
- * The fourth Gaussian, when present, models log(1 + encode effort).
- * Fixed retained subsets give a lower estimate of modeled replacement gain,
- * not global reoptimization or a statistical stopping bound. Both protected
- * measured anchors are retained in this lower proxy: a faster new candidate
- * may replace the speed anchor in the exact joint selector, but this restricted
- * proxy does not value that additional substitution. */
+/** Deterministic raw-outcome helper. Nondegenerate posterior values require
+ * joint draw scoring so geometric quality is formed within each realization. */
 export function prepareAnchoredReplacementGain(points, options = {}) {
   const baselineSelection=selectAnchoredRecommendationSet(points,options)
   const preferredKeysByCardinality=compatibleRefinedKeys(points,options.refinement,baselineSelection)
   const selection=preferredKeysByCardinality?selectAnchoredRecommendationSet(points,{...options,preferredKeysByCardinality}):baselineSelection
   if (!selection.keys.length) return undefined
   const { effortReference, axes } = selection
-  const dimensions = axes.length
-  const byKey = new Map(points.map(point => [point.key, point]))
-  const selected = selection.keys.map(key => byKey.get(key))
-  const protectedAnchor = selection.bounds[0]?.keys[0]
   const baseline = selection.bounds.at(-1).lower
-  const values = row => [row.mean, row.p5, row.savings,
-    ...(effortReference === undefined ? [] : [Math.max(0, 1 - row.effort / effortReference)])]
-  const retained = selected.length < 3 ? [selected] :
-    selected.map((_, i) => selected.filter((_, j) => i !== j))
-      .filter(rows => protectedAnchor !== undefined && rows.some(row => row.key === protectedAnchor)&&
-        (!selection.spaceSaverKey||rows.some(row=>row.key===selection.spaceSaverKey)))
-  // Let X=log(1+e), r=effortReference and a=r/(1+r).
-  // P(clamp(1-e/r,0,1)>u) = P(1-exp(X-log(1+r))>a*u)
-  // for 0<=u<1. Change variables in the fourth box integral, using
-  // FluxCommon's existing survival transform instead of inverse speed.
-  const effortScale = effortReference === undefined ? 1 : effortReference / (1 + effortReference)
-  const alternatives = retained.map(rows => {
-    const boxes = uncoveredParetoBoxes(rows.map(values), dimensions)
-    const utility = rows.reduce((sum, row, i) =>
-      sum + marginal(values(row), uncoveredParetoBoxes(rows.slice(0, i).map(values), dimensions)), 0)
-    const scaledBoxes = effortReference === undefined ? boxes : boxes.map(box => ({
-      lower: box.lower.map((v, i) => i === 3 ? v * effortScale : v),
-      upper: box.upper.map((v, i) => i === 3 ? v * effortScale : v),
-    }))
-    return { loss: Math.max(0, baseline - utility), gain: prepareParetoGain(scaledBoxes, dimensions) }
-  })
+  const existingKeys=new Set(points.map(point=>point.key))
+  let candidateKey='posterior-candidate',suffix=0
+  while(existingKeys.has(candidateKey))candidateKey=`posterior-candidate-${++suffix}`
   return {
-    keys: selection.keys, baseline, axes, effortReference,
+    keys: selection.keys, baseline, axes, utilityAxes:recommendationUtilityAxes(effortReference), effortReference,
     expectedGain(channels) {
-      if (channels.length !== dimensions) throw new Error('Replacement acquisition requires the frozen objective axes')
-      const normalized = effortReference === undefined ? channels : [
-        ...channels.slice(0, 3),
-        { ...channels[3], mean: channels[3].mean - Math.log1p(effortReference), transform: 'survival' },
-      ]
-      return Math.max(0, ...alternatives.map(({ loss, gain }) => gain(normalized) / effortScale - loss))
+      if (channels.length !== (effortReference===undefined?3:4) || channels.some(channel=>channel.sd!==0)) return undefined
+      const [mean,p5,logRate,effect] = channels.map(channel=>channel.mean)
+      const savings=1-Math.exp(logRate)
+      if(![mean,p5,savings].every(value=>Number.isFinite(value)&&value>=0&&value<=1)||savings===0)return undefined
+      const candidate={key:candidateKey,mean,p5,savings:1-Math.exp(logRate),
+        ...(effortReference===undefined?{}:{effort:Math.max(Number.MIN_VALUE,Math.expm1(effect))})}
+      const realized=selectAnchoredRecommendationSet([...points,candidate],{effortReference})
+      return Math.max(0,realized.bounds.at(-1).lower-baseline)
     },
   }
 }
@@ -1511,7 +1492,7 @@ export function estimateJointFidelityAction(measurements,actions,options){
   if(!Array.isArray(actions)||!actions.length&&!probe||actions.length+(probe?1:0)>2)return reject("invalid-action-set")
   const basis=options.qualityBasis??'primary-reference',canContinue=options.canContinue??(()=>true)
   const base=measuredRecommendationPoints(measurements,{...options,includeInfeasible:false,
-    includeEffort:options.expectedAxes?.length!==3})
+    includeEffort:options.expectedAxes===undefined||options.expectedAxes.includes('encode-effort')})
   const coldQuality=options.coldQualityDiscovery===true
   const qualityProjection=options.qualityDiscoveryProjection
   const terminalReplacement=typeof options.recommendationTier==='function'&&Array.isArray(options.expectedAxes)&&
@@ -1526,7 +1507,7 @@ export function estimateJointFidelityAction(measurements,actions,options){
       qualityProjection.baselineQualityAnchor,qualityAnchorValue(base))!==0)return reject("quality-anchor-mismatch")
   const selection=qualityProjection?undefined:selectAnchoredRecommendationSet(base,{effortReference:options.effortReference})
   const reference=selection?.effortReference
-  if(options.expectedAxes&&selection&&JSON.stringify(selection.axes)!==JSON.stringify(options.expectedAxes))return reject("objective-axes-mismatch")
+  if(options.expectedAxes&&selection&&JSON.stringify(selection.utilityAxes)!==JSON.stringify(options.expectedAxes))return reject("objective-axes-mismatch")
   const projection={...options,effortReference:reference,includeEffort:reference!==undefined,includeInfeasible:false}
   const keys=new Set(),models=[]
   const clamp=q=>Math.max(0,Math.min(100,q))
@@ -1650,13 +1631,13 @@ export function estimateJointFidelityAction(measurements,actions,options){
     // Newly measured coordinates are unavailable to the pre-dispatch
     // decision, but may enter the post-dispatch anchored set.
     const existing=selectAnchoredRecommendationSet(rows,{effortReference:reference})
-    if(existing.keys.length&&JSON.stringify(existing.axes)!==JSON.stringify(selection.axes))return reject("scenario-axes-mismatch")
+    if(existing.keys.length&&JSON.stringify(existing.utilityAxes)!==JSON.stringify(selection.utilityAxes))return reject("scenario-axes-mismatch")
     if(!terminalReplacement)decisions.set(JSON.stringify([...existing.keys].sort()),existing.keys)
     for(const outcome of probeOutcomes){
       if(!canContinue())return reject("valuation-budget-exhausted")
       const realized=[...rows,...outcome.rows]
       const set=probe?selectAnchoredRecommendationSet(realized,{effortReference:reference}):existing
-      if(set.keys.length&&JSON.stringify(set.axes)!==JSON.stringify(selection.axes))return reject("scenario-axes-mismatch")
+      if(set.keys.length&&JSON.stringify(set.utilityAxes)!==JSON.stringify(selection.utilityAxes))return reject("scenario-axes-mismatch")
       scenarios.push({rows:realized,set,weight:weight*outcome.weight})
     }
     return true
@@ -1677,7 +1658,7 @@ export function estimateJointFidelityAction(measurements,actions,options){
     if(!Number.isFinite(costSeconds)||costSeconds<=0)return reject('invalid-estimated-cost')
     if(options.actionKind==='qualify')return reject('qualification-recourse-unmodeled',{signedGain,costSeconds,scenarios:scenarios.length})
     return {keys:[...keys],gain:gain/mass,signedGain:signedGain/mass,costSeconds,gainPerSecond:gain/mass/costSeconds,
-      payoffKind:'expected-positive-part-hypervolume-improvement',scenarios:scenarios.length,axes:options.expectedAxes,
+      payoffKind:'expected-positive-part-hypervolume-improvement',scenarios:scenarios.length,axes:selection.axes,utilityAxes:selection.utilityAxes,
       effortReference:reference,evidence:'paired-anchored-replacement-acquisition',statisticalCoverage:false,optimalityCertified:false}
   }
   const choices=[...decisions.values()],totals=Array(choices.length).fill(0)
@@ -1692,8 +1673,8 @@ export function estimateJointFidelityAction(measurements,actions,options){
       // infeasible coordinates, retaining a feasible quality anchor.
       const selected=rows.filter(row=>choice.includes(row.key))
       if(!requiredRecommendationKeys(set.bounds[0]?.keys[0],set.spaceSaverKey,3).every(key=>selected.some(row=>row.key===key)))continue
-      const values=selected.map(row=>[row.mean,row.p5,row.savings,...(reference===undefined?[]:[Math.max(0,1-row.effort/reference)])])
-      const utility=values.reduce((sum,row,j)=>sum+marginal(row,uncoveredParetoBoxes(values.slice(0,j),reference===undefined?3:4)),0)
+      const values=selected.map(row=>[Math.sqrt(row.mean*row.p5),row.savings,...(reference===undefined?[]:[Math.max(0,1-row.effort/reference)])])
+      const utility=values.reduce((sum,row,j)=>sum+marginal(row,uncoveredParetoBoxes(values.slice(0,j),reference===undefined?2:3)),0)
       totals[i]+=utility*weight;best=Math.max(best,utility)
     }
     // A fixed pre-dispatch decision cannot contain the new coordinate.
@@ -2182,14 +2163,14 @@ export function priceStagedOutputAction(model,effortReference){
   const average=fn=>model.scenarios.reduce((sum,row)=>sum+row.weight*fn(row),0)
   const costSeconds=average(r=>r.costSeconds)
   if(!(Number.isFinite(costSeconds)&&costSeconds>0))return undefined
-  const utility=average(({point:p})=>p?p.mean*p.p5*p.savings*
+  const utility=average(({point:p})=>p?Math.sqrt(p.mean*p.p5)*p.savings*
     (effortReference===undefined?1:Math.max(0,1-p.effort/effortReference)):0)
   return {sources:model.sources,scenarios:model.scenarios.length,conflictingCoordinates:model.conflictingCoordinates,
     estimatedAttemptCostSeconds:costSeconds,estimatedEncodingSeconds:average(r=>r.encodingSeconds),
     estimatedVerificationSeconds:average(r=>r.verificationSeconds),
     estimatedAdmissibleFraction:average(r=>Number(r.point!==null)),censoredAttemptFraction:average(r=>Number(r.censored)),
     expectedTerminalUtility:utility,terminalUtilityPerSecond:utility/costSeconds,
-    axes:['mean','p5','savings',...(effortReference===undefined?[]:['encode-effort'])],
+    axes:recommendationUtilityAxes(effortReference),utilityAxes:recommendationUtilityAxes(effortReference),
     evidence:'empirical-staged-output-attempt',statisticalCoverage:false,changesSearch:false,publicationQualified:false}
 }
 
@@ -2570,7 +2551,7 @@ export function priceAdaptiveAuditReveal(history,{sourceKey,members,geometry,rem
 export function evaluateOutputContinuation({terminal,measurements=[],axes,opportunityRate,
   remainingSeconds=Infinity}){
   if(!Array.isArray(terminal)||!Array.isArray(measurements)||!Array.isArray(axes)||
-    !['mean,p5,savings','mean,p5,savings,encode-effort'].includes(axes.join(','))||
+    !['quality,savings','quality,savings,encode-effort'].includes(axes.join(','))||
     !(remainingSeconds>=0))return undefined
   const priced=p=>p&&p.status==='priced'&&
     JSON.stringify(p.axes)===JSON.stringify(axes)&&Number.isFinite(p.expectedTerminalUtility)&&

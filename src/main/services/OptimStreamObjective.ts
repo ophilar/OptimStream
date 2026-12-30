@@ -1,5 +1,5 @@
 import { dispatchBudgetBlock as optimStreamDispatchBudgetBlock, paretoEnvelope as sharedParetoEnvelope, paretoCoverGap, normalizedParetoGap, normalCdf, logNormalCdf, conditionalGaussian, boundedExpectedImprovement, softWithinGroupSlope, createCovarianceFactor, fitCensoredGaussianSteps, logCostAwareImprovement, prefersAcquisition, type CovarianceFactor, uncoveredParetoBoxes, prepareParetoGain, bayesianProbeValue, twoStepNetUpperBound, positiveGainUpperBound, preparePositiveParetoPayoffBound, twoStepParetoValuesSteps, twoStepParetoRefinementSteps, type ParetoRefinementOptions, type ParetoRefinementResult, type GaussianUtilityAxis, covarianceToCorrelation, estimateConditionalJointOutcomeCovariance, type ConditionalJointOutcomeCovariance } from '@fluxcommon/optimization'
-import { selectRecommendationAction, prepareAnchoredReplacementGain, selectAnchoredRecommendationSet, prepareJointQualityDiscovery, prepareJointPosteriorHypervolumePayoff, compareQualityAnchorValues, estimateTitleMarginalUtilityRate, widenWithPairedDiscrepancy, expectedGainWithMatchedOutputErrors, type MatchedOutputErrorModel, meetsPrimaryQualityGate, recommendationQuality, recommendationVideoRate, recommendationEncodeEffort, collapseEquivalentRecommendationPoints, type PairedDiscrepancy, type RecommendationRefinementReceipt, type RecommendationQualityBasis, type PrimaryQualityGate, type MarginalUtilityReceipt, type MarginalUtilityTrajectory, type QualityAnchorValue } from './OptimStreamRecommendationSet.mjs'
+import { selectRecommendationAction, prepareAnchoredReplacementGain, selectAnchoredRecommendationSet, recommendationUtilityAxes, prepareJointQualityDiscovery, prepareJointPosteriorHypervolumePayoff, compareQualityAnchorValues, estimateTitleMarginalUtilityRate, widenWithPairedDiscrepancy, expectedGainWithMatchedOutputErrors, type MatchedOutputErrorModel, meetsPrimaryQualityGate, recommendationQuality, recommendationVideoRate, recommendationEncodeEffort, collapseEquivalentRecommendationPoints, type PairedDiscrepancy, type RecommendationRefinementReceipt, type RecommendationQualityBasis, type PrimaryQualityGate, type MarginalUtilityReceipt, type MarginalUtilityTrajectory, type QualityAnchorValue } from './OptimStreamRecommendationSet.mjs'
 import { vmafIncludesCambi, isComparableOptimStreamObservation } from './OptimizationMetricContract.mjs'
 import { minimumMeaningfulSavingsBytes, minimumMeaningfulEncodeSeconds, type OptimizationOutcomeResolution } from './OptimizationOutcomeResolution.mjs'
 import { isSourceContentDescriptor, type SourceContentDescriptor } from './transcoding/MeasuredSamplePlan.ts'
@@ -315,7 +315,7 @@ export type OptimStreamProbePrediction = {
   cambiLower?: number
   encodeEffortLower?: number
   qualityDiscoveryAcquisition?: { qualityBasis: RecommendationQualityBasis; frontierKey: string; costSeconds: number; gainPerSecond: number; expectedGain?: number; qualityGainPerSecond?: QualityAnchorValue; baselineQualityAnchor?: QualityAnchorValue; jointPayoffShadow?: OptimStreamProbePrediction['jointPayoffShadow'] }
-  recommendationAcquisition?: { axes: readonly string[]; effortReference?: number; incumbentKeys: readonly string[]; expectedGainLower: number; gainPerSecond: number;
+  recommendationAcquisition?: { axes: readonly string[]; utilityAxes: readonly string[]; effortReference?: number; incumbentKeys: readonly string[]; expectedGainLower: number; gainPerSecond: number;
     channels?: readonly GaussianUtilityAxis[]; jointPayoffShadow?: OptimStreamProbePrediction['jointPayoffShadow']
     jointPayoffFallbackReason?: 'no-scored-outcomes' | 'missing-or-unqualified-encode-effort' | 'joint-covariance-unavailable' | 'joint-payoff-unavailable' | Extract<ConditionalJointOutcomeCovariance, {status:'unidentifiable'}>['reason'] }
   transferGuard?: Partial<Record<keyof HierarchicalChannels, { weight: number; scored: number }>>
@@ -331,6 +331,8 @@ export type OptimStreamProbePrediction = {
    * independently visible in replayInputs.mode; stopping remains separate. */
   jointPayoffShadow?: {
     expectedRawGain: number
+    axes?: readonly string[]
+    utilityAxes?: readonly string[]
     payoffKind?: 'expected-positive-part-hypervolume-improvement'
     expectedSignedRawGain?: number
     expectedSignedRawGainUnavailableReason?: 'materiality-uses-second-joint-aggregate'
@@ -354,6 +356,7 @@ export type OptimStreamProbePrediction = {
       candidateKey: string
       channels: readonly { mean: number; sd: number }[]
       axes?: readonly string[]
+      utilityAxes?: readonly string[]
       primaryQualityGate?: PrimaryQualityGate
       spaceSaverAdmission?: { qualityGate: PrimaryQualityGate; maximumOutputBytes: number }
       sourceBytes?: number
@@ -1198,6 +1201,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
       candidateKey,
       channels: predictiveChannels.map(channel => ({ mean: channel.mean, sd: channel.sd })),
       ...(policy.primaryQualityGate?{axes,primaryQualityGate:policy.primaryQualityGate}:{}),
+      utilityAxes:objective==='anchored-replacement'?recommendationUtilityAxes(effortReference):['mean','p5'],
       ...(policy.spaceSaverAdmission?{spaceSaverAdmission:policy.spaceSaverAdmission}:{}),
       ...(scope.sourceBytes===undefined?{}:{sourceBytes:scope.sourceBytes}),
       covariance,
@@ -1888,13 +1892,13 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
         // Missing joint evidence remains unpriced below; it must not fall
         // through to a different marginal objective.
         const replacementStartedAt = performance.now()
-        const useJointReplacementPayoff = useJointPayoff
+        const useJointReplacementPayoff = Boolean(jointOutcomeCovariance)
         const jointPayoffShadow = useJointReplacementPayoff
           ? buildJointPayoffShadow(encodingKey, acquisitionChannels, probeSeconds, 'anchored-replacement', terminalReference,primaryChannels) : undefined
         const jointGain = jointPayoffShadow
           ? (terminalContract || !payoffResolution ? jointPayoffShadow.expectedRawGain : jointPayoffShadow.expectedMeaningfulGain)
           : undefined
-        const marginalGain = jointGain===undefined&&!(terminalContract || useJointReplacementPayoff&&policy.primaryQualityGate) && replacement
+        const marginalGain = jointGain===undefined&&!terminalContract&&!useJointReplacementPayoff&&replacement
           ? expectedGainWithMatchedOutputErrors(matchedOutputError, signedAcquisitionChannels, axes => replacement.expectedGain(axes)) : undefined
         const gain = jointGain ?? (marginalGain===undefined ? undefined : marginalGain * cap / scope.sourceRate)
         replacementUtilityMs += performance.now() - replacementStartedAt
@@ -1907,10 +1911,10 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
           if (!useJointReplacementPayoff) replacementShadow = () => buildJointPayoffShadow(encodingKey, acquisitionChannels, probeSeconds, 'anchored-replacement', terminalReference,primaryChannels)
           bestReplacementRate = perSecond
           bestReplacement = { ...choice, gainPerSecond: perSecond, prediction: choice.prediction && {
-            ...choice.prediction, recommendationAcquisition: { axes: terminalAxes!, effortReference: terminalReference,
+            ...choice.prediction, recommendationAcquisition: { axes: terminalAxes!, utilityAxes:recommendationUtilityAxes(terminalReference), effortReference: terminalReference,
               incumbentKeys: terminalKeys!, expectedGainLower: gain, gainPerSecond: perSecond,
               ...(jointPayoffShadow ? { jointPayoffShadow } : {}),
-              ...(jointPayoffAcquisition && acquisitionChannels.length === 4 && jointGain === undefined
+              ...(jointPayoffAcquisition && jointGain === undefined
                 ? { jointPayoffFallbackReason: conditionalUnavailableReason ?? fourAxisUnavailableReason ?? 'joint-payoff-unavailable' as const } : {}),
               ...(policy.concurrentAcquisition ? { channels: acquisitionChannels } : {}) },
           } }
