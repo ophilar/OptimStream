@@ -6,7 +6,7 @@ import { createOptimStreamScratch, createOptimStreamOutputStage, pruneOptimStrea
 import path from 'node:path'
 import { admitCompletedReviewCheckpoint } from './optimstream-review-resume.mjs'
 import { protocolVersion, qualifiedPanelSealedEvidence, anchoredRecommendationRoles, anchoredSearchExhausted, completedObservedNoQualification, completeObservedAuditPanelKeys, comparableRowsInMetricContract } from '../src/shared/optimstream-protocol.mjs'
-import { hashOptimStreamSourceIdentity, resolveOptimStreamSourceIdentity, optimStreamSourceKey, sameOptimStreamSourceStat, optimStreamMeasurementKey, optimStreamMeasurementScope, optimStreamCommandFingerprint, candidateEncodingKey, validMeasuredRateControl } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
+import { hashOptimStreamSourceIdentity, resolveOptimStreamSourceIdentity, optimStreamSourceKey, sameOptimStreamSourceStat, optimStreamMeasurementKey, optimStreamMeasurementScope, optimStreamCommandFingerprint, candidateDeviceKey, candidateEncodingKey, validMeasuredRateControl } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
 import { createOptimizationOutcomeResolution, describeQualityOutcomeTopology } from '../src/main/services/OptimizationOutcomeResolution.mjs'
 import { optimizationQualityReviewPolicyFor } from '../src/main/config/OptimizationQualityReviewPolicy.mjs'
 import { sameOptimizationMetricContract, vmafIncludesCambi, isNativeVmafModel } from '../src/main/services/OptimizationMetricContract.mjs'
@@ -1503,6 +1503,49 @@ export function createTuningWindowPricing(slots,durations){
       return index<0?undefined:durations[index]
     }
   }
+}
+/** Index one immutable completedTimings() snapshot for repeated audit-action pricing. */
+export function createAuditTimingPricingIndex(timings){
+  if(!Array.isArray(timings))throw new Error('Audit timing pricing requires completed timings')
+  const ratesByDevice=new Map(),compatibleByCandidate=new Map()
+  for(const {candidate,elapsedMs} of timings){
+    if(!Number.isFinite(elapsedMs)||elapsedMs<=0)continue
+    const device=candidateDeviceKey(candidate),seconds=candidate.sampledDurationSeconds
+    const rate=elapsedMs/1000/seconds
+    if(Number.isFinite(rate)&&rate>0){
+      const rates=ratesByDevice.get(device)??[]
+      rates.push(rate);ratesByDevice.set(device,rates)
+    }
+    if(!Number.isNaN(Number(seconds))){
+      // The canonical device key already includes the encoder and GPU.
+      let byBitDepth=compatibleByCandidate.get(device)
+      if(!byBitDepth){byBitDepth=new Map();compatibleByCandidate.set(device,byBitDepth)}
+      const rows=byBitDepth.get(candidate.measuredBitDepth)??[]
+      rows.push({seconds,elapsedMs});byBitDepth.set(candidate.measuredBitDepth,rows)
+    }
+  }
+  for(const rates of ratesByDevice.values())rates.sort((a,b)=>a-b)
+  for(const byBitDepth of compatibleByCandidate.values())for(const rows of byBitDepth.values()){
+    rows.sort((a,b)=>b.seconds-a.seconds)
+    let maximum=0
+    for(const row of rows){
+      maximum=Math.max(maximum,row.elapsedMs)
+      row.maximum=maximum
+    }
+  }
+  return Object.freeze({
+    medianRate(candidate){
+      const rates=ratesByDevice.get(candidateDeviceKey(candidate))
+      return rates?.length?rates[Math.floor(rates.length/2)]:undefined
+    },
+    maximumCompatibleElapsedMs(candidate,durationSeconds){
+      const rows=compatibleByCandidate.get(candidateDeviceKey(candidate))?.get(candidate.measuredBitDepth)
+      if(!rows)return undefined
+      let low=0,high=rows.length
+      while(low<high){const middle=(low+high)>>>1;if(rows[middle].seconds>=durationSeconds)low=middle+1;else high=middle}
+      return rows[low-1]?.maximum
+    },
+  })
 }
 /** Trace each export stage separately, without permitting publication after cancellation. */
 /** Exercise the actual atomic no-overwrite delivery operation before an encode.
@@ -5277,26 +5320,24 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       return observed>0?scaleRemainingTuningCost(rows.reduce((sum,row)=>sum+row.elapsedMs,0),observed,total):undefined
     }
 
-    const auditActionPrice=action=>{
+    const auditActionPrice=(action,timingIndex)=>{
       const progress=qualificationReceipts.progress(action.candidate,progressiveBlocks.length,measurement.poolProgressiveAuditCandidate)
       if(progress.rejected||progress.nextBlock>action.block)return undefined // replay existing receipt first
       const key=policy.candidateEncodingKey(action.candidate)
-      const timings=qualificationReceipts.completedTimings().filter(r=>policy.candidateDeviceKey(r.candidate)===policy.candidateDeviceKey(action.candidate))
-      const rates=timings.map(r=>r.elapsedMs/1000/r.candidate.sampledDurationSeconds).filter(v=>Number.isFinite(v)&&v>0).sort((a,b)=>a-b)
       const strictMs=strictWindowFullPanelMs(key),strictDuration=costWindowPricing?.remainingSeconds(undefined)
-      const rate=rates.length?rates[Math.floor(rates.length/2)]:Number.isFinite(strictMs)&&strictDuration>0?strictMs/1000/strictDuration:(action.probeMs??probeWallMsByCandidate.get(key))/1000/action.candidate.sampledDurationSeconds
+      const rate=timingIndex.medianRate(action.candidate)??(Number.isFinite(strictMs)&&strictDuration>0?strictMs/1000/strictDuration:(action.probeMs??probeWallMsByCandidate.get(key))/1000/action.candidate.sampledDurationSeconds)
       return rate*action.window.durationSeconds
     }
-    const reserveAuditActionPrice = action => {
-      const compatible = qualificationReceipts.completedTimings().filter(row =>
-        policy.candidateDeviceKey(row.candidate) === policy.candidateDeviceKey(action.candidate) &&
-        row.candidate.encoder === action.candidate.encoder &&
-        row.candidate.measuredBitDepth === action.candidate.measuredBitDepth &&
-        row.candidate.sampledDurationSeconds >= action.window.durationSeconds)
-      if (compatible.length) return Math.max(...compatible.map(row => row.elapsedMs / 1000))
+    const reserveAuditActionPrice = (action,timingIndex) => {
+      const compatibleMs=timingIndex.maximumCompatibleElapsedMs(action.candidate,action.window.durationSeconds)
+      if (compatibleMs!==undefined) return compatibleMs/1000
       const key=policy.candidateEncodingKey(action.candidate)
       const probeMs = action.probeMs ?? probeWallMsByCandidate.get(key) ?? strictWindowFullPanelMs(key)
       return coldAuditBlockSeconds(probeMs, action.tuningWindows ?? searchWindows, action.window.durationSeconds)
+    }
+    const priceReserveOptions=options=>{
+      const timingIndex=createAuditTimingPricingIndex(qualificationReceipts.completedTimings())
+      return {...options,price:action=>reserveAuditActionPrice(action,timingIndex)}
     }
     let lastFinalistReserve
     let committedAuditPanel, pendingAuditExpansion, protectedAuditPanel
@@ -5372,13 +5413,13 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
           ...(anchoredSolver?{candidate,nextBlock:auditProgressFor(candidate).nextBlock}:{})}
       }
       const roles = [...new Set(keys)].map(reserveRole)
-      const reserveOptions = {price:reserveAuditActionPrice,coldPreparationMs,
+      const reserveOptions = {coldPreparationMs,
         // Replacement catch-up is only actionable after a complete finalist
         // panel. Before that point, reserving every omitted alternative can
         // consume the remaining search budget without producing evidence.
         replacements:reentryState ? replacementKeys.map(reserveRole) : [],
         history:concurrentProbes?auditBatchHistory:undefined,pipelinedPairs:automaticPipeline}
-      const plan = anchoredSolver ? planProgressiveReserve(roles,auditPlan?.windows??[],reserveOptions)
+      const plan = anchoredSolver ? planProgressiveReserve(roles,auditPlan?.windows??[],priceReserveOptions(reserveOptions))
         : planActionableFinalistReserve(roles,{completeProbeMs,coldPreparationMs,
           tuningWindowSeconds:searchWindows.reduce((sum,w)=>sum+w.durationSeconds,0),
           auditWindowSeconds:auditPlan?.windows.reduce((sum,w)=>sum+w.durationSeconds,0)??0})
@@ -5488,7 +5529,8 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       const dispatchMs=estimates.every(ms=>Number.isFinite(ms)&&ms>0)?
         estimates.reduce((sum,ms)=>sum+ms,0):undefined
       const admission=prospectiveFinalistReserveAdmission({roles:committedAuditPanel.roles,prospective,windows:auditPlan.windows,
-        remainingMs:Math.max(0,budget.totalDeadline-performance.now()),dispatchMs,retainedMs:budget.reserveMs,options:committedAuditPanel.reserveOptions})
+        remainingMs:Math.max(0,budget.totalDeadline-performance.now()),dispatchMs,retainedMs:budget.reserveMs,
+        options:priceReserveOptions(committedAuditPanel.reserveOptions)})
       trace?.('prospective-finalist-reserve-admission',admission)
       progress?.('prospective-finalist-reserve-admission',{status:admission.status,reason:admission.reason,reserveMs:admission.reserveMs,
         dispatchMs:admission.dispatchMs,requiredMs:admission.requiredMs,remainingMs:admission.remainingMs})
@@ -5972,11 +6014,15 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         nominationAdmission,auditAdmission,auditTier,
         allowAdaptiveStop:modules.options.jointAuditStop===true,
         ...(concurrentProbes?{
-          selectBatch:pending=>chooseProgressiveAuditBatch(pending,{price:auditActionPrice,history:auditBatchHistory,
-            remainingSeconds:Math.max(0,(budget.totalDeadline-performance.now())/1000),pipelinedPairs:automaticPipeline}),
+          selectBatch:pending=>{
+            const timingIndex=createAuditTimingPricingIndex(qualificationReceipts.completedTimings())
+            return chooseProgressiveAuditBatch(pending,{price:action=>auditActionPrice(action,timingIndex),history:auditBatchHistory,
+              remainingSeconds:Math.max(0,(budget.totalDeadline-performance.now())/1000),pipelinedPairs:automaticPipeline})
+          },
           async measureBatch(actions){
             const jointReveal=beginAuditReveal(actions,tuningRecommendationSet)
-            const prices=actions.map(auditActionPrice),started=performance.now(),receipts=new Array(actions.length)
+            const timingIndex=createAuditTimingPricingIndex(qualificationReceipts.completedTimings())
+            const prices=actions.map(action=>auditActionPrice(action,timingIndex)),started=performance.now(),receipts=new Array(actions.length)
             await modules.engine.runOptimizationProbeBatch(actions.map((action,index)=>({action,index})),async({action,index})=>{
               receipts[index]=await qualificationReceipts.measure(action.candidate,action.block,budget.validationSignal)
             })

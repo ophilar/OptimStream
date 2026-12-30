@@ -1245,6 +1245,40 @@ test('audit acquisition progress reports only compact pricing and selection evid
   assert.deepEqual(stop.selected, { kind: 'economic-stop', costSeconds: null, gainPerSecond: null })
 })
 
+test('audit timing index preserves receipt-derived lane medians and compatible reserve prices', async () => {
+  const { createAuditTimingPricingIndex } = await import('./optimization-measure-synthetic.mjs')
+  const candidate = (gpuId, encoder, measuredBitDepth, sampledDurationSeconds) =>
+    ({ gpuId, encoder, measuredBitDepth, sampledDurationSeconds })
+  const target = candidate('gpu-a', 'nvenc_av1', 10, 10)
+  const timings = [
+    { candidate: target, elapsedMs: 1000 },
+    { candidate: candidate('gpu-a', 'nvenc_av1', 10, 10), elapsedMs: 3000 },
+    { candidate: candidate('gpu-a', 'nvenc_av1', 10, 10), elapsedMs: 2000 },
+    { candidate: candidate('gpu-a', 'nvenc_av1', 10, 60), elapsedMs: 2000 },
+    { candidate: candidate('gpu-a', 'nvenc_av1', 10, 40), elapsedMs: 9000 },
+    { candidate: candidate('gpu-a', 'hevc_qsv', 10, 60), elapsedMs: 2000 },
+    { candidate: candidate('gpu-a', 'nvenc_av1', 8, 40), elapsedMs: 9000 },
+    { candidate: candidate('gpu-b', 'nvenc_av1', 10, 60), elapsedMs: 9000 },
+    { candidate: candidate('gpu-a', 'nvenc_av1', 10, NaN), elapsedMs: 50000 },
+  ]
+  const index = createAuditTimingPricingIndex(timings)
+  const legacyRates = timings.filter(row => candidateDeviceKey(row.candidate) === candidateDeviceKey(target))
+    .map(row => row.elapsedMs / 1000 / row.candidate.sampledDurationSeconds)
+    .filter(rate => Number.isFinite(rate) && rate > 0).sort((a, b) => a - b)
+  assert.equal(index.medianRate(target), legacyRates[Math.floor(legacyRates.length / 2)])
+  for (const durationSeconds of [1, 10, 11, 30, 40, 41, 50, 60, 61, 70]) {
+    const legacyCompatible = timings.filter(row => candidateDeviceKey(row.candidate) === candidateDeviceKey(target) &&
+      row.candidate.encoder === target.encoder && row.candidate.measuredBitDepth === target.measuredBitDepth &&
+      row.candidate.sampledDurationSeconds >= durationSeconds)
+    const expected = legacyCompatible.length ? Math.max(...legacyCompatible.map(row => row.elapsedMs)) : undefined
+    assert.equal(index.maximumCompatibleElapsedMs(target, durationSeconds), expected)
+  }
+  assert.equal(index.medianRate(candidate('missing', 'nvenc_av1', 10, 10)), undefined)
+  const refreshed = createAuditTimingPricingIndex([...timings,
+    { candidate: candidate('gpu-a', 'nvenc_av1', 10, 10), elapsedMs: 500 }])
+  assert.notEqual(refreshed.medianRate(target), index.medianRate(target))
+})
+
 test('completed selector preserves an affordable nomination before any finalist seal',async()=>{
   const {selectRecommendationAction}=await import('../src/main/services/OptimStreamRecommendationSet.mjs')
   const qualificationDomain={pending:1,priced:0}
