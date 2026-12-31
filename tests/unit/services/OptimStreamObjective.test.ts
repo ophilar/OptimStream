@@ -2876,14 +2876,50 @@ it('uses distinct actual local-censor elapsed exposure only to break unpriced su
   expect(reads).toBeLessThan(11)
   expect(initial?.point).toEqual(a(10))
   expect(run([c1])?.point).toEqual(b(10))
-  expect(timing).toMatchObject({timingFamilyLookups:1,screeningCensorLookups:2})
+  expect(timing).toMatchObject({timingFamilyLookups:1,screeningCensorLookups:2,screeningPredictionCalls:2,screeningRateBoundOmissions:0})
   expect(run([c1],[...candidates].reverse())?.point).toEqual(b(10))
-  expect(timing).toMatchObject({timingFamilyLookups:1,screeningCensorLookups:2})
+  expect(timing).toMatchObject({timingFamilyLookups:1,screeningCensorLookups:2,screeningPredictionCalls:2,screeningRateBoundOmissions:0})
   expect(run([other,c1,c1])?.point).toEqual(a(10))
   expect(run([other,c1,c2])?.point).toEqual(b(10))
   expect(run([c1])?.expectedProbeMs).toBeUndefined()
 })
 
+
+it('uses the strict rate ceiling only for an unseen loser in the same screening ranking', () => {
+  const observed:CandidateEncodingParameters={encoder:'x265',preset:'medium',quality:26,measuredBitDepth:8}
+  const a:CandidateEncodingParameters={encoder:'nvenc_av1',gpuId:'device',preset:'p1',quality:1,measuredBitDepth:10}
+  const worse={...a,quality:1.5}, better={...a,preset:'p2',quality:1.5},cap=1849676.8015391792
+  const proof={...a,weightedPanelRateLowerBound:8798150/.5/(1.001/.5+1.001+1.001/(1/6))}
+  const gate={vmafMean:93,vmafP5:88}
+  const high=(point:CandidateEncodingParameters)=>({point,upperMean:100,upperP5:100,elapsedMs:785.705,durationSeconds:1.001})
+  const run=(eligible:CandidateEncodingParameters[],known=false,posteriorCache=createOptimStreamPosteriorCache())=>{
+    const forecasts:import('@main/services/OptimStreamObjective').OptimStreamAdaptiveForecast[]=[]
+    let phase:OptimStreamRecommendationPhase|undefined
+    const result=solveOptimStreamProbe([observed,a,...eligible],eligible,[],[],cap,{remainingMs:600000,enforceDispatchFit:true},false,posteriorCache,[proof],{
+      history:[],metricModel:'vmaf_v1.0.16_3d0h',recommendationQualityBasis:'primary-reference',recommendationAcquisition:true,
+      primaryQualityGate:gate,recommendationTier:()=>undefined,recommendationSource:{sourceRate:cap,retainedRate:0},economics:{sourceDurationSeconds:2641.408},
+      onForecast:x=>forecasts.push(x),collectForecastMarginals:true,onRecommendationPhase:x=>{phase=x},
+      tuningWindowCosts:{observations:()=>[{point:observed,elapsedMs:785.705,durationSeconds:1.001}],remainingSeconds:()=>3.003,
+        nextWindowSeconds:()=>1.001,isPending:()=>false,screening:{gates:[gate],windowSeconds:()=>1.001,
+          observations:()=>known?[high(observed),high(worse)]:[high(observed)]}}})
+    return {result,forecasts,phase:phase!}
+  }
+  const cache=createOptimStreamPosteriorCache()
+  const forward=run([better,worse],false,cache), reverse=run([worse,better])
+  expect(forward.result?.point).toEqual(better)
+  expect(reverse.result).toEqual(forward.result)
+  expect(forward.phase.objectiveTiming?.screeningRateBoundOmissions).toBeGreaterThan(0)
+  expect(forward.phase.objectiveTiming?.screeningPredictionCalls).toBeLessThan(reverse.phase.objectiveTiming!.screeningPredictionCalls!)
+  const byKey=(x:typeof forward)=>x.forecasts.map(f=>[candidateEncodingKey(f.point),f]).sort((a,b)=>String(a[0]).localeCompare(String(b[0])))
+  expect(byKey(forward)).toEqual(byKey(reverse))
+  const warm=run([better,worse],false,cache)
+  expect(warm.result).toEqual(forward.result)
+  expect(byKey(warm)).toEqual(byKey(forward))
+  // The exact known first-window survivor is not capped by a rate forecast.
+  const known=run([better,worse],true)
+  expect(known.result?.point).toEqual(worse)
+  expect(known.phase.objectiveTiming?.screeningPredictionCalls).toBeGreaterThanOrEqual(2)
+})
 
 it('promotes size-plausible unpriced candidates over equal quality survival after exact rate evidence', () => {
   const observed:CandidateEncodingParameters={encoder:'x265',preset:'medium',quality:26,measuredBitDepth:8}

@@ -220,6 +220,8 @@ export type OptimStreamRecommendationPhase = {
     jointPayoffScopeRequests?: number; jointPayoffScopePreparations?: number;
     /** Screening tie-break exposure reads, reusing the already resolved lane. */
     screeningCensorLookups?: number;
+    /** Screening predictions evaluated or excluded by a strict rate upper bound. */
+    screeningPredictionCalls?: number; screeningRateBoundOmissions?: number;
     /** Forecast-domain coordinates deferred from this pass after a blocker; not resolved or removed. */
     deferredForecasts?: number }
   probePricing?: { priced: number; total: number; minimumCostSeconds?: number;
@@ -1479,6 +1481,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
   let cachedFits = 0, freshFits = 0
   let discoveryUtilityMs = 0, replacementUtilityMs = 0, candidatesVisited = 0
   let timingFamilyLookups = 0, screeningCensorLookups = 0
+  let screeningPredictionCalls = 0, screeningRateBoundOmissions = 0
   // Count priced anchored probes, not the unrelated legacy economic branch.
   const qualityMaterialRates={priced:0,positive:0,largest:0},replacementMaterialRates={priced:0,positive:0,largest:0}
   const observeMaterialRate=(summary: typeof qualityMaterialRates, rate: number) => {
@@ -2099,12 +2102,21 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
       let x:SourceCoordinate|undefined, censorMs:number|undefined
       const screeningCoordinate=()=>x??=current(candidate)
       for(const channel of firstWindowEvidence.channels){
+        const slot=expectedProbeMs===undefined?'unpriced':'priced'
+        const prior=channel.ranking[slot]
+        const observed=channel.seen.has(encodingKey)
+        // For unseen coordinates min(survival, logP) cannot exceed logP.
+        // Only a strict loss in this very channel and price stratum is final;
+        // known outcomes and equality must still use the original ranking.
+        if(!observed&&prior&&logP<prior.logSurvivalProbability){
+          screeningRateBoundOmissions++
+          continue
+        }
+        screeningPredictionCalls++
         const survival=yield* channel.predict(encodingKey,key,screeningCoordinate)
         if(survival===undefined||!Number.isFinite(survival))continue
         // Bound unobserved joint survival by the smaller marginal.
-        const logSurvivalProbability=channel.seen.has(encodingKey)?survival:Math.min(survival,logP)
-        const slot=expectedProbeMs===undefined?'unpriced':'priced'
-        const prior=channel.ranking[slot]
+        const logSurvivalProbability=observed?survival:Math.min(survival,logP)
         const priorCost=prior?.nomination.expectedProbeMs
         if(expectedProbeMs===undefined && censorMs===undefined){
           screeningCensorLookups++
@@ -2625,7 +2637,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
         economicUtilityMs: utilityMs, discoveryUtilityMs, replacementUtilityMs,
         unattributedMs: Math.max(0, wallMs - fittingMs - predictionMs - measuredUtilityMs),
         candidatesVisited, freshPredictions, cachedPredictions, freshChannels, cachedChannels, freshFits, cachedFits,
-        timingFamilyLookups, screeningCensorLookups,
+        timingFamilyLookups, screeningCensorLookups, screeningPredictionCalls, screeningRateBoundOmissions,
         jointPayoffScopeRequests, jointPayoffScopePreparations:preparedPayoffs.size,
         ...(deferredForecasts ? { deferredForecasts } : {}) },
       ...(valuation ? { marginalValuation: { ...valuation, effortReference: valuationReference, phase: valuationPhase } } : {}),
