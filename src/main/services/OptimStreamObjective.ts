@@ -516,6 +516,7 @@ export function createOptimStreamPosteriorCache() {
     // One qualified immutable catalogue scope; never retain a second warm
     // prediction map for canonical strings alongside ordinal identities.
     ordinalCatalogue: undefined as readonly CandidateEncodingParameters[] | undefined,
+    packedOrdinalPredictions: undefined as ReturnType<typeof createPackedOrdinalPredictions> | undefined,
   }
 }
 
@@ -579,9 +580,86 @@ type HierarchicalLaneCache = {
   signatures: Record<keyof HierarchicalChannels, string>
   revisions: Readonly<Record<keyof HierarchicalChannels, number>>
   cold: boolean
+  predictionGeneration: number
   predictions: Map<string | number, { numeric: number; channels: Partial<HierarchicalChannels>;
     revisions: HierarchicalLaneCache['revisions'] }>
   fits?: Partial<Record<keyof HierarchicalChannels, HierarchicalFit | undefined>>
+}
+/** Numerical storage for the existing qualified warm ordinal cache. The
+ * validity byte distinguishes never computed from computed unavailable and
+ * preserves all Float64 values, including NaN, signed zero and infinities.
+ * Columns are allocated only when that channel is actually requested. */
+export function createPackedOrdinalPredictions(length: number) {
+  type Channel = keyof HierarchicalChannels
+  type Column = { mean: Float64Array; sd: Float64Array; revisions: Float64Array; state: Uint8Array }
+  const chunkSize = 4096
+  type Chunk = { numericIdentity: Float64Array; generationIdentity: Float64Array;
+    identitySet: Uint8Array; columns: Partial<Record<Channel, Column>> }
+  const chunks = new Map<number, Chunk>()
+  const chunkFor = (ordinal: number, create: boolean): { chunk?: Chunk; offset: number } => {
+    if (!Number.isInteger(ordinal) || ordinal < 0 || ordinal >= length) throw new RangeError('Packed prediction ordinal is outside its catalogue')
+    const chunkIndex = Math.floor(ordinal / chunkSize)
+    let chunk = chunks.get(chunkIndex)
+    if (!chunk && create) {
+      const size = Math.min(chunkSize, length - chunkIndex * chunkSize)
+      chunk = { numericIdentity: new Float64Array(size), generationIdentity: new Float64Array(size),
+        identitySet: new Uint8Array(size), columns: {} }
+      chunks.set(chunkIndex, chunk)
+    }
+    return { chunk, offset: ordinal % chunkSize }
+  }
+  return {
+    read(ordinal: number, numeric: number, generation: number,
+      revisions: Readonly<Record<Channel, number>>, requested: readonly Channel[]): Partial<HierarchicalChannels> {
+      const { chunk, offset } = chunkFor(ordinal, false)
+      if (!chunk) return {}
+      const identityMatches = chunk.identitySet[offset] !== 0 &&
+        chunk.numericIdentity[offset] === numeric && chunk.generationIdentity[offset] === generation
+      if (!identityMatches) {
+        for (const column of Object.values(chunk.columns)) if (column) column.state[offset] = 0
+        chunk.numericIdentity[offset] = numeric
+        chunk.generationIdentity[offset] = generation
+        chunk.identitySet[offset] = 1
+      }
+      const result: Partial<HierarchicalChannels> = {}
+      for (const channel of requested) {
+        const column = chunk.columns[channel]
+        if (!identityMatches || !column || column.state[offset] === 0 || column.revisions[offset] !== revisions[channel]) continue
+        // These values may escape into a forecast/proposal closure; do not
+        // alias mutable scratch Gaussians between different coordinates.
+        result[channel] = column.state[offset] === 1 ? undefined :
+          { mean: column.mean[offset], sd: column.sd[offset] }
+      }
+      return result
+    },
+    write(ordinal: number, channel: Channel, revision: number, value: Gaussian | undefined) {
+      const { chunk, offset } = chunkFor(ordinal, true)
+      let column = chunk!.columns[channel]
+      if (!column) {
+        const size = chunk!.numericIdentity.length
+        column = { mean: new Float64Array(size), sd: new Float64Array(size),
+          revisions: new Float64Array(size), state: new Uint8Array(size) }
+        chunk!.columns[channel] = column
+      }
+      if (chunk!.identitySet[offset] === 0) chunk!.identitySet[offset] = 1
+      column.revisions[offset] = revision
+      if (value === undefined) column.state[offset] = 1
+      else {
+        column.mean[offset] = value.mean
+        column.sd[offset] = value.sd
+        column.state[offset] = 2
+      }
+    },
+    get allocatedBytes() {
+      let bytes = 0
+      for (const chunk of chunks.values()) {
+        bytes += chunk.numericIdentity.byteLength + chunk.generationIdentity.byteLength + chunk.identitySet.byteLength
+        for (const column of Object.values(chunk.columns)) if (column)
+          bytes += column.mean.byteLength + column.sd.byteLength + column.revisions.byteLength + column.state.byteLength
+      }
+      return bytes
+    },
+  }
 }
 type TransferKernel = { shared: number; bandwidth: number; contentScales?: number[]; contentBandwidth?: number }
 
@@ -1538,6 +1616,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
     // cold normalized-coordinate entries remain independent of ordinal scope.
     for (const lane of cache.hierarchical.values()) if (!lane.cold) lane.predictions.clear()
     cache.ordinalCatalogue = ordinalCatalogue
+    cache.packedOrdinalPredictions = undefined
   }
   const nominationForecasts=function*(){
     if(!fullForecastDomain){
@@ -1619,11 +1698,14 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
           previous.revisions = revisions
         }
         // Numeric-key cold predictions cannot cross a change of key domain.
-        if (previous.cold !== cold) previous.predictions.clear()
+        if (previous.cold !== cold) {
+          previous.predictions.clear()
+          previous.predictionGeneration++
+        }
         previous.signatures = signatures
         previous.cold = cold
       }
-      cached = previous ?? { signatures, cold,
+      cached = previous ?? { signatures, cold, predictionGeneration: 0,
         revisions: Object.fromEntries(allChannels.map(channel => [channel, 0])) as Record<keyof HierarchicalChannels, number>,
         predictions: new Map() }
       cache.hierarchical.set(key, cached)
@@ -1635,18 +1717,23 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
     const coldNumeric = cached.cold && Number.isFinite(numeric) &&
       (candidate.measuredRateControlMode !== 'libaom-constrained-quality' ||
         Number.isFinite(normalizedTargetLogRate(candidate, policy.recommendationSource?.sourceRate ?? cap)))
-    // Qualified warm ordinals are negative integers, distinct from normalized
-    // cold coordinates; exact identity was proved by the existing census.
-    const predictionKey = coldNumeric ? numeric :
-      ordinalCatalogue && forecastOrdinal >= 0 ? -(forecastOrdinal + 1) : encodingKey
-    const cachedPrediction = cached.predictions.get(predictionKey)
-    const prediction = cachedPrediction && cachedPrediction.numeric === numeric
-      ? cachedPrediction : { numeric, channels: {}, revisions: cached.revisions }
-    const channels = prediction.channels
-    if (prediction.revisions !== cached.revisions) {
-      for (const channel of Object.keys(channels) as (keyof HierarchicalChannels)[])
-        if (prediction.revisions[channel] !== cached.revisions[channel]) delete channels[channel]
-      prediction.revisions = cached.revisions
+    const packed = !coldNumeric && ordinalCatalogue && forecastOrdinal >= 0
+      ? (cache.packedOrdinalPredictions ??= createPackedOrdinalPredictions(ordinalCatalogue.length)) : undefined
+    const predictionKey = coldNumeric ? numeric : encodingKey
+    let prediction: ReturnType<typeof cached.predictions.get> = undefined
+    let channels: Partial<HierarchicalChannels>
+    if (packed) {
+      channels = packed.read(forecastOrdinal, numeric, cached.predictionGeneration, cached.revisions, channelNames)
+    } else {
+      const cachedPrediction = cached.predictions.get(predictionKey)
+      prediction = cachedPrediction && cachedPrediction.numeric === numeric
+        ? cachedPrediction : { numeric, channels: {}, revisions: cached.revisions }
+      channels = prediction.channels
+      if (prediction.revisions !== cached.revisions) {
+        for (const channel of Object.keys(channels) as (keyof HierarchicalChannels)[])
+          if (prediction.revisions[channel] !== cached.revisions[channel]) delete channels[channel]
+        prediction.revisions = cached.revisions
+      }
     }
     let missing: (keyof HierarchicalChannels)[] | undefined
     for (const channel of channelNames) if (!Object.hasOwn(channels, channel)) (missing ??= []).push(channel)
@@ -1659,8 +1746,12 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
       // Undefined is itself a cached prediction for unavailable channels.
       const models = { rate: fit.rate, q: fit.quality, cost: fit.time, mean: fit.mean, banding: fit.banding, encode: fit.encode, primaryMean:fit.primaryMean,primaryP5:fit.primaryP5 }
       const x = current(candidate)
-      for (const channel of missing) channels[channel] = models[channel]?.predict(x)
-      cached.predictions.set(predictionKey, prediction)
+      for (const channel of missing) {
+        const value = models[channel]?.predict(x)
+        channels[channel] = value
+        packed?.write(forecastOrdinal, channel, cached.revisions[channel], value)
+      }
+      if (prediction) cached.predictions.set(predictionKey, prediction)
       predictionMs += performance.now() - predictStart
     } else cachedPredictions++
     const { rate, q, mean } = channels as HierarchicalChannels

@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { gaussianAxisIntegral, createCovarianceFactor } from '@fluxcommon/optimization'
 import * as recommendations from '@main/services/OptimStreamRecommendationSet.mjs'
 import { nextOptimStreamProbeAsync, candidateEncodingKey, candidateDeviceKey, candidateFamilyKey, isComparableOptimStreamObservation, sameOptimizationMetricContract, countResolvedOptimizationCoordinates, createOptimStreamRecommendationAdmission, optimStreamRecommendationTier } from '@main/services/MeasuredOptimizationPolicy'
-import { createOptimStreamCoordinateControlCache, optimStreamObjectiveSteps, solveOptimStreamProbe, boundedQualityImprovement, createOptimStreamPosteriorCache, includeOptimStreamCatalogueQualityRange, softCompressionSlope, calibratedAdaptiveParetoGap, titleLaneQualityPrior, strictLogRateFeasibilityProbability, optimStreamSizeLowerBoundExceedsCap, screeningSurvivalTarget, terminalAcquisitionCeiling } from '@main/services/OptimStreamObjective'
+import { createPackedOrdinalPredictions, createOptimStreamCoordinateControlCache, optimStreamObjectiveSteps, solveOptimStreamProbe, boundedQualityImprovement, createOptimStreamPosteriorCache, includeOptimStreamCatalogueQualityRange, softCompressionSlope, calibratedAdaptiveParetoGap, titleLaneQualityPrior, strictLogRateFeasibilityProbability, optimStreamSizeLowerBoundExceedsCap, screeningSurvivalTarget, terminalAcquisitionCeiling } from '@main/services/OptimStreamObjective'
 import { createOptimizationSolver } from '@main/services/OptimizationSolver'
 import type { CandidateEncodingParameters, MeasuredCandidate, MeasuredCandidateSample } from '@main/services/MeasuredOptimizationPolicy'
 import type { OptimStreamRecommendationPhase } from '@main/services/OptimStreamObjective'
@@ -174,6 +174,37 @@ describe('objective-driven OptimStream proposals', () => {
     expect(normalized).toEqual(fresh)
   })
 
+  it('packs exact numerical prediction values, independent revisions and unavailable channels',()=>{
+    const packed=createPackedOrdinalPredictions(3)
+    const versions={rate:0,q:0,cost:0,mean:0,banding:0,encode:0,primaryMean:0,primaryP5:0}
+    const requested=['rate','q','cost'] as const
+    expect(packed.read(1,.5,0,versions,requested)).toEqual({})
+    packed.write(1,'rate',0,{mean:-0,sd:NaN})
+    packed.write(1,'q',0,undefined)
+    packed.write(1,'cost',0,{mean:Infinity,sd:1/3})
+    const row=packed.read(1,-0,0,versions,requested)
+    expect(Object.is(row.rate!.mean,-0)).toBe(true)
+    expect(Number.isNaN(row.rate!.sd)).toBe(true)
+    expect(Object.hasOwn(row,'q')).toBe(true)
+    expect(row.q).toBeUndefined()
+    expect(row.cost).toEqual({mean:Infinity,sd:1/3})
+    expect(packed.allocatedBytes).toBe(276)
+    expect(packed.read(1,-0,0,{...versions,q:2},requested)).toEqual({rate:row.rate,cost:row.cost})
+    packed.write(1,'q',2,{mean:0.5,sd:0.1})
+    expect(packed.read(1,-0,0,{...versions,q:2},requested).q).toEqual({mean:0.5,sd:0.1})
+    expect(packed.read(1,.5,1,versions,requested)).toEqual({})
+    packed.write(1,'rate',0,{mean:1,sd:1})
+    expect(packed.read(1,.6,1,versions,requested)).toEqual({})
+    expect(packed.read(2,.5,0,versions,requested)).toEqual({})
+    expect(Object.is(row.rate!.mean,-0)).toBe(true)
+    const boundary=createPackedOrdinalPredictions(5000)
+    boundary.write(4095,'rate',0,{mean:1,sd:2})
+    boundary.write(4096,'rate',0,{mean:3,sd:4})
+    expect(boundary.read(4095,0,0,versions,['rate']).rate).toEqual({mean:1,sd:2})
+    expect(boundary.read(4096,0,0,versions,['rate']).rate).toEqual({mean:3,sd:4})
+    expect(boundary.allocatedBytes).toBe(210000)
+  })
+
   it('scopes compact warm prediction ordinals to one proven unique immutable catalogue',()=>{
     const a=point('p1',20), b=point('p1',21), c=point('p1',22)
     const freeze=(rows:CandidateEncodingParameters[])=>Object.freeze(rows.map(row=>Object.freeze({...row})))
@@ -194,15 +225,17 @@ describe('objective-driven OptimStream proposals', () => {
     const coldLane=[...cache.hierarchical.values()][0]
     expect([...coldLane.predictions.keys()].every(key=>typeof key==='number'&&key>=0)).toBe(true)
     const before=run(original,cache,true)
-    expect([...coldLane.predictions.keys()].sort()).toEqual([-2,-3])
+    expect(coldLane.predictions.size).toBe(0)
+    expect(cache.packedOrdinalPredictions?.allocatedBytes).toBeGreaterThan(0)
     expect(run(original,cache,true)).toEqual(before)
     // Changed order cannot reuse the old ordinal's coordinate.
     run(reordered,cache,false);expect(cache.ordinalCatalogue).toBe(reordered)
     const fresh=createOptimStreamPosteriorCache();run(reordered,fresh,false)
     expect(run(reordered,cache,true)).toEqual(run(reordered,fresh,true))
-    expect([...cache.hierarchical.values()][0].predictions.has(-1)).toBe(true)
+    expect([...cache.hierarchical.values()][0].predictions.size).toBe(0)
+    expect(cache.packedOrdinalPredictions?.allocatedBytes).toBeGreaterThan(0)
     // Duplicates and mutable direct coordinates keep canonical string keys.
-    run(duplicate,cache,false);expect(cache.ordinalCatalogue).toBeUndefined()
+    run(duplicate,cache,false);expect(cache.ordinalCatalogue).toBeUndefined();expect(cache.packedOrdinalPredictions).toBeUndefined()
     run(duplicate,cache,true)
     expect([...cache.hierarchical.values()][0].predictions.has(candidateEncodingKey(b))).toBe(true)
     const mutable=Object.freeze([a,b,c])
