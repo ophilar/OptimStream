@@ -221,7 +221,7 @@ export type OptimStreamRecommendationPhase = {
     /** Screening tie-break exposure reads, reusing the already resolved lane. */
     screeningCensorLookups?: number;
     /** Screening predictions evaluated or excluded by a strict rate upper bound. */
-    screeningPredictionCalls?: number; screeningRateBoundOmissions?: number;
+    screeningPredictionCalls?: number; screeningRateBoundOmissions?: number; screeningFitGeneratorCalls?: number;
     /** Forecast-domain coordinates deferred from this pass after a blocker; not resolved or removed. */
     deferredForecasts?: number }
   probePricing?: { priced: number; total: number; minimumCostSeconds?: number;
@@ -904,27 +904,30 @@ function firstWindowChannel(gates:readonly PrimaryQualityGate[],cache:OptimStrea
     group.push({...x,value:target.value})
     groups.set(lane,group)
   }
-  function* predict(key:string,lane:string,coordinate:()=>SourceCoordinate){
+  function survivalFor(q:Gaussian|undefined){
+    if(threshold===undefined||!q||![q.mean,q.sd].every(Number.isFinite)||q.sd<0)return
+    return q.sd===0?(q.mean>=threshold?0:-Infinity):logNormalCdf((q.mean-threshold)/q.sd)
+  }
+  function* fitAndPredict(lane:string,group:HierarchicalRow[],coordinate:()=>SourceCoordinate){
+    const prior=titleLaneQualityPrior([...groups].filter(([k])=>k!==lane).map(([,g])=>g.map(row=>row.value)))
+    const fit=yield* learnedHierarchicalChannel(group,'quality',cache,prior)
+    fits.set(lane,fit)
+    return survivalFor(fit.predict(coordinate()))
+  }
+  // Only an actual lazy fit can yield work. Ready outcomes, already-fitted
+  // lane predictions and the cached global prior need no generator object.
+  function predict(key:string,lane:string,coordinate:()=>SourceCoordinate):number|undefined|Generator<void,number|undefined>{
     if(threshold===undefined)return
     const known=seen.get(key)
     if(known!==undefined)return known?0:-Infinity
     const group=groups.get(lane)
-    let q:Gaussian|undefined
     if(group){
-      let fit=fits.get(lane)
-      if(!fit){
-        const prior=titleLaneQualityPrior([...groups].filter(([k])=>k!==lane).map(([,g])=>g.map(row=>row.value)))
-        fit=yield* learnedHierarchicalChannel(group,'quality',cache,prior)
-        fits.set(lane,fit)
-      }
-      q=fit.predict(coordinate())
-    }else{
-      if(globalSurvival!==undefined)return globalSurvival
-      q=titleLaneQualityPrior([...groups.values()].map(g=>g.map(row=>row.value)))
+      const fit=fits.get(lane)
+      return fit?survivalFor(fit.predict(coordinate())):fitAndPredict(lane,group,coordinate)
     }
-    if(!q||![q.mean,q.sd].every(Number.isFinite)||q.sd<0)return
-    const survival=q.sd===0?(q.mean>=threshold?0:-Infinity):logNormalCdf((q.mean-threshold)/q.sd)
-    if(!group)globalSurvival=survival
+    if(globalSurvival!==undefined)return globalSurvival
+    const survival=survivalFor(titleLaneQualityPrior([...groups.values()].map(g=>g.map(row=>row.value))))
+    if(survival!==undefined)globalSurvival=survival
     return survival
   }
   return {add,predict,seen,ranking}
@@ -1485,7 +1488,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
   let cachedFits = 0, freshFits = 0
   let discoveryUtilityMs = 0, replacementUtilityMs = 0, candidatesVisited = 0
   let timingFamilyLookups = 0, screeningCensorLookups = 0
-  let screeningPredictionCalls = 0, screeningRateBoundOmissions = 0
+  let screeningPredictionCalls = 0, screeningRateBoundOmissions = 0, screeningFitGeneratorCalls = 0
   // Count priced anchored probes, not the unrelated legacy economic branch.
   const qualityMaterialRates={priced:0,positive:0,largest:0},replacementMaterialRates={priced:0,positive:0,largest:0}
   const observeMaterialRate=(summary: typeof qualityMaterialRates, rate: number) => {
@@ -2119,7 +2122,12 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
           continue
         }
         screeningPredictionCalls++
-        const survival=yield* channel.predict(encodingKey,key,screeningCoordinate)
+        const predicted=channel.predict(encodingKey,key,screeningCoordinate)
+        let survival:number|undefined
+        if(typeof predicted==='object'){
+          screeningFitGeneratorCalls++
+          survival=yield* predicted
+        }else survival=predicted
         if(survival===undefined||!Number.isFinite(survival))continue
         // Bound unobserved joint survival by the smaller marginal.
         const logSurvivalProbability=observed?survival:Math.min(survival,logP)
@@ -2643,7 +2651,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
         economicUtilityMs: utilityMs, discoveryUtilityMs, replacementUtilityMs,
         unattributedMs: Math.max(0, wallMs - fittingMs - predictionMs - measuredUtilityMs),
         candidatesVisited, freshPredictions, cachedPredictions, freshChannels, cachedChannels, freshFits, cachedFits,
-        timingFamilyLookups, screeningCensorLookups, screeningPredictionCalls, screeningRateBoundOmissions,
+        timingFamilyLookups, screeningCensorLookups, screeningPredictionCalls, screeningRateBoundOmissions, screeningFitGeneratorCalls,
         jointPayoffScopeRequests, jointPayoffScopePreparations:preparedPayoffs.size,
         ...(deferredForecasts ? { deferredForecasts } : {}) },
       ...(valuation ? { marginalValuation: { ...valuation, effortReference: valuationReference, phase: valuationPhase } } : {}),

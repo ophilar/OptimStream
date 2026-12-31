@@ -2945,6 +2945,8 @@ it('uses the strict rate ceiling only for an unseen loser in the same screening 
   expect(forward.result?.point).toEqual(better)
   expect(reverse.result).toEqual(forward.result)
   expect(forward.phase.objectiveTiming?.screeningRateBoundOmissions).toBeGreaterThan(0)
+  // This unseen lane uses global screening survival, never a lazy lane fit.
+  expect(forward.phase.objectiveTiming?.screeningFitGeneratorCalls).toBe(0)
   expect(forward.phase.objectiveTiming?.screeningPredictionCalls).toBeLessThan(reverse.phase.objectiveTiming!.screeningPredictionCalls!)
   const byKey=(x:typeof forward)=>x.forecasts.map(f=>[candidateEncodingKey(f.point),f]).sort((a,b)=>String(a[0]).localeCompare(String(b[0])))
   expect(byKey(forward)).toEqual(byKey(reverse))
