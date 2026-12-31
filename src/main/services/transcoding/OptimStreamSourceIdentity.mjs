@@ -60,16 +60,20 @@ export function validMeasuredRateControl(point) {
     point.measuredEncoderControl === undefined && (point.quality === undefined || Number.isInteger(point.quality) && point.quality >= 0 && point.quality <= 63) && typeof point.measuredTargetRateKbps === 'number' &&
     Number.isSafeInteger(point.measuredTargetRateKbps) && point.measuredTargetRateKbps > 0 && point.measuredTargetRateKbps <= LIBAOM_CONSTRAINED_RATE_MAX_KBPS
 }
-const candidateControls = candidate => {
+/** Construct the persisted tuple once. Keep the exact existing omission,
+ * validation and ordering rules; candidate identity is not a cache policy. */
+const candidateIdentityTuple = (candidate, includeQuality) => {
   if (!validMeasuredRateControl(candidate)) throw new Error('Invalid measured rate-control identity')
-  return [
-  ...(candidate.measuredRateControlMode ? [candidate.measuredRateControlMode] : []),
-  ...(candidate.measuredTargetRateKbps === undefined ? [] : [{ targetRateKbps: candidate.measuredTargetRateKbps }]),
-  ...(candidate.measuredBitDepth === undefined ? [] : [candidate.measuredBitDepth]),
-  ...(candidate.measuredEncoderControl ? [candidate.measuredEncoderControl] : []),
-  ]
+  const tuple = candidateDevice(candidate)
+  tuple.push(candidate.preset)
+  if (includeQuality) tuple.push(candidate.quality)
+  if (candidate.measuredRateControlMode) tuple.push(candidate.measuredRateControlMode)
+  if (candidate.measuredTargetRateKbps !== undefined) tuple.push({ targetRateKbps: candidate.measuredTargetRateKbps })
+  if (candidate.measuredBitDepth !== undefined) tuple.push(candidate.measuredBitDepth)
+  if (candidate.measuredEncoderControl) tuple.push(candidate.measuredEncoderControl)
+  return tuple
 }
 
 export const candidateDeviceKey = candidate => JSON.stringify(candidateDevice(candidate))
-export const candidateFamilyKey = candidate => JSON.stringify([...candidateDevice(candidate), candidate.preset, ...candidateControls(candidate)])
-export const candidateEncodingKey = candidate => JSON.stringify([...candidateDevice(candidate), candidate.preset, candidate.quality, ...candidateControls(candidate)])
+export const candidateFamilyKey = candidate => JSON.stringify(candidateIdentityTuple(candidate, false))
+export const candidateEncodingKey = candidate => JSON.stringify(candidateIdentityTuple(candidate, true))
