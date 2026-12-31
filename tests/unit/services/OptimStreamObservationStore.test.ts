@@ -323,16 +323,28 @@ describe('OptimStreamObservationStore', () => {
     const pricing=createTuningWindowPricing(slots,durations)
     expect(pricing.remainingSeconds(undefined)).toBe(durations.reduce((sum,duration)=>sum+duration,0))
     expect(pricing.nextWindowSeconds(undefined)).toBe(durations[0])
+    const states=new Map()
     for(let mask=0;mask<(1<<slots.length);mask++){
       const observed=new Map(slots.filter((_,index)=>mask&(1<<index)).map(slot=>[slot,{}]))
       expect(pricing.remainingSeconds(observed)).toBe(durations.reduce((sum,duration,index)=>sum+(observed.has(slots[index])?0:duration),0))
+      states.set(String(mask),{windows:observed})
       const nextIndex=slots.findIndex(slot=>!observed.has(slot))
       expect(pricing.nextWindowSeconds(observed)).toBe(nextIndex<0?undefined:durations[nextIndex])
     }
+    const snapshot=pricing.snapshot(states)
+    expect(snapshot.byKey.size).toBe(8)
+    expect(snapshot.untouched).toEqual({remainingSeconds:pricing.remainingSeconds(undefined),nextWindowSeconds:pricing.nextWindowSeconds(undefined)})
+    for(const [key,state] of states)expect(snapshot.byKey.get(key)).toEqual({
+      remainingSeconds:pricing.remainingSeconds(state.windows),nextWindowSeconds:pricing.nextWindowSeconds(state.windows)})
+    expect(snapshot.byKey.get('7')).toEqual({remainingSeconds:0,nextWindowSeconds:undefined})
+    states.get('0').windows.set(slots[0],{})
+    expect(snapshot.byKey.get('0')).toEqual(snapshot.untouched)
+    expect(pricing.snapshot(states).byKey.get('0')).not.toEqual(snapshot.untouched)
     expect(createTuningWindowPricing([],durations).nextWindowSeconds(undefined)).toBeUndefined()
     const unpriced=createTuningWindowPricing(slots,undefined)
     expect(unpriced.remainingSeconds(undefined)).toBeUndefined()
     expect(unpriced.nextWindowSeconds(undefined)).toBeUndefined()
+    expect(unpriced.snapshot(states).byKey.get('7')).toEqual({remainingSeconds:undefined,nextWindowSeconds:undefined})
   })
 
   it('publishes strict pathless tuning windows exactly once without admitting them as full or audit observations', async () => {

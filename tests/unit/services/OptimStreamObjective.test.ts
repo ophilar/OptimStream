@@ -209,6 +209,31 @@ describe('objective-driven OptimStream proposals', () => {
     run(mutable,cache,false);expect(cache.ordinalCatalogue).toBeUndefined()
   })
 
+  it('consumes a sparse physical-slot price snapshot without per-coordinate price calls',async()=>{
+    const {createTuningWindowPricing}=await import('../../../scripts/optimization-measure-synthetic.mjs')
+    const a=point('p1',20),b=point('p1',21),c=point('p2',22)
+    const domain=[a,b,c], measuredA=measured(a),key=candidateEncodingKey(b)
+    const pricing=createTuningWindowPricing([4,1,7],[1,2,3])
+    const states=new Map([[key,{windows:new Map([[4,{}],[1,{}],[7,{}]])}]])
+    let calls=0
+    function run(snapshot:boolean){
+      const forecasts:import('@main/services/OptimStreamObjective').OptimStreamAdaptiveForecast[]=[]
+      let phase:OptimStreamRecommendationPhase|undefined
+      const result=solveOptimStreamProbe(domain,[b,c],[a],[{point:measuredA,probeMs:1000}],100,undefined,false,createOptimStreamPosteriorCache(),[],{
+        history:[],metricModel:'vmaf_v1.0.16_3d0h',recommendationAcquisition:true,recommendationQualityBasis:'primary-reference',
+        recommendationSource:{sourceRate:100,retainedRate:0},economics:{sourceDurationSeconds:180},
+        collectForecastMarginals:true,onForecast:x=>forecasts.push(x),onRecommendationPhase:x=>{phase=x},
+        tuningWindowCosts:{observations:()=>[{point:a,elapsedMs:1000,durationSeconds:1}],
+          remainingSeconds:k=>{calls++;return pricing.remainingSeconds(states.get(k)?.windows)},
+          nextWindowSeconds:k=>{calls++;return pricing.nextWindowSeconds(states.get(k)?.windows)},
+          isPending:()=>false,...(snapshot?{snapshotPricing:()=>pricing.snapshot(states)}:{})}})
+      const {objectiveTiming,...receipt}=phase!
+      return {result,forecasts,receipt}
+    }
+    const direct=run(false);expect(calls).toBeGreaterThan(0);calls=0
+    expect(run(true)).toEqual(direct);expect(calls).toBe(0)
+  })
+
   it('shares only cold lane marginal predictions at equal numeric coordinates and invalidates on evidence',()=>{
     const a={...point('p1',20),encoder:'nvenc_h265'}
     const cold=[{...a,encoder:'nvenc_av1'}, {...a,encoder:'nvenc_av1',preset:'p5'},

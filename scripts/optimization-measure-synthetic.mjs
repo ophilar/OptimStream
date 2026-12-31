@@ -1490,17 +1490,23 @@ export function scaleRemainingTuningCost(costMs, measuredSeconds, fullPanelSecon
 }
 /** Price untouched tuning panels once; observed candidates retain ordered slot accounting. */
 export function createTuningWindowPricing(slots,durations){
-  if(!durations)return {remainingSeconds:()=>undefined,nextWindowSeconds:()=>undefined}
-  const untouchedPanelSeconds=durations.reduce((sum,duration)=>sum+duration,0)
-  return {
-    remainingSeconds(present){
-      if(!present?.size)return untouchedPanelSeconds
-      return durations.reduce((sum,duration,index)=>sum+(present.has(slots[index])?0:duration),0)
-    },
-    nextWindowSeconds(present){
-      if(!present?.size)return slots.length?durations[0]:undefined
-      const index=slots.findIndex(slot=>!present.has(slot))
-      return index<0?undefined:durations[index]
+  const untouchedPanelSeconds=durations?.reduce((sum,duration)=>sum+duration,0)
+  const remainingSeconds=present=>{
+    if(!present?.size||!durations)return untouchedPanelSeconds
+    return durations.reduce((sum,duration,index)=>sum+(present.has(slots[index])?0:duration),0)
+  }
+  const nextWindowSeconds=present=>{
+    if(!durations)return undefined
+    if(!present?.size)return slots.length?durations[0]:undefined
+    const index=slots.findIndex(slot=>!present.has(slot))
+    return index<0?undefined:durations[index]
+  }
+  const price=present=>({remainingSeconds:remainingSeconds(present),nextWindowSeconds:nextWindowSeconds(present)})
+  return {remainingSeconds,nextWindowSeconds,
+    snapshot(states){
+      // Use the exact same ordered physical-slot accounting, but only price
+      // recorded coordinates once per awaited selector invocation.
+      return {untouched:price(undefined),byKey:new Map(Array.from(states,([key,state])=>[key,price(state.windows)]))}
     }
   }
 }
@@ -3577,6 +3583,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       }},
       *rightCensoredObservations(){for(const [key,state] of censoredWindowCosts)for(const row of state.rows.values())
         if(!windowCosts.get(key)?.windows.has(row.binding.slot))yield {point:state.point,elapsedMs:row.elapsedMs,durationSeconds:row.binding.sampledDurationSeconds,receiptIdentity:row.receiptIdentity}},
+      snapshotPricing(){return costWindowPricing?.snapshot(windowCosts)},
       remainingSeconds(key){return costWindowPricing?.remainingSeconds(windowCosts.get(key)?.windows)},
       nextWindowSeconds(key){return costWindowPricing?.nextWindowSeconds(windowCosts.get(key)?.windows)},
       isPending(key){const state=windowCosts.get(key);return Boolean(state?.windows.size&&!state.settled)},

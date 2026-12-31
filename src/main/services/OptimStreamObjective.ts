@@ -309,6 +309,10 @@ export type OptimStreamFeasibilityPolicy = {
     rightCensoredObservations?(): Iterable<{point: CandidateEncodingParameters; elapsedMs: number; durationSeconds: number; receiptIdentity: string}>
     remainingSeconds(key: string): number | undefined
     nextWindowSeconds?(key: string): number | undefined
+    /** Native selector snapshot of prices from only recorded window states.
+     * Explicit replay callers may continue supplying their own price functions. */
+    snapshotPricing?(): { untouched: { remainingSeconds: number | undefined; nextWindowSeconds: number | undefined };
+      byKey: ReadonlyMap<string, { remainingSeconds: number | undefined; nextWindowSeconds: number | undefined }> } | undefined
     isPending(key: string): boolean
     /** Independently qualified upper timing support for the exact physical family and CQ distance. */
     qualifiedTimingSupport?(point: CandidateEncodingParameters, predictionClass: OptimStreamTimingTrace['predictionClass'], cqBracketDistance: number): QualifiedTimingSupport | undefined
@@ -1567,13 +1571,18 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
     if(qualityBlockers>0)deferredForecasts=forecastCount-visitedEligible
     else yield* ordinals(false)
   }
+  // The native coordinator advances window state between selector invocations,
+  // not during the already awaited selection. Freeze its sparse price view
+  // once, alongside the other invocation-local observed timing evidence.
+  const priceSnapshot = policy.tuningWindowCosts?.snapshotPricing?.()
   for (const candidate of nominationForecasts()) {
     yield
     candidatesVisited++
     const key = conditionalModelLaneKey(candidate), encodingKey = forecastEncodingKey
     const eligible = forecastEligible
     fullProbeDomain &&= eligible
-    const sampleSeconds = policy.tuningWindowCosts?.remainingSeconds(encodingKey) ?? meanSampleSeconds
+    const windowPrice = priceSnapshot && (priceSnapshot.byKey.get(encodingKey) ?? priceSnapshot.untouched)
+    const sampleSeconds = (windowPrice ? windowPrice.remainingSeconds : policy.tuningWindowCosts?.remainingSeconds(encodingKey)) ?? meanSampleSeconds
     const numeric = numericCoordinate(candidate)
     let cached = laneCache.get(key)
     if (!cached) {
@@ -1889,7 +1898,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
     const seconds = logSeconds === undefined ? Infinity : Math.exp(logSeconds)
     const observedHigh=firstWindowEvidence?.discovery.seen.get(encodingKey)
     if(highTierAnchor && firstWindowEvidence?.recommendation.seen.get(encodingKey)===false)continue
-    const nextDuration = policy.tuningWindowCosts?.nextWindowSeconds?.(encodingKey) ??
+    const nextDuration = (windowPrice ? windowPrice.nextWindowSeconds : policy.tuningWindowCosts?.nextWindowSeconds?.(encodingKey)) ??
       (firstWindowEvidence&&observedHigh===undefined ? screening?.windowSeconds() : undefined)
     const nextActionSeconds = cost && nextDuration && nextDuration>0
       ? Math.exp(cost.mean+cost.sd**2/2)*nextDuration : undefined
