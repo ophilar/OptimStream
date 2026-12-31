@@ -85,9 +85,18 @@ it.skipIf(process.env.TOTALITY_FFMPEG_SMOKE !== '1' || process.platform !== 'win
           sampleWindows: [{ startSeconds: .5, durationSeconds: .5 }], sourcePreparation: first }
         await service.measure(wavelet)
         expect(first.samples[0].reference).toEqual(await service['inspectWindow'](binary, source, wavelet.sampleWindows[0], undefined, GRAIN_REMOVAL_FILTER))
+        const { physicalWindowPreparationIdentity } = await import('@main/services/MeasuredOptimizationService')
+        const physicalKey = physicalWindowPreparationIdentity({ sourceSha256, measurement: await service.getMeasurementFingerprint(),
+          durationMs: request.durationMs, referenceFilter: GRAIN_REMOVAL_FILTER }, wavelet.sampleWindows[0])
+        const cached = service['sourcePreparations'].get(physicalKey)
+        expect(cached).toBeDefined()
+        expect(cached!.samples[0]).toEqual(first.samples[0])
+        expect(cached!.samples[0]).not.toBe(first.samples[0])
         progress.length = 0
         await service.measure(wavelet)
         expect(progress).not.toContain('Verified reference clip native frame hashes')
+        expect(service['sourcePreparations'].get(physicalKey)).toBe(cached)
+        expect(cached!.samples[0]).not.toBe(first.samples[0])
         first.samples[0].reference.frameChecksums!.reverse()
         await expect(service.measure(wavelet)).rejects.toThrow('Cached wavelet inspection differs')
       } finally { await referenceClips.dispose() }

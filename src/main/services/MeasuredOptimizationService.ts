@@ -1634,8 +1634,13 @@ export class MeasuredOptimizationService {
         if(!key)return
         const existing=this.sourcePreparations.get(key)
         const maximumEntries=Math.max(MeasuredOptimizationService.MAX_SOURCE_PREPARATIONS,windows.length)
+        // Caller-owned preparations are detached snapshots. Retain the existing
+        // isolated physical evidence only when the complete sample and basis
+        // are equal; a changed receipt still gets a new independent snapshot.
+        const unchanged = existing !== undefined && isDeepStrictEqual(existing.metricBasis, metricBasis) &&
+          isDeepStrictEqual(existing.samples[0], sample)
         this.sourcePreparations.delete(key)
-        this.sourcePreparations.set(key,existing?.samples[0]===sample?existing:structuredClone({identity:key,metricBasis,samples:[sample]}))
+        this.sourcePreparations.set(key,unchanged?existing:structuredClone({identity:key,metricBasis,samples:[sample]}))
         while(this.sourcePreparations.size>maximumEntries)
           this.sourcePreparations.delete(this.sourcePreparations.keys().next().value!)
       }
