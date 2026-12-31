@@ -1902,6 +1902,12 @@ it('uses actual matched adjacent BSG size brackets as unresolved coverage withou
     expect(reusedTiming!.candidatesVisited).toBe(coldTiming!.candidatesVisited)
     expect(reusedTiming!.cachedPredictions).toBeGreaterThan(0)
     expect(reusedTiming!.freshPredictions).toBe(0)
+    // The actual replay's hundreds of candidate payoffs share one immutable
+    // scope, regardless of whether predictions were newly fitted or reused.
+    for(const timing of [coldTiming,retainedTiming,reusedTiming]){
+      expect(timing!.jointPayoffScopeRequests).toBeGreaterThan(1)
+      expect(timing!.jointPayoffScopePreparations).toBe(1)
+    }
     expect(eligible).toContainEqual(old.result?.point)
     expect(old.result?.gainPerSecond).toBeUndefined()
     expect(current.result?.point).toMatchObject({encoder:'nvenc_h265',preset:'p1',measuredBitDepth:8,quality:24.5})

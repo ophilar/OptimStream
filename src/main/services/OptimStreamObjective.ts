@@ -216,6 +216,8 @@ export type OptimStreamRecommendationPhase = {
     cachedChannels: number; freshFits: number; cachedFits: number;
     /** Family key work is needed only in lanes with strict timing evidence. */
     timingFamilyLookups?: number;
+    /** Payoff requests reuse one prepared scope per objective/channel/effort identity. */
+    jointPayoffScopeRequests?: number; jointPayoffScopePreparations?: number;
     /** Screening tie-break exposure reads, reusing the already resolved lane. */
     screeningCensorLookups?: number;
     /** Forecast-domain coordinates deferred from this pass after a blocker; not resolved or removed. */
@@ -1251,34 +1253,30 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
   // Shared payoff construction for cold first admission, quality discovery
   // and replacement. Ordinary first admission uses the same deterministic
   // quadrature as its common marginal numerical upper bound.
-  const preparedPayoffs = new Map<string,ReturnType<typeof prepareJointPosteriorHypervolumePayoff>>()
-  const buildJointPayoffShadow = (candidateKey: string, channels: readonly GaussianUtilityAxis[],
-    probeSeconds: number, objective: 'quality-discovery' | 'anchored-replacement', effortReference?: number, primary?: readonly Gaussian[]) => {
-    if (!scope || !(scope.sourceRate > 0) ||
-        !jointOutcomeCovariance || channels.length < 3 || channels.length > 4 ||
-        separatePrimary&&(!primary||primary.length!==2)) return undefined
-    const predictiveChannels=[...channels.slice(0,3),...(separatePrimary?primary!:[]),...channels.slice(3)]
-    const axes=[...jointMarginalAxes,...(channels.length===4?['log1p-effort']:[])]
-    if(jointOutcomeCovariance.axes.length<predictiveChannels.length)return undefined
-    const covariance = jointOutcomeCovariance.covariance.slice(0, predictiveChannels.length)
-      .map(row => row.slice(0, predictiveChannels.length))
-    const replayInputs = {
-      baselinePoints: (objective === 'quality-discovery' ? (policy.primaryQualityGate?jointAdmittedPoints:qualityDiscoveryPoints) : jointReplacementPoints).map(point => ({
-        ...point, savings: point.savings * (cap / scope.sourceRate),
-      })),
-      candidateKey,
-      channels: predictiveChannels.map(channel => ({ mean: channel.mean, sd: channel.sd })),
+  // A payoff scope is immutable for this solve. Prepare the shared baseline,
+  // projected covariance and replay layout once, not again for each coordinate
+  // using the same evaluator. Candidate channels, key and price remain local.
+  const preparePayoffScope = (objective: 'quality-discovery' | 'anchored-replacement', channelCount: number, marginalChannelCount: number,
+    source: NonNullable<typeof scope>, outcomeCovariance: NonNullable<typeof jointOutcomeCovariance>, effortReference?: number) => {
+    const baselinePoints = Object.freeze((objective === 'quality-discovery' ? (policy.primaryQualityGate?jointAdmittedPoints:qualityDiscoveryPoints) : jointReplacementPoints).map(point => Object.freeze({
+      ...point, savings: point.savings * (cap / source.sourceRate),
+    })))
+    const axes=Object.freeze([...jointMarginalAxes,...(marginalChannelCount===4?['log1p-effort']:[])])
+    const covariance = Object.freeze(outcomeCovariance.covariance.slice(0, channelCount)
+      .map(row => Object.freeze(row.slice(0, channelCount))))
+    const replayScope = {
       ...(policy.primaryQualityGate?{axes,primaryQualityGate:policy.primaryQualityGate}:{}),
-      utilityAxes:objective==='anchored-replacement'?recommendationUtilityAxes(effortReference):['mean','p5'],
+      utilityAxes:Object.freeze(objective==='anchored-replacement'?recommendationUtilityAxes(effortReference):['mean','p5']),
       ...(policy.spaceSaverAdmission?{spaceSaverAdmission:policy.spaceSaverAdmission}:{}),
-      ...(scope.sourceBytes===undefined?{}:{sourceBytes:scope.sourceBytes}),
+      ...(source.sourceBytes===undefined?{}:{sourceBytes:source.sourceBytes}),
       covariance,
       effortReference,
-      rateScale: cap / scope.sourceRate,
+      rateScale: cap / source.sourceRate,
       rateProjection: 'container-savings-v2' as const,
       objective,
       ...(terminalContract&&!payoffResolution||resolution&&!payoffResolution?{payoffBasis:'raw' as const}:{}),
-      costSeconds: probeSeconds,
+    }
+    const integration = {
       ...(firstAdmissibleDiscovery&&objective==='quality-discovery'?{mode:'acquisition' as const,integrationMethod:'gauss-hermite' as const}:{}),
       ...(policy.jointPayoffIntegration ? {
         ...(policy.jointPayoffIntegration.mode === undefined ? {} : { mode: policy.jointPayoffIntegration.mode }),
@@ -1288,16 +1286,40 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
         ...(policy.jointPayoffIntegration.seed === undefined ? {} : { randomSeed: policy.jointPayoffIntegration.seed }),
       } : {}),
     }
+    const evaluate=prepareJointPosteriorHypervolumePayoff({
+      baselinePoints,...replayScope,...integration,channelCount,
+      sourceBytes: policy.recommendationSource?.sourceBytes ?? payoffResolution?.sourceBytes,
+      sourceDurationSeconds: payoffResolution?.sourceDurationSeconds,
+      outcomeResolution: payoffResolution,
+    })
+    return { baselinePoints,replayScope,integration,evaluate }
+  }
+  const preparedPayoffs = new Map<string,ReturnType<typeof preparePayoffScope>>()
+  let jointPayoffScopeRequests=0
+  const buildJointPayoffShadow = (candidateKey: string, channels: readonly GaussianUtilityAxis[],
+    probeSeconds: number, objective: 'quality-discovery' | 'anchored-replacement', effortReference?: number, primary?: readonly Gaussian[]) => {
+    if (!scope || !(scope.sourceRate > 0) ||
+        !jointOutcomeCovariance || channels.length < 3 || channels.length > 4 ||
+        separatePrimary&&(!primary||primary.length!==2)) return undefined
+    const predictiveChannels=[...channels.slice(0,3),...(separatePrimary?primary!:[]),...channels.slice(3)]
+    if(jointOutcomeCovariance.axes.length<predictiveChannels.length)return undefined
+    jointPayoffScopeRequests++
     const preparationKey=JSON.stringify([objective,predictiveChannels.length,effortReference])
-    if(!preparedPayoffs.has(preparationKey)){
-      preparedPayoffs.set(preparationKey,prepareJointPosteriorHypervolumePayoff({
-        ...replayInputs,channelCount:predictiveChannels.length,
-        sourceBytes: policy.recommendationSource?.sourceBytes ?? payoffResolution?.sourceBytes,
-        sourceDurationSeconds: payoffResolution?.sourceDurationSeconds,
-        outcomeResolution: payoffResolution,
-      }))
+    let prepared=preparedPayoffs.get(preparationKey)
+    if(!prepared){
+      prepared=preparePayoffScope(objective,predictiveChannels.length,channels.length,scope,jointOutcomeCovariance,effortReference)
+      preparedPayoffs.set(preparationKey,prepared)
     }
-    const payoff = preparedPayoffs.get(preparationKey)?.({
+    // Keep the existing replay receipt field ordering and candidate-local data.
+    const replayInputs={
+      baselinePoints:prepared.baselinePoints,
+      candidateKey,
+      channels: predictiveChannels.map(channel => ({ mean: channel.mean, sd: channel.sd })),
+      ...prepared.replayScope,
+      costSeconds: probeSeconds,
+      ...prepared.integration,
+    }
+    const payoff = prepared.evaluate?.({
       candidateKey,channels:replayInputs.channels,costSeconds:probeSeconds,randomSeed:replayInputs.randomSeed,
     })
     return payoff ? { ...payoff, replayInputs } : undefined
@@ -2582,6 +2604,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
         unattributedMs: Math.max(0, wallMs - fittingMs - predictionMs - measuredUtilityMs),
         candidatesVisited, freshPredictions, cachedPredictions, freshChannels, cachedChannels, freshFits, cachedFits,
         timingFamilyLookups, screeningCensorLookups,
+        jointPayoffScopeRequests, jointPayoffScopePreparations:preparedPayoffs.size,
         ...(deferredForecasts ? { deferredForecasts } : {}) },
       ...(valuation ? { marginalValuation: { ...valuation, effortReference: valuationReference, phase: valuationPhase } } : {}),
       phase: recommendationPhaseActive ? 'recommendation-search' : anchoredDomain ? 'quality-discovery' : 'fallback',
