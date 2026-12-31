@@ -273,8 +273,9 @@ export type OptimStreamFeasibilityPolicy = {
   }
   /** Actual matched same-family unresolved size brackets; only for ordinary first-admission coverage. */
   boundaryCoverageBrackets?: (rows:readonly MeasuredCandidate[])=>readonly MeasuredBoundaryCoverageBracket[]
-  /** Exact admitted pending coordinates whose hardware depth lane has no comparable complete observation. */
-  pendingLaneCoverage?: ReadonlySet<string>
+  /** Coverage of an eligible pending coordinate, after exact domain membership is checked.
+   * A screened or comparable hardware depth lane no longer requires coverage. */
+  pendingLaneCoverage?: (point: CandidateEncodingParameters, encodingKey: string) => boolean
   unsupportedKeys?: ReadonlySet<string>
   /** Exact resolved coordinates, including partial quality rejection proofs; not comparable observations. */
   resolvedCoordinateKeys?: ReadonlySet<string>
@@ -1764,7 +1765,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
     // Price only a genuinely unfinished, admitted coverage coordinate using
     // the same remaining-window timing model and dispatch budget as all probes.
     // Its first comparable observation is missing: no quality payoff is claimed.
-    if (observedHigh!==false && policy.recommendationAcquisition && policy.pendingLaneCoverage?.has(encodingKey)) {
+    if (observedHigh!==false && policy.recommendationAcquisition && policy.pendingLaneCoverage?.(candidate, encodingKey)) {
       const expectedProbeMs = Number.isFinite(dispatchSeconds) && dispatchSeconds > 0 ? dispatchSeconds * 1000 : undefined
       if (!optimStreamDispatchBudgetBlock(available, expectedProbeMs) &&
           (!pendingCoverage || expectedProbeMs !== undefined &&

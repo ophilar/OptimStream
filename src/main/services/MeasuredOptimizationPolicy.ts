@@ -1032,8 +1032,14 @@ export async function nextOptimStreamProbeAsync(
     observedHardwareLanes: observedHardwareLanes.size,
     pendingUnobservedLanes: new Set(pendingAdmitted.filter(point => point.gpuId !== undefined &&
       !observedHardwareLanes.has(candidateDepthLaneKey(point))).map(candidateDepthLaneKey)).size }
-  const pendingLaneCoverage = new Set(pending.filter(point => point.gpuId !== undefined &&
-    !screenedHardwareLanes.has(candidateDepthLaneKey(point)) && !observedHardwareLanes.has(candidateDepthLaneKey(point))).map(candidateEncodingKey))
+  // The objective queries this only after its exact pending-domain membership
+  // guard, so lane coverage needs neither a per-coordinate key nor a scan of
+  // every pending coordinate. The two lane sets are fixed for this decision.
+  const pendingLaneCoverage = (point: CandidateEncodingParameters) => {
+    if (point.gpuId === undefined) return false
+    const lane = candidateDepthLaneKey(point)
+    return !screenedHardwareLanes.has(lane) && !observedHardwareLanes.has(lane)
+  }
   const timeAllowed = (point: CandidateEncodingParameters) => availableOptimStreamProbeMs(point, budget) > 0
   const choices = pending
   acquisitionScope = { stage: 'unrestricted', eligible: choices.length, pending: pending.length, retriedUnrestricted: false,

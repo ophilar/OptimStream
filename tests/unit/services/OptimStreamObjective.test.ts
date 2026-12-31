@@ -2641,21 +2641,30 @@ it('ranks first-window nominations by the active phase even with a high anchor',
   ]
   const run=(priced:boolean,remainingMs:number,eligible=[saver,high],prefix=windows,allowBounded=false)=>{
     let phase:string|undefined
+    const coverageQueries: string[] = []
     const result=solveOptimStreamProbe([...seeds,saver,high],eligible,[...rows,...prefix.map(row=>row.point)],rows.map(point=>({point,probeMs:1000})),
       80,{remainingMs,enforceDispatchFit:true},false,createOptimStreamPosteriorCache(),[],{
         history:[],metricModel:'vmaf_v1.0.16_3d0h',recommendationQualityBasis:'primary-reference',
         recommendationAcquisition:true,recommendationTier,primaryQualityGate,spaceSaverAdmission,
         recommendationSource:{sourceRate:100,retainedRate:20,sourceBytes:1000},economics:{sourceDurationSeconds:10},
         allowBoundedUnknownObservation:allowBounded,
-        onRecommendationPhase:value=>{phase=value.phase},pendingLaneCoverage:new Set([candidateEncodingKey(saver)]),
+        onRecommendationPhase:value=>{phase=value.phase},pendingLaneCoverage:(candidate,key)=>{
+          expect(key).toBe(candidateEncodingKey(candidate))
+          coverageQueries.push(key)
+          return key===candidateEncodingKey(saver)
+        },
         tuningWindowCosts:{observations:()=>priced?prefix:[{point:seeds[0],elapsedMs:1000,durationSeconds:1}],
           remainingSeconds:()=>10,nextWindowSeconds:()=>1,isPending:key=>prefix.some(row=>candidateEncodingKey(row.point)===key),
           screening:{gates:[spaceSaverAdmission.qualityGate,primaryQualityGate],windowSeconds:()=>1,observations:()=>prefix}}
       })
-    return {phase,point:result?.point,cost:result?.expectedProbeMs,coverage:result?.coverageBootstrap,result,
+    expect(coverageQueries.every(key=>eligible.some(candidate=>candidateEncodingKey(candidate)===key))).toBe(true)
+    return {phase,point:result?.point,cost:result?.expectedProbeMs,coverage:result?.coverageBootstrap,result,coverageQueries,
       gain:result?.prediction?.qualityDiscoveryAcquisition?.qualityGainPerSecond}
   }
-  expect(run(true,3000)).toMatchObject({phase:'recommendation-search',point:saver,coverage:true})
+  const all=run(true,3000)
+  expect(all).toMatchObject({phase:'recommendation-search',point:saver,coverage:true})
+  expect(all.coverageQueries).toEqual([candidateEncodingKey(high)])
+  expect(run(true,3000,[high]).coverageQueries).toEqual([candidateEncodingKey(high)])
   expect(run(true,3000,[saver,high],[{...windows[0],upperP5:87},windows[1]]))
     .toMatchObject({phase:'recommendation-search',point:high,coverage:true})
   expect(run(false,3000)).toMatchObject({phase:'quality-discovery',point:high,cost:undefined,coverage:true})

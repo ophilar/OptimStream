@@ -32,7 +32,7 @@ async function runBoundedUnknownEngine(mode:'complete'|'local-expiry'|'parent-ca
     feasibilityPolicy:{history:[],metricModel:'vmaf_v1.0.16_3d0h',recommendationQualityBasis:'primary-reference',
       recommendationAcquisition:true,recommendationTier,primaryQualityGate,spaceSaverAdmission,
       recommendationSource:{sourceRate:100,retainedRate:20,sourceBytes:1000},economics:{sourceDurationSeconds:10},
-      pendingLaneCoverage:new Set([candidateEncodingKey(saver)]),
+      pendingLaneCoverage:(_,key)=>key===candidateEncodingKey(saver),
       tuningWindowCosts:{observations:()=>[highScreen],remainingSeconds:()=>10,nextWindowSeconds:()=>1,isPending:()=>false,
         screening:{gates:[spaceSaverAdmission.qualityGate,primaryQualityGate],windowSeconds:()=>1,observations:()=>[highScreen]}}},
     onDecision(decision){
