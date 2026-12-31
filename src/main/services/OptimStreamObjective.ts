@@ -465,13 +465,31 @@ function conditionalModelLaneKey(point: CandidateEncodingParameters): string {
   return point.measuredRateControlMode === 'libaom-constrained-quality' ? JSON.stringify([device, point.measuredRateControlMode]) : device
 }
 
+/** Intern the immutable set of encoder-control tokens per objective invocation.
+ * Retain at most one set per distinct raw control definition, not per candidate. */
+export function createOptimStreamCoordinateControlCache() {
+  const sets = new Map<string | undefined, ReadonlySet<string>>()
+  return (definition: string | undefined): ReadonlySet<string> => {
+    let controls = sets.get(definition)
+    if (controls === undefined) {
+      controls = new Set(definition?.split('+'))
+      sets.set(definition, controls)
+    }
+    return controls
+  }
+}
+
 function squaredDistance(a: Coordinate, b: Coordinate): number {
   const rateDistance = constrainedRateDistanceSquared(a.logTargetRate, b.logTargetRate)
   let changedControls = 0
-  for (const control of a.controls) if (!b.controls.has(control)) changedControls++
-  for (const control of b.controls) if (!a.controls.has(control)) changedControls++
-  return (a.numeric - b.numeric) ** 2 + rateDistance + changedControls +
-    a.categorical.reduce<number>((total, x, i) => total + Number(x !== b.categorical[i]), 0)
+  // Equal interned definitions have exactly zero symmetric difference.
+  if (a.controls !== b.controls) {
+    for (const control of a.controls) if (!b.controls.has(control)) changedControls++
+    for (const control of b.controls) if (!a.controls.has(control)) changedControls++
+  }
+  let changedCategories = 0
+  for (let i = 0; i < a.categorical.length; i++) changedCategories += Number(a.categorical[i] !== b.categorical[i])
+  return (a.numeric - b.numeric) ** 2 + rateDistance + changedControls + changedCategories
 }
 
 function dot(a: number[], b: number[]): number {
@@ -2776,11 +2794,12 @@ export function* optimStreamObjectiveSteps(
     const [min, max] = range.get(point.encoder)!
     return max === min ? 0.5 : (point.quality - min) / (max - min)
   }
+  const coordinateControls = createOptimStreamCoordinateControlCache()
   const coordinate = (point: CandidateEncodingParameters, sourceReferenceRate = feasibilityPolicy?.recommendationSource?.sourceRate ?? byteRateCap): Coordinate => {
     const logTargetRate = normalizedTargetLogRate(point, sourceReferenceRate)
     return { point, numeric: numericCoordinate(point), ...(logTargetRate === undefined ? {} : { logTargetRate }),
       categorical: [point.encoder, point.gpuId, point.preset, point.measuredBitDepth, point.measuredRateControlMode],
-      controls: new Set(point.measuredEncoderControl?.split('+')) }
+      controls: coordinateControls(point.measuredEncoderControl) }
   }
   // The production policy uses one hierarchical posterior. Keep the
   // original objective only for explicit comparison/replay callers.

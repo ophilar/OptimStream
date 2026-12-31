@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { gaussianAxisIntegral } from '@fluxcommon/optimization'
 import * as recommendations from '@main/services/OptimStreamRecommendationSet.mjs'
 import { nextOptimStreamProbeAsync, candidateEncodingKey, candidateDeviceKey, candidateFamilyKey, isComparableOptimStreamObservation, sameOptimizationMetricContract, countResolvedOptimizationCoordinates, createOptimStreamRecommendationAdmission, optimStreamRecommendationTier } from '@main/services/MeasuredOptimizationPolicy'
-import { optimStreamObjectiveSteps, solveOptimStreamProbe, boundedQualityImprovement, createOptimStreamPosteriorCache, includeOptimStreamCatalogueQualityRange, softCompressionSlope, calibratedAdaptiveParetoGap, titleLaneQualityPrior, strictLogRateFeasibilityProbability, optimStreamSizeLowerBoundExceedsCap, screeningSurvivalTarget, terminalAcquisitionCeiling } from '@main/services/OptimStreamObjective'
+import { createOptimStreamCoordinateControlCache, optimStreamObjectiveSteps, solveOptimStreamProbe, boundedQualityImprovement, createOptimStreamPosteriorCache, includeOptimStreamCatalogueQualityRange, softCompressionSlope, calibratedAdaptiveParetoGap, titleLaneQualityPrior, strictLogRateFeasibilityProbability, optimStreamSizeLowerBoundExceedsCap, screeningSurvivalTarget, terminalAcquisitionCeiling } from '@main/services/OptimStreamObjective'
 import { createOptimizationSolver } from '@main/services/OptimizationSolver'
 import type { CandidateEncodingParameters, MeasuredCandidate, MeasuredCandidateSample } from '@main/services/MeasuredOptimizationPolicy'
 import type { OptimStreamRecommendationPhase } from '@main/services/OptimStreamObjective'
@@ -18,6 +18,19 @@ const measured = (p: CandidateEncodingParameters, overrides: Partial<MeasuredCan
 })
 
 describe('objective-driven OptimStream proposals', () => {
+  it('shares control-token sets within one objective while preserving exact legacy token semantics', () => {
+    const controls = createOptimStreamCoordinateControlCache()
+    const definitions = [undefined, '', 'aq-12', 'aq-12+lookahead', 'lookahead+aq-12', 'aq-12+aq-12', 'a++b']
+    for (const definition of definitions) {
+      const value = controls(definition)
+      expect(value).toBe(controls(definition))
+      expect([...value]).toEqual([...new Set(definition?.split('+'))])
+    }
+    expect(controls(undefined)).not.toBe(controls(''))
+    expect(controls('aq-12')).not.toBe(controls('aq-12+lookahead'))
+    expect(createOptimStreamCoordinateControlCache()('aq-12')).not.toBe(controls('aq-12'))
+  })
+
   it('constrains terminal acquisition by partial survival without double-discounting expected gain',()=>{
     expect(terminalAcquisitionCeiling(.8,Math.log(.25),2)?.optimisticGainUpper).toBeCloseTo(.2)
     expect(terminalAcquisitionCeiling(.8,Math.log(.25),2,.1)?.optimisticGainUpper).toBeCloseTo(.1)
