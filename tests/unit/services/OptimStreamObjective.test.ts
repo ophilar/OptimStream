@@ -174,6 +174,41 @@ describe('objective-driven OptimStream proposals', () => {
     expect(normalized).toEqual(fresh)
   })
 
+  it('scopes compact warm prediction ordinals to one proven unique immutable catalogue',()=>{
+    const a=point('p1',20), b=point('p1',21), c=point('p1',22)
+    const freeze=(rows:CandidateEncodingParameters[])=>Object.freeze(rows.map(row=>Object.freeze({...row})))
+    const original=freeze([a,b,c]),reordered=freeze([c,b,a]),duplicate=freeze([a,b,b])
+    const cache=createOptimStreamPosteriorCache()
+    const run=(domain:readonly CandidateEncodingParameters[],state:ReturnType<typeof createOptimStreamPosteriorCache>,warm:boolean)=>{
+      const forecasts:import('@main/services/OptimStreamObjective').OptimStreamAdaptiveForecast[]=[]
+      const measuredA=measured(a),rows=warm?[{point:measuredA,probeMs:1000}]:[]
+      const pending=warm?domain.filter(p=>candidateEncodingKey(p)!==candidateEncodingKey(a)):domain
+      const result=solveOptimStreamProbe(domain,pending,warm?[a]:[],rows,100,undefined,!warm,state,[],{
+        history:[],metricModel:'vmaf_v1.0.16_3d0h',recommendationAcquisition:true,recommendationQualityBasis:'primary-reference',
+        recommendationSource:{sourceRate:100,retainedRate:0},economics:{sourceDurationSeconds:180},
+        collectForecastMarginals:true,onForecast:x=>{forecasts.push(x)}})
+      return {result,forecasts}
+    }
+    run(original,cache,false)
+    expect(cache.ordinalCatalogue).toBe(original)
+    const coldLane=[...cache.hierarchical.values()][0]
+    expect([...coldLane.predictions.keys()].every(key=>typeof key==='number'&&key>=0)).toBe(true)
+    const before=run(original,cache,true)
+    expect([...coldLane.predictions.keys()].sort()).toEqual([-2,-3])
+    expect(run(original,cache,true)).toEqual(before)
+    // Changed order cannot reuse the old ordinal's coordinate.
+    run(reordered,cache,false);expect(cache.ordinalCatalogue).toBe(reordered)
+    const fresh=createOptimStreamPosteriorCache();run(reordered,fresh,false)
+    expect(run(reordered,cache,true)).toEqual(run(reordered,fresh,true))
+    expect([...cache.hierarchical.values()][0].predictions.has(-1)).toBe(true)
+    // Duplicates and mutable direct coordinates keep canonical string keys.
+    run(duplicate,cache,false);expect(cache.ordinalCatalogue).toBeUndefined()
+    run(duplicate,cache,true)
+    expect([...cache.hierarchical.values()][0].predictions.has(candidateEncodingKey(b))).toBe(true)
+    const mutable=Object.freeze([a,b,c])
+    run(mutable,cache,false);expect(cache.ordinalCatalogue).toBeUndefined()
+  })
+
   it('shares only cold lane marginal predictions at equal numeric coordinates and invalidates on evidence',()=>{
     const a={...point('p1',20),encoder:'nvenc_h265'}
     const cold=[{...a,encoder:'nvenc_av1'}, {...a,encoder:'nvenc_av1',preset:'p5'},

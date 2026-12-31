@@ -509,6 +509,9 @@ export function createOptimStreamPosteriorCache() {
       fitted?: { prefixLength: number; targetFit: RawHierarchicalFit; transferFit: RawHierarchicalFit };
       fitBuilds: number; fitReuses: number }>(),
     hierarchical: new Map<string, HierarchicalLaneCache>(),
+    // One qualified immutable catalogue scope; never retain a second warm
+    // prediction map for canonical strings alongside ordinal identities.
+    ordinalCatalogue: undefined as readonly CandidateEncodingParameters[] | undefined,
   }
 }
 
@@ -1515,12 +1518,30 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
   // consumer reads it before advancing this generator, without per-point tuples.
   let forecastEncodingKey!: string
   let forecastEligible = false
+  let forecastOrdinal = -1
+  const ordinalDomain = catalogueCensus.catalogue
+  // The existing complete census already deduplicates canonical encoding
+  // identities. Use that proof once, only for a deeply immutable full domain.
+  // No extra catalogue-sized key set or parallel cache is introduced.
+  const ordinalCatalogue = fullForecastDomain && Object.isFrozen(ordinalDomain) &&
+    (cache.ordinalCatalogue === ordinalDomain ||
+     catalogueCensus.pendingIdentityCount === ordinalDomain.length &&
+     catalogueCensus.unresolvedCount === ordinalDomain.length &&
+     ordinalDomain.every(Object.isFrozen)) ? ordinalDomain : undefined
+  if (cache.ordinalCatalogue !== ordinalCatalogue) {
+    // Ordinals are meaningful only in the exact same catalogue object/order.
+    // A scope change (or explicit mutable/subset replay) retires warm keys;
+    // cold normalized-coordinate entries remain independent of ordinal scope.
+    for (const lane of cache.hierarchical.values()) if (!lane.cold) lane.predictions.clear()
+    cache.ordinalCatalogue = ordinalCatalogue
+  }
   const nominationForecasts=function*(){
     if(!fullForecastDomain){
       // The non-census proposal domain already consists only of eligible
       // pending candidates, including direct callers' explicit coordinates.
       for(const point of candidates){
         forecastEligible=true
+        forecastOrdinal=-1
         forecastEncodingKey=candidateEncodingKey(point)
         yield point
       }
@@ -1535,6 +1556,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
         const eligible=Boolean(flags & CatalogueMembership.Pending) && (!hardwareOnly || point.gpuId!==undefined)
         if(eligiblePass!==undefined && eligible!==eligiblePass)continue
         forecastEligible=eligible
+        forecastOrdinal=ordinal
         forecastEncodingKey=candidateEncodingKey(point)
         yield point
       }
@@ -1604,7 +1626,10 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
     const coldNumeric = cached.cold && Number.isFinite(numeric) &&
       (candidate.measuredRateControlMode !== 'libaom-constrained-quality' ||
         Number.isFinite(normalizedTargetLogRate(candidate, policy.recommendationSource?.sourceRate ?? cap)))
-    const predictionKey = coldNumeric ? numeric : encodingKey
+    // Qualified warm ordinals are negative integers, distinct from normalized
+    // cold coordinates; exact identity was proved by the existing census.
+    const predictionKey = coldNumeric ? numeric :
+      ordinalCatalogue && forecastOrdinal >= 0 ? -(forecastOrdinal + 1) : encodingKey
     const cachedPrediction = cached.predictions.get(predictionKey)
     const prediction = cachedPrediction && cachedPrediction.numeric === numeric
       ? cachedPrediction : { numeric, channels: {}, revisions: cached.revisions }

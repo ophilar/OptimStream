@@ -2735,6 +2735,11 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     session.catalogue ??= structuredClone(catalogue)
     catalogue = structuredClone(session.catalogue)
   }
+  // Catalogue coordinates are primitive immutable values and the final order
+  // has been chosen above. This enables compact ordinal prediction identities
+  // only after the existing selector census proves unique canonical keys.
+  for (const point of catalogue) Object.freeze(point)
+  Object.freeze(catalogue)
   const controlPreflight = []
   const retainedStreams = metadata.streams.filter(stream => stream.index!==video.index)
   const timedStreams = retainedStreams.filter(stream => retainedPlan.timed.includes(stream.index))
