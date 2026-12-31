@@ -723,17 +723,22 @@ export function createOptimStreamObservationStore(directory: string, options: Op
   const recordIndependentAuditBlock=(identity:string,measured:MeasuredCandidate,evidence:Omit<OptimStreamObservation,'candidate'|'commandFingerprint'>,
     command:()=>readonly string[])=>persistMeasuredObservation(identity,measured,evidence,command,true)
 
+  const selectTuningWindow = (db: Database.Database, identity: string, key: string, binding: TuningWindowBinding,
+    metricBasis: OptimizationMetricBasis): TuningWindowReceipt | undefined => {
+    const saved = db.prepare<[string,string],{payload:string}>('SELECT payload FROM observations WHERE identity=? AND candidate_key=?').get(identity,key)
+    if (!saved) return undefined
+    const row: unknown = JSON.parse(saved.payload)
+    if (!validateObservation(row)) throw new Error('Invalid stored tuning window receipt')
+    return restoreTuningWindow(row,binding,metricBasis)
+  }
+
   const readTuningWindow = async (identity: string, binding: TuningWindowBinding, point: CandidateEncodingParameters,
     metricBasis: OptimizationMetricBasis, timingMode: NonNullable<OptimStreamObservation['timingMode']>,
     command: readonly string[]): Promise<TuningWindowReceipt | undefined> => {
     if (!validTuningWindowBinding(binding)) throw new Error('Invalid tuning window binding')
     assertIdentity(identity)
     const key = observationKey({candidate: point, commandFingerprint: optimStreamCommandFingerprint(command), timingMode})
-    const saved = await withDatabase(db => db.prepare<[string,string],{payload:string}>('SELECT payload FROM observations WHERE identity=? AND candidate_key=?').get(identity,key))
-    if (!saved) return undefined
-    const row: unknown = JSON.parse(saved.payload)
-    if (!validateObservation(row)) throw new Error('Invalid stored tuning window receipt')
-    return restoreTuningWindow(row,binding,metricBasis)
+    return withDatabase(db => selectTuningWindow(db,identity,key,binding,metricBasis))
   }
   // The indexed receipt is physical. Rebind only the caller's panel ordinal;
   // every source, frame, geometry, metric and command binding remains exact.
@@ -792,21 +797,30 @@ export function createOptimStreamObservationStore(directory: string, options: Op
     if (!validateObservation(observation) || !trimToBounds(identity, [observation], 1, Math.min(maxBytes, MAX_OBSERVATION_BYTES)).length)
       throw new Error('Invalid or oversized tuning window receipt')
     const key = observationKey(observation)
-    const newlyRecorded=await withDatabase(db => db.transaction(() => {
-      const previous = db.prepare<[string, string], {payload: string}>('SELECT payload FROM observations WHERE identity=? AND candidate_key=?').get(identity, key)
-      if (previous) {
-        const existing: unknown = JSON.parse(previous.payload)
-        if (!validateObservation(existing) || !existing.tuningWindow || !sameTuningWindowBinding({...existing.tuningWindow.binding,slot:binding.slot}, binding) ||
-            !sameOptimizationMetricContract(existing.candidate.metricBasis, sample.metricBasis) ||
-            !isDeepStrictEqual(existing.auditSample, JSON.parse(JSON.stringify(auditSample))) ||
-            !isDeepStrictEqual(existing.candidate, JSON.parse(JSON.stringify(candidate))))
-          throw new Error('Conflicting exact tuning window receipt')
-      } else db.prepare('INSERT INTO observations (identity,candidate_key,payload) VALUES (?,?,?)').run(identity,key,JSON.stringify(observation))
-      return !previous
-    }).immediate())
-    const saved = await readTuningWindow(identity,binding,sample,sample.metricBasis,timingMode,command)
-    if (!saved) throw new Error('Tuning window receipt was not durably published')
-    return {...saved,newlyRecorded}
+    const metricBasis = sample.metricBasis
+    // The stored compact candidate and original sample designate the same
+    // coordinate/command/timing key. Retain both identity checks.
+    const readKey = observationKey({candidate:sample,commandFingerprint:observation.commandFingerprint,timingMode})
+    if (readKey !== key) throw new Error('Tuning window receipt identity mismatch')
+    return withDatabase(db => {
+      const newlyRecorded=db.transaction(() => {
+        const previous = db.prepare<[string, string], {payload: string}>('SELECT payload FROM observations WHERE identity=? AND candidate_key=?').get(identity, key)
+        if (previous) {
+          const existing: unknown = JSON.parse(previous.payload)
+          if (!validateObservation(existing) || !existing.tuningWindow || !sameTuningWindowBinding({...existing.tuningWindow.binding,slot:binding.slot}, binding) ||
+              !sameOptimizationMetricContract(existing.candidate.metricBasis, metricBasis) ||
+              !isDeepStrictEqual(existing.auditSample, JSON.parse(JSON.stringify(auditSample))) ||
+              !isDeepStrictEqual(existing.candidate, JSON.parse(JSON.stringify(candidate))))
+            throw new Error('Conflicting exact tuning window receipt')
+        } else db.prepare('INSERT INTO observations (identity,candidate_key,payload) VALUES (?,?,?)').run(identity,key,JSON.stringify(observation))
+        return !previous
+      }).immediate()
+      // Read the committed database row, not the input or transaction result.
+      // The same connection suffices after COMMIT; no second open/schema probe.
+      const saved = selectTuningWindow(db,identity,readKey,binding,metricBasis)
+      if (!saved) throw new Error('Tuning window receipt was not durably published')
+      return {...saved,newlyRecorded}
+    })
   }
   type TuningWindowRightCensored = { kind:'tuning-window-right-censored'; sourceKey:string; candidateKey:string; commandFingerprint:string; timingMode:NonNullable<OptimStreamObservation['timingMode']>; binding:TuningWindowBinding; elapsedMs:number; reason:'local-action-expiry'|'global-deadline' }
   const recordTuningWindowRightCensored = async (scope:string, row:Omit<TuningWindowRightCensored,'kind'>) => {

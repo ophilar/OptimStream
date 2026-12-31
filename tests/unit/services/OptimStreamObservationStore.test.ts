@@ -369,10 +369,13 @@ describe('OptimStreamObservationStore', () => {
     expect(await afterReopen.hydrateRightCensored({...binding,preparationIdentity:'a'.repeat(64)},legal)).toEqual([])
     expect(await afterReopen.hydrateRightCensored(binding,()=>({point:sample,command:[...command,'different']}))).toEqual([])
     expect(afterReopen.summary()).toMatchObject({recordedSlots:0,bindings:[],timingRows:[]})
-    expect(await before.record(receipt,command)).toMatchObject({binding,elapsedMs:42,sample:{sampleIndex:2,samplePath:''}})
+    const {newlyRecorded:firstRecorded,...firstReadback}=await before.record(receipt,command)
+    expect(firstRecorded).toBe(true)
+    expect(firstReadback).toMatchObject({binding,elapsedMs:42,sample:{sampleIndex:2,samplePath:''}})
     expect(await afterReopen.hydrateRightCensored(binding,legal)).toEqual([])
     expect(before.summary()).toEqual({plannedSlots:1,recordedSlots:1,reusedSlots:0,externallyReusedSlots:0,recordedWindowElapsedMs:42,bindings:[binding],timingRows:[{slot:2,durationSeconds:1,elapsedMs:42,outputBytes:100,reused:false}]})
     const reopened=createOptimStreamObservationStore(directory)
+    expect(await reopened.readTuningWindow(identity,binding,sample,candidate.metricBasis,'isolated',command)).toEqual(firstReadback)
     const {candidateEncodingKey}=await import('@main/services/MeasuredOptimizationPolicy')
     const {selectedPanelPrimaryUpperBound,selectedPanelPrimaryRejection}=await import('@main/services/transcoding/MeasuredSamplePlan')
     const screeningBound=(saved:typeof receipt)=>{
@@ -415,7 +418,7 @@ describe('OptimStreamObservationStore', () => {
     unchanged=false
     await expect(after.record(receipt,command)).rejects.toThrow('Source changed before recording')
     unchanged=true
-    expect(await reopened.recordTuningWindow(identity,{...receipt,elapsedMs:100},'isolated',command)).toMatchObject({elapsedMs:42,newlyRecorded:false})
+    expect(await reopened.recordTuningWindow(identity,{...receipt,elapsedMs:100},'isolated',command)).toEqual({...firstReadback,newlyRecorded:false})
     expect(await reopened.readTuningWindow(identity,binding,sample,candidate.metricBasis,'isolated',command)).toMatchObject({binding,sample:{vmafScores:[94,100]}})
     expect(await reopened.readTuningWindow(identity,binding,sample,candidate.metricBasis,'parallel-devices',command)).toBeUndefined()
     expect(await reopened.readTuningWindow(identity,binding,sample,candidate.metricBasis,'isolated',['other'])).toBeUndefined()
