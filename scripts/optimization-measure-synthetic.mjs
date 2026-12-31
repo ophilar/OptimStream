@@ -2210,11 +2210,12 @@ export function selectBoundedUnknownTimingAction({decision,probeNomination,refin
      keyOf(probeNomination.points[0])!==keyOf(nominated)||
      typeof protectedProbe.candidateKey!=='string'||protectedProbe.candidateKey===keyOf(nominated)||
      !Number.isFinite(protectedProbe.costSeconds)||protectedProbe.costSeconds<=0||
+     !Number.isFinite(protectedProbe.dispatchReservationSeconds)||protectedProbe.dispatchReservationSeconds<protectedProbe.costSeconds||
      !hasPositiveValue||!Number.isFinite(remainingSeconds))return undefined
   const selectionProbe=protectedProbe
   const actions=[...refinements,...qualification,...modelRefinement]
   const allowUnpricedObservation=Number.isFinite(decision.unresolvedObservationAllowanceMs)&&
-    decision.unresolvedObservationAllowanceMs>0&&remainingSeconds>protectedProbe.costSeconds
+    decision.unresolvedObservationAllowanceMs>0&&remainingSeconds>protectedProbe.dispatchReservationSeconds
   const choice=selectRecommendationAction({probe:selectionProbe,refinements,qualification,modelRefinement,cold,
     unresolvedTiming:{kind:'unresolved-timing',candidateKey:keyOf(nominated)},allowUnpricedObservation,remainingSeconds,
     ...(decision.recommendationPhase?.phase==='quality-discovery'?{phase:'quality-discovery'}:{})})

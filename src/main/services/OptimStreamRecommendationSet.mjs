@@ -2842,7 +2842,9 @@ function boundaryFidelityBrackets(rows, options, candidateFamilyKey) {
  * a priced action. Historical opportunity rates remain diagnostic only. */
 export function selectRecommendationAction({probe, refinements=[], qualification=[], modelRefinement=[], cold=[], unresolvedTiming,
   allowUnpricedObservation=false, remainingSeconds=Infinity, phase}) {
-  const fits=a=>a&&Number.isFinite(a.costSeconds)&&a.costSeconds>0&&a.costSeconds<=remainingSeconds
+  const reservation=a=>a?.dispatchReservationSeconds??a?.costSeconds
+  const fits=a=>a&&Number.isFinite(a.costSeconds)&&a.costSeconds>0&&Number.isFinite(reservation(a))&&
+    reservation(a)>=a.costSeconds&&reservation(a)<=remainingSeconds
   const logRate=a=>Number.isFinite(a?.logGainPerSecond)?a.logGainPerSecond:
     Number.isFinite(a?.gainPerSecond)&&a.gainPerSecond>0?Math.log(a.gainPerSecond):undefined
   const qualityDiscovery=phase==='quality-discovery'
@@ -2855,7 +2857,7 @@ export function selectRecommendationAction({probe, refinements=[], qualification
   if(best){
     if(allowUnpricedObservation&&unresolvedTiming?.kind==='unresolved-timing'&&
       unresolvedTiming.candidateKey&&unresolvedTiming.candidateKey!==best.candidateKey&&
-      Number.isFinite(best.costSeconds)&&best.costSeconds<remainingSeconds)
+      reservation(best)<remainingSeconds)
       return {...unresolvedTiming,protectedAction:best}
     return best
   }

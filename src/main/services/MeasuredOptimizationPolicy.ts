@@ -1,7 +1,7 @@
 import { CandidateMeasurementError, UnsupportedEncoderControlError } from './transcoding/CandidateMeasurementError'
 import type { OptimizationStoppingDecision } from './OptimizationStoppingDecision'
 import { setImmediate } from 'node:timers/promises'
-import { availableOptimStreamProbeMs, includeOptimStreamCatalogueQualityRange, optimStreamObjectiveSteps, type OptimStreamTimeBudget, type OptimStreamProbePrediction, type OptimStreamPosteriorCache, type OptimStreamSizeLowerBound, type OptimStreamFeasibilityPolicy, type OptimStreamEconomicStop, type OptimStreamEconomicAssessment, type OptimStreamRecommendationPhase, type TerminalAcquisitionBound } from './OptimStreamObjective'
+import { availableOptimStreamProbeMs, includeOptimStreamCatalogueQualityRange, optimStreamObjectiveSteps, optimStreamSizeLowerBoundExceedsCap, createOptimStreamCatalogueCensus, type OptimStreamTimeBudget, type OptimStreamProbePrediction, type OptimStreamPosteriorCache, type OptimStreamSizeLowerBound, type OptimStreamFeasibilityPolicy, type OptimStreamEconomicStop, type OptimStreamEconomicAssessment, type OptimStreamRecommendationPhase, type TerminalAcquisitionBound } from './OptimStreamObjective'
 import { vmafIncludesCambi } from './OptimizationMetricContract.mjs'
 import { isComparableOptimStreamObservation, isOptimizationMetricBasis, sameOptimizationMetricContract, LEGACY_VMAF_MODEL, type OptimizationMetricBasis } from './OptimizationMetricBasis'
 import { isSdrVmafV1Model, type CambiEncoding } from './OptimizationMetricContract.mjs'
@@ -879,7 +879,7 @@ type OptimStreamProbeDecision = {
   expectedProbeMs?: number
   terminalAcquisitionBound?: TerminalAcquisitionBound
   coldUnpricedAlternativeCount?: 2
-  boundedUnknownTiming?: { protectedAction: { kind: 'probe'; candidateKey: string; costSeconds: number; gainPerSecond?: number;
+  boundedUnknownTiming?: { protectedAction: { kind: 'probe'; candidateKey: string; costSeconds: number; dispatchReservationSeconds: number; gainPerSecond?: number;
     logGainPerSecond?: number; qualityGainPerSecond?: import('./OptimStreamRecommendationSet.mjs').QualityAnchorValue } }
   unresolvedObservationAllowanceMs?: number
   prediction?: OptimStreamProbePrediction
@@ -949,6 +949,13 @@ export async function nextOptimStreamProbeAsync(
   const observations: MeasuredCandidate[] = []
   const activeKeys = new Set<string>()
   const catalogueQualityRange = new Map<string, [number, number]>()
+  // The existing census owns proposal and forecast membership. Keep one
+  // compact ordinal per immutable catalogue row; duplicate command keys
+  // still share membership and count as one pending identity.
+  const census = options.feasibilityPolicy ? createOptimStreamCatalogueCensus(catalogue) : undefined
+  const resolvedEvidence = census ? resolvedOptimizationCoordinateKeys(measurements,
+    options.sizeLowerBounds?.filter(row => optimStreamSizeLowerBoundExceedsCap(row, options.maximumOutputBytesPerSecond))) : undefined
+  let resolvedTrajectory = true
   const sliceMs = 8
   let yieldAt = performance.now() + sliceMs
   let calibratedGap: number | undefined
@@ -977,7 +984,8 @@ export async function nextOptimStreamProbeAsync(
     return point
   }
 
-  for (const point of catalogue) {
+  for (let ordinal = 0; ordinal < catalogue.length; ordinal++) {
+    const point = catalogue[ordinal]
     const now = performance.now()
     if (now >= deadline) return choose('objective-no-time-fit')
     if (now >= yieldAt) {
@@ -989,13 +997,18 @@ export async function nextOptimStreamProbeAsync(
     const key = candidateEncodingKey(point)
     includeOptimStreamCatalogueQualityRange(catalogueQualityRange, point)
     if (options.unsupportedKeys?.has(key)) continue
-    if (!attempted.has(key) || options.feasibilityPolicy?.tuningWindowCosts?.isPending(key)) {
-      if (!options.candidateKeys || options.candidateKeys.has(key)) {
-        pending.push(point)
-        if (attempted.has(key)) pendingAdmitted.push(point)
-      }
-      if (!attempted.has(key)) continue
+    const wasAttempted = attempted.has(key)
+    const unresolved = Boolean(census && !(wasAttempted && resolvedEvidence!.has(key)))
+    if (unresolved && wasAttempted) resolvedTrajectory = false
+    const isPending = !wasAttempted || options.feasibilityPolicy?.tuningWindowCosts?.isPending(key)
+    const eligible = Boolean(isPending && (!options.candidateKeys || options.candidateKeys.has(key)))
+    census?.mark(ordinal, eligible, unresolved)
+    if (eligible) {
+      pending.push(point)
+      census?.includePending(point, key)
+      if (wasAttempted) pendingAdmitted.push(point)
     }
+    if (!wasAttempted) continue
     // A partial coordinate has already established its admitted lane/family;
     // keep this coverage while its remaining slots remain eligible.
     explored.push(point)
@@ -1063,12 +1076,14 @@ export async function nextOptimStreamProbeAsync(
       options.feasibilityPolicy?.onEconomicAssessment?.(assessment)
     },
   }
+  const catalogueCensus = census?.finish(resolvedTrajectory)
+  resolvedEvidence?.clear()
   const objective = (choices: CandidateEncodingParameters[], firstProbe = options.firstProbe) => {
     predictedNoFit = 0
     return optimStreamObjectiveSteps(catalogue, choices, explored, evidence, options.maximumOutputBytesPerSecond,
       budget && { ...budget, remainingMs: Math.max(0, deadline - performance.now()),
         onPredictedNoFit: () => { predictedNoFit++; budget.onPredictedNoFit?.() } },
-      firstProbe, options.posteriorCache, sizeLowerBounds, feasibilityPolicy, catalogueQualityRange)
+      firstProbe, options.posteriorCache, sizeLowerBounds, feasibilityPolicy, catalogueQualityRange, catalogueCensus)
   }
   objectiveStartedAt = performance.now()
   let steps = objective(choices)

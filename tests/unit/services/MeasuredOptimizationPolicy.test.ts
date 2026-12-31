@@ -10,7 +10,8 @@ import { createOptimizationEngine, recordCompatibleConcurrentProbeTiming } from 
 import { createOptimizationSolver, optimizationSolverKinds, LexicographicOptimizationSolver, CurrentAdaptiveOptimizationSolver, ConstrainedParetoOptimizationSolver, HierarchicalFamilyOptimizationSolver } from '@main/services/OptimizationSolver'
 import { indexActiveOptimStreamSearchCatalogue, buildOptimStreamControlCatalogue, createOptimStreamControlVerification, bestInBudgetOptimStreamObservation, inBudgetOptimStreamTradeoffs, inBudgetOptimStreamChoices, buildMeasuredSearchCatalogue, nextOptimStreamProbeAsync, buildJointComparisonLadder, eligibleCalibrationSeeds, buildAvailableCandidateLadder, buildCandidateLadder, isCompleteCalibrationObservation, calibrationInventoryKey, candidateDeviceKey, candidateFamilyKey, candidateEncodingKey, buildValidatedCalibrationEntries, summarizeCalibrationCoverage, findLongestContinuousLowVmafRun, getImpossibleQualityReason, getNonDominatedMeasuredCandidates, isMeasuredCandidateValidForCalibration, meetsConfiguredQualityGate, isEligibleOptimStreamRecommendation, createOptimStreamRecommendationAdmission, optimStreamRecommendationTier, spaceSaverOutputLimit, SPACE_SAVER_MINIMUM_SAVINGS_FRACTION, isValidOptimizationCalibrationEntry, nextCandidateSearch, scopedCalibrationEntries, selectCalibrationRepresentatives, selectMeasuredCandidate, type CalibrationCandidateEvidence, type CandidateEncodingParameters, type MeasuredCandidate, type OptimizationCalibrationEntry, type OptimStreamProbeDecision } from '@main/services/MeasuredOptimizationPolicy'
 
-async function runBoundedUnknownEngine(mode:'complete'|'local-expiry'|'parent-cancel'|'stale-deadline'|'reselect',budgetMs:number){
+async function runBoundedUnknownEngine(mode:'complete'|'local-expiry'|'parent-cancel'|'stale-deadline'|'reselect',budgetMs:number,
+  qualifiedSupport?: import('@main/services/OptimStreamObjective').QualifiedTimingSupport){
   const {optimStreamRecommendationPrimaryGate,optimStreamSpaceSaverAdmission}=await import('@main/services/MeasuredOptimizationPolicy')
   const point=(preset:string,quality:number):CandidateEncodingParameters=>({encoder:'nvenc_h265',gpuId:'gpu',preset,quality,measuredBitDepth:10})
   const saver=point('p5',26),high=point('p5',27),seeds=[28,29,30,31,32,33].map(q=>point('p5',q))
@@ -20,7 +21,7 @@ async function runBoundedUnknownEngine(mode:'complete'|'local-expiry'|'parent-ca
   const primaryQualityGate=optimStreamRecommendationPrimaryGate('balanced')
   const spaceSaverAdmission=optimStreamSpaceSaverAdmission('balanced',project.sourceBytes)!
   const recommendationTier=(row:MeasuredCandidate)=>optimStreamRecommendationTier(row,'balanced',cap,project)
-  const highScreen={point:high,upperMean:98.46,upperP5:98,elapsedMs:100,durationSeconds:1}
+  const highScreen={point:high,upperMean:98.46,upperP5:98,elapsedMs:qualifiedSupport?1000:100,durationSeconds:1}
   const attempted=new Set(seeds.map(candidateEncodingKey)),observed:CandidateEncodingParameters[]=[],localTimeouts:AbortSignal[]=[]
   const admission=createOptimStreamControlVerification(async()=>{throw new Error('unexpected encoder control')},[],undefined,()=>undefined)
   const parent=new AbortController(),cancellation=new Error('external cancellation')
@@ -34,9 +35,22 @@ async function runBoundedUnknownEngine(mode:'complete'|'local-expiry'|'parent-ca
       recommendationSource:{sourceRate:100,retainedRate:20,sourceBytes:1000},economics:{sourceDurationSeconds:10},
       pendingLaneCoverage:(_,key)=>key===candidateEncodingKey(saver),
       tuningWindowCosts:{observations:()=>[highScreen],remainingSeconds:()=>10,nextWindowSeconds:()=>1,isPending:()=>false,
-        screening:{gates:[spaceSaverAdmission.qualityGate,primaryQualityGate],windowSeconds:()=>1,observations:()=>[highScreen]}}},
+        screening:{gates:[spaceSaverAdmission.qualityGate,primaryQualityGate],windowSeconds:()=>1,observations:()=>[highScreen]},
+        ...(qualifiedSupport?{qualifiedTimingSupport:(_candidate:CandidateEncodingParameters,predictionClass:string,distance:number)=>
+          predictionClass==='bracket-supported'&&distance===0?qualifiedSupport:undefined}:{})}},
     onDecision(decision){
-      if(decision.boundedUnknownTiming){sawBoundedDecision=true;if(mode==='stale-deadline')deadline=performance.now()-1}
+      if(decision.boundedUnknownTiming){
+        sawBoundedDecision=true
+        if(qualifiedSupport){
+          const quote=decision.boundedUnknownTiming.protectedAction
+          expect(quote.costSeconds).toBeCloseTo(10,4)
+          expect(quote.dispatchReservationSeconds).toBeCloseTo(quote.costSeconds*qualifiedSupport.upperMultiplier,8)
+          expect(decision.unresolvedObservationAllowanceMs).toBeGreaterThan(0)
+          expect(decision.unresolvedObservationAllowanceMs!).toBeLessThanOrEqual(
+            (budgetMs-quote.dispatchReservationSeconds*1000)/2)
+        }
+        if(mode==='stale-deadline')deadline=performance.now()-1
+      }
     },
     ...(mode==='reselect'?{
       async refineBeforeProbe(decision,nomination){
@@ -50,7 +64,7 @@ async function runBoundedUnknownEngine(mode:'complete'|'local-expiry'|'parent-ca
           // The selector must reselect instead of spending that budget on the
           // unpriced nomination; no candidate or timing evidence is invented.
           const selection=selectBoundedUnknownTimingAction({decision,probeNomination:nomination,
-            remainingSeconds:quote.costSeconds,candidateKey:candidateEncodingKey})
+            remainingSeconds:quote.dispatchReservationSeconds,candidateKey:candidateEncodingKey})
           expect(selection).toBe('reselect-probe')
           reselected++
           return selection
@@ -65,7 +79,7 @@ async function runBoundedUnknownEngine(mode:'complete'|'local-expiry'|'parent-ca
       observed.push(point)
       if(point===saver){
         expect(decision?.boundedUnknownTiming?.protectedAction).toMatchObject({kind:'probe',candidateKey:candidateEncodingKey(high),
-          costSeconds:expect.any(Number),qualityGainPerSecond:expect.any(Array)})
+          costSeconds:expect.any(Number),dispatchReservationSeconds:expect.any(Number),qualityGainPerSecond:expect.any(Array)})
         expect(decision?.unresolvedObservationAllowanceMs).toBeGreaterThan(0)
         expect(localTimeout).toBeDefined();localTimeouts.push(localTimeout!)
         if(mode==='local-expiry')await new Promise<never>((_,reject)=>localTimeout!.addEventListener('abort',()=>reject(localTimeout!.reason),{once:true}))
@@ -343,6 +357,40 @@ describe('OptimStream search catalogue', () => {
     expect(run.observed[0]).toEqual(run.saver)
     expect(run.observed).toContainEqual(run.high)
     expect(run.observed.filter(point=>candidateEncodingKey(point)===candidateEncodingKey(run.saver))).toHaveLength(1)
+    expect(run.localTimeouts).toHaveLength(1)
+    expect(run.error).toBeUndefined()
+  })
+  it('protects the independently qualified upper timing reserve before an unresolved probe',async()=>{
+    const {qualifyTuningTimingEnvelope,tuningQualificationCohortIdentity}=await import('../../../scripts/optimstream-adaptive-calibration.mjs')
+    const hash=(n:number)=>n.toString(16).padStart(64,'0')
+    const training=[hash(1),hash(2)],calibration=Array.from({length:19},(_,i)=>hash(i+3)),validation=[hash(22)]
+    const currentSourceKey=hash(95),compatibilityIdentity=hash(90),timingEvidenceScope=hash(97)
+    const groups=Object.fromEntries([...training,...calibration,...validation,currentSourceKey].map((key,i)=>[key,`declared-group-${i}`]))
+    const predictionClass='bracket-supported',maximumCqBracketDistance=0
+    const cohort={state:'collecting',planId:1,plan:{policyScope:hash(92),scope:hash(93),training,calibration,validation,
+      independentTitleGroups:groups,priorEvidence:{sourceKeys:[],fingerprint:hash(92)},independenceEvidenceIdentity:hash(94),
+      timingPolicies:[{compatibilityIdentity,predictionClass,maximumCqBracketDistance}]}}
+    const cohortIdentity=tuningQualificationCohortIdentity(cohort)
+    // Ordered dispatch and newly observed physical settlement pairs are passed
+    // to the real independent-group calibrator; no fabricated support result.
+    const events=[...calibration,...validation].map((source,index)=>{
+      const expectedIncrementalMs=1000,actualPhysicalElapsedMs=2000
+      const dispatch={identity:hash(100+index),sourceKey:source,scope:hash(96+index),cohortIdentity,
+        timingQualification:{availability:'available',compatibilityIdentity,predictionClass,cqBracketDistance:0}}
+      const pricedSlot={scope:hash(91),slot:index,expectedIncrementalMs}
+      const settlement={identity:hash(200+index),newlyObserved:true,actualPhysicalElapsedMs,timingCompatibility:compatibilityIdentity}
+      return {kind:'matched-window-timing',residual:{dispatch,pricedSlot,settlement,
+        actualOverPredictedLogRatio:Math.log(actualPhysicalElapsedMs/expectedIncrementalMs)}}
+    })
+    const qualified=qualifyTuningTimingEnvelope({timingEvidence:{timingScope:timingEvidenceScope,excludedSource:currentSourceKey,events,completeMatchedEvidence:false},
+      cohort,currentSourceKey,compatibilityIdentity,timingEvidenceScope,predictionClass,maximumCqBracketDistance,alpha:.05})
+    expect(qualified.status).toBe('available')
+    expect(qualified.multiplier).toBe(2)
+    const run=await runBoundedUnknownEngine('complete',25000,{upperMultiplier:qualified.multiplier!,
+      verifiedIndependentTitleGroups:qualified.calibrationGroups!,supportEvidenceIdentity:qualified.supportEvidenceIdentity!})
+    expect(run.sawBoundedDecision).toBe(true)
+    expect(run.observed[0]).toEqual(run.saver)
+    expect(run.observed).toContainEqual(run.high)
     expect(run.localTimeouts).toHaveLength(1)
     expect(run.error).toBeUndefined()
   })

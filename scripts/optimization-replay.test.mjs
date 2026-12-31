@@ -3687,7 +3687,7 @@ test('coordinator preserves the original priced probe and dispatches the canonic
   const nominated={encoder:'nvenc_h265',preset:'p2',quality:19}
   const protectedRow={encoder:'nvenc_h265',preset:'p2',quality:20}
   const decision={point:nominated,reason:'objective-no-time-fit',boundedUnknownTiming:{
-    protectedAction:{kind:'probe',candidateKey:key(protectedRow),costSeconds:1.2,gainPerSecond:.4}},
+    protectedAction:{kind:'probe',candidateKey:key(protectedRow),costSeconds:1.2,dispatchReservationSeconds:2.4,gainPerSecond:.4}},
     unresolvedObservationAllowanceMs:900,
     recommendationPhase:{phase:'recommendation-search'}}
   const quote=decision.boundedUnknownTiming.protectedAction
@@ -3702,7 +3702,9 @@ test('coordinator preserves the original priced probe and dispatches the canonic
   assert.equal(selectBoundedUnknownTimingAction({decision,probeNomination:{points:[nominated]},
     refinements:[],remainingSeconds:1.1,candidateKey:key}),undefined)
   assert.equal(selectBoundedUnknownTimingAction({decision,probeNomination:{points:[nominated]},
-    refinements:[],remainingSeconds:1.2,candidateKey:key}),'reselect-probe')
+    refinements:[],remainingSeconds:2.0,candidateKey:key}),undefined)
+  assert.equal(selectBoundedUnknownTimingAction({decision,probeNomination:{points:[nominated]},
+    refinements:[],remainingSeconds:2.4,candidateKey:key}),'reselect-probe')
   const cheaper={kind:'refine',candidateKey:key(protectedRow),costSeconds:.6,gainPerSecond:.8}
   assert.equal(selectBoundedUnknownTimingAction({decision:{...decision,unresolvedObservationAllowanceMs:0},
     probeNomination:{points:[nominated]},refinements:[cheaper],remainingSeconds:1.2,candidateKey:key}),cheaper)

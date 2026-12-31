@@ -1697,6 +1697,68 @@ function retainedBsgRows(prefix:number){
     probeMs,seq
   }))
 }
+it('validates retained BSG channel revisions lazily across restricted and optional forecasts', () => {
+  const allRows=retainedBsgRows(39),early=allRows.slice(0,24)
+  const measuredKeys=new Set(allRows.map(row=>candidateEncodingKey(row.point)))
+  const available:CandidateEncodingParameters[]=Array.from({length:126},(_,i)=>({
+    encoder:'nvenc_av1',gpuId:retainedBsgGpu,preset:'p6',quality:(i+1)/2,measuredBitDepth:10 as const
+  })).filter(point=>!measuredKeys.has(candidateEncodingKey(point)))
+  const [a,b]=available
+  const cold:CandidateEncodingParameters={encoder:'nvenc_h265',gpuId:retainedBsgGpu,preset:'p1',
+    quality:10,measuredBitDepth:10}
+  expect(measuredKeys.has(candidateEncodingKey(cold))).toBe(false)
+  const catalogue=[...allRows.map(row=>row.point),...available,cold]
+  const cache=createOptimStreamPosteriorCache()
+  const run=(rows:typeof allRows,pending:CandidateEncodingParameters[],posteriorCache=cache,
+    basis:'symmetric-filtered'|'primary-reference'='symmetric-filtered')=>{
+    const forecasts:import('@main/services/OptimStreamObjective').OptimStreamAdaptiveForecast[]=[]
+    const decision=solveOptimStreamProbe(catalogue,pending,rows.map(row=>row.point),rows,retainedBsgCap,
+      undefined,false,posteriorCache,[],{history:[],metricModel:'vmaf_v1.0.16_3d0h',
+        recommendationQualityBasis:basis,recommendationAcquisition:true,coverageOnly:true,
+        primaryQualityGate:{vmafMean:95,vmafP5:92},
+        recommendationSource:{sourceRate:retainedBsgSourceRate,retainedRate:retainedBsgSourceRate-retainedBsgCap},
+        economics:{sourceDurationSeconds:245.2,observedResiduals:retainedBsgMiss},
+        collectForecastMarginals:true,onForecast:forecast=>forecasts.push(forecast)})
+    return {decision,forecasts}
+  }
+  const fresh=(rows:typeof allRows,pending:CandidateEncodingParameters[],
+    basis:'symmetric-filtered'|'primary-reference'='symmetric-filtered')=>
+    run(rows,pending,createOptimStreamPosteriorCache(),basis)
+
+  expect(run(early,[a,b])).toEqual(fresh(early,[a,b]))
+  const aKey=candidateEncodingKey(a),bKey=candidateEncodingKey(b)
+  const lane=[...cache.hierarchical.values()].find(value=>value.predictions.has(aKey))!
+  expect(lane.predictions.has(bKey)).toBe(true)
+  const untouched=lane.predictions.get(bKey)!
+  const originalChannels={...untouched.channels},originalRevisions=untouched.revisions
+  expect(run(allRows,[a])).toEqual(fresh(allRows,[a]))
+  // An evidence reveal must not sweep any unvisited coordinate.
+  expect(lane.predictions.get(bKey)).toBe(untouched)
+  expect(untouched.channels).toEqual(originalChannels)
+  expect(untouched.revisions).toBe(originalRevisions)
+  expect(lane.revisions).not.toBe(originalRevisions)
+  expect(run(allRows,[b])).toEqual(fresh(allRows,[b]))
+  expect(untouched.revisions).toBe(lane.revisions)
+  const disabled=run(allRows,[b],cache,'primary-reference')
+  expect(disabled).toEqual(fresh(allRows,[b],'primary-reference'))
+  expect(disabled.forecasts[0]?.jointMarginals?.primaryMean).toBeUndefined()
+  expect(disabled.forecasts[0]?.jointMarginals?.primaryP5).toBeUndefined()
+  expect(run(allRows,[b])).toEqual(fresh(allRows,[b]))
+
+  const coldRows=allRows.slice(0,1),observedRows=allRows.slice(0,4)
+  expect(run(coldRows,[cold])).toEqual(fresh(coldRows,[cold]))
+  const coldLane=[...cache.hierarchical.values()].find(value=>value.cold&&value.predictions.size>0)!
+  const unavailable=[...coldLane.predictions.values()][0]
+  expect(Object.hasOwn(unavailable.channels,'cost')).toBe(true)
+  expect(unavailable.channels.cost).toBeUndefined()
+  expect(run(coldRows,[cold])).toEqual(fresh(coldRows,[cold]))
+  expect([...coldLane.predictions.values()][0]).toBe(unavailable)
+  expect(run(observedRows,[cold])).toEqual(fresh(observedRows,[cold]))
+  expect(coldLane.cold).toBe(false)
+  expect(coldLane.predictions.has(candidateEncodingKey(cold))).toBe(true)
+  expect([...coldLane.predictions.values()]).not.toContain(unavailable)
+})
+
 it('keeps retained BSG optimistic coverage misses out of first-admission probability', () => {
   // First 24 actual chronological panels before the observed p6 CQ12
   // over-size dispatch and reconstructed controlled prequential miss.
@@ -2423,7 +2485,7 @@ it('reuses forecast membership while preserving complete and deferred census rec
     const {objectiveTiming,...semantic}=receipt!
     return {selected,semantic,identities,visited:objectiveTiming!.candidatesVisited}
   }
-  for(const [partial,restricted,expectedKeyReads] of [[false,false,12],[true,false,10],[true,true,9]] as const){
+  for(const [partial,restricted,expectedKeyReads] of [[false,false,12],[true,false,10],[true,true,8]] as const){
     const normal=run(partial,restricted,false), counted=run(partial,restricted,true)
     expect(counted.selected).toEqual(normal.selected)
     expect(counted.semantic).toEqual(normal.semantic)
@@ -2432,6 +2494,42 @@ it('reuses forecast membership while preserving complete and deferred census rec
   }
   // Even equal cardinality must not certify a domain containing a different key.
   expect(run(false,false,false,true).semantic.recommendationStability?.fullDomain).toBe(false)
+})
+
+
+it('reuses measured catalogue ordinals for exact duplicate, bound and unsupported forecasts', async () => {
+  const anchor=point('a',20), bounded=point('a',21), eligible=point('a',22)
+  const duplicate={...eligible}, excluded=point('b',23), unsupported=point('c',24)
+  const unsupportedKeys=new Set([candidateEncodingKey(unsupported)])
+  let unsupportedIdentityReads=0
+  const unsupportedPreset=unsupported.preset
+  Object.defineProperty(unsupported,'preset',{enumerable:true,get(){
+    if(new Error().stack?.includes('candidateEncodingKey'))unsupportedIdentityReads++
+    return unsupportedPreset
+  }})
+  const catalogue=[anchor,bounded,eligible,duplicate,excluded,unsupported]
+  const attempted=new Set([candidateEncodingKey(anchor),candidateEncodingKey(bounded)])
+  const rows=[measured(anchor,{outputBytes:75,vmafMean:96,vmafP5:93})]
+  const bounds=[{...bounded,prefixOutputBytes:101,plannedSampleDurationSeconds:1}]
+  const candidateKeys=new Set([candidateEncodingKey(eligible)])
+  type Forecast=import('@main/services/OptimStreamObjective').OptimStreamAdaptiveForecast
+  const issued:Forecast[]=[], direct:Forecast[]=[]
+  const probeWallMs=new Map([[candidateEncodingKey(anchor),1000]])
+  const acquired=await nextOptimStreamProbeAsync(undefined,catalogue,rows,attempted,{
+    maximumOutputBytesPerSecond:100,probeWallMs,sizeLowerBounds:bounds,
+    candidateKeys,unsupportedKeys,feasibilityPolicy:{history:[],onForecast:value=>issued.push(value)},
+  })
+  // Only the measured census reads an unsupported command identity. The
+  // original whole-catalogue forecast filter read it a second time.
+  expect(unsupportedIdentityReads).toBe(1)
+  const reference=solveOptimStreamProbe(catalogue,[eligible,duplicate],[anchor,bounded],
+    rows.map(point=>({point,probeMs:1000})),100,undefined,false,createOptimStreamPosteriorCache(),bounds,{
+      history:[],unsupportedKeys,onForecast:value=>direct.push(value),
+    })
+  expect(acquired).toEqual(reference?.point)
+  expect(issued).toEqual(direct)
+  // Duplicate command identities retain their original ordinal visits.
+  expect(issued).toHaveLength(3)
 })
 
 
@@ -2682,6 +2780,7 @@ it('ranks first-window nominations by the active phase even with a high anchor',
   expect(protectedAction).toMatchObject({kind:'probe',candidateKey:candidateEncodingKey(unbounded.point!),
     qualityGainPerSecond:unbounded.result?.prediction?.qualityDiscoveryAcquisition?.qualityGainPerSecond})
   expect(protectedAction?.costSeconds).toBeCloseTo(10,4)
+  expect(protectedAction?.dispatchReservationSeconds).toBe(protectedAction?.costSeconds)
   const reversed=run(true,60000,[high,saver],[{...windows[1],upperP5:98}],true)
   expect(reversed.point).toEqual(mixed.point)
   expect(reversed.result?.boundedUnknownTiming?.protectedAction).toEqual(protectedAction)

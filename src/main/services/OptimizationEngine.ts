@@ -549,7 +549,7 @@ export function createOptimizationEngine(deadline: number | (() => number), solv
               probeWallMs, warmStarts, stratifiedExploration: options.stratifiedExploration,
               sizeLowerBounds: options.sizeLowerBounds, feasibilityPolicy, onDecision: decision => {
                 const bounded=decision.boundedUnknownTiming
-                const protectedCostMs=bounded ? bounded.protectedAction.costSeconds*1000 : undefined
+                const protectedCostMs=bounded ? bounded.protectedAction.dispatchReservationSeconds*1000 : undefined
                 const allowanceRemaining=currentDeadline()-performance.now()
                 const unresolvedObservationAllowanceMs=!boundedUnknownObservationAttempted&&protectedCostMs!==undefined&&Number.isFinite(allowanceRemaining)&&
                   allowanceRemaining>protectedCostMs
@@ -645,10 +645,10 @@ export function createOptimizationEngine(deadline: number | (() => number), solv
             options.onDispatchBlocked?.(point, block, remainingMs, estimate)
             return
           }
-          const boundedUnknown=(receipt?.decision as {boundedUnknownTiming?:{protectedAction:{kind:'probe';candidateKey:string;costSeconds:number}}}|undefined)?.boundedUnknownTiming
+          const boundedUnknown=receipt?.decision?.boundedUnknownTiming
           const selectedAllowance=(receipt?.decision as {unresolvedObservationAllowanceMs?:number}|undefined)?.unresolvedObservationAllowanceMs
           const protectedAction=boundedUnknown?.protectedAction
-          const protectedCostMs=protectedAction?protectedAction.costSeconds*1000:undefined
+          const protectedCostMs=protectedAction?protectedAction.dispatchReservationSeconds*1000:undefined
           const protectedExists=Boolean(protectedAction?.kind==='probe'&&protectedAction.candidateKey!==candidateEncodingKey(point)&&
             Number.isFinite(protectedCostMs)&&protectedCostMs!>0&&
             catalogue.some(candidate=>candidateEncodingKey(candidate)===protectedAction.candidateKey))

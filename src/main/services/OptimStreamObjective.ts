@@ -26,6 +26,45 @@ export type OptimStreamSizeLowerBound = OptimStreamUnweightedSizeLowerBound | Op
 
 export type OptimStreamCatalogueQualityRange = ReadonlyMap<string, readonly [number, number]>
 
+/** Invocation-local membership from the existing immutable catalogue census.
+ * Ordinals retain enumeration order (including duplicate command identities);
+ * distinct pending counts preserve the legacy encoding-key set cardinality. */
+const CatalogueMembership = { Pending: 1, Unresolved: 2 } as const
+export type OptimStreamCatalogueCensus = {
+  catalogue: readonly CandidateEncodingParameters[]
+  membership: Uint8Array
+  pendingIdentityCount: number
+  pendingHardwareIdentityCount: number
+  unresolvedCount: number
+  resolvedTrajectory: boolean
+}
+
+/** Share the invocation-local census owner between measured policy and direct
+ * objective calls. Keys are kept only for distinct pending identity counts
+ * and released once compact ordinal membership is frozen. */
+export function createOptimStreamCatalogueCensus(catalogue: readonly CandidateEncodingParameters[]) {
+  const membership = new Uint8Array(catalogue.length)
+  const pendingIdentities = new Set<string>()
+  let pendingHardwareIdentityCount = 0, unresolvedCount = 0
+  return {
+    includePending(point: CandidateEncodingParameters, key: string) {
+      if (pendingIdentities.has(key)) return
+      pendingIdentities.add(key)
+      if (point.gpuId !== undefined) pendingHardwareIdentityCount++
+    },
+    hasPending: (key: string) => pendingIdentities.has(key),
+    mark(ordinal: number, pending: boolean, unresolved: boolean) {
+      membership[ordinal] = (pending ? CatalogueMembership.Pending : 0) | (unresolved ? CatalogueMembership.Unresolved : 0)
+      if (unresolved) unresolvedCount++
+    },
+    finish(resolvedTrajectory: boolean): OptimStreamCatalogueCensus {
+      const pendingIdentityCount = pendingIdentities.size
+      pendingIdentities.clear()
+      return { catalogue, membership, pendingIdentityCount, pendingHardwareIdentityCount, unresolvedCount, resolvedTrajectory }
+    },
+  }
+}
+
 /** Add one immutable catalogue coordinate to its encoder's normalization range. */
 export function includeOptimStreamCatalogueQualityRange(
   ranges: Map<string, [number, number]>, point: CandidateEncodingParameters,
@@ -512,8 +551,10 @@ type HierarchicalFit = Pick<RawHierarchicalFit, 'predict' | 'posteriorCovariance
 }
 type HierarchicalLaneCache = {
   signatures: Record<keyof HierarchicalChannels, string>
+  revisions: Readonly<Record<keyof HierarchicalChannels, number>>
   cold: boolean
-  predictions: Map<string | number, { numeric: number; channels: Partial<HierarchicalChannels> }>
+  predictions: Map<string | number, { numeric: number; channels: Partial<HierarchicalChannels>;
+    revisions: HierarchicalLaneCache['revisions'] }>
   fits?: Partial<Record<keyof HierarchicalChannels, HierarchicalFit | undefined>>
 }
 type TransferKernel = { shared: number; bandwidth: number; contentScales?: number[]; contentBandwidth?: number }
@@ -792,7 +833,7 @@ function tracePhysicalTiming(point:CandidateEncodingParameters,bracket:readonly 
 type HierarchicalPrediction = { point: CandidateEncodingParameters; gainPerSecond?: number; terminalAcquisitionBound?: TerminalAcquisitionBound;
   timingTrace?: OptimStreamTimingTrace;
   completionProbability?: number; expectedProbeMs?: number; prediction?: OptimStreamProbePrediction;
-  boundedUnknownTiming?: { protectedAction: { kind: 'probe'; candidateKey: string; costSeconds: number; gainPerSecond?: number;
+  boundedUnknownTiming?: { protectedAction: { kind: 'probe'; candidateKey: string; costSeconds: number; dispatchReservationSeconds: number; gainPerSecond?: number;
     logGainPerSecond?: number; qualityGainPerSecond?: QualityAnchorValue } }
   coverageBootstrap?: true;
   coldUnpricedAlternativeCount?: 2;
@@ -895,8 +936,9 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
   coordinate: (point: CandidateEncodingParameters, sourceReferenceRate?: number) => Coordinate, numericCoordinate: (point: CandidateEncodingParameters) => number,
   history: readonly OptimStreamTransferObservation[],
   cap: number, budget: OptimStreamTimeBudget | undefined, cache: OptimStreamPosteriorCache,
-  forecastPoints: readonly CandidateEncodingParameters[], policy: OptimStreamFeasibilityPolicy,
-  resolvedTrajectory: boolean, decisionDeadline: number): Generator<void, HierarchicalPrediction | undefined> {
+  policy: OptimStreamFeasibilityPolicy, resolvedTrajectory: boolean, decisionDeadline: number,
+  catalogueCensus: OptimStreamCatalogueCensus, fullForecastDomain: boolean,
+  hardwareOnly: boolean): Generator<void, HierarchicalPrediction | undefined> {
   const objectiveStartedAt = performance.now()
   if (policy.jointPayoffIntegration?.mode === 'acquisition' && policy.jointPayoffIntegration.method !== 'monte-carlo')
     throw new Error('Joint-payoff acquisition mode requires explicit Monte Carlo integration')
@@ -1055,11 +1097,11 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
   if (includeBanding) channelNames.push('banding')
   if (encodingEffort) channelNames.push('encode')
   if (separatePrimary) channelNames.push('primaryMean','primaryP5')
-  const candidateKeys = new Set<string>()
-  for (const candidate of candidates) candidateKeys.add(candidateEncodingKey(candidate))
-  // Reuse membership during the forecast census; equal cardinality alone does
-  // not prove that the candidate domain contains every forecast coordinate.
-  let fullProbeDomain = candidateKeys.size === forecastPoints.length
+  const candidateIdentityCount = hardwareOnly ? catalogueCensus.pendingHardwareIdentityCount : catalogueCensus.pendingIdentityCount
+  const forecastCount = fullForecastDomain ? catalogueCensus.unresolvedCount : candidates.length
+  // Equal cardinality alone does not prove that the candidate domain
+  // contains every forecast coordinate (including duplicate commands).
+  let fullProbeDomain = candidateIdentityCount === forecastCount
   const measuredCoordinates = measured.map(row => coordinate(row.point))
   const forecasts: OptimStreamAdaptiveForecast[] = []
   let economicForecastCount = 0
@@ -1413,38 +1455,47 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
   // restricted nomination or repair that blocker on this frozen posterior.
   // When no blocker was found, still evaluate the entire forecast domain.
   const deferRestricted=policy.deferRestrictedForecasts&&policy.recommendationAcquisition&&
-    !policy.calibration&&!policy.onForecast&&forecastPoints.length>candidateKeys.size
+    !policy.calibration&&!policy.onForecast&&forecastCount>candidateIdentityCount
   let deferredForecasts=0
   // Each branch assigns the encoding key before yielding its point; the sole
   // consumer reads it before advancing this generator, without per-point tuples.
   let forecastEncodingKey!: string
+  let forecastEligible = false
   const nominationForecasts=function*(){
-    if(!deferRestricted){
-      for(const point of forecastPoints){
+    if(!fullForecastDomain){
+      // The non-census proposal domain already consists only of eligible
+      // pending candidates, including direct callers' explicit coordinates.
+      for(const point of candidates){
+        forecastEligible=true
         forecastEncodingKey=candidateEncodingKey(point)
         yield point
       }
       return
     }
-    const excluded: CandidateEncodingParameters[]=[]
-    for(const point of forecastPoints){
-      const encodingKey=candidateEncodingKey(point)
-      if(candidateKeys.has(encodingKey)){
-        forecastEncodingKey=encodingKey
+    const {catalogue,membership}=catalogueCensus
+    const ordinals=function*(eligiblePass?:boolean){
+      for(let ordinal=0;ordinal<catalogue.length;ordinal++){
+        const flags=membership[ordinal]
+        if(!(flags & CatalogueMembership.Unresolved))continue
+        const point=catalogue[ordinal]
+        const eligible=Boolean(flags & CatalogueMembership.Pending) && (!hardwareOnly || point.gpuId!==undefined)
+        if(eligiblePass!==undefined && eligible!==eligiblePass)continue
+        forecastEligible=eligible
+        forecastEncodingKey=candidateEncodingKey(point)
         yield point
-      } else excluded.push(point)
+      }
     }
-    if(qualityBlockers>0)deferredForecasts=excluded.length
-    else for(const point of excluded){
-      forecastEncodingKey=candidateEncodingKey(point)
-      yield point
-    }
+    if(!deferRestricted){yield* ordinals();return}
+    let visitedEligible=0
+    for(const point of ordinals(true)){visitedEligible++;yield point}
+    if(qualityBlockers>0)deferredForecasts=forecastCount-visitedEligible
+    else yield* ordinals(false)
   }
   for (const candidate of nominationForecasts()) {
     yield
     candidatesVisited++
     const key = conditionalModelLaneKey(candidate), encodingKey = forecastEncodingKey
-    const eligible = candidateKeys.has(encodingKey)
+    const eligible = forecastEligible
     fullProbeDomain &&= eligible
     const sampleSeconds = policy.tuningWindowCosts?.remainingSeconds(encodingKey) ?? meanSampleSeconds
     const numeric = numericCoordinate(candidate)
@@ -1467,24 +1518,29 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
         cost: signature(g.time), mean: signature(g.mean, priors.mean), banding: signature(g.banding), encode: signature(g.encode, effortPrior),
         primaryMean:signature(g.primaryMean,priors.primaryMean),primaryP5:signature(g.primaryP5,priors.primaryP5) }
       const previous = cache.hierarchical.get(key)
+      const allChannels = Object.keys(signatures) as (keyof HierarchicalChannels)[]
       if (previous) {
-        const changed = channelNames.filter(channel => previous.signatures[channel] !== signatures[channel])
-        if (previous.cold !== cold || changed.length === channelNames.length) previous.predictions.clear()
-        else if (changed.length) {
-          for (const prediction of previous.predictions.values()) {
-            for (const channel of changed) delete prediction.channels[channel]
+        // The existing fit signatures define the sole model revision identity,
+        // including channels not requested by this strategy. A compact shared
+        // snapshot lets each visited coordinate invalidate lazily rather than
+        // sweeping all previously forecast coordinates on every reveal.
+        const changed = allChannels.filter(channel => previous.signatures[channel] !== signatures[channel])
+        if (changed.length) {
+          const revisions = { ...previous.revisions }
+          for (const channel of changed) {
+            revisions[channel]++
+            if (previous.fits) delete previous.fits[channel]
           }
+          previous.revisions = revisions
         }
-        if (previous.fits) {
-          // Invalidate the optional fifth channel even if a four-axis
-          // strategy temporarily uses this cache between Hybrid decisions.
-          for (const channel of Object.keys(previous.fits) as (keyof HierarchicalChannels)[])
-            if (previous.signatures[channel] !== signatures[channel]) delete previous.fits[channel]
-        }
+        // Numeric-key cold predictions cannot cross a change of key domain.
+        if (previous.cold !== cold) previous.predictions.clear()
         previous.signatures = signatures
         previous.cold = cold
       }
-      cached = previous ?? { signatures, cold, predictions: new Map() }
+      cached = previous ?? { signatures, cold,
+        revisions: Object.fromEntries(allChannels.map(channel => [channel, 0])) as Record<keyof HierarchicalChannels, number>,
+        predictions: new Map() }
       cache.hierarchical.set(key, cached)
       laneCache.set(key, cached)
     }
@@ -1497,8 +1553,13 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
     const predictionKey = coldNumeric ? numeric : encodingKey
     const cachedPrediction = cached.predictions.get(predictionKey)
     const prediction = cachedPrediction && cachedPrediction.numeric === numeric
-      ? cachedPrediction : { numeric, channels: {} }
+      ? cachedPrediction : { numeric, channels: {}, revisions: cached.revisions }
     const channels = prediction.channels
+    if (prediction.revisions !== cached.revisions) {
+      for (const channel of Object.keys(channels) as (keyof HierarchicalChannels)[])
+        if (prediction.revisions[channel] !== cached.revisions[channel]) delete channels[channel]
+      prediction.revisions = cached.revisions
+    }
     let missing: (keyof HierarchicalChannels)[] | undefined
     for (const channel of channelNames) if (!Object.hasOwn(channels, channel)) (missing ??= []).push(channel)
     cachedChannels += channelNames.length - (missing?.length ?? 0)
@@ -1514,7 +1575,13 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
       cached.predictions.set(predictionKey, prediction)
       predictionMs += performance.now() - predictStart
     } else cachedPredictions++
-    const { rate, q, mean, banding, encode, primaryMean, primaryP5 } = channels as HierarchicalChannels
+    const { rate, q, mean } = channels as HierarchicalChannels
+    // A still-valid optional cached channel may belong to a different
+    // strategy. Keep it for re-entry but do not expose it while disabled.
+    const banding = includeBanding ? channels.banding : undefined
+    const encode = encodingEffort ? channels.encode : undefined
+    const primaryMean = separatePrimary ? channels.primaryMean : undefined
+    const primaryP5 = separatePrimary ? channels.primaryP5 : undefined
     // An exact family belongs to one conditional lane. No observed strict
     // timing in that lane means no family bracket, without serializing its key.
     const laneTiming = policy.tuningWindowCosts ? timingSupport.get(key) : undefined
@@ -2075,7 +2142,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
     best = { ...proposal(), ...(hasIncumbent && probeSeconds !== undefined ? { gainPerSecond: Math.exp(logGain) } : {}) }
   }
   if (policy.calibration && calibrationEligible && !filtered && hasIncumbent &&
-    forecasts.length === forecastPoints.length) {
+    forecasts.length === forecastCount) {
     const gap = calibratedAdaptiveParetoGap(measuredFrontier.map(row => ({ quality: row.x, savings: row.y })), forecasts, policy.calibration.residual)
     if (gap !== undefined) {
       policy.onConvergenceBound?.(gap)
@@ -2296,7 +2363,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
           basis: explicitRefinement ? 'explicit-replay' : 'probe-cost-relative' } } : {}) }
     }
     const completeForecast = resolvedTrajectory && evidence.length > 0 && !unknownCost && !missingEncodeEffortObservations &&
-      economicForecastCount === forecastPoints.length && globalBest !== undefined
+      economicForecastCount === forecastCount && globalBest !== undefined
     // With fixed forecast costs, even perfect subsequent information cannot
     // add more than the remaining utility after the first measurement. The
     // shared optional-continuation bound uses the maximum affordable first
@@ -2335,7 +2402,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
       bytesPerComputeSecond: economicValue,
       valuationBasis: economic.bytesPerComputeSecond === undefined ? 'observed-opportunity-cost' : 'configured',
       observedForecasts: economic.observedForecasts, observedResiduals: economic.observedResiduals,
-      forecastCoverage: { resolvedTrajectory, priced: economicForecastCount, total: forecastPoints.length },
+      forecastCoverage: { resolvedTrajectory, priced: economicForecastCount, total: forecastCount },
       boundedContinuation,
       maximumQualityUpper, maximumQualityCoordinate, maximumQualityForecast,
       qualityBlockingCount, qualityBlockingCoordinate, qualityBlockingBounds,
@@ -2367,7 +2434,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
     // quality discovery. Restricted seeding never establishes global coverage.
     const missingMeasuredQuality = recommendationEvidence.filter(point =>
       (point.stratifiedPanelEvidence!==undefined || recommendationVideoRate(point) < cap) && !recommendationQuality(point, recommendationBasis)).length
-    const full = resolvedTrajectory && !policy.coverageOnly && missingMeasuredQuality === 0 && qualityForecasts === forecastPoints.length
+    const full = resolvedTrajectory && !policy.coverageOnly && missingMeasuredQuality === 0 && qualityForecasts === forecastCount
     const covered = Boolean(jointQuality && decisionRecommendationPoints.length && full && qualityBlockers === 0)
     const terminalActive = terminalContract
     const recommendationPhaseEligible = Boolean(highTierAnchor &&
@@ -2439,11 +2506,13 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
       unresolvedPrediction&&unresolvedPrediction.expectedProbeMs===undefined&&unresolvedPrediction.point
         ?{kind:'unresolved-timing' as const,candidateKey:candidateEncodingKey(unresolvedPrediction.point)}:undefined
     if(pendingChoice||nondominated.length||pricedNomination&&unresolvedTiming){
-      type ColdAction = BoundaryNomination | {kind:'coverage-probe'|'probe';candidateKey?:string;costSeconds?:number;gainPerSecond?:number;logGainPerSecond?:number;qualityGainPerSecond?:QualityAnchorValue}
+      type ColdAction = BoundaryNomination | {kind:'coverage-probe'|'probe';candidateKey?:string;costSeconds?:number;dispatchReservationSeconds?:number;gainPerSecond?:number;logGainPerSecond?:number;qualityGainPerSecond?:QualityAnchorValue}
       const coverage:ColdAction|undefined=pendingChoice?.expectedProbeMs!==undefined
         ?{kind:'coverage-probe',costSeconds:pendingChoice.expectedProbeMs/1000}:undefined
       const priced:ColdAction|undefined=chosen&&pricedNomination&&Number.isFinite(chosen.expectedProbeMs)&&chosen.expectedProbeMs!>0
-        ?{kind:'probe',candidateKey:candidateEncodingKey(chosen.point),costSeconds:chosen.expectedProbeMs!/1000,gainPerSecond:chosen.gainPerSecond,
+        ?{kind:'probe',candidateKey:candidateEncodingKey(chosen.point),costSeconds:chosen.expectedProbeMs!/1000,
+          dispatchReservationSeconds:(chosen.prediction?.probeWallMs??chosen.expectedProbeMs!)/1000*(chosen.timingTrace?.qualifiedSupport?.upperMultiplier??1),
+          gainPerSecond:chosen.gainPerSecond,
           ...(terminalQualityPhase&&chosenQualityRate?{qualityGainPerSecond:chosenQualityRate}:{})}:undefined
       const ordinary=priced??(firstAdmissibleDiscovery&&chosen&&Number.isFinite(chosen.expectedProbeMs)&&chosen.expectedProbeMs!>0
         ?{kind:'probe' as const,candidateKey:candidateEncodingKey(chosen.point),costSeconds:chosen.expectedProbeMs!/1000}:undefined)
@@ -2490,7 +2559,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
       ...(measuredSubsetGap===undefined ? {} : { measuredSubsetGap }),
       ...(measuredSubsetGap===undefined ? {} : { posteriorRegretUpper: measuredSubsetGap }),
       posteriorRegretScope: measuredSubsetGap === undefined ? 'unavailable' as const : 'measured-subset' as const,
-      unresolvedCandidates: Math.max(0, forecastPoints.length-candidateKeys.size),
+      unresolvedCandidates: Math.max(0, forecastCount-candidateIdentityCount),
       qualityBlockers,
       fullDomain: fullProbeDomain,
       jointOutcomeModel: {
@@ -2521,8 +2590,8 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
       qualityCompletion,
       ...(firstAdmissibleDiscovery?{firstAdmissibleDiscovery:firstAdmissionPricing}:{}),
       ...(selectedBoundary?{boundaryCoverage:selectedBoundary}:{}),
-      forecasts: qualityForecasts, blocking: qualityBlockers, total: forecastPoints.length, missingMeasuredQuality,
-      probePricing: { priced: pricedRecommendationForecasts, total: forecastPoints.length,
+      forecasts: qualityForecasts, blocking: qualityBlockers, total: forecastCount, missingMeasuredQuality,
+      probePricing: { priced: pricedRecommendationForecasts, total: forecastCount,
         ...(Number.isFinite(minimumRecommendationProbeSeconds)?{minimumCostSeconds:minimumRecommendationProbeSeconds}:{}),
         ...(policy.concurrentAcquisition ? { devices: [...concurrentDevicePrices.values()] } : {}) },
       optimalityCertified: false,
@@ -2650,6 +2719,7 @@ export function* optimStreamObjectiveSteps(
   sizeLowerBounds: readonly OptimStreamSizeLowerBound[] = [],
   feasibilityPolicy?: OptimStreamFeasibilityPolicy,
   catalogueQualityRange?: OptimStreamCatalogueQualityRange,
+  catalogueCensus?: OptimStreamCatalogueCensus,
 ): Generator<void, HierarchicalPrediction | undefined> {
   // Exhausting new coordinates does not exhaust the joint action domain.
   // The coordinator still needs the frozen measured utility and coverage.
@@ -2665,9 +2735,10 @@ export function* optimStreamObjectiveSteps(
     feasibilityPolicy.recommendationTier !== undefined
   const hasHardwareQualityAnchor = measured.some(row => row.point.gpuId !== undefined &&
     isComparableOptimStreamObservation(row.point) && feasibilityPolicy?.recommendationTier?.(row.point) === 'high')
-  const candidates = hardwareQualityDiscovery && hardwareDiscoveryPending && !hasHardwareQualityAnchor
-    ? pending.filter(point => point.gpuId !== undefined)
-    : pending
+  const hardwareOnly = hardwareQualityDiscovery && hardwareDiscoveryPending && !hasHardwareQualityAnchor
+  const candidates = hardwareOnly ? pending.filter(point => point.gpuId !== undefined) : pending
+  if (catalogueCensus && (catalogueCensus.catalogue !== catalogue || catalogueCensus.membership.length !== catalogue.length))
+    throw new Error('OptimStream catalogue census belongs to another enumeration')
   let range: OptimStreamCatalogueQualityRange
   if (catalogueQualityRange !== undefined) range = catalogueQualityRange
   else {
@@ -2694,19 +2765,32 @@ export function* optimStreamObjectiveSteps(
     const history = feasibilityPolicy.history.filter(row => range.has(row.point.encoder) &&
       Number.isFinite(row.rateRatio) && row.rateRatio > 0 && Number.isFinite(row.sourceRateRatio) && row.sourceRateRatio > 0)
     const bounds = sizeLowerBounds.filter(row => range.has(row.encoder) && optimStreamSizeLowerBoundRate(row) !== undefined)
-    const resolved = new Set(feasibilityPolicy.resolvedCoordinateKeys ?? measured.map(row => candidateEncodingKey(row.point)))
-    for (const row of bounds) if(optimStreamSizeLowerBoundExceedsCap(row, byteRateCap)) resolved.add(candidateEncodingKey(row))
-    const forecastPoints = !feasibilityPolicy.coverageOnly && (feasibilityPolicy.calibration || feasibilityPolicy.onForecast || feasibilityPolicy.economics)
-      ? catalogue.filter(point => {
+    const fullForecastDomain = !feasibilityPolicy.coverageOnly && Boolean(feasibilityPolicy.calibration || feasibilityPolicy.onForecast || feasibilityPolicy.economics)
+    // Direct objective/replay callers derive membership once through the same
+    // census owner; production already supplied it. No second forecast filter
+    // or key-set reconstruction is needed by hierarchical acquisition.
+    if (!catalogueCensus) {
+      const census = createOptimStreamCatalogueCensus(catalogue)
+      for (const point of pending) {
+        yield
+        census.includePending(point, candidateEncodingKey(point))
+      }
+      const resolved = new Set(feasibilityPolicy.resolvedCoordinateKeys ?? measured.map(row => candidateEncodingKey(row.point)))
+      for (const row of bounds) if (optimStreamSizeLowerBoundExceedsCap(row, byteRateCap)) resolved.add(candidateEncodingKey(row))
+      if (fullForecastDomain) for (let ordinal=0;ordinal<catalogue.length;ordinal++) {
+        yield
+        const key = candidateEncodingKey(catalogue[ordinal])
+        census.mark(ordinal, census.hasPending(key), !resolved.has(key) && !feasibilityPolicy.unsupportedKeys?.has(key))
+      }
+      catalogueCensus = census.finish(attempted.every(point => {
         const key = candidateEncodingKey(point)
-        return !resolved.has(key) && !feasibilityPolicy.unsupportedKeys?.has(key)
-      }) : candidates
-    // Resolve trajectory completeness independently of the operational time
-    // budget. The objective separately gates calibrated and economic stopping.
-    const resolvedTrajectory = !feasibilityPolicy.coverageOnly && attempted.every(point =>
-      resolved.has(candidateEncodingKey(point)) || feasibilityPolicy.unsupportedKeys?.has(candidateEncodingKey(point)))
+        return resolved.has(key) || Boolean(feasibilityPolicy.unsupportedKeys?.has(key))
+      }))
+    }
+    // Trajectory completeness is independent of the operational time budget.
+    const resolvedTrajectory = !feasibilityPolicy.coverageOnly && catalogueCensus.resolvedTrajectory
     return yield* hierarchicalObjectiveSteps(candidates, measured, bounds, coordinate, numericCoordinate, history, byteRateCap, budget,
-      posteriorCache, forecastPoints, feasibilityPolicy, resolvedTrajectory, decisionDeadline)
+      posteriorCache, feasibilityPolicy, resolvedTrajectory, decisionDeadline, catalogueCensus, fullForecastDomain, hardwareOnly)
   }
   const explored = attempted.map(point => coordinate(point))
   // A censored prefix proves only that the eventual sampled rate exceeds
