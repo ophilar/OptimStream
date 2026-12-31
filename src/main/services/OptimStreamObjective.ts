@@ -484,8 +484,12 @@ function squaredDistance(a: Coordinate, b: Coordinate): number {
   let changedControls = 0
   // Equal interned definitions have exactly zero symmetric difference.
   if (a.controls !== b.controls) {
-    for (const control of a.controls) if (!b.controls.has(control)) changedControls++
-    for (const control of b.controls) if (!a.controls.has(control)) changedControls++
+    // |A △ B| = |A| + |B| - 2|A ∩ B|. Visit only the smaller set.
+    const aIsSmaller = a.controls.size <= b.controls.size
+    const smaller = aIsSmaller ? a.controls : b.controls
+    const larger = aIsSmaller ? b.controls : a.controls
+    changedControls = smaller.size + larger.size
+    for (const control of smaller) if (larger.has(control)) changedControls -= 2
   }
   let changedCategories = 0
   for (let i = 0; i < a.categorical.length; i++) changedCategories += Number(a.categorical[i] !== b.categorical[i])

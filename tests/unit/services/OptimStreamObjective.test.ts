@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { gaussianAxisIntegral } from '@fluxcommon/optimization'
+import { gaussianAxisIntegral, createCovarianceFactor } from '@fluxcommon/optimization'
 import * as recommendations from '@main/services/OptimStreamRecommendationSet.mjs'
 import { nextOptimStreamProbeAsync, candidateEncodingKey, candidateDeviceKey, candidateFamilyKey, isComparableOptimStreamObservation, sameOptimizationMetricContract, countResolvedOptimizationCoordinates, createOptimStreamRecommendationAdmission, optimStreamRecommendationTier } from '@main/services/MeasuredOptimizationPolicy'
 import { createOptimStreamCoordinateControlCache, optimStreamObjectiveSteps, solveOptimStreamProbe, boundedQualityImprovement, createOptimStreamPosteriorCache, includeOptimStreamCatalogueQualityRange, softCompressionSlope, calibratedAdaptiveParetoGap, titleLaneQualityPrior, strictLogRateFeasibilityProbability, optimStreamSizeLowerBoundExceedsCap, screeningSurvivalTarget, terminalAcquisitionCeiling } from '@main/services/OptimStreamObjective'
@@ -29,6 +29,32 @@ describe('objective-driven OptimStream proposals', () => {
     expect(controls(undefined)).not.toBe(controls(''))
     expect(controls('aq-12')).not.toBe(controls('aq-12+lookahead'))
     expect(createOptimStreamCoordinateControlCache()('aq-12')).not.toBe(controls('aq-12'))
+  })
+
+  it('preserves the actual posterior whitening for unequal, overlapping, and equivalent control-token sets', () => {
+    const intern = createOptimStreamCoordinateControlCache()
+    const definitions = [undefined, '', 'a', 'b+c', 'a+b+c', 'c+b+a', 'a+a', 'a++c']
+    const coordinates = definitions.map((definition, index) => ({
+      point: point('p1', 20 + index), numeric: index / 8,
+      categorical: [index % 2, 'p1'], controls: intern(definition),
+    }))
+    const legacyDistance = (a: typeof coordinates[number], b: typeof coordinates[number]) => {
+      let controls = 0, categories = 0
+      for (const token of a.controls) if (!b.controls.has(token)) controls++
+      for (const token of b.controls) if (!a.controls.has(token)) controls++
+      for (let i = 0; i < a.categorical.length; i++) categories += Number(a.categorical[i] !== b.categorical[i])
+      return (a.numeric - b.numeric) ** 2 + 0 + controls + categories
+    }
+    const expected = createCovarianceFactor<typeof coordinates[number]>(
+      (a,b) => Math.exp(-legacyDistance(a,b) / 2), (a,b) => legacyDistance(a,b) === 0, 1e-6)
+    const actual = createOptimStreamPosteriorCache().full
+    for (const rows of [coordinates, [...coordinates].reverse(), [...coordinates, {...coordinates[4], controls: intern('c+b+a')} ]]) {
+      for (const _ of expected.update(rows)) { /* advance the real factor */ }
+      for (const _ of actual.update(rows)) { /* advance the real factor */ }
+      const values = rows.map((_, i) => Math.sin(i))
+      expect(actual.size).toBe(expected.size)
+      expect(actual.whiten(values)).toEqual(expected.whiten(values))
+    }
   })
 
   it('constrains terminal acquisition by partial survival without double-discounting expected gain',()=>{
