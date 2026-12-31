@@ -6,7 +6,11 @@ import { promisify } from 'node:util'
 
 export const OPTIMSTREAM_MAX_CPU_THREADS = 8
 
-let windowsAffinity: Promise<number | undefined> | undefined
+// The CLI imports this module natively before starting Vite. Its runtime
+// adapters then load the same source through Vite's independent SSR module
+// graph. Affinity belongs to the OS process, not either module instance.
+const affinityKey = Symbol.for('optimstream.windows-affinity')
+const affinityOwner = process as typeof process & { [affinityKey]?: { maximumThreads: number; promise: Promise<number> } }
 
 export function windowsPowerShellPath(): string {
   const root = process.env.SystemRoot
@@ -32,7 +36,13 @@ export function spawnMediaProcess(binary: string, args: readonly string[],
 /** Limit this Windows optimizer host before spawning any of its media children. */
 export function ensureOptimStreamWindowsAffinity(): Promise<number | undefined> {
   if (process.platform !== 'win32') return Promise.resolve(undefined)
-  if (!windowsAffinity) windowsAffinity = (async () => {
+  const existing = affinityOwner[affinityKey]
+  if (existing) {
+    if (existing.maximumThreads !== OPTIMSTREAM_MAX_CPU_THREADS)
+      return Promise.reject(new Error('Conflicting OptimStream process affinity policy'))
+    return existing.promise
+  }
+  const promise = (async () => {
     const shell = windowsPowerShellPath()
     const command = [
       "$ErrorActionPreference = 'Stop'",
@@ -57,10 +67,11 @@ export function ensureOptimStreamWindowsAffinity(): Promise<number | undefined> 
     }
     return count
   })().catch(error => {
-    windowsAffinity = undefined
+    if (affinityOwner[affinityKey]?.promise === promise) delete affinityOwner[affinityKey]
     throw new Error('Cannot verify the Windows CPU limit for OptimStream', { cause: error })
   })
-  return windowsAffinity
+  affinityOwner[affinityKey] = { maximumThreads: OPTIMSTREAM_MAX_CPU_THREADS, promise }
+  return promise
 }
 
 /** Verify that the OS actually transfers the optimizer host's CPU mask to a child. */
