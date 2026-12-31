@@ -206,7 +206,10 @@ describe('objective-driven OptimStream proposals', () => {
     expect(changed.evidence.forecasts[0].jointMarginals).not.toEqual(initial.evidence.forecasts[0].jointMarginals)
     const seen=[...changedPrior,{point:measured(cold[0],{outputBytes:45}),probeMs:1000}]
     const observed=run(seen)
-    expect(observed.timing).toMatchObject({freshPredictions:3,candidatesVisited:3,timingFamilyLookups:3})
+    // Same lane with another preset or depth cannot have the observed timing
+    // bracket. The remaining same-preset/depth control variant still requires
+    // the exact family lookup, not a coarse bucket match.
+    expect(observed.timing).toMatchObject({freshPredictions:3,candidatesVisited:3,timingFamilyLookups:1})
     expect(observed.evidence).toEqual(run(seen,createOptimStreamPosteriorCache()).evidence)
     expect(run(changedPrior).evidence).toEqual(changed.evidence)
   })

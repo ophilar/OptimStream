@@ -1068,16 +1068,25 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
   // Each coordinate contributes one aggregate, never independent copies per slot.
   // Timing smoothness is conditional within an observed compatible CQ bracket;
   // numerical GP regularization is not measured timing noise.
-  const timingSupport = new Map<string, Map<string, [number, number]>>()
+  // Partition only observed timing families by their exact preset and depth.
+  // Both are mandatory identity components when present; all control and
+  // rate-mode distinctions still use the authoritative full family key.
+  type TimedFamilies = Map<string, [number, number]>
+  type TimedDepths = Map<CandidateEncodingParameters['measuredBitDepth'], TimedFamilies>
+  const timingSupport = new Map<string, Map<string, TimedDepths>>()
   for (const row of policy.tuningWindowCosts?.observations() ?? []) {
     if (Number.isFinite(row.elapsedMs) && row.elapsedMs > 0 && Number.isFinite(row.durationSeconds) && row.durationSeconds > 0) {
       const lane = conditionalModelLaneKey(row.point)
       group(lane).time.push({ ...current(row.point), value: Math.log(row.elapsedMs / 1000 / row.durationSeconds) })
-      const families = timingSupport.get(lane) ?? new Map<string, [number, number]>()
+      const presets = timingSupport.get(lane) ?? new Map<string, TimedDepths>()
+      const depths = presets.get(row.point.preset) ?? new Map<CandidateEncodingParameters['measuredBitDepth'], TimedFamilies>()
+      const families = depths.get(row.point.measuredBitDepth) ?? new Map<string, [number, number]>()
       const key = candidateFamilyKey(row.point)
       const [lo, hi] = families.get(key) ?? [row.point.quality, row.point.quality]
       families.set(key, [Math.min(lo, row.point.quality), Math.max(hi, row.point.quality)])
-      timingSupport.set(lane, families)
+      depths.set(row.point.measuredBitDepth, families)
+      presets.set(row.point.preset, depths)
+      timingSupport.set(lane, presets)
     }
   }
   const rightCensoredTiming = new Map<string, { point: CandidateEncodingParameters; value: number }>()
@@ -1624,9 +1633,11 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
     const encode = encodingEffort ? channels.encode : undefined
     const primaryMean = separatePrimary ? channels.primaryMean : undefined
     const primaryP5 = separatePrimary ? channels.primaryP5 : undefined
-    // An exact family belongs to one conditional lane. No observed strict
-    // timing in that lane means no family bracket, without serializing its key.
-    const laneTiming = policy.tuningWindowCosts ? timingSupport.get(key) : undefined
+    // An exact family belongs to one conditional lane/preset/depth bucket.
+    // Absent measured buckets cannot have a bracket; avoid serializing the
+    // candidate family in that case, but keep exact matching inside a bucket.
+    const laneTiming = policy.tuningWindowCosts
+      ? timingSupport.get(key)?.get(candidate.preset)?.get(candidate.measuredBitDepth) : undefined
     const timingBracket = laneTiming ? (timingFamilyLookups++, laneTiming.get(candidateFamilyKey(candidate))) : undefined
     const bracketDistance=timingBracket?Math.max(timingBracket[0]-candidate.quality,0,candidate.quality-timingBracket[1]):undefined
     const proposedTimingSupport=bracketDistance!==undefined&&channels.cost?policy.tuningWindowCosts?.qualifiedTimingSupport?.(
