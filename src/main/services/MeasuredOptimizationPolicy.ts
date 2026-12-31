@@ -17,7 +17,7 @@ import type { MediaItem } from '@main/types/database'
 import { normalizeVideoCodec } from './MediaNormalizer'
 import { OPTIMIZATION_QUALITY_PROFILES, OPTIMIZATION_QUALITY_PROFILE_LABELS, type OptimizationQualityProfile } from '../../shared/optimizationQualityProfiles'
 import { projectMeasuredOutputBytes } from './OptimizationSavingsService'
-import { candidateDeviceKey, candidateFamilyKey, candidateEncodingKey } from './transcoding/OptimStreamSourceIdentity.mjs'
+import { candidateDeviceKey, candidateFamilyKey, candidateEncodingKey, createOptimStreamLaneKeys } from './transcoding/OptimStreamSourceIdentity.mjs'
 import { meetsPrimaryQualityGate, recommendationQuality, recommendationVideoRate, projectedContainerBytes, projectedSavingsPossible } from './OptimStreamRecommendationSet.mjs'
 export { candidateDeviceKey, candidateFamilyKey, candidateEncodingKey } from './transcoding/OptimStreamSourceIdentity.mjs'
 
@@ -465,8 +465,6 @@ export function countResolvedOptimizationCoordinates(
   return count
 }
 
-const candidateDepthLaneKey = (point: CandidateEncodingParameters) => JSON.stringify([candidateDeviceKey(point), point.measuredBitDepth])
-
 const activeCatalogueRootKey = (candidate: CandidateEncodingParameters) =>
   JSON.stringify([candidate.encoder, candidate.gpuId ?? null, candidate.preset])
 
@@ -606,9 +604,11 @@ export function nextCandidateSearch(
   ]
   if (attempted) {
     // Cover encoder/device/depth lanes before refining presets or controls.
+    const candidateDepthLaneKey = createOptimStreamLaneKeys().depth
     const laneCounts = new Map<string, number>(), familyCounts = new Map<string, number>()
     for (const point of domainCatalogue) if (attempted.has(candidateEncodingKey(point))) {
-      laneCounts.set(candidateDepthLaneKey(point), (laneCounts.get(candidateDepthLaneKey(point)) ?? 0) + 1)
+      const lane = candidateDepthLaneKey(point)
+      laneCounts.set(lane, (laneCounts.get(lane) ?? 0) + 1)
       familyCounts.set(candidateFamilyKey(point), (familyCounts.get(candidateFamilyKey(point)) ?? 0) + 1)
     }
     const first = attempted.size === 0 && !measuredCandidates.length
@@ -1037,6 +1037,7 @@ export async function nextOptimStreamProbeAsync(
   })
   const sizeLowerBounds = options.sizeLowerBounds?.filter(row => activeKeys.has(candidateEncodingKey(row)))
   const budget = options.timeBudget && { ...options.timeBudget, remainingMs: Math.max(0, deadline - performance.now()) }
+  const candidateDepthLaneKey = createOptimStreamLaneKeys().depth
   const admittedHardwareLanes = new Set(explored.filter(point => point.gpuId !== undefined).map(candidateDepthLaneKey))
   const screenedHardwareLanes = new Set((options.feasibilityPolicy?.tuningWindowCosts?.screening?.observations() ?? [])
     .filter(row => row.point.gpuId !== undefined).map(row => candidateDepthLaneKey(row.point)))

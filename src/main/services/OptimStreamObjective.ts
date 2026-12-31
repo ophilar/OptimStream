@@ -4,7 +4,7 @@ import { vmafIncludesCambi, isComparableOptimStreamObservation } from './Optimiz
 import { minimumMeaningfulSavingsBytes, minimumMeaningfulEncodeSeconds, type OptimizationOutcomeResolution } from './OptimizationOutcomeResolution.mjs'
 import { isSourceContentDescriptor, type SourceContentDescriptor } from './transcoding/MeasuredSamplePlan.ts'
 import type { CandidateEncodingParameters, MeasuredCandidate } from './MeasuredOptimizationPolicy'
-import { candidateDeviceKey, candidateFamilyKey, candidateEncodingKey, validMeasuredRateControl } from './transcoding/OptimStreamSourceIdentity.mjs'
+import { candidateFamilyKey, candidateEncodingKey, validMeasuredRateControl, createOptimStreamLaneKeys } from './transcoding/OptimStreamSourceIdentity.mjs'
 
 export function solveOptimStreamProbe(...args: Parameters<typeof optimStreamObjectiveSteps>) {
   const steps = optimStreamObjectiveSteps(...args)
@@ -458,13 +458,6 @@ export function normalizedTargetLogRate(point: CandidateEncodingParameters, sour
 export function constrainedRateDistanceSquared(a?: number, b?: number): number {
   if ((a === undefined) !== (b === undefined)) return Infinity
   return a === undefined ? 0 : (a - b!) ** 2
-}
-
-/** Distinct control law has its own fitted marginal scale and cache. Keep
- * title-level priors learned across lanes, without pooling rate-response rows. */
-function conditionalModelLaneKey(point: CandidateEncodingParameters): string {
-  const device = candidateDeviceKey(point)
-  return point.measuredRateControlMode === 'libaom-constrained-quality' ? JSON.stringify([device, point.measuredRateControlMode]) : device
 }
 
 /** Intern the immutable set of encoder-control tokens per objective invocation.
@@ -939,7 +932,8 @@ function firstWindowChannel(gates:readonly PrimaryQualityGate[],cache:OptimStrea
 
 function* firstWindowEvidenceSteps(screening:ScreeningEvidence,rows:ReturnType<ScreeningEvidence['observations']>,
   coordinate:(point:CandidateEncodingParameters)=>Coordinate,cache:OptimStreamPosteriorCache,
-  highGate:PrimaryQualityGate|undefined,hasHighAnchor:boolean) {
+  highGate:PrimaryQualityGate|undefined,hasHighAnchor:boolean,
+  conditionalModelLaneKey: (point: CandidateEncodingParameters) => string) {
   const seconds=screening.windowSeconds()
   if(seconds===undefined||!Number.isFinite(seconds)||seconds<=0)return
   const discovery=firstWindowChannel(highGate?[highGate]:screening.gates,cache)
@@ -979,6 +973,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
   const objectives: OptimStreamTerminalObjectives = includeBanding
     ? encodingEffort ? ['savings', 'p5', 'mean', 'banding', 'encode-effort'] : ['savings', 'p5', 'mean', 'banding']
     : encodingEffort ? ['savings', 'p5', 'mean', 'encode-effort'] : ['savings', 'p5', 'mean']
+  const conditionalModelLaneKey = createOptimStreamLaneKeys().conditional
   const groups = new Map<string, { rate: HierarchicalRow[]; quality: HierarchicalRow[]; mean: HierarchicalRow[]; banding: HierarchicalRow[]; time: HierarchicalRow[]; encode: HierarchicalRow[]; primaryMean: HierarchicalRow[]; primaryP5: HierarchicalRow[] }>()
   const group = (key: string) => {
     let result = groups.get(key)
@@ -1229,7 +1224,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
     ?selectAnchoredRecommendationSet(decisionRecommendationPoints).effortReference:undefined)
   const highTierAnchor=terminalContract && jointAdmittedPoints.some(point=>!point.spaceSaverOnly)
   const firstWindowEvidence = terminalContract && screening
-    ? yield* firstWindowEvidenceSteps(screening,screeningRows,coordinate,cache,policy.primaryQualityGate,highTierAnchor) : undefined
+    ? yield* firstWindowEvidenceSteps(screening,screeningRows,coordinate,cache,policy.primaryQualityGate,highTierAnchor,conditionalModelLaneKey) : undefined
   const terminalSelection=terminalContract?selectAnchoredRecommendationSet(
     decisionResolvedPoints.map(point=>({...point,savings:point.savings*cap/scope!.sourceRate})),
     {effortReference:rawReference}):undefined

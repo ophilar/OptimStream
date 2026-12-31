@@ -27,5 +27,10 @@ export type ValidMeasuredRateControl =
   | { encoder: 'libaom_av1'; gpuId?: undefined; measuredRateControlMode: 'libaom-constrained-quality'; measuredTargetRateKbps: number; measuredEncoderControl?: undefined }
 export function validMeasuredRateControl(point: { encoder?: unknown; gpuId?: unknown; quality?: unknown; measuredRateControlMode?: unknown; measuredTargetRateKbps?: unknown; measuredEncoderControl?: unknown }): point is ValidMeasuredRateControl
 export function candidateDeviceKey(candidate: Pick<CandidateEncodingParameters, 'encoder' | 'gpuId'>): string
+export function createOptimStreamLaneKeys(): {
+  depth(point: Pick<CandidateEncodingParameters, 'encoder' | 'gpuId' | 'measuredBitDepth'>): string
+  conditional(point: Pick<CandidateEncodingParameters, 'encoder' | 'gpuId' | 'measuredRateControlMode'>): string
+  readonly internedKeyCount: number
+}
 export function candidateFamilyKey(candidate: Omit<CandidateEncodingParameters, 'quality'>): string
 export function candidateEncodingKey(candidate: CandidateEncodingParameters): string

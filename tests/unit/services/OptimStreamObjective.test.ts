@@ -7,6 +7,7 @@ import { createOptimizationSolver } from '@main/services/OptimizationSolver'
 import type { CandidateEncodingParameters, MeasuredCandidate, MeasuredCandidateSample } from '@main/services/MeasuredOptimizationPolicy'
 import type { OptimStreamRecommendationPhase } from '@main/services/OptimStreamObjective'
 import { sameTuningWindowBinding, sameFrozenPanelBase } from '@main/services/transcoding/SamplePanelResponse'
+import { createOptimStreamLaneKeys } from '@main/services/transcoding/OptimStreamSourceIdentity.mjs'
 import { isFinitePanelBounds } from '@main/services/transcoding/MeasuredSamplePlan'
 
 const point = (preset: string, quality: number): CandidateEncodingParameters => ({
@@ -18,6 +19,38 @@ const measured = (p: CandidateEncodingParameters, overrides: Partial<MeasuredCan
 })
 
 describe('objective-driven OptimStream proposals', () => {
+  it('interns only distinct lane identities while retaining exact legacy strings and insertion order', () => {
+    const keys = createOptimStreamLaneKeys()
+    const devices: CandidateEncodingParameters[] = [
+      { ...point('p1', 20), encoder: 'nvenc_h265', gpuId: 'gpu,["0"]' },
+      { ...point('p1', 20), encoder: 'nvenc_h265', gpuId: 'gpu1', measuredBitDepth: 8 },
+      { ...point('p1', 20), encoder: 'libaom_av1', gpuId: undefined, measuredBitDepth: undefined },
+      { ...point('p1', 20), encoder: 'libaom_av1', gpuId: undefined, measuredRateControlMode: 'libaom-constrained-quality', measuredTargetRateKbps: 1000 },
+      { ...point('p1', 20), encoder: 'nvenc_h265', gpuId: 'gpu,["0"]', measuredRateControlMode: 'nvenc-hevc-constqp', measuredBitDepth: 8 },
+      { ...point('p1', 20), encoder: 'libaom_av1', gpuId: undefined, measuredBitDepth: 10 },
+    ]
+    const expectedDepth = new Set<string>(), expectedConditional = new Set<string>()
+    const actualDepth = new Set<string>(), actualConditional = new Set<string>()
+    const distinctDevices = new Set<string>(), distinctConstrained = new Set<string>()
+    for (let repeat = 0; repeat < 256; repeat++) for (const device of devices) {
+      const row = { ...device, preset: String(repeat), quality: repeat % 51 }
+      const canonical = candidateDeviceKey(row)
+      const depth = JSON.stringify([canonical, row.measuredBitDepth])
+      const constrained = row.measuredRateControlMode === 'libaom-constrained-quality'
+      const conditional = constrained ? JSON.stringify([canonical, row.measuredRateControlMode]) : canonical
+      distinctDevices.add(canonical)
+      if (constrained) distinctConstrained.add(conditional)
+      expectedDepth.add(depth); expectedConditional.add(conditional)
+      actualDepth.add(keys.depth(row)); actualConditional.add(keys.conditional(row))
+      expect(keys.depth(row)).toBe(depth)
+      expect(keys.conditional(row)).toBe(conditional)
+    }
+    expect([...actualDepth]).toEqual([...expectedDepth])
+    expect([...actualConditional]).toEqual([...expectedConditional])
+    expect(keys.internedKeyCount).toBe(distinctDevices.size + expectedDepth.size + distinctConstrained.size)
+    expect(keys.internedKeyCount).toBe(9)
+    expect(createOptimStreamLaneKeys().internedKeyCount).toBe(0)
+  })
   it('shares control-token sets within one objective while preserving exact legacy token semantics', () => {
     const controls = createOptimStreamCoordinateControlCache()
     const definitions = [undefined, '', 'aq-12', 'aq-12+lookahead', 'lookahead+aq-12', 'aq-12+aq-12', 'a++b']

@@ -75,5 +75,45 @@ const candidateIdentityTuple = (candidate, includeQuality) => {
 }
 
 export const candidateDeviceKey = candidate => JSON.stringify(candidateDevice(candidate))
+/** Invocation-local lane identities. Only device and lane dimensions are retained,
+ * never candidate coordinates, presets, quality or target rates. */
+export function createOptimStreamLaneKeys() {
+  const encoders = new Map()
+  let internedKeyCount = 0
+  const device = point => {
+    let devices = encoders.get(point.encoder)
+    if (!devices) encoders.set(point.encoder, devices = new Map())
+    const gpuId = point.gpuId ?? null
+    let lane = devices.get(gpuId)
+    if (!lane) {
+      lane = { key: candidateDeviceKey(point), depths: new Map(), constrained: undefined }
+      devices.set(gpuId, lane)
+      internedKeyCount++
+    }
+    return lane
+  }
+  return {
+    depth(point) {
+      const lane = device(point), depth = point.measuredBitDepth ?? null
+      let key = lane.depths.get(depth)
+      if (key === undefined) {
+        key = JSON.stringify([lane.key, depth])
+        lane.depths.set(depth, key)
+        internedKeyCount++
+      }
+      return key
+    },
+    conditional(point) {
+      const lane = device(point)
+      if (point.measuredRateControlMode !== 'libaom-constrained-quality') return lane.key
+      if (lane.constrained === undefined) {
+        lane.constrained = JSON.stringify([lane.key, point.measuredRateControlMode])
+        internedKeyCount++
+      }
+      return lane.constrained
+    },
+    get internedKeyCount() { return internedKeyCount },
+  }
+}
 export const candidateFamilyKey = candidate => JSON.stringify(candidateIdentityTuple(candidate, false))
 export const candidateEncodingKey = candidate => JSON.stringify(candidateIdentityTuple(candidate, true))
