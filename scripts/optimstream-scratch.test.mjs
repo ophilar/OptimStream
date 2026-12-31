@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
-import { mkdtemp, mkdir, link, readFile, realpath, rename, rm, stat, statfs, writeFile } from 'node:fs/promises'
+import { mkdtemp, mkdir, readFile, realpath, rename, rm, stat, statfs, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { promisify } from 'node:util'
@@ -145,7 +145,19 @@ test('canonical output-stage candidate path survives exclusive preview delivery 
   assert.throws(()=>stage.candidatePath('/other.mkv'), /Invalid output stage candidate extension/)
   await stage.run(async()=>{
     await writeFile(candidate,'sample artifact bytes')
-    await link(candidate,preview)
+    const controller = new AbortController()
+    const cancelled = new Error('Preview cancelled during final source check')
+    controller.signal.throwIfAborted()
+    const finalCheck = stat(candidate)
+    controller.abort(cancelled)
+    await finalCheck
+    // The final asynchronous check completed after cancellation. The
+    // canonical delivery boundary must refuse the link, not publish then
+    // report a cancelled preview.
+    await assert.rejects(stage.deliver('.mp4',preview,controller.signal),error=>error===cancelled)
+    assert.equal(await exists(preview),false)
+    await stage.deliver('.mp4',preview)
+    await assert.rejects(stage.deliver('.mp4',preview),{code:'EEXIST'})
   },()=>false)
   assert.equal(await stage.cleanup(),true)
   assert.equal(await exists(stage.directory),false)

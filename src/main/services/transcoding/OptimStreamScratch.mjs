@@ -1,4 +1,4 @@
-import { access, lstat, mkdtemp, open, readdir, realpath, rename, rm, stat, statfs, writeFile } from 'node:fs/promises'
+import { access, link, lstat, mkdtemp, open, readdir, realpath, rename, rm, stat, statfs, writeFile } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
 import { constants } from 'node:fs'
 import { execFile } from 'node:child_process'
@@ -291,12 +291,20 @@ export async function createOptimStreamOutputStage(outputDirectory) {
       await cleanOptimStreamScratch(directory)
     throw error
   }
+  const candidatePath = extension => {
+    const name = 'candidate' + extension
+    if (!outputCandidateNames.has(name)) throw new Error('Invalid output stage candidate extension')
+    return path.join(directory, name)
+  }
   return {
     directory,
-    candidatePath(extension) {
-      const name = 'candidate' + extension
-      if (!outputCandidateNames.has(name)) throw new Error('Invalid output stage candidate extension')
-      return path.join(directory, name)
+    candidatePath,
+    async deliver(extension, output, signal) {
+      const candidate = candidatePath(extension)
+      // Last synchronous cancellation checkpoint before initiating the native
+      // exclusive link. Not a promise to revoke an already completed link.
+      signal?.throwIfAborted()
+      await link(candidate, output)
     },
     async run(work, isTerminationUnconfirmed) {
       if (active) throw new Error('Output stage media ownership has not been released')

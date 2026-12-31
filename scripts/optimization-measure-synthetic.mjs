@@ -3886,7 +3886,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
             if(!await sourceUnchanged())throw new Error('Source changed during preview rendering')
             // Same exclusive hard-link delivery as selected output, but this
             // is only a presentation artifact (never a verified full output).
-            await link(staged,output)
+            await stage.deliver(outputExtension,output,parentSignal)
             return {evidenceKind:'selection-preview-v1',sourceIdentity,
               preview:{status:'decoded-sample',output,outputBytes:Number(info.size),sha256:artifact.sha256,
                 candidateKey:selection.candidateKey,sampleIndex,window,encodingDurationMs:rendered.encodingDurationMs,
@@ -6806,8 +6806,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
               if(!await sourceUnchanged())throw new Error('Source changed before publication')
               if(calibratedOutput&&!await modules.observationStore.readActiveFullFileCalibrationByFingerprint(calibratedOutput.fingerprint))
                 throw new measurement.CalibratedOutputQualityIncompleteError('Output calibration was replaced before publication')
-              signal.throwIfAborted()
-              await link(staged, output)
+              await outputStage.deliver(outputExtension, output, signal)
               encoding = { status: 'verified-output', encodeTimeoutMs, verificationTimeoutMs, stageTimesMs: stageTimes, output, outputBytes: Number(stagedStat.size), bytesSaved: Number(input.size - stagedStat.size),
                 ...completedQuality, ...(outputFeedbackPersistence?{outputFeedbackPersistence}:{}), retainedAudio: analysis.audioTracks.length, retainedSubtitles: analysis.subtitleTracks.length }
             })
