@@ -257,7 +257,7 @@ export type OptimStreamEconomicAssessment = {
     fullDomainUpperNetBytes?: number; previousSelectionMs?: number }
   boundedContinuation?: { remainingUtilityBytes: number; maximumFirstGainBytes: number; minimumFirstCostBytes: number;
     minimumContinuationCostBytes: number; upperNetBytes: number; costAdmissibleActions: number }
-  objectiveTiming?: { fittingMs: number; predictionMs: number; utilityMs: number; cachedPredictions: number; freshPredictions: number; cachedChannels: number; freshChannels: number; cachedFits?: number; freshFits?: number }
+  objectiveTiming?: { fittingMs: number; predictionMs: number; utilityMs: number; cachedPredictions: number; freshPredictions: number; cachedChannels: number; freshChannels: number; cachedFits?: number; freshFits?: number; linearCqEndpointCompilations?: number; linearCqEndpointHits?: number; linearCqContexts?: number }
 }
 export type OptimStreamEconomicStop = { optimisticAdditionalBytes: number; minimumEstimatedProbeCostBytes: number }
 
@@ -287,6 +287,7 @@ export type OptimStreamRecommendationPhase = {
     economicUtilityMs: number; discoveryUtilityMs: number; replacementUtilityMs: number; unattributedMs: number;
     candidatesVisited: number; freshPredictions: number; cachedPredictions: number; freshChannels: number;
     cachedChannels: number; freshFits: number; cachedFits: number;
+    linearCqEndpointCompilations?: number; linearCqEndpointHits?: number; linearCqContexts?: number;
     replacementPayoffEvaluations?:number; replacementSkippedAfterQualityWinner?:number;
     /** Family key work is needed only in lanes with strict timing evidence. */
     timingFamilyLookups?: number;
@@ -600,12 +601,12 @@ function controlTokenDistance(a:CoordinateControlSet,b:CoordinateControlSet):num
   return distance
 }
 
-function squaredDistance(a: Coordinate, b: Coordinate): number {
+function squaredDistance(a: Coordinate, b: Coordinate, includeNumeric = true): number {
   const rateDistance = constrainedRateDistanceSquared(a.logTargetRate, b.logTargetRate)
   const changedControls=controlTokenDistance(a.controls,b.controls)
   let changedCategories = 0
   for (let i = 0; i < a.categorical.length; i++) changedCategories += Number(a.categorical[i] !== b.categorical[i])
-  return (a.numeric - b.numeric) ** 2 + rateDistance + changedControls + changedCategories
+  return (includeNumeric ? (a.numeric - b.numeric) ** 2 : 0) + rateDistance + changedControls + changedCategories
 }
 
 
@@ -615,11 +616,14 @@ function dot(a: number[], b: number[]): number {
 
 type PosteriorFactor = CovarianceFactor<Coordinate>
 
-export function createOptimStreamPosteriorCache(options: { usePackedOrdinalPredictions?: boolean; evaluateIrrelevantTerminalReplacement?: true } = {}) {
+export function createOptimStreamPosteriorCache(options: { forecastModel?: OptimStreamForecastModel; usePackedOrdinalPredictions?: boolean; evaluateIrrelevantTerminalReplacement?: true } = {}) {
+  const forecastModel = options.forecastModel ?? 'gp'
   const factor = () => createCovarianceFactor<Coordinate>(
     (a, b) => Math.exp(-squaredDistance(a, b) / 2), (a, b) => squaredDistance(a, b) === 0, 1e-6,
   )
   return {
+    get forecastModel(): OptimStreamForecastModel { return forecastModel },
+    linearCqContextIndex: forecastModel === 'linear-cq' ? createLinearCqContextIndex() : undefined,
     full: factor(),
     quality: factor(),
     transferKernels: new Map<string, TransferKernel>(),
@@ -683,7 +687,12 @@ export function boundedQualityImprovement(incumbent: number, mean: number, sd: n
   return boundedExpectedImprovement(incumbent, mean, sd, 1)
 }
 
-type SourceCoordinate = { coordinate: Coordinate; source: string; logCapRatio: number; sourceContent?: SourceContentDescriptor }
+const linearCqContextTag = Symbol('linear-cq-context')
+const linearCqContextOwner = Symbol('linear-cq-context-owner')
+const linearCqContextScope = Symbol('linear-cq-context-scope')
+const linearCqContextControls = Symbol('linear-cq-context-controls')
+const linearCqTagAuthority = Symbol('linear-cq-tag-authority')
+type SourceCoordinate = { coordinate: Coordinate; source: string; logCapRatio: number; sourceContent?: SourceContentDescriptor; [linearCqContextTag]?: number; [linearCqContextOwner]?: object; [linearCqContextScope]?: string; [linearCqContextControls]?: string }
 type HierarchicalRow = SourceCoordinate & { value: number; censored?: true; upperCensored?: true; revealedAt?: number }
 type Gaussian = { mean: number; sd: number }
 // The existing cold log-rate prior: unit scale in natural-log rate/cap.
@@ -805,21 +814,117 @@ export function sourceContentSimilarity(a: SourceContentDescriptor, b: SourceCon
   return Math.exp(-.5*distance/bandwidth**2)
 }
 
-function hierarchicalCovariance(a: SourceCoordinate, b: SourceCoordinate, p: TransferKernel): number {
+export type OptimStreamForecastModel = 'gp' | 'linear-cq'
+
+/** One linear spline segment on the existing normalized CQ axis. Endpoint
+ * covariance is the existing unit-length RBF evaluated at q=0 and q=1.
+ * Other coordinate/source geometry remains unchanged. */
+export function linearCqBasisCovariance(q: number, r: number): number {
+  const rho = Math.exp(-0.5)
+  return (1-q)*(1-r) + q*r + rho*((1-q)*r + q*(1-r))
+}
+
+function hierarchicalCovariance(a: SourceCoordinate, b: SourceCoordinate, p: TransferKernel, model: OptimStreamForecastModel = 'gp'): number {
   const similarity = p.contentScales && p.contentBandwidth && a.sourceContent && b.sourceContent
     ? sourceContentSimilarity(a.sourceContent,b.sourceContent,p.contentScales,p.contentBandwidth) : 1
   const capSimilarity = a.logCapRatio === b.logCapRatio ? 1 :
     Math.exp(-0.5 * ((a.logCapRatio - b.logCapRatio) / p.bandwidth) ** 2)
   const shared = p.shared * similarity * capSimilarity
-  return Math.exp(-squaredDistance(a.coordinate, b.coordinate) / 2) *
+  const linear = model === 'linear-cq'
+  const cq = linear ? linearCqBasisCovariance(a.coordinate.numeric, b.coordinate.numeric) : 1
+  return cq * Math.exp(-squaredDistance(a.coordinate, b.coordinate, !linear) / 2) *
     (shared + (a.source === b.source ? 1 - p.shared : 0))
+}
+
+/** One request-owned index of actual non-CQ model contexts. The coordinate
+ * geometry (not a caller-supplied name) determines identity. Distinguish
+ * undefined from null and reject nonfinite/nonprimitive categories rather
+ * than allowing JSON coercion to merge different covariance inputs. */
+export function createLinearCqContextIndex() {
+  type Atom = string | number | boolean | null | undefined
+  type Node = { children: Map<Atom, Node>; rates?: Map<Atom, Map<string, number>> }
+  const scopes = new Map<string, Node>()
+  const owner = {}
+  let contexts = 0, compilations = 0, hits = 0
+  const scalar = (value: unknown): Atom => {
+    if (value === undefined || value === null || typeof value === 'string' || typeof value === 'boolean' ||
+        typeof value === 'number' && Number.isFinite(value)) return value as Atom
+    throw new Error('Invalid linear CQ context coordinate')
+  }
+  const sourceScope = (point: Pick<SourceCoordinate, 'source'|'logCapRatio'|'sourceContent'>) => {
+    if (point.sourceContent && !isSourceContentDescriptor(point.sourceContent)) throw new Error('Invalid linear CQ source descriptor')
+    const cap = scalar(point.logCapRatio)
+    return JSON.stringify([point.source, [typeof cap, cap], point.sourceContent ?? null])
+  }
+  const controlKey = (controls: ReadonlySet<string>) => JSON.stringify([...controls].sort())
+  function identify(point: SourceCoordinate, scope = sourceScope(point), controls = controlKey(point.coordinate.controls)) {
+    let node = scopes.get(scope)
+    if (!node) scopes.set(scope, node = { children: new Map() })
+    // Each category is an exact primitive Map key, not a JSON tuple. A
+    // separate rate/control terminal also distinguishes different lengths.
+    for (const value of point.coordinate.categorical) {
+      const atom = scalar(value)
+      let child = node.children.get(atom)
+      if (!child) node.children.set(atom, child = { children: new Map() })
+      node = child
+    }
+    const rate = scalar(point.coordinate.logTargetRate)
+    const rates = node.rates ??= new Map()
+    let ids = rates.get(rate)
+    if (!ids) rates.set(rate, ids = new Map())
+    let id = ids.get(controls)
+    if (id === undefined) { id = contexts++; ids.set(controls, id) }
+    return id
+  }
+  return {
+    sourceScope, controlKey,
+    // Only the canonical current() builder may attach source/control scope.
+    // Resolve the context only if an actual fitted expert requests it; rows
+    // used solely as evidence or direct covariance inputs need no ID.
+    tag(authority: typeof linearCqTagAuthority, point: SourceCoordinate, scope: string, controls: string) {
+      if (authority !== linearCqTagAuthority) throw new Error('Invalid linear CQ context authority')
+      point[linearCqContextOwner] = owner
+      point[linearCqContextScope] = scope
+      point[linearCqContextControls] = controls
+      return point
+    },
+    id(point: SourceCoordinate) {
+      if (point[linearCqContextOwner] !== owner) return identify(point)
+      return point[linearCqContextTag] ??= identify(point, point[linearCqContextScope]!, point[linearCqContextControls]!)
+    },
+    recordCompilation() { compilations++ }, recordHit() { hits++ },
+    stats() { return { contexts, compilations, hits } },
+  }
+}
+
+/** With a linear CQ basis the posterior is affine in CQ and its covariance
+ * bilinear, including after Gaussian censor projection. Retain five Float64
+ * coefficients per actually queried context in this fitted expert only.
+ * The shared index owns identity; each refit owns its own coefficient state. */
+function compileLinearCqFit(fit: { predict(point: SourceCoordinate): Gaussian; posteriorCovariance(a: SourceCoordinate, b: SourceCoordinate): number; logLikelihood: number },
+  index = createLinearCqContextIndex()) {
+  const coefficients = new Map<number, Float64Array>()
+  const at = (point: SourceCoordinate, numeric: number): SourceCoordinate => ({ ...point, coordinate: { ...point.coordinate, numeric } })
+  return { ...fit, predict(point: SourceCoordinate): Gaussian {
+    const id = index.id(point)
+    let c = coefficients.get(id)
+    if (!c) {
+      const left = at(point, 0), right = at(point, 1)
+      const p0 = fit.predict(left), p1 = fit.predict(right)
+      c = Float64Array.of(p0.mean, p1.mean, p0.sd ** 2, p1.sd ** 2, fit.posteriorCovariance(left, right))
+      coefficients.set(id, c)
+      index.recordCompilation()
+    } else index.recordHit()
+    const q = point.coordinate.numeric, l = 1-q
+    return { mean: l*c[0]+q*c[1], sd: Math.sqrt(Math.max(0, l*l*c[2]+2*l*q*c[4]+q*q*c[3])) }
+  } }
 }
 
 /** Shared title GP plus independent title residual. Exact and censored sites
  * use one conditional factor; censoring uses sequential assumed-density
  * filtering (Gaussian moment projection), not fabricated measurements. */
-function* fitHierarchicalChannel(rows: HierarchicalRow[], channel: 'rate' | 'quality' | 'mean' | 'banding' | 'time' | 'encode' | 'primaryMean' | 'primaryP5',
-  parameters: TransferKernel, prior?: Gaussian) {
+export function* fitHierarchicalChannel(rows: HierarchicalRow[], channel: 'rate' | 'quality' | 'mean' | 'banding' | 'time' | 'encode' | 'primaryMean' | 'primaryP5',
+  parameters: TransferKernel, prior?: Gaussian, model: OptimStreamForecastModel = 'gp', contextIndex?: ReturnType<typeof createLinearCqContextIndex>) {
   const hasUpperSupport = rows.some(row => row.upperCensored)
   if (hasUpperSupport && rows.some(row => row.censored && !row.upperCensored))
     throw new Error('Mixed lower- and upper-censored sites are unsupported in one hierarchical channel')
@@ -847,14 +952,15 @@ function* fitHierarchicalChannel(rows: HierarchicalRow[], channel: 'rate' | 'qua
     ? (residualSum + prior.sd ** 2) / (residualDf + 1) : variance
   const scale = regularizedVariance > Number.EPSILON ? Math.sqrt(regularizedVariance) :
     channel === 'quality' || channel === 'mean' || channel === 'primaryMean' || channel === 'primaryP5' ? 1 / Math.sqrt(12) : channel === 'rate' ? weakLogRatePrior.sd : 1
-  const covariance = (a: SourceCoordinate, b: SourceCoordinate) => scale ** 2 * hierarchicalCovariance(a, b, parameters)
+  const covariance = (a: SourceCoordinate, b: SourceCoordinate) => scale ** 2 * hierarchicalCovariance(a, b, parameters, model)
   const noiseVariance = scale ** 2 * 1e-6
   if (!hasUpperSupport) {
     const fit = yield* fitCensoredGaussianSteps<SourceCoordinate>(rows, meanAt, covariance, noiseVariance)
-    return { ...fit, noiseVariance }
+    return { ...(model === 'linear-cq' ? compileLinearCqFit(fit, contextIndex) : fit), noiseVariance }
   }
   const reflected = rows.map(row => ({ ...row, value: -row.value, censored: row.upperCensored ? true : undefined, upperCensored: undefined }))
-  const fit = yield* fitCensoredGaussianSteps<SourceCoordinate>(reflected, point => -meanAt(point), covariance, noiseVariance)
+  const raw = yield* fitCensoredGaussianSteps<SourceCoordinate>(reflected, point => -meanAt(point), covariance, noiseVariance)
+  const fit = model === 'linear-cq' ? compileLinearCqFit(raw, contextIndex) : raw
   return { ...fit, predict: (point: SourceCoordinate) => { const prediction = fit.predict(point); return { mean: -prediction.mean, sd: prediction.sd } }, noiseVariance }
 }
 
@@ -949,8 +1055,8 @@ function* guardedHierarchicalChannel(rows: HierarchicalRow[], channel: Parameter
       return scoreReceipt.fitted
     }
     const prefix=[...baseline,...live.slice(0,prefixLength)]
-    const targetFit=yield* fitHierarchicalChannel(prefix,channel,independent,prior)
-    const transferFit=yield* fitHierarchicalChannel([...historical,...prefix],channel,parameters,prior)
+    const targetFit=yield* fitHierarchicalChannel(prefix,channel,independent,prior,cache.forecastModel,cache.linearCqContextIndex)
+    const transferFit=yield* fitHierarchicalChannel([...historical,...prefix],channel,parameters,prior,cache.forecastModel,cache.linearCqContextIndex)
     const fitted={prefixLength,targetFit,transferFit}
     scoreReceipt.fitted=fitted
     scoreReceipt.fitBuilds++
@@ -1026,14 +1132,14 @@ function* learnedHierarchicalChannel(rows: HierarchicalRow[], channel: 'rate' | 
       for (const shared of [0, 0.5, 0.9, 1]) for (const bandwidth of [0.25, 1, 4])
         for (const contentBandwidth of useContent ? [0.25,1,4] : [undefined]) {
         const trial = { shared, bandwidth, ...(contentBandwidth!==undefined ? {contentBandwidth,contentScales} : {}) }
-        const fit = yield* fitHierarchicalChannel(history, channel, trial)
+        const fit = yield* fitHierarchicalChannel(history, channel, trial, undefined, cache.forecastModel,cache.linearCqContextIndex)
         if (fit.logLikelihood > best) { best = fit.logLikelihood; parameters = trial }
       }
     }
     cache.transferKernels.set(key, parameters)
   }
   if (guarded && rows.some(row=>row.source!=='')) return yield* guardedHierarchicalChannel(rows,channel,parameters,cache)
-  return yield* fitHierarchicalChannel(rows, channel, parameters, prior)
+  return yield* fitHierarchicalChannel(rows, channel, parameters, prior, cache.forecastModel,cache.linearCqContextIndex)
 }
 
 export type QualifiedTimingSupport = { upperMultiplier:number; verifiedIndependentTitleGroups:number; supportEvidenceIdentity:string }
@@ -1177,6 +1283,12 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
   catalogueCensus: OptimStreamCatalogueCensus, fullForecastDomain: boolean,
   hardwareOnly: boolean): Generator<void, HierarchicalPrediction | undefined> {
   const objectiveStartedAt = performance.now()
+  const linearStart = cache.linearCqContextIndex?.stats()
+  const linearTiming = () => {
+    const end = cache.linearCqContextIndex?.stats()
+    return linearStart && end ? { linearCqEndpointCompilations: end.compilations-linearStart.compilations,
+      linearCqEndpointHits: end.hits-linearStart.hits, linearCqContexts: end.contexts } : {}
+  }
   if (policy.jointPayoffIntegration?.mode === 'acquisition' && policy.jointPayoffIntegration.method !== 'monte-carlo')
     throw new Error('Joint-payoff acquisition mode requires explicit Monte Carlo integration')
   if (policy.jointPayoffIntegration?.method === 'monte-carlo' &&
@@ -1203,8 +1315,20 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
   const targetContent = policy.recommendationAcquisition && isSourceContentDescriptor(policy.sourceContent) ? policy.sourceContent : undefined
   const compatibleContentHistory = targetContent ? history.filter(row=>isSourceContentDescriptor(row.sourceContent) && row.sourceContent.contract===targetContent.contract) : []
   const useContentHistory = new Set(compatibleContentHistory.filter(row=>!row.censored).map(row=>row.sourceSha256)).size>=2
-  const current = (point: CandidateEncodingParameters): SourceCoordinate =>
-    ({ coordinate: coordinate(point), source: '', logCapRatio: 0, sourceContent: useContentHistory ? targetContent : undefined })
+  const sourceIdentity = { source: '', logCapRatio: 0, sourceContent: useContentHistory ? targetContent : undefined }
+  const linearIndex = cache.linearCqContextIndex
+  const linearSourceScope = linearIndex?.sourceScope(sourceIdentity)
+  // Existing coordinateControls interns immutable control sets per objective.
+  // Sort each distinct set just once, not per CQ or expert.
+  const controlTokens = linearIndex ? new Map<ReadonlySet<string>, string>() : undefined
+  const current = (point: CandidateEncodingParameters): SourceCoordinate => {
+    const x = { coordinate: coordinate(point), ...sourceIdentity }
+    if (!linearIndex) return x
+    const controls = x.coordinate.controls
+    let tokens = controlTokens!.get(controls)
+    if (tokens === undefined) { tokens = linearIndex.controlKey(controls); controlTokens!.set(controls, tokens) }
+    return linearIndex.tag(linearCqTagAuthority, x, linearSourceScope!, tokens)
+  }
   const recommendationBasis = policy.recommendationAcquisition ? policy.recommendationQualityBasis ?? 'symmetric-filtered' : undefined
   const separatePrimary = recommendationBasis === 'symmetric-filtered' && !!policy.primaryQualityGate
   const filtered = recommendationBasis !== undefined ? recommendationBasis === 'symmetric-filtered' : measured.some(row => row.rankingP5 !== undefined)
@@ -2787,7 +2911,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
       expectedAdditionalUtilityBytes: globalBest?.gainIsUpperBound ? undefined : globalBest?.gain,
       gainIsUpperBound: globalBest?.gainIsUpperBound, optimisticAdditionalBytes: globalBest?.gainIsUpperBound ? globalBest.gain : undefined,
       probeCostBytes: globalBest?.cost,
-      objectiveTiming: { fittingMs, predictionMs, utilityMs, cachedPredictions, freshPredictions, cachedChannels, freshChannels,
+      objectiveTiming: { ...linearTiming(), fittingMs, predictionMs, utilityMs, cachedPredictions, freshPredictions, cachedChannels, freshChannels,
         ...(encodingEffort ? { cachedFits, freshFits } : {}) },
       netValueBytes: globalBest?.net, valueOfInformationCoordinate: globalBest?.point, lookahead, shortlistCoverage,
     }
@@ -2964,7 +3088,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
       status: full && qualityBlockers===0 ? 'model-covered' as const : 'unresolved' as const,
     }
     policy.onRecommendationPhase?.({
-      objectiveTiming: { wallMs, fittingMs, predictionMs, utilityMs: measuredUtilityMs,
+      objectiveTiming: { ...linearTiming(), wallMs, fittingMs, predictionMs, utilityMs: measuredUtilityMs,
         economicUtilityMs: utilityMs, discoveryUtilityMs, replacementUtilityMs,
         unattributedMs: Math.max(0, wallMs - fittingMs - predictionMs - measuredUtilityMs),
         candidateTraversalMs, screeningMs, replacementPayoffEvaluations,replacementSkippedAfterQualityWinner,

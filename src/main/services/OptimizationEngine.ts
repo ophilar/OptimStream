@@ -262,10 +262,11 @@ export interface OptimizationEngineRun {
 }
 
 /** One adaptive proposal and dispatch-budget authority for live optimization. */
-export function createOptimizationEngine(deadline: number | (() => number), solverKind: OptimizationSolverKind = 'current-adaptive') {
+export function createOptimizationEngine(deadline: number | (() => number), solverKind: OptimizationSolverKind = 'current-adaptive',
+  posteriorOptions?: Parameters<typeof createOptimStreamPosteriorCache>[0]) {
   const currentDeadline = typeof deadline === 'function' ? deadline : () => deadline
   const solver = createOptimizationSolver(solverKind)
-  const posteriorCache = createOptimStreamPosteriorCache()
+  const posteriorCache = createOptimStreamPosteriorCache(posteriorOptions)
   let noProbeFits = false
   let noSafeProbe = false
   let economicStop: Parameters<NonNullable<OptimStreamProbeOptions['onDecision']>>[0]['economicStop']
