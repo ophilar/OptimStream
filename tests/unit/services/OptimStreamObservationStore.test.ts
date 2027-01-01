@@ -1839,3 +1839,68 @@ it('binds encoded CAMBI metadata into new scored observation identity and reject
   expect(samplePanelResponseFingerprint([mismatched],metricBasis.model)).not.toBe(row.sampleResponseFingerprint)
   await expect(store.upsertMeasured(identity,row,{probeWallMs:42,auditSample:mismatched},()=>command)).rejects.toThrow(/Invalid or oversized/)
 })
+
+it('retains E13 first-window survival while reducing the latest authenticated prefix on live and restored receipts',async()=>{
+  // Actual E13 retained VMAFx frame scores (NVENC HEVC P1 CQ0.5 and P5 CQ15.5,
+  // 10-bit, slots 4/6), not rounded candidate means or invented outcomes.
+  const vectors=[
+    [[95.683543,95.332693,94.521429,93.586481,94.419064,94.305656,94.803916,94.62672,94.345412,95.252058,95.674097,95.925602,96.035154,95.773202,95.594826,95.496263,94.581079,95.065262,95.508564,95.879217,94.411602,95.613356,94.826195,96.066307],
+     [96.756889,95.067537,94.907627,93.939226,95.16127,92.298888,91.422966,90.222902,88.162531,88.409548,88.204179,85.351969,87.086025,86.672501,85.86125,87.071643,87.026797,84.67075,86.439903,86.387423,85.83653,87.07943,87.469022,85.849503]],
+    [[97.444142,96.223671,95.341529,94.500049,95.782175,94.608769,95.156437,95.180141,95.284479,95.388777,95.095624,95.661421,97.048789,95.441922,95.233012,94.919195,95.807192,94.359674,95.133249,94.94595,94.591433,94.382673,94.267759,96.26831],
+     [96.775359,93.68382,93.502271,92.975137,97.735284,92.720696,91.425571,90.078565,96.861389,88.194627,87.801539,85.947406,94.208637,86.337308,85.401251,86.153513,92.16466,82.64744,84.120803,83.904759,90.666924,84.725938,86.07802,89.841946]]
+  ]
+  const {selectedPanelPrimaryUpperBound,selectedPanelPrimaryPrefixSupport}=await import('@main/services/transcoding/MeasuredSamplePlan'),{candidateEncodingKey}=await import('@main/services/MeasuredOptimizationPolicy')
+  const {createTuningWindowReceiptAuthority,qualifiedSelectedPanelReceiptSample}=await import('../../../scripts/optimization-measure-synthetic.mjs')
+  const slots=[4,6,8],durations=[1.001,1.001,1.001],probabilities=[1,.25,.25]
+  const support=rows=>selectedPanelPrimaryPrefixSupport(slots,durations,probabilities,rows)
+  const primarySample=(receipt)=>qualifiedSelectedPanelReceiptSample(receipt,slots)
+  const sourceKey='bfabbd8a1d6731555fd779eee74a0c1726024cebebe2bfe068a1ae3100e88448'
+  const windows=[{startSeconds:1319.804,durationSeconds:1},{startSeconds:1906.6057777777778,durationSeconds:1},{startSeconds:2493.4075555555555,durationSeconds:1}]
+  const scopeForWindows=(windows,purpose)=>optimStreamMeasurementScope({sourceSha256:sourceKey,measurementVersion:MEASUREMENT_VERSION,
+    capabilityFingerprint:'c'.repeat(64),measurementFingerprint:'d'.repeat(64),metricBasis:candidate.metricBasis,windows,outputExtension:'.mkv',grainPolicy:'preserve',purpose})
+  const directory=await mkdtemp(path.join(os.tmpdir(),'optimstream-latest-primary-prefix-'))
+  const store=createOptimStreamObservationStore(directory)
+  const screeningBound=receipt=>{
+    const sample=primarySample(receipt)
+    if(!sample||sample.sampleIndex!==0)return undefined
+    const upper=selectedPanelPrimaryUpperBound([sample],durations,probabilities)!
+    return {upperMean:upper.vmafMean,upperP5:upper.vmafP5}
+  }
+  const command=['-c:v','hevc_nvenc']
+  const opts={sourceKey,windows,slots,scopeForWindows,timingMode:'isolated',observationStore:store,sourceUnchanged:async()=>true,
+    screeningBound,panelSample:primarySample,panelSupport:support}
+  for(const [index,values] of vectors.entries()){
+    const authority=createTuningWindowReceiptAuthority(opts)
+    const receipts=values.map((vmafScores,i)=>{
+      const slot=slots[i],binding={sourceKey,preparationIdentity:(i===0?'b':'c').repeat(64),slot,
+        ...windows[i],referenceFrames:24,sampledDurationSeconds:1.001}
+      const sample={encoder:'nvenc_h265',gpuId:'gpu-1',preset:index?'p5':'p1',quality:index?15.5:.5,measuredBitDepth:10 as const,
+        metricBasis:candidate.metricBasis,sampleIndex:slot,outputBytes:100,sampledDurationSeconds:1.001,encodingDurationMs:5,
+        vmafScores,cambiScores:vmafScores.map(()=>2),sourceSelfVmaf:100,sourceCambiMean:0,screeningOnly:false,
+        grainDiagnostic:{sampleIndex:slot,source:{status:'unavailable' as const},acceptanceEvaluated:false as const},samplePath:'unused.mkv'}
+      return {binding,sample,elapsedMs:42,decodeWallMs:4,decodeStatus:'passed' as const,
+        stageTimings:(['encode','decode','score'] as const).map(stage=>({stage,queueMs:0,serviceMs:4,peakStages:1,peakScores:stage==='score'?1:0,status:'completed' as const}))}
+    })
+    await authority.record(receipts[0],command)
+    const first=authority.summary(),firstUpper=first.panelSupport
+    expect(firstUpper).toMatchObject({status:'qualified',observedSlots:1,upperP5:index?95.156437:95.065262})
+    await authority.record(receipts[1],command)
+    const second=authority.summary()
+    expect(second.panelSupport).toMatchObject({status:'qualified',observedSlots:2,upperP5:index?84.120803:85.83653})
+    expect(second.timingRows[0].screening).toEqual(first.timingRows[0].screening)
+    expect(second.timingRows[1].screening).toBeUndefined()
+    expect(second.timingRows.every(row=>!('primaryPanelSample' in row))).toBe(true)
+    const reopened=createTuningWindowReceiptAuthority({...opts,observationStore:createOptimStreamObservationStore(directory)})
+    const restored=new Map()
+    for(const receipt of receipts){
+      const hydrated=await reopened.hydrate(receipt.binding,candidate.metricBasis,()=>command)
+      const row=hydrated.find(row=>row.candidateKey===candidateEncodingKey(receipt.sample))
+      expect(row?.primaryPanelSample?.vmafScores).toEqual(receipt.sample.vmafScores)
+      restored.set(receipt.binding.slot,row)
+      expect(await reopened.hydrate(receipt.binding,candidate.metricBasis,()=>[...command,'different'])).toEqual([])
+    }
+    expect(support(restored)).toEqual(second.panelSupport)
+    expect(support(new Map([[6,restored.get(6)]]))).toMatchObject({status:'unavailable',reason:'noncontiguous-prefix'})
+    expect(support(new Map([[4,restored.get(4)],[6,{}]]))).toMatchObject({status:'unavailable',reason:'missing-verified-prefix'})
+  }
+})

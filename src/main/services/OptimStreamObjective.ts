@@ -2,7 +2,7 @@ import { dispatchBudgetBlock as optimStreamDispatchBudgetBlock, paretoEnvelope a
 import { selectRecommendationAction, prepareAnchoredReplacementGain, selectAnchoredRecommendationSet, recommendationUtilityAxes, prepareJointQualityDiscovery, prepareJointPosteriorHypervolumePayoff, compareQualityAnchorValues, estimateTitleMarginalUtilityRate, widenWithPairedDiscrepancy, expectedGainWithMatchedOutputErrors, type MatchedOutputErrorModel, meetsPrimaryQualityGate, recommendationQuality, recommendationVideoRate, recommendationEncodeEffort, collapseEquivalentRecommendationPoints, type PairedDiscrepancy, type RecommendationRefinementReceipt, type RecommendationQualityBasis, type PrimaryQualityGate, type MarginalUtilityReceipt, type MarginalUtilityTrajectory, type QualityAnchorValue } from './OptimStreamRecommendationSet.mjs'
 import { vmafIncludesCambi, isComparableOptimStreamObservation } from './OptimizationMetricContract.mjs'
 import { minimumMeaningfulSavingsBytes, minimumMeaningfulEncodeSeconds, type OptimizationOutcomeResolution } from './OptimizationOutcomeResolution.mjs'
-import { isSourceContentDescriptor, type SourceContentDescriptor } from './transcoding/MeasuredSamplePlan.ts'
+import { isSourceContentDescriptor, type SourceContentDescriptor, type SelectedPanelPrefixSupport } from './transcoding/MeasuredSamplePlan.ts'
 import type { CandidateEncodingParameters, MeasuredCandidate } from './MeasuredOptimizationPolicy'
 import { candidateFamilyKey, candidateEncodingKey, validMeasuredRateControl, createOptimStreamLaneKeys } from './transcoding/OptimStreamSourceIdentity.mjs'
 
@@ -378,7 +378,7 @@ export type OptimStreamFeasibilityPolicy = {
     isPending(key: string): boolean
     /** Independently qualified upper timing support for the exact physical family and CQ distance. */
     qualifiedTimingSupport?(point: CandidateEncodingParameters, predictionClass: OptimStreamTimingTrace['predictionClass'], cqBracketDistance: number): QualifiedTimingSupport | undefined
-    screening?: { gates: readonly PrimaryQualityGate[]; windowSeconds(): number | undefined; observations(): Iterable<{point: CandidateEncodingParameters; upperMean: number; upperP5: number; elapsedMs: number; durationSeconds: number; videoRateLowerBound?: number}> }
+    screening?: { gates: readonly PrimaryQualityGate[]; windowSeconds(): number | undefined; observations(): Iterable<{point: CandidateEncodingParameters; upperMean: number; upperP5: number; elapsedMs: number; durationSeconds: number; videoRateLowerBound?: number; panelSupport?:SelectedPanelPrefixSupport}> }
   }
   /** Actual matched same-family unresolved size brackets; only for ordinary first-admission coverage. */
   boundaryCoverageBrackets?: (rows:readonly MeasuredCandidate[])=>readonly MeasuredBoundaryCoverageBracket[]
@@ -1207,10 +1207,16 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
       if (seen.has(key)) throw new Error('Duplicate partial support coordinate')
       seen.add(key)
       const g = group(conditionalModelLaneKey(row.point)), x = { ...current(row.point), revealedAt: policy.liveObservationOrder?.get(key) }
-      if (Number.isFinite(row.upperP5) && row.upperP5 >= 0 && row.upperP5 <= 100)
-        (separatePrimary ? g.primaryP5 : g.quality).push({ ...x, value: row.upperP5 / 100, upperCensored: true })
-      if ((separatePrimary || policy.economics) && Number.isFinite(row.upperMean) && row.upperMean >= 0 && row.upperMean <= 100)
-        (separatePrimary ? g.primaryMean : g.mean).push({ ...x, value: row.upperMean / 100, upperCensored: true })
+      // The first-window label remains the distinct screening observation.
+      // Main quality conditioning uses exactly one latest qualified prefix
+      // bound. Legacy direct callers declaring only a first-window observation
+      // remain first-window-only; explicit unavailable live/hydrated support
+      // must not be represented as a newer bound.
+      const support=row.panelSupport===undefined?row:row.panelSupport.status==='qualified'?row.panelSupport:undefined
+      if (support && Number.isFinite(support.upperP5) && support.upperP5 >= 0 && support.upperP5 <= 100)
+        (separatePrimary ? g.primaryP5 : g.quality).push({ ...x, value: support.upperP5 / 100, upperCensored: true })
+      if (support && (separatePrimary || policy.economics) && Number.isFinite(support.upperMean) && support.upperMean >= 0 && support.upperMean <= 100)
+        (separatePrimary ? g.primaryMean : g.mean).push({ ...x, value: support.upperMean / 100, upperCensored: true })
       if (!canonicalRateKeys.has(key) && row.videoRateLowerBound !== undefined && Number.isFinite(row.videoRateLowerBound) && row.videoRateLowerBound > 0) {
         g.rate.push({...x, value: Math.log(row.videoRateLowerBound / cap), censored: true})
       }

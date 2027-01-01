@@ -360,6 +360,33 @@ export function selectedPanelPrimaryUpperBound(samples: readonly (Pick<WeightedP
   return { vmafMean: Math.min(100,optimistic.mean), vmafP5: optimistic.percentile() }
 }
 
+/** Shape carried only between validated window receipts and prefix reduction.
+ * Raw vectors are not retained in the run's timing state after reduction. */
+export type SelectedPanelPrefixSample = {
+  sampleIndex:number; sampledDurationSeconds:number; vmafScores:readonly number[]; screeningOnly?:boolean
+}
+export type SelectedPanelPrefixSupport =
+  {status:'qualified';observedSlots:number;upperMean:number;upperP5:number} |
+  {status:'unavailable';reason:'missing-verified-prefix'|'noncontiguous-prefix'|'invalid-prefix-evidence'}
+
+export function selectedPanelPrimaryPrefixSupport(slots:readonly number[],durations:readonly number[],
+  inclusionProbabilities:readonly number[],rows:ReadonlyMap<number,{primaryPanelSample?:SelectedPanelPrefixSample}>):SelectedPanelPrefixSupport {
+  if(!rows.size)return {status:'unavailable',reason:'missing-verified-prefix'}
+  if(!slots.length||new Set(slots).size!==slots.length||[...rows.keys()].some(slot=>!slots.includes(slot)))
+    return {status:'unavailable',reason:'invalid-prefix-evidence'}
+  const prefix:SelectedPanelPrefixSample[]=[]
+  for(const slot of slots){
+    const row=rows.get(slot)
+    if(!row)break
+    if(!row.primaryPanelSample)return {status:'unavailable',reason:'missing-verified-prefix'}
+    prefix.push(row.primaryPanelSample)
+  }
+  if(prefix.length!==rows.size)return {status:'unavailable',reason:'noncontiguous-prefix'}
+  const upper=selectedPanelPrimaryUpperBound(prefix,durations,inclusionProbabilities)
+  return upper?{status:'qualified',observedSlots:prefix.length,upperMean:upper.vmafMean,upperP5:upper.vmafP5}:
+    {status:'unavailable',reason:'invalid-prefix-evidence'}
+}
+
 /** One exact primary-gate rejection contract for live and restored prefixes. */
 export function selectedPanelPrimaryRejection(upper:{vmafMean:number;vmafP5:number}|undefined,
   gates:readonly {vmafMean:number;vmafP5:number}[]):string|undefined {

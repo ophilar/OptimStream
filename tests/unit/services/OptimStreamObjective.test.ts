@@ -3109,3 +3109,29 @@ it('promotes size-plausible unpriced candidates over equal quality survival afte
   const proof={...a,weightedPanelRateLowerBound:8798150/.5/(1.001/.5+1.001+1.001/(1/6))}
   expect(run([proof])?.point).toEqual(nextB)
 })
+
+it('conditions main quality on the latest single prefix censor while first-window survival retains its label',()=>{
+  const a=point('p1',20),b=point('p1',21),cap=100,gate={vmafMean:95,vmafP5:92}
+  const first={upperMean:99.45985045370371,upperP5:95.065262}
+  const latest={status:'qualified' as const,observedSlots:2,upperMean:94.59607839814814,upperP5:85.83653}
+  const run=(support:any,screen=first)=>{
+    const forecasts:import('@main/services/OptimStreamObjective').OptimStreamAdaptiveForecast[]=[]
+    solveOptimStreamProbe([a,b],[b],[a],[],cap,undefined,false,createOptimStreamPosteriorCache(),[],{
+      history:[],metricModel:'vmaf_v1.0.16_3d0h',recommendationQualityBasis:'primary-reference',
+      recommendationAcquisition:true,recommendationTier:()=>undefined,primaryQualityGate:gate,
+      recommendationSource:{sourceRate:100,retainedRate:0},economics:{sourceDurationSeconds:10},
+      onForecast:x=>forecasts.push(x),collectForecastMarginals:true,
+      tuningWindowCosts:{observations:()=>[{point:a,elapsedMs:1000,durationSeconds:1}],remainingSeconds:()=>2,
+        nextWindowSeconds:()=>1,isPending:()=>false,screening:{gates:[gate],windowSeconds:()=>1,
+          observations:()=>[{point:a,...screen,elapsedMs:1000,durationSeconds:1,videoRateLowerBound:50,panelSupport:support}]}}})
+    return forecasts.find(row=>candidateEncodingKey(row.point)===candidateEncodingKey(b))?.jointMarginals
+  }
+  const initial=run(undefined),updated=run(latest)
+  // Equivalent current-quality support gives exactly one conditioned row,
+  // independent of the first-window survival label.
+  expect(updated).toEqual(run(undefined,{upperMean:latest.upperMean,upperP5:latest.upperP5}))
+  expect(updated?.p5?.mean).toBeLessThan(initial!.p5!.mean)
+  const firstTarget=screeningSurvivalTarget(first.upperMean,first.upperP5,[gate])!
+  expect(firstTarget.value).toBeGreaterThanOrEqual(firstTarget.threshold)
+  expect(run({status:'unavailable',reason:'missing-verified-prefix'})?.p5).toBeUndefined()
+})
