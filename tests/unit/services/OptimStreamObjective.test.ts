@@ -3135,3 +3135,45 @@ it('conditions main quality on the latest single prefix censor while first-windo
   expect(firstTarget.value).toBeGreaterThanOrEqual(firstTarget.threshold)
   expect(run({status:'unavailable',reason:'missing-verified-prefix'})?.p5).toBeUndefined()
 })
+
+it('continues a priced saver-only prefix only in the absence of a priced high-tier action', async()=>{
+  const {optimStreamRecommendationPrimaryGate,optimStreamSpaceSaverAdmission}=await import('@main/services/MeasuredOptimizationPolicy')
+  const saver=point('p5',20),high=point('p5',21),unknown=point('p1',22)
+  const gate=optimStreamRecommendationPrimaryGate('balanced')
+  const spaceSaverAdmission=optimStreamSpaceSaverAdmission('balanced',1000)!
+  const cap=100
+  const windows=[
+    {point:saver,upperMean:97.83,upperP5:89.32,elapsedMs:1000,durationSeconds:1,videoRateLowerBound:50},
+    {point:high,upperMean:98.46,upperP5:92.21,elapsedMs:1000,durationSeconds:1,videoRateLowerBound:50},
+  ]
+  const run=(eligible:CandidateEncodingParameters[],prefix:Array<typeof windows[number]&{panelSupport?:import('@main/services/transcoding/MeasuredSamplePlan').SelectedPanelPrefixSupport}>=windows,priced=[saver,high],pending=true,remainingMs=3000)=>{
+    let phase:OptimStreamRecommendationPhase|undefined
+    const result=solveOptimStreamProbe([saver,high,unknown],eligible,[saver,high],[],cap,{remainingMs,enforceDispatchFit:true},false,createOptimStreamPosteriorCache(),[],{
+      history:[],metricModel:'vmaf_v1.0.16_3d0h',recommendationQualityBasis:'primary-reference',
+      recommendationAcquisition:true,recommendationTier:()=>undefined,primaryQualityGate:gate,spaceSaverAdmission,
+      recommendationSource:{sourceRate:100,retainedRate:0,sourceBytes:1000},economics:{sourceDurationSeconds:10},
+      onRecommendationPhase:x=>{phase=x},
+      tuningWindowCosts:{observations:()=>prefix.filter(row=>priced.includes(row.point)),remainingSeconds:()=>10,
+        nextWindowSeconds:()=>1,isPending:key=>pending&&prefix.some(row=>candidateEncodingKey(row.point)===key),
+        screening:{gates:[gate,spaceSaverAdmission.qualityGate],windowSeconds:()=>1,observations:()=>prefix}}
+    })
+    return {result,phase}
+  }
+  const lower=run([saver])
+  expect(lower.result).toMatchObject({point:saver,coverageBootstrap:true})
+  expect(lower.result?.expectedProbeMs).toBeGreaterThan(0)
+  expect(lower.result?.gainPerSecond).toBeUndefined()
+  expect(lower.phase?.phase).toBe('quality-discovery')
+  expect(lower.phase?.qualityCompletion).toBe('incomplete')
+  expect(run([saver,high]).result?.point).toEqual(high)
+  expect(run([high,saver]).result?.point).toEqual(high)
+  expect(run([saver,high],windows,[saver]).result?.point).toEqual(saver)
+  const latest={status:'qualified' as const,observedSlots:2,upperMean:97,upperP5:89}
+  expect(run([saver],[{...windows[0],upperP5:95,panelSupport:latest},windows[1]]).result?.point).toEqual(saver)
+  expect(run([saver],[{...windows[0],panelSupport:{status:'unavailable',reason:'missing-verified-prefix'}},windows[1]]).result).toBeUndefined()
+  expect(run([saver],windows,[]).result).toBeUndefined()
+  expect(run([saver],windows,[saver],false).result).toBeUndefined()
+  expect(run([saver],[{...windows[0],upperP5:87},windows[1]]).result).toBeUndefined()
+  expect(run([saver],[{...windows[0],upperMean:93,upperP5:88},windows[1]]).result?.point).toEqual(saver)
+  expect(run([saver],windows,[saver],true,1).result).toBeUndefined()
+})

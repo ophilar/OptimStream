@@ -1089,18 +1089,30 @@ function* firstWindowEvidenceSteps(screening:ScreeningEvidence,rows:ReturnType<S
   const seconds=screening.windowSeconds()
   if(seconds===undefined||!Number.isFinite(seconds)||seconds<=0)return
   const discovery=firstWindowChannel(highGate?[highGate]:screening.gates,cache)
-  const recommendation=hasHighAnchor&&highGate&&screening.gates.some(g=>
+  const distinctGate=highGate&&screening.gates.some(g=>
     g.vmafMean!==highGate.vmafMean||g.vmafP5!==highGate.vmafP5)
-    ? firstWindowChannel(screening.gates,cache):discovery
-  const channels=recommendation===discovery?[discovery]:[discovery,recommendation]
+  const union=distinctGate?firstWindowChannel(screening.gates,cache):discovery
+  const recommendation=hasHighAnchor?union:discovery
+  // Reuse observed union labels, never fit unseen continuation candidates.
+  const continuation=distinctGate?{...union,ranking:{} as SurvivalRanking}:undefined
+  const lowerOnly=new Set<string>()
+  const channels=union===discovery?[discovery]:[discovery,union]
   for(const row of rows){
     yield
     if(row.durationSeconds!==seconds||!Number.isFinite(row.elapsedMs)||row.elapsedMs<=0)continue
     const key=candidateEncodingKey(row.point),lane=conditionalModelLaneKey(row.point)
     const x={coordinate:coordinate(row.point),source:'',logCapRatio:0}
     for(const channel of channels)channel.add(key,lane,x,row.upperMean,row.upperP5)
+    const latest=row.panelSupport===undefined?row:row.panelSupport.status==='qualified'?row.panelSupport:undefined
+    if(continuation&&highGate&&latest){
+      const high=screeningSurvivalTarget(latest.upperMean,latest.upperP5,[highGate])
+      const any=screeningSurvivalTarget(latest.upperMean,latest.upperP5,screening.gates)
+      if(high&&any&&high.value<high.threshold&&any.value>=any.threshold&&union.seen.get(key)===true)
+        lowerOnly.add(key)
+    }
   }
-  if(channels.some(channel=>channel.seen.size))return {discovery,recommendation,channels}
+  if(channels.some(channel=>channel.seen.size))return {discovery,recommendation,continuation,lowerOnly,
+    channels:[...new Set([discovery,recommendation,...(continuation?[continuation]:[])])]}
 }
 
 function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParameters[],
@@ -2057,7 +2069,8 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
     const upperLogRate = rate.mean + 1.6448536269514722 * rate.sd
     const logSeconds = cost && sampleSeconds ? cost.mean + cost.sd ** 2 / 2 + Math.log(sampleSeconds) : undefined
     const seconds = logSeconds === undefined ? Infinity : Math.exp(logSeconds)
-    const observedHigh=firstWindowEvidence?.discovery.seen.get(encodingKey)
+    const lowerOnly=firstWindowEvidence?.lowerOnly.has(encodingKey)===true
+    const observedHigh=lowerOnly?false:firstWindowEvidence?.discovery.seen.get(encodingKey)
     if(highTierAnchor && firstWindowEvidence?.recommendation.seen.get(encodingKey)===false)continue
     const nextDuration = (windowPrice ? windowPrice.nextWindowSeconds : policy.tuningWindowCosts?.nextWindowSeconds?.(encodingKey)) ??
       (firstWindowEvidence&&observedHigh===undefined ? screening?.windowSeconds() : undefined)
@@ -2315,6 +2328,9 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
       let x:SourceCoordinate|undefined, censorMs:number|undefined
       const screeningCoordinate=()=>x??=current(candidate)
       for(const channel of firstWindowEvidence.channels){
+        if(channel===firstWindowEvidence.continuation){
+          if(!lowerOnly||expectedProbeMs===undefined||!policy.tuningWindowCosts?.isPending(encodingKey))continue
+        }else if(channel===firstWindowEvidence.discovery&&lowerOnly)continue
         const slot=expectedProbeMs===undefined?'unpriced':'priced'
         const prior=channel.ranking[slot]
         const observed=channel.seen.has(encodingKey)
@@ -2732,10 +2748,12 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
     // use the stable identity between the two representatives.
     const ranking=(recommendationPhaseEligible?firstWindowEvidence?.recommendation:firstWindowEvidence?.discovery)?.ranking
     const pricedSurvival=ranking?.priced,unpricedSurvival=ranking?.unpriced
-    const survivalChoice=(!pricedSurvival?unpricedSurvival:!unpricedSurvival?pricedSurvival:
+    const saverContinuation=!recommendationPhaseEligible&&!pricedSurvival
+      ?firstWindowEvidence?.continuation?.ranking.priced:undefined
+    const survivalChoice=(saverContinuation??(!pricedSurvival?unpricedSurvival:!unpricedSurvival?pricedSurvival:
       pricedSurvival.logSurvivalProbability>unpricedSurvival.logSurvivalProbability||
       pricedSurvival.logSurvivalProbability===unpricedSurvival.logSurvivalProbability&&
-        pricedSurvival.candidateKey<unpricedSurvival.candidateKey?pricedSurvival:unpricedSurvival)?.nomination
+        pricedSurvival.candidateKey<unpricedSurvival.candidateKey?pricedSurvival:unpricedSurvival))?.nomination
     let chosen = !recommendationPhaseEligible && qualityChoice
       ? qualityChoice : recommendationChoice ?? qualityChoice ?? survivalChoice ??
         (recommendationPhaseEligible ? best ?? fallback : bestQuality ?? best ?? fallback)
