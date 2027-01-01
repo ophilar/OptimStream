@@ -275,6 +275,7 @@ export type OptimStreamRecommendationPhase = {
     economicUtilityMs: number; discoveryUtilityMs: number; replacementUtilityMs: number; unattributedMs: number;
     candidatesVisited: number; freshPredictions: number; cachedPredictions: number; freshChannels: number;
     cachedChannels: number; freshFits: number; cachedFits: number;
+    replacementPayoffEvaluations?:number; replacementSkippedAfterQualityWinner?:number;
     /** Family key work is needed only in lanes with strict timing evidence. */
     timingFamilyLookups?: number;
     /** Payoff requests reuse one prepared scope per objective/channel/effort identity. */
@@ -563,7 +564,7 @@ function dot(a: number[], b: number[]): number {
 
 type PosteriorFactor = CovarianceFactor<Coordinate>
 
-export function createOptimStreamPosteriorCache() {
+export function createOptimStreamPosteriorCache(options: { evaluateIrrelevantTerminalReplacement?: true } = {}) {
   const factor = () => createCovarianceFactor<Coordinate>(
     (a, b) => Math.exp(-squaredDistance(a, b) / 2), (a, b) => squaredDistance(a, b) === 0, 1e-6,
   )
@@ -579,6 +580,8 @@ export function createOptimStreamPosteriorCache() {
     // prediction map for canonical strings alongside ordinal identities.
     ordinalCatalogue: undefined as readonly CandidateEncodingParameters[] | undefined,
     packedOrdinalPredictions: undefined as ReturnType<typeof createPackedOrdinalPredictions> | undefined,
+    // Reference-only opt-out for exact phase-short-circuit regression.
+    evaluateIrrelevantTerminalReplacement: options.evaluateIrrelevantTerminalReplacement===true,
   }
 }
 
@@ -1633,6 +1636,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
   let fittingMs = 0, predictionMs = 0, utilityMs = 0, cachedPredictions = 0, freshPredictions = 0, cachedChannels = 0, freshChannels = 0
   let cachedFits = 0, freshFits = 0
   let discoveryUtilityMs = 0, replacementUtilityMs = 0, candidatesVisited = 0
+  let replacementPayoffEvaluations=0,replacementSkippedAfterQualityWinner=0
   let timingFamilyLookups = 0, screeningCensorLookups = 0
   let screeningPredictionCalls = 0, screeningRateBoundOmissions = 0, screeningFitGeneratorCalls = 0
   // Count priced anchored probes, not the unrelated legacy economic branch.
@@ -2238,7 +2242,16 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
     let terminalEstimatedGain:number|undefined
     if ((replacement || terminalContract) && scope && q && mean && (terminalReference === undefined || encode)) {
       const probeSeconds = fullPanelFits && Number.isFinite(seconds) && seconds > 0 ? seconds : undefined
-      if (probeSeconds !== undefined && probeSeconds > 0) {
+      // A positive terminal quality vector is permanent for this scan.
+      // Final recommendationPhaseEligible explicitly requires its absence.
+      // The only exceptional remaining screening branch is unpriced, and
+      // cannot use a terminal replacement-gain ceiling. Pricing census and
+      // quality coverage above are still evaluated for every candidate.
+      if (probeSeconds !== undefined && probeSeconds > 0 && terminalContract &&
+          bestQualityGainPerSecond!==undefined && !cache.evaluateIrrelevantTerminalReplacement) {
+        replacementSkippedAfterQualityWinner++
+      } else if (probeSeconds !== undefined && probeSeconds > 0) {
+        replacementPayoffEvaluations++
         const widen = (g: Gaussian, miss: number | undefined, transform: GaussianUtilityAxis['transform']): GaussianUtilityAxis =>
           ({ mean: g.mean, sd: g.sd + (miss ?? 0) / z, transform })
         const acquisitionChannels = [
@@ -2835,6 +2848,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
       objectiveTiming: { wallMs, fittingMs, predictionMs, utilityMs: measuredUtilityMs,
         economicUtilityMs: utilityMs, discoveryUtilityMs, replacementUtilityMs,
         unattributedMs: Math.max(0, wallMs - fittingMs - predictionMs - measuredUtilityMs),
+        replacementPayoffEvaluations,replacementSkippedAfterQualityWinner,
         candidatesVisited, freshPredictions, cachedPredictions, freshChannels, cachedChannels, freshFits, cachedFits,
         timingFamilyLookups, screeningCensorLookups, screeningPredictionCalls, screeningRateBoundOmissions, screeningFitGeneratorCalls,
         jointPayoffScopeRequests, jointPayoffScopePreparations:preparedPayoffs.size,

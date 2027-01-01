@@ -2413,13 +2413,24 @@ it('prices ordinary terminal acquisition from an empty admitted panel, including
     const admission = saver ? projection : undefined
     const recommendationTier=(row:MeasuredCandidate)=>optimStreamRecommendationTier(row,'balanced',cap,admission)
     expect(rows.every(row=>recommendationTier(row)===undefined)).toBe(true)
-    const result=solveOptimStreamProbe(candidates,[pending],rows,rows.map(point=>({point,probeMs:1000})),cap,undefined,false,
-      createOptimStreamPosteriorCache(),[],{
+    const run=(reference:boolean)=>{
+      let phase:OptimStreamRecommendationPhase|undefined
+      const result=solveOptimStreamProbe(candidates,[pending],rows,rows.map(point=>({point,probeMs:1000})),cap,undefined,false,
+      createOptimStreamPosteriorCache(reference?{evaluateIrrelevantTerminalReplacement:true}:{}),[],{
         history:[], metricModel:'vmaf_v1.0.16_3d0h',recommendationQualityBasis:'primary-reference',
         recommendationAcquisition:true, recommendationTier, primaryQualityGate,
         ...(saver?{spaceSaverAdmission:optimStreamSpaceSaverAdmission('balanced',sourceBytes)}:{}),
         recommendationSource:{sourceRate:100,retainedRate:20,sourceBytes}, economics:{sourceDurationSeconds:10},
+        onRecommendationPhase:value=>{phase=value},
       })
+      return {result,phase:phase!}
+    }
+    const optimized=run(false),reference=run(true),result=optimized.result
+    expect(result).toEqual(reference.result)
+    expect({...optimized.phase,objectiveTiming:undefined}).toEqual({...reference.phase,objectiveTiming:undefined})
+    expect(optimized.phase.objectiveTiming?.replacementSkippedAfterQualityWinner).toBeGreaterThan(0)
+    expect(optimized.phase.objectiveTiming!.replacementPayoffEvaluations!+
+      optimized.phase.objectiveTiming!.replacementSkippedAfterQualityWinner!).toBe(reference.phase.objectiveTiming?.replacementPayoffEvaluations)
     const acquisition=result?.prediction?.qualityDiscoveryAcquisition
     const payoff=acquisition?.jointPayoffShadow
     expect(acquisition?.qualityBasis).toBe('primary-reference')
@@ -2446,14 +2457,22 @@ it('ordinary high-tier anchor with no improving quality quote enters equal-axis 
   const recommendationTier=(row:MeasuredCandidate)=>optimStreamRecommendationTier(row,'balanced',cap,project)
   const onRecommendationPhase=vi.fn()
   expect(rows.every(row=>recommendationTier(row)==='high')).toBe(true)
-  const result=solveOptimStreamProbe(candidates,[pending],rows,rows.map(point=>({point,probeMs:1000})),cap,undefined,false,
-    createOptimStreamPosteriorCache(),[],{
+  const run=(reference:boolean)=>solveOptimStreamProbe(candidates,[pending],rows,rows.map(point=>({point,probeMs:1000})),cap,undefined,false,
+    createOptimStreamPosteriorCache(reference?{evaluateIrrelevantTerminalReplacement:true}:{}),[],{
       history:[],metricModel:'vmaf_v1.0.16_3d0h',recommendationQualityBasis:'primary-reference',
       recommendationAcquisition:true,recommendationTier,primaryQualityGate:optimStreamRecommendationPrimaryGate('balanced'),
       recommendationSource:{sourceRate:100,retainedRate:20,sourceBytes},economics:{sourceDurationSeconds:10},
       onRecommendationPhase,
     })
-  expect(onRecommendationPhase.mock.lastCall?.[0].phase).toBe('recommendation-search')
+  const result=run(false),phase=onRecommendationPhase.mock.lastCall![0]
+  onRecommendationPhase.mockClear()
+  const reference=run(true),referencePhase=onRecommendationPhase.mock.lastCall![0]
+  expect(result).toEqual(reference)
+  expect({...phase,objectiveTiming:undefined}).toEqual({...referencePhase,objectiveTiming:undefined})
+  expect(phase.objectiveTiming?.replacementSkippedAfterQualityWinner).toBe(0)
+  expect(phase.objectiveTiming?.replacementPayoffEvaluations).toBeGreaterThan(0)
+  expect(phase.objectiveTiming?.replacementPayoffEvaluations).toBe(referencePhase.objectiveTiming?.replacementPayoffEvaluations)
+  expect(phase.phase).toBe('recommendation-search')
   expect(result?.point).toEqual(pending)
   expect(result?.prediction?.qualityDiscoveryAcquisition).toBeUndefined()
 
