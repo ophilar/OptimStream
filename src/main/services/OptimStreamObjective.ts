@@ -1095,7 +1095,7 @@ function* firstWindowEvidenceSteps(screening:ScreeningEvidence,rows:ReturnType<S
   const recommendation=hasHighAnchor?union:discovery
   // Reuse observed union labels, never fit unseen continuation candidates.
   const continuation=distinctGate?{...union,ranking:{} as SurvivalRanking}:undefined
-  const lowerOnly=new Set<string>()
+  const lowerOnly=new Set<string>(),qualifiedHigh=new Set<string>()
   const channels=union===discovery?[discovery]:[discovery,union]
   for(const row of rows){
     yield
@@ -1107,11 +1107,13 @@ function* firstWindowEvidenceSteps(screening:ScreeningEvidence,rows:ReturnType<S
     if(continuation&&highGate&&latest){
       const high=screeningSurvivalTarget(latest.upperMean,latest.upperP5,[highGate])
       const any=screeningSurvivalTarget(latest.upperMean,latest.upperP5,screening.gates)
-      if(high&&any&&high.value<high.threshold&&any.value>=any.threshold&&union.seen.get(key)===true)
-        lowerOnly.add(key)
+      if(high&&any&&union.seen.get(key)===true){
+        if(high.value<high.threshold&&any.value>=any.threshold)lowerOnly.add(key)
+        else if(high.value>=high.threshold&&discovery.seen.get(key)===true)qualifiedHigh.add(key)
+      }
     }
   }
-  if(channels.some(channel=>channel.seen.size))return {discovery,recommendation,continuation,lowerOnly,
+  if(channels.some(channel=>channel.seen.size))return {discovery,recommendation,continuation,lowerOnly,qualifiedHigh,
     channels:[...new Set([discovery,recommendation,...(continuation?[continuation]:[])])]}
 }
 
@@ -1534,6 +1536,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
   let selectedBoundary:BoundaryCoverageQuote|undefined
   let bestQuality: HierarchicalPrediction | undefined, bestQualityRate = -Infinity
   let bestQualityGainPerSecond: QualityAnchorValue | undefined
+  let verifiedHighContinuationPriced=false
   const firstAdmissionPricing={evaluated:0,boundedNumericalOmissions:0,unpriced:0}
   let pendingCoverage: HierarchicalPrediction | undefined
   let qualityForecasts = 0, qualityBlockers = 0, pricedRecommendationForecasts = 0
@@ -2327,6 +2330,8 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
       (!pricedWinner||policy.allowBoundedUnknownObservation===true&&expectedProbeMs===undefined)){
       let x:SourceCoordinate|undefined, censorMs:number|undefined
       const screeningCoordinate=()=>x??=current(candidate)
+      if(expectedProbeMs!==undefined&&firstWindowEvidence.qualifiedHigh.has(encodingKey)&&
+        policy.tuningWindowCosts?.isPending(encodingKey))verifiedHighContinuationPriced=true
       for(const channel of firstWindowEvidence.channels){
         if(channel===firstWindowEvidence.continuation){
           if(!lowerOnly||expectedProbeMs===undefined||!policy.tuningWindowCosts?.isPending(encodingKey))continue
@@ -2748,12 +2753,19 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
     // use the stable identity between the two representatives.
     const ranking=(recommendationPhaseEligible?firstWindowEvidence?.recommendation:firstWindowEvidence?.discovery)?.ranking
     const pricedSurvival=ranking?.priced,unpricedSurvival=ranking?.unpriced
-    const saverContinuation=!recommendationPhaseEligible&&!pricedSurvival
-      ?firstWindowEvidence?.continuation?.ranking.priced:undefined
-    const survivalChoice=(saverContinuation??(!pricedSurvival?unpricedSurvival:!unpricedSurvival?pricedSurvival:
+    const ordinarySurvival=!pricedSurvival?unpricedSurvival:!unpricedSurvival?pricedSurvival:
       pricedSurvival.logSurvivalProbability>unpricedSurvival.logSurvivalProbability||
       pricedSurvival.logSurvivalProbability===unpricedSurvival.logSurvivalProbability&&
-        pricedSurvival.candidateKey<unpricedSurvival.candidateKey?pricedSurvival:unpricedSurvival))?.nomination
+        pricedSurvival.candidateKey<unpricedSurvival.candidateKey?pricedSurvival:unpricedSurvival
+    const saverContinuation=!recommendationPhaseEligible?firstWindowEvidence?.continuation?.ranking.priced:undefined
+    // Without a qualified lower continuation retain the original ranking.
+    // A speculative priced high-tail representative that lost to an unpriced
+    // high nomination is not the actionable high-tier choice. It must not veto
+    // the known priced lower continuation. Protect actual priced high support
+    // as well as any priced high representative that wins the ordinary ranking.
+    const survivalChoice=(saverContinuation&&(!pricedSurvival||ordinarySurvival!==pricedSurvival)
+      ? verifiedHighContinuationPriced&&pricedSurvival?pricedSurvival:saverContinuation
+      : ordinarySurvival)?.nomination
     let chosen = !recommendationPhaseEligible && qualityChoice
       ? qualityChoice : recommendationChoice ?? qualityChoice ?? survivalChoice ??
         (recommendationPhaseEligible ? best ?? fallback : bestQuality ?? best ?? fallback)

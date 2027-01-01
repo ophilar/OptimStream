@@ -3177,3 +3177,64 @@ it('continues a priced saver-only prefix only in the absence of a priced high-ti
   expect(run([saver],[{...windows[0],upperMean:93,upperP5:88},windows[1]]).result?.point).toEqual(saver)
   expect(run([saver],windows,[saver],true,1).result).toBeUndefined()
 })
+
+it('does not let an unselected speculative high price veto a verified priced saver continuation',async()=>{
+  // Physical E13 bb05a2d tuning-window receipts, reduced to four observed
+  // families and their relevant candidate coordinates. The full catalogue
+  // acquired no lower continuation despite 33 qualifying priced prefixes.
+  const {selectedPanelPrimaryPrefixSupport,selectedPanelPrimaryUpperBound}=await import('@main/services/transcoding/MeasuredSamplePlan')
+  const {createTuningWindowPricing,weightedPanelRateLowerBound}=await import('../../../scripts/optimization-measure-synthetic.mjs')
+  const {optimStreamRecommendationPrimaryGate,optimStreamSpaceSaverAdmission}=await import('@main/services/MeasuredOptimizationPolicy')
+  const slots=[4,6,8],durations=[1.001,1.001,1.001],probabilities=[1,.25,.25]
+  const cap=1937610.9047613277,retainedRate=133480.18827482156,sourceBytes=5468939709
+  const gate=optimStreamRecommendationPrimaryGate('balanced'),spaceSaverAdmission=optimStreamSpaceSaverAdmission('balanced',sourceBytes)!
+  const rows=[
+    {"preset":"p1","quality":0.5,"depth":10,"control":"aq-12","slot":4,"elapsedMs":1325.2199000000037,"outputBytes":1308760,"vmafScores":[95.683543,95.332693,94.521429,93.586481,94.419064,94.305656,94.803916,94.62672,94.345412,95.252058,95.674097,95.925602,96.035154,95.773202,95.594826,95.496263,94.581079,95.065262,95.508564,95.879217,94.411602,95.613356,94.826195,96.066307]},
+    {"preset":"p1","quality":0.5,"depth":10,"control":"aq-12","slot":6,"elapsedMs":1800.0910000000076,"outputBytes":1845114,"vmafScores":[96.756889,95.067537,94.907627,93.939226,95.16127,92.298888,91.422966,90.222902,88.162531,88.409548,88.204179,85.351969,87.086025,86.672501,85.86125,87.071643,87.026797,84.67075,86.439903,86.387423,85.83653,87.07943,87.469022,85.849503]},
+    {"preset":"p1","quality":45,"depth":10,"control":"aq-12","slot":4,"elapsedMs":1121.1852000000072,"outputBytes":48153,"vmafScores":[63.881636,63.486257,64.593263,59.362003,56.138329,62.380954,62.496244,63.67525,63.004155,63.413755,66.87124,69.375878,66.258955,66.930402,68.911648,66.03457,67.896052,69.6868,67.81299,70.550849,66.278607,66.659052,65.749006,67.730416]},
+    {"preset":"p3","quality":15.5,"depth":8,"control":"lookahead-32+gop-240","slot":4,"elapsedMs":1157.9720999999845,"outputBytes":1019786,"vmafScores":[92.179851,91.58374,90.517299,89.801974,90.756919,90.064371,90.499272,90.416645,90.354152,90.467742,90.759528,91.028452,91.525134,91.228661,91.615387,91.58398,91.253313,91.437651,92.784382,92.012165,90.691134,91.835413,92.130708,93.131573]},
+    {"preset":"p5","quality":16,"depth":8,"control":"lookahead-level-3+b-frames-3","slot":4,"elapsedMs":1379.538600000029,"outputBytes":1345787,"vmafScores":[93.894882,92.315333,91.686335,90.611779,92.020457,90.767695,91.266731,91.436467,91.097515,91.476989,91.373946,91.959628,92.790635,91.906058,91.567228,91.681041,92.131,91.370495,92.484702,91.833958,91.14156,91.81261,91.801622,93.047267]},
+  ]
+  const candidate=(preset:string,quality:number,measuredBitDepth:number,measuredEncoderControl:string):CandidateEncodingParameters=>({
+    encoder:'nvenc_h265',gpuId:'win-d3d11-10de-2c05',preset,quality,measuredBitDepth,measuredEncoderControl})
+  const states=new Map<string,{point:CandidateEncodingParameters;windows:Map<number,{elapsedMs:number;durationSeconds:number;outputBytes:number;primaryPanelSample:{sampleIndex:number;sampledDurationSeconds:number;vmafScores:number[]}}>}>()
+  for(const row of rows){
+    const point=candidate(row.preset,row.quality,row.depth,row.control),key=candidateEncodingKey(point)
+    const state=states.get(key)??{point,windows:new Map()}
+    state.windows.set(row.slot,{elapsedMs:row.elapsedMs,durationSeconds:1.001,outputBytes:row.outputBytes,
+      primaryPanelSample:{sampleIndex:slots.indexOf(row.slot),sampledDurationSeconds:1.001,vmafScores:row.vmafScores}})
+    states.set(key,state)
+  }
+  const observations=[...states.values()].map(state=>{
+    const first=state.windows.get(slots[0])!,upper=selectedPanelPrimaryUpperBound([first.primaryPanelSample],durations,probabilities)!
+    return {point:state.point,elapsedMs:first.elapsedMs,durationSeconds:first.durationSeconds,upperMean:upper.vmafMean,upperP5:upper.vmafP5,
+      panelSupport:selectedPanelPrimaryPrefixSupport(slots,durations,probabilities,state.windows),
+      videoRateLowerBound:weightedPanelRateLowerBound(state.windows,slots,durations,probabilities)}
+  })
+  const pricing=createTuningWindowPricing(slots,durations)
+  const saver=candidate('p3',15.5,8,'lookahead-32+gop-240')
+  const pricedHigh=candidate('p1',5,10,'aq-12'),unpricedHigh=candidate('p5',15.5,8,'lookahead-level-3+b-frames-3')
+  const catalogue=[...states.values()].map(s=>s.point).concat(pricedHigh,unpricedHigh)
+  const run=(eligible:CandidateEncodingParameters[])=>solveOptimStreamProbe(catalogue,eligible,[...states.values()].map(s=>s.point),[],
+    cap,{remainingMs:60000,enforceDispatchFit:true},false,createOptimStreamPosteriorCache(),[],{
+      history:[],metricModel:'vmaf_v1.0.16_3d0h',recommendationQualityBasis:'primary-reference',recommendationAcquisition:true,
+      recommendationTier:()=>undefined,primaryQualityGate:gate,spaceSaverAdmission,
+      recommendationSource:{sourceRate:cap+retainedRate,retainedRate,sourceBytes},economics:{sourceDurationSeconds:2640.608},
+      tuningWindowCosts:{observations:()=>[...states.values()].map(s=>({point:s.point,
+        elapsedMs:[...s.windows.values()].reduce((sum,r)=>sum+r.elapsedMs,0),durationSeconds:[...s.windows.values()].reduce((sum,r)=>sum+r.durationSeconds,0)})),
+        snapshotPricing:()=>pricing.snapshot(states),remainingSeconds:k=>pricing.remainingSeconds(states.get(k)?.windows),
+        nextWindowSeconds:k=>pricing.nextWindowSeconds(states.get(k)?.windows),
+        isPending:k=>k===candidateEncodingKey(saver),screening:{gates:[gate,spaceSaverAdmission.qualityGate],windowSeconds:()=>durations[0],observations:()=>observations}}
+    },new Map([['nvenc_h265',[.5,51]]]))
+  const high=run([pricedHigh,unpricedHigh])
+  expect(high?.point).toEqual(unpricedHigh)
+  expect(high?.expectedProbeMs).toBeUndefined()
+  const continued=run([pricedHigh,unpricedHigh,saver])
+  expect(continued?.point).toEqual(saver)
+  expect(continued?.expectedProbeMs).toBeGreaterThan(0)
+  expect(continued?.gainPerSecond).toBeUndefined()
+  expect(run([saver,unpricedHigh,pricedHigh])).toEqual(continued)
+  const positivePriced=run([pricedHigh,saver])
+  expect(positivePriced?.point).toEqual(pricedHigh)
+  expect(positivePriced?.expectedProbeMs).toBeGreaterThan(0)
+})
