@@ -33,34 +33,43 @@ const CatalogueMembership = { Pending: 1, Unresolved: 2 } as const
 export type OptimStreamCatalogueCensus = {
   catalogue: readonly CandidateEncodingParameters[]
   membership: Uint8Array
+  uniqueCatalogue: boolean
   pendingIdentityCount: number
   pendingHardwareIdentityCount: number
   unresolvedCount: number
   resolvedTrajectory: boolean
 }
 
-/** Share the invocation-local census owner between measured policy and direct
- * objective calls. Keys are kept only for distinct pending identity counts
- * and released once compact ordinal membership is frozen. */
+/** Direct replays supply pending keys before the catalogue scan. Track both
+ * memberships in one index, including resolved rows in the uniqueness proof. */
 export function createOptimStreamCatalogueCensus(catalogue: readonly CandidateEncodingParameters[]) {
   const membership = new Uint8Array(catalogue.length)
-  const pendingIdentities = new Set<string>()
-  let pendingHardwareIdentityCount = 0, unresolvedCount = 0
+  const identities = new Map<string, number>()
+  const pendingFlag = 1, visitedFlag = 2
+  let pendingIdentityCount = 0, pendingHardwareIdentityCount = 0, unresolvedCount = 0, distinctRows = 0
+  function record(point: CandidateEncodingParameters, key: string, flags: number) {
+    const previous = identities.get(key) ?? 0
+    if ((flags & pendingFlag) && !(previous & pendingFlag)) {
+      pendingIdentityCount++
+      if (point.gpuId !== undefined) pendingHardwareIdentityCount++
+    }
+    if ((flags & visitedFlag) && !(previous & visitedFlag)) distinctRows++
+    identities.set(key, previous | flags)
+    return previous | flags
+  }
   return {
     includePending(point: CandidateEncodingParameters, key: string) {
-      if (pendingIdentities.has(key)) return
-      pendingIdentities.add(key)
-      if (point.gpuId !== undefined) pendingHardwareIdentityCount++
+      record(point, key, pendingFlag)
     },
-    hasPending: (key: string) => pendingIdentities.has(key),
-    mark(ordinal: number, pending: boolean, unresolved: boolean) {
-      membership[ordinal] = (pending ? CatalogueMembership.Pending : 0) | (unresolved ? CatalogueMembership.Unresolved : 0)
+    mark(ordinal: number, key: string, pending: boolean, unresolved: boolean) {
+      const flags = record(catalogue[ordinal], key, visitedFlag | (pending ? pendingFlag : 0))
+      membership[ordinal] = (flags & pendingFlag ? CatalogueMembership.Pending : 0) | (unresolved ? CatalogueMembership.Unresolved : 0)
       if (unresolved) unresolvedCount++
     },
     finish(resolvedTrajectory: boolean): OptimStreamCatalogueCensus {
-      const pendingIdentityCount = pendingIdentities.size
-      pendingIdentities.clear()
-      return { catalogue, membership, pendingIdentityCount, pendingHardwareIdentityCount, unresolvedCount, resolvedTrajectory }
+      const uniqueCatalogue = distinctRows === catalogue.length
+      identities.clear()
+      return { catalogue, membership, uniqueCatalogue, pendingIdentityCount, pendingHardwareIdentityCount, unresolvedCount, resolvedTrajectory }
     },
   }
 }
@@ -495,6 +504,7 @@ function squaredDistance(a: Coordinate, b: Coordinate): number {
   return (a.numeric - b.numeric) ** 2 + rateDistance + changedControls + changedCategories
 }
 
+
 function dot(a: number[], b: number[]): number {
   return a.reduce((sum, x, i) => sum + x * b[i], 0)
 }
@@ -596,11 +606,11 @@ export function createPackedOrdinalPredictions(length: number) {
   type Chunk = { numericIdentity: Float64Array; generationIdentity: Float64Array;
     identitySet: Uint8Array; columns: Partial<Record<Channel, Column>> }
   const chunks = new Map<number, Chunk>()
-  const chunkFor = (ordinal: number, create: boolean): { chunk?: Chunk; offset: number } => {
+  const chunkFor = (ordinal: number): { chunk: Chunk; offset: number } => {
     if (!Number.isInteger(ordinal) || ordinal < 0 || ordinal >= length) throw new RangeError('Packed prediction ordinal is outside its catalogue')
     const chunkIndex = Math.floor(ordinal / chunkSize)
     let chunk = chunks.get(chunkIndex)
-    if (!chunk && create) {
+    if (!chunk) {
       const size = Math.min(chunkSize, length - chunkIndex * chunkSize)
       chunk = { numericIdentity: new Float64Array(size), generationIdentity: new Float64Array(size),
         identitySet: new Uint8Array(size), columns: {} }
@@ -611,8 +621,7 @@ export function createPackedOrdinalPredictions(length: number) {
   return {
     read(ordinal: number, numeric: number, generation: number,
       revisions: Readonly<Record<Channel, number>>, requested: readonly Channel[]): Partial<HierarchicalChannels> {
-      const { chunk, offset } = chunkFor(ordinal, false)
-      if (!chunk) return {}
+      const { chunk, offset } = chunkFor(ordinal)
       const identityMatches = chunk.identitySet[offset] !== 0 &&
         chunk.numericIdentity[offset] === numeric && chunk.generationIdentity[offset] === generation
       if (!identityMatches) {
@@ -633,15 +642,15 @@ export function createPackedOrdinalPredictions(length: number) {
       return result
     },
     write(ordinal: number, channel: Channel, revision: number, value: Gaussian | undefined) {
-      const { chunk, offset } = chunkFor(ordinal, true)
-      let column = chunk!.columns[channel]
+      const { chunk, offset } = chunkFor(ordinal)
+      let column = chunk.columns[channel]
       if (!column) {
-        const size = chunk!.numericIdentity.length
+        const size = chunk.numericIdentity.length
         column = { mean: new Float64Array(size), sd: new Float64Array(size),
           revisions: new Float64Array(size), state: new Uint8Array(size) }
-        chunk!.columns[channel] = column
+        chunk.columns[channel] = column
       }
-      if (chunk!.identitySet[offset] === 0) chunk!.identitySet[offset] = 1
+      if (chunk.identitySet[offset] === 0) chunk.identitySet[offset] = 1
       column.revisions[offset] = revision
       if (value === undefined) column.state[offset] = 1
       else {
@@ -1607,8 +1616,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
   // No extra catalogue-sized key set or parallel cache is introduced.
   const ordinalCatalogue = fullForecastDomain && Object.isFrozen(ordinalDomain) &&
     (cache.ordinalCatalogue === ordinalDomain ||
-     catalogueCensus.pendingIdentityCount === ordinalDomain.length &&
-     catalogueCensus.unresolvedCount === ordinalDomain.length &&
+     catalogueCensus.uniqueCatalogue &&
      ordinalDomain.every(Object.isFrozen)) ? ordinalDomain : undefined
   if (cache.ordinalCatalogue !== ordinalCatalogue) {
     // Ordinals are meaningful only in the exact same catalogue object/order.
@@ -2977,7 +2985,7 @@ export function* optimStreamObjectiveSteps(
       if (fullForecastDomain) for (let ordinal=0;ordinal<catalogue.length;ordinal++) {
         yield
         const key = candidateEncodingKey(catalogue[ordinal])
-        census.mark(ordinal, census.hasPending(key), !resolved.has(key) && !feasibilityPolicy.unsupportedKeys?.has(key))
+        census.mark(ordinal, key, false, !resolved.has(key) && !feasibilityPolicy.unsupportedKeys?.has(key))
       }
       catalogueCensus = census.finish(attempted.every(point => {
         const key = candidateEncodingKey(point)

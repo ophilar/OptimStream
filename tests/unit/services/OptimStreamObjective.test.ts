@@ -182,16 +182,16 @@ describe('objective-driven OptimStream proposals', () => {
     packed.write(1,'rate',0,{mean:-0,sd:NaN})
     packed.write(1,'q',0,undefined)
     packed.write(1,'cost',0,{mean:Infinity,sd:1/3})
-    const row=packed.read(1,-0,0,versions,requested)
+    const row=packed.read(1,.5,0,versions,requested)
     expect(Object.is(row.rate!.mean,-0)).toBe(true)
     expect(Number.isNaN(row.rate!.sd)).toBe(true)
     expect(Object.hasOwn(row,'q')).toBe(true)
     expect(row.q).toBeUndefined()
     expect(row.cost).toEqual({mean:Infinity,sd:1/3})
     expect(packed.allocatedBytes).toBe(276)
-    expect(packed.read(1,-0,0,{...versions,q:2},requested)).toEqual({rate:row.rate,cost:row.cost})
+    expect(packed.read(1,.5,0,{...versions,q:2},requested)).toEqual({rate:row.rate,cost:row.cost})
     packed.write(1,'q',2,{mean:0.5,sd:0.1})
-    expect(packed.read(1,-0,0,{...versions,q:2},requested).q).toEqual({mean:0.5,sd:0.1})
+    expect(packed.read(1,.5,0,{...versions,q:2},requested).q).toEqual({mean:0.5,sd:0.1})
     expect(packed.read(1,.5,1,versions,requested)).toEqual({})
     packed.write(1,'rate',0,{mean:1,sd:1})
     expect(packed.read(1,.6,1,versions,requested)).toEqual({})
@@ -199,9 +199,11 @@ describe('objective-driven OptimStream proposals', () => {
     expect(Object.is(row.rate!.mean,-0)).toBe(true)
     const boundary=createPackedOrdinalPredictions(5000)
     boundary.write(4095,'rate',0,{mean:1,sd:2})
+    expect(boundary.read(4096,.75,3,versions,['rate'])).toEqual({})
     boundary.write(4096,'rate',0,{mean:3,sd:4})
     expect(boundary.read(4095,0,0,versions,['rate']).rate).toEqual({mean:1,sd:2})
-    expect(boundary.read(4096,0,0,versions,['rate']).rate).toEqual({mean:3,sd:4})
+    expect(boundary.read(4096,.75,3,versions,['rate']).rate).toEqual({mean:3,sd:4})
+    expect(boundary.read(4096,-0,3,versions,['rate'])).toEqual({})
     expect(boundary.allocatedBytes).toBe(210000)
   })
 
@@ -225,6 +227,15 @@ describe('objective-driven OptimStream proposals', () => {
     const coldLane=[...cache.hierarchical.values()][0]
     expect([...coldLane.predictions.keys()].every(key=>typeof key==='number'&&key>=0)).toBe(true)
     const before=run(original,cache,true)
+    const resumed=createOptimStreamPosteriorCache()
+    expect(run(original,resumed,true)).toEqual(before)
+    expect(resumed.ordinalCatalogue).toBe(original)
+    expect(resumed.packedOrdinalPredictions?.allocatedBytes).toBeGreaterThan(0)
+    expect(run(original,resumed,true)).toEqual(before)
+    // Duplicates hidden entirely among resolved coordinates still invalidate ordinals.
+    run(freeze([a,a,b,c]),resumed,true)
+    expect(resumed.ordinalCatalogue).toBeUndefined()
+    expect(resumed.packedOrdinalPredictions).toBeUndefined()
     expect(coldLane.predictions.size).toBe(0)
     expect(cache.packedOrdinalPredictions?.allocatedBytes).toBeGreaterThan(0)
     expect(run(original,cache,true)).toEqual(before)
@@ -2025,6 +2036,7 @@ it('uses actual matched adjacent BSG size brackets as unresolved coverage withou
     return progression
   }
   const retainedPosterior=createOptimStreamPosteriorCache()
+  const immutableCatalogue=Object.freeze(catalogue.map(point=>Object.freeze({...point})))
   for(const prefix of [24,39]){
     const rows=allRows.slice(0,prefix),measuredPoints=rows.map(r=>r.point)
     const attempted=new Set(measuredPoints.map(candidateEncodingKey)),eligible=domain.filter(point=>!attempted.has(candidateEncodingKey(point)))
@@ -2046,7 +2058,8 @@ it('uses actual matched adjacent BSG size brackets as unresolved coverage withou
       b.slots.every((slot,i)=>slot===slots[i]))).toBe(true)
     const run=(enable:boolean,pending=eligible,remainingMs=300000,posteriorCache=createOptimStreamPosteriorCache())=>{
       let phase:import('@main/services/OptimStreamObjective').OptimStreamRecommendationPhase|undefined
-      const result=solveOptimStreamProbe(catalogue,pending,measuredPoints,rows,cap,{remainingMs,enforceDispatchFit:true},false,posteriorCache,[],
+      const domain=posteriorCache===retainedPosterior?immutableCatalogue:catalogue
+      const result=solveOptimStreamProbe(domain,pending,measuredPoints,rows,cap,{remainingMs,enforceDispatchFit:true},false,posteriorCache,[],
       {history:[],metricModel:'vmaf_v1.0.16_3d0h',recommendationQualityBasis:'symmetric-filtered',recommendationAcquisition:true,
         primaryQualityGate:{vmafMean:95,vmafP5:92},recommendationSource:{sourceRate,retainedRate:sourceRate-cap},
         economics:{sourceDurationSeconds:245.2,observedResiduals:retainedBsgMiss},
@@ -2058,6 +2071,7 @@ it('uses actual matched adjacent BSG size brackets as unresolved coverage withou
     // Replay the identical recorded prefix through a retained posterior, not
     // a different evidence history. The second prefix extends the first.
     const retained=run(true,eligible,300000,retainedPosterior)
+    expect(retainedPosterior.packedOrdinalPredictions?.allocatedBytes).toBeGreaterThan(0)
     const reused=run(true,eligible,300000,retainedPosterior)
     const {objectiveTiming: coldTiming,...coldReceipt}=current.phase!
     const {objectiveTiming: retainedTiming,...retainedReceipt}=retained.phase!

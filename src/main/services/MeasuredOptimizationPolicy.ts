@@ -996,16 +996,18 @@ export async function nextOptimStreamProbeAsync(
     }
     const key = candidateEncodingKey(point)
     includeOptimStreamCatalogueQualityRange(catalogueQualityRange, point)
-    if (options.unsupportedKeys?.has(key)) continue
+    if (options.unsupportedKeys?.has(key)) {
+      census?.mark(ordinal, key, false, false)
+      continue
+    }
     const wasAttempted = attempted.has(key)
     const unresolved = Boolean(census && !(wasAttempted && resolvedEvidence!.has(key)))
     if (unresolved && wasAttempted) resolvedTrajectory = false
     const isPending = !wasAttempted || options.feasibilityPolicy?.tuningWindowCosts?.isPending(key)
     const eligible = Boolean(isPending && (!options.candidateKeys || options.candidateKeys.has(key)))
-    census?.mark(ordinal, eligible, unresolved)
+    census?.mark(ordinal, key, eligible, unresolved)
     if (eligible) {
       pending.push(point)
-      census?.includePending(point, key)
       if (wasAttempted) pendingAdmitted.push(point)
     }
     if (!wasAttempted) continue
