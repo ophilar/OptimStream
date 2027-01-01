@@ -952,7 +952,7 @@ export async function nextOptimStreamProbeAsync(
   // The existing census owns proposal and forecast membership. Keep one
   // compact ordinal per immutable catalogue row; duplicate command keys
   // still share membership and count as one pending identity.
-  const census = options.feasibilityPolicy ? createOptimStreamCatalogueCensus(catalogue) : undefined
+  const census = options.feasibilityPolicy ? createOptimStreamCatalogueCensus(catalogue, true) : undefined
   const resolvedEvidence = census ? resolvedOptimizationCoordinateKeys(measurements,
     options.sizeLowerBounds?.filter(row => optimStreamSizeLowerBoundExceedsCap(row, options.maximumOutputBytesPerSecond))) : undefined
   let resolvedTrajectory = true
@@ -994,7 +994,7 @@ export async function nextOptimStreamProbeAsync(
       signal?.throwIfAborted()
       yieldAt = performance.now() + sliceMs
     }
-    const key = candidateEncodingKey(point)
+    const key = census ? census.encodingKeyAt(ordinal, point) : candidateEncodingKey(point)
     includeOptimStreamCatalogueQualityRange(catalogueQualityRange, point)
     if (options.unsupportedKeys?.has(key)) {
       census?.mark(ordinal, key, false, false)
