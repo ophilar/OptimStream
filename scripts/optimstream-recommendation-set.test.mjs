@@ -4190,3 +4190,56 @@ test('ranks priced log survival tails without converting them to an underflowed 
   assert.equal(selectRecommendationAction({probe:lower,refinements:[higher]}),higher)
   assert.equal(selectRecommendationAction({probe:lower,refinements:[higher],remainingSeconds:1}),lower)
 })
+
+test('prepared space-saver draws exactly match complete anchored selection for winners, losers, ties and lower-only seeds',()=>{
+  const high=p('high',.97,.95,.15,2),balanced=p('balanced',.955,.945,.35,.5)
+  const tieSavings=-Math.expm1(Math.log1p(-.5)),tieEffort=Math.expm1(Math.log1p(.4))
+  const saver={...p('m-saver',.93,.91,tieSavings,tieEffort),spaceSaverOnly:true}
+  const other={...p('other-low',.92,.90,.3,.2),spaceSaverOnly:true}
+  const bases=[[high,balanced,saver,other],[{...high,savings:tieSavings},balanced,other],[saver,other]]
+  const cases=[
+    {...p('loser',.94,.92,.4,.1),sd:0},
+    {...p('winner',.94,.92,.6,.1),sd:0},
+    {...p('tie-better-quality',.94,.92,tieSavings,.1),sd:0},
+    {...p('tie-worse-quality',.92,.90,tieSavings,.1),sd:0},
+    {...p('a-tie-key',saver.mean,saver.p5,tieSavings,tieEffort),sd:0},
+    {...p('z-tie-key',saver.mean,saver.p5,tieSavings,tieEffort),sd:0},
+    {...p('new-high',.98,.96,.3,.6),sd:0},
+    {...p('mixed-draws',.94,.92,.5,.5),sd:.025},
+  ]
+  const primaryQualityGate={vmafMean:95,vmafP5:93}
+  const spaceSaverAdmission={qualityGate:{vmafMean:90,vmafP5:89},maximumOutputBytes:80}
+  for(const points of bases)for(const dimensions of [3,4]){
+    const baselinePoints=dimensions===3?points.map(({effort,...point})=>point):points
+    const effortReference=dimensions===4?3.5:undefined
+    const baseline=selectAnchoredRecommendationSet(baselinePoints,{effortReference}).bounds.at(-1).lower
+    for(const c of cases){
+      const channels=[{mean:c.mean,sd:c.sd},{mean:c.p5,sd:c.sd},{mean:Math.log1p(-c.savings),sd:c.sd},
+        ...(dimensions===4?[{mean:Math.log1p(c.effort),sd:c.sd}]:[])]
+      const integration={channels,correlation: Array.from({length:dimensions},(_,i)=>Array.from({length:dimensions},(_,j)=>i===j?1:0)),
+        integrationMethod:'monte-carlo',sampleCount:c.sd?257:8,randomSeed:'prepared-mixed-tier-parity'}
+      const actual=evaluateJointPosteriorHypervolumePayoff({baselinePoints,candidateKey:c.key,effortReference,
+        sourceBytes:100,primaryQualityGate,spaceSaverAdmission,axes:dimensions===4?['mean','p5','log-rate','log1p-effort']:['mean','p5','log-rate'],...integration})
+      // Independently integrate the identical draws using the existing complete
+      // measured-domain selector (the production reference, not new math).
+      const expected=evaluateJointGaussianPayoff({...integration,trackMeaningful:true,payoff:([mean,p5,logRate,logEffort])=>{
+        const savings=-Math.expm1(logRate),effort=dimensions===4?Math.expm1(logEffort):undefined
+        if(![mean,p5].every(v=>Number.isFinite(v)&&v>=0&&v<=1)||!Number.isFinite(savings)||savings<=0||savings>1||
+          dimensions===4&&!(Number.isFinite(effort)&&effort>0))return undefined
+        const highTier=mean*100>=primaryQualityGate.vmafMean&&p5*100>=primaryQualityGate.vmafP5
+        if(!highTier&&(mean*100<spaceSaverAdmission.qualityGate.vmafMean||p5*100<spaceSaverAdmission.qualityGate.vmafP5||
+          (1-savings)*100>spaceSaverAdmission.maximumOutputBytes))return undefined
+        const candidate={key:c.key,mean,p5,savings,...(!highTier?{spaceSaverOnly:true}:{}),...(dimensions===4?{effort}:{})}
+        const signed=selectAnchoredRecommendationSet([...baselinePoints,candidate],{effortReference}).bounds.at(-1).lower-baseline
+        return {gain:signed,meaningful:signed>0}
+      }})
+      const context=JSON.stringify({keys:points.map(p=>p.key),dimensions,candidate:c.key})
+      assert.equal(actual?.baselineAnchoredHypervolume,baseline,context)
+      assert.equal(actual?.feasibleProbability,expected?.feasibleProbability,context)
+      assert.equal(actual?.expectedRawGain,expected?.expectedMeaningfulGain,context)
+      assert.equal(actual?.expectedSignedRawGain,expected?.expectedRawGain,context)
+      assert.equal(actual?.monteCarloStandardError.rawGain,expected?.monteCarloStandardError.meaningfulGain,context)
+      assert.equal(actual?.monteCarloStandardError.signedRawGain,expected?.monteCarloStandardError.rawGain,context)
+    }
+  }
+})

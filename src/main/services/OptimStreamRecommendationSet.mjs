@@ -620,10 +620,14 @@ function prepareMeasuredRecommendationUtility(points, baseline) {
       best: row ? { row, gain: marginal(row.values, boxes) } : undefined }
   })
   return point => {
-    if (point.spaceSaverOnly || originalSeed?.spaceSaverOnly)
+    // An all-lower-tier baseline selects its seed by savings, not quality.
+    if (originalSeed?.spaceSaverOnly)
       return selectAnchoredRecommendationSet([...points, point], { effortReference: reference }).bounds.at(-1)?.lower ?? 0
     const candidate = projectMeasuredRecommendationPoint(point, reference)
-    const seed = originalSeed.spaceSaverOnly||qualityOrder(candidate, originalSeed) < 0 ? candidate : originalSeed
+    // A lower-tier draw cannot displace a high quality anchor. The shared
+    // selector still chooses the actual mandatory saver; cached prefixes
+    // are used only when their selected row identities remain unchanged.
+    const seed = !point.spaceSaverOnly && qualityOrder(candidate, originalSeed) < 0 ? candidate : originalSeed
     rows.push(candidate)
     try {
       return selectProjectedRecommendationSet(rows, { axes, reference, seed }, false, { steps, candidate })
