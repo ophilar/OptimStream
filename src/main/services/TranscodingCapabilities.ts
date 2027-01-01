@@ -1,6 +1,6 @@
 
 import type { GpuInfo } from './utils/GpuDetector'
-import { OPTIMIZATION_VIDEO_CODECS, type OptimizationVideoCodec } from './transcoding/OptimizationCodecPolicy'
+import { OPTIMIZATION_VIDEO_CODECS, type OptimizationVideoCodec } from './transcoding/OptimizationCodecPolicy.ts'
 
 export interface TranscodingAvailability {
   ffmpeg: boolean

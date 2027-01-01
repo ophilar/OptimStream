@@ -4,7 +4,7 @@ import { vmafIncludesCambi, isComparableOptimStreamObservation } from './Optimiz
 import { minimumMeaningfulSavingsBytes, minimumMeaningfulEncodeSeconds, type OptimizationOutcomeResolution } from './OptimizationOutcomeResolution.mjs'
 import { isSourceContentDescriptor, type SourceContentDescriptor, type SelectedPanelPrefixSupport } from './transcoding/MeasuredSamplePlan.ts'
 import type { CandidateEncodingParameters, MeasuredCandidate } from './MeasuredOptimizationPolicy'
-import { OPTIMSTREAM_ENCODER_CONTROLS } from './transcoding/OptimizationEncoderPolicy'
+import { OPTIMSTREAM_ENCODER_CONTROLS } from './transcoding/OptimizationEncoderPolicy.ts'
 import { candidateFamilyKey, candidateEncodingKey, validMeasuredRateControl, createOptimStreamLaneKeys } from './transcoding/OptimStreamSourceIdentity.mjs'
 
 export function solveOptimStreamProbe(...args: Parameters<typeof optimStreamObjectiveSteps>) {

@@ -1,7 +1,7 @@
 import type { APP_CONFIG } from '@main/config'
 import type { GpuInfo } from '../utils/GpuDetector'
-import { ENCODER_PROBES, getHardwareEncoder, type DeclaredPresetDomains, type DeclaredCqDomains } from '../TranscodingCapabilities'
-import { OPTIMIZATION_VIDEO_CODECS, getOptimizationVideoCodec, type OptimizationVideoCodec } from './OptimizationCodecPolicy'
+import { ENCODER_PROBES, getHardwareEncoder, type DeclaredPresetDomains, type DeclaredCqDomains } from '../TranscodingCapabilities.ts'
+import { OPTIMIZATION_VIDEO_CODECS, getOptimizationVideoCodec, type OptimizationVideoCodec } from './OptimizationCodecPolicy.ts'
 
 export const OPTIMSTREAM_ENCODER_CONTROLS = {
   'lookahead-off': { encoders: ['nvenc_h265', 'nvenc_av1'], flag: '-rc-lookahead', value: '0', conflictGroup: undefined },

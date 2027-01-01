@@ -1,4 +1,4 @@
-import { normalizeVideoCodec } from '../MediaNormalizer'
+import { normalizeVideoCodec } from '../MediaNormalizer.ts'
 
 /**
  * Supported *output* codecs for measured optimization.
