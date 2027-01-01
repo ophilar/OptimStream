@@ -64,3 +64,20 @@ it('does not certify aborted or incomplete scans, or frozen accessor identities'
   canonical.encodingKeyAt(0, a)
   expect(() => canonical.mark(0, candidateEncodingKey(b), true, false)).toThrow('canonical key')
 })
+
+// Real canonical census with sparse membership: the completed proof is the
+// sole authority for omitting repeated persisted-key construction.
+it('marks verified ordinal membership exactly without re-encoding immutable coordinates', () => {
+  const catalogue = Object.freeze([a, b])
+  scan(catalogue, [true, true])
+  const warm = createOptimStreamCatalogueCensus(catalogue, true)
+  expect(warm.proofReused).toBe(true)
+  warm.markVerifiedOrdinal(0, false, false)
+  warm.markVerifiedOrdinal(1, true, true)
+  const generic = createOptimStreamCatalogueCensus(catalogue)
+  generic.mark(0, candidateEncodingKey(a), false, false)
+  generic.mark(1, candidateEncodingKey(b), true, true)
+  expect(warm.finish(true)).toEqual(generic.finish(true))
+  const unverified = createOptimStreamCatalogueCensus(Object.freeze([a, b]), true)
+  expect(() => unverified.markVerifiedOrdinal(0, true, true)).toThrow('verified immutable')
+})

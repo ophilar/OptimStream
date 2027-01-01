@@ -150,6 +150,31 @@ describe('OptimStream search catalogue', () => {
     expect(receipt?.economicStop).toBeUndefined()
   })
 
+  it('reuses immutable catalogue ordinals with exact attempted, partial and unsupported membership', async()=>{
+    const catalogue = Object.freeze(['gpu-a','gpu-b'].flatMap(gpuId=>[16,20,24].map(quality=>Object.freeze({encoder:'nvenc_h265' as const,gpuId,preset:'p4',quality,measuredBitDepth:10 as const}))))
+    const attempted=new Set([candidateEncodingKey(catalogue[0]),candidateEncodingKey(catalogue[4])])
+    const unsupportedKeys=new Set([candidateEncodingKey(catalogue[1]),candidateEncodingKey({...catalogue[1],quality:99})])
+    const select=async(domain:readonly CandidateEncodingParameters[], candidateKeys?:ReadonlySet<string>)=>{
+      let receipt:OptimStreamProbeDecision|undefined
+      const point=await nextOptimStreamProbeAsync(undefined,domain,[],attempted,{
+        maximumOutputBytesPerSecond:100,unsupportedKeys,candidateKeys,onDecision:d=>{receipt=d},
+        feasibilityPolicy:{history:[],metricModel:'vmaf_v1.0.16_3d0h',recommendationQualityBasis:'primary-reference',
+          primaryQualityGate:{vmafMean:95,vmafP5:92},recommendationAcquisition:true,
+          recommendationSource:{sourceRate:100,retainedRate:0},recommendationTier:()=>undefined,
+          economics:{sourceDurationSeconds:180},tuningWindowCosts:{observations:()=>[],remainingSeconds:()=>3,isPending:key=>key===candidateEncodingKey(catalogue[4]),
+            screening:{gates:[{vmafMean:95,vmafP5:92}],windowSeconds:()=>1,observations:()=>[]}}}
+      })
+      return {point,scope:receipt?.acquisitionScope,pending:receipt?.pending,reason:receipt?.reason}
+    }
+    const cold=await select(catalogue)
+    const warm=await select(catalogue)
+    expect(warm).toEqual(cold)
+    expect(warm.pending).toBe(4)
+    expect(warm).toEqual(await select(catalogue.map(point=>({...point}))))
+    const request=new Set([candidateEncodingKey(catalogue[2])])
+    expect(await select(catalogue,request)).toEqual(await select(catalogue.map(point=>({...point})),request))
+  })
+
   it('offers each legal depth, device, preset and control coordinate without activation history',async()=>{
     const native:CandidateEncodingParameters={encoder:'nvenc_h265',gpuId:'gpu-a',preset:'p7',quality:18,measuredBitDepth:8}
     const catalogue=[native,{...native,measuredBitDepth:10 as const},{...native,measuredEncoderControl:'spatial-aq-on'},

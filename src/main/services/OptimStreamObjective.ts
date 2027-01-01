@@ -48,6 +48,11 @@ export type OptimStreamCatalogueCensus = {
 const uniqueImmutableCatalogues = new WeakSet<readonly CandidateEncodingParameters[]>()
 const identityFields = ['encoder', 'gpuId', 'preset', 'quality', 'measuredRateControlMode',
   'measuredTargetRateKbps', 'measuredBitDepth', 'measuredEncoderControl'] as const
+/** The existing ordinal index resolves roots and finite CQ values exactly. */
+export function hasVerifiedImmutableCatalogueIdentity(catalogue: readonly CandidateEncodingParameters[]): boolean {
+  return Object.isFrozen(catalogue) && Object.getPrototypeOf(catalogue) === Array.prototype &&
+    identityFields.every(field => !(field in Object.prototype)) && uniqueImmutableCatalogues.has(catalogue)
+}
 function immutableCoordinateIdentity(point: CandidateEncodingParameters): boolean {
   if (!Object.isFrozen(point) || (Object.getPrototypeOf(point) !== Object.prototype && Object.getPrototypeOf(point) !== null)) return false
   return identityFields.every(field => {
@@ -55,14 +60,15 @@ function immutableCoordinateIdentity(point: CandidateEncodingParameters): boolea
     if (!descriptor) return !(field in point)
     return 'value' in descriptor && (descriptor.value === null ||
       ['undefined', 'number', 'string', 'boolean'].includes(typeof descriptor.value))
-  })
+  }) && typeof point.encoder === 'string' && typeof point.preset === 'string' &&
+    (point.gpuId === undefined || typeof point.gpuId === 'string') && Number.isFinite(point.quality)
 }
 
 export function createOptimStreamCatalogueCensus(catalogue: readonly CandidateEncodingParameters[], completeOrdinalScan = false) {
   const membership = new Uint8Array(catalogue.length)
   const plainFrozenArray = Object.isFrozen(catalogue) && Object.getPrototypeOf(catalogue) === Array.prototype
   const cleanPrototype = identityFields.every(field => !(field in Object.prototype))
-  const proofReused = completeOrdinalScan && plainFrozenArray && cleanPrototype && uniqueImmutableCatalogues.has(catalogue)
+  const proofReused = completeOrdinalScan && hasVerifiedImmutableCatalogueIdentity(catalogue)
   const identities = proofReused ? undefined : new Map<string, number>()
   const pendingFlag = 1, visitedFlag = 2
   let pendingIdentityCount = 0, pendingHardwareIdentityCount = 0, unresolvedCount = 0, distinctRows = 0
@@ -80,6 +86,31 @@ export function createOptimStreamCatalogueCensus(catalogue: readonly CandidateEn
     identities!.set(key, previous | flags)
     return previous | flags
   }
+  function mark(ordinal: number, key: string | undefined, pending: boolean, unresolved: boolean) {
+    const point = catalogue[ordinal]
+    if (completeOrdinalScan) {
+      if (ordinal !== visitedOrdinals++ || key !== issuedKey || (key === undefined && !proofReused))
+        throw new Error('Complete catalogue census requires its canonical key for each ordered ordinal visit')
+      issuedKey = undefined
+    }
+    if (immutable) {
+      const row = Object.getOwnPropertyDescriptor(catalogue, String(ordinal))
+      if (!row || !('value' in row) || row.value !== point || row.value !== issuedPoint || !immutableCoordinateIdentity(point)) immutable = false
+    }
+    issuedPoint = undefined
+    if (proofReused) {
+      if (pending) {
+        pendingIdentityCount++
+        if (point.gpuId !== undefined) pendingHardwareIdentityCount++
+      }
+      distinctRows++
+    } else {
+      const flags = record(point, key!, visitedFlag | (pending ? pendingFlag : 0))
+      pending = Boolean(flags & pendingFlag)
+    }
+    membership[ordinal] = (pending ? CatalogueMembership.Pending : 0) | (unresolved ? CatalogueMembership.Unresolved : 0)
+    if (unresolved) unresolvedCount++
+  }
   return {
     proofReused,
     encodingKeyAt(ordinal: number, point: CandidateEncodingParameters) {
@@ -93,30 +124,10 @@ export function createOptimStreamCatalogueCensus(catalogue: readonly CandidateEn
       if (completeOrdinalScan) throw new Error('Complete catalogue census cannot pre-register pending coordinates')
       record(point, key, pendingFlag)
     },
-    mark(ordinal: number, key: string, pending: boolean, unresolved: boolean) {
-      const point = catalogue[ordinal]
-      if (completeOrdinalScan) {
-        if (ordinal !== visitedOrdinals++ || key !== issuedKey)
-          throw new Error('Complete catalogue census requires its canonical key for each ordered ordinal visit')
-        issuedKey = undefined
-      }
-      if (immutable) {
-        const row = Object.getOwnPropertyDescriptor(catalogue, String(ordinal))
-        if (!row || !('value' in row) || row.value !== point || row.value !== issuedPoint || !immutableCoordinateIdentity(point)) immutable = false
-      }
-      issuedPoint = undefined
-      if (proofReused) {
-        if (pending) {
-          pendingIdentityCount++
-          if (point.gpuId !== undefined) pendingHardwareIdentityCount++
-        }
-        distinctRows++
-      } else {
-        const flags = record(point, key, visitedFlag | (pending ? pendingFlag : 0))
-        pending = Boolean(flags & pendingFlag)
-      }
-      membership[ordinal] = (pending ? CatalogueMembership.Pending : 0) | (unresolved ? CatalogueMembership.Unresolved : 0)
-      if (unresolved) unresolvedCount++
+    mark,
+    markVerifiedOrdinal(ordinal: number, pending: boolean, unresolved: boolean) {
+      if (!proofReused) throw new Error('Ordinal membership requires verified immutable catalogue identity')
+      mark(ordinal, undefined, pending, unresolved)
     },
     finish(resolvedTrajectory: boolean): OptimStreamCatalogueCensus {
       const uniqueCatalogue = distinctRows === catalogue.length

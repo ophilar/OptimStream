@@ -1,7 +1,7 @@
 import { CandidateMeasurementError, UnsupportedEncoderControlError } from './transcoding/CandidateMeasurementError'
 import type { OptimizationStoppingDecision } from './OptimizationStoppingDecision'
 import { setImmediate } from 'node:timers/promises'
-import { availableOptimStreamProbeMs, includeOptimStreamCatalogueQualityRange, optimStreamObjectiveSteps, optimStreamSizeLowerBoundExceedsCap, createOptimStreamCatalogueCensus, type OptimStreamTimeBudget, type OptimStreamProbePrediction, type OptimStreamPosteriorCache, type OptimStreamSizeLowerBound, type OptimStreamFeasibilityPolicy, type OptimStreamEconomicStop, type OptimStreamEconomicAssessment, type OptimStreamRecommendationPhase, type TerminalAcquisitionBound } from './OptimStreamObjective'
+import { availableOptimStreamProbeMs, includeOptimStreamCatalogueQualityRange, optimStreamObjectiveSteps, optimStreamSizeLowerBoundExceedsCap, createOptimStreamCatalogueCensus, hasVerifiedImmutableCatalogueIdentity, type OptimStreamTimeBudget, type OptimStreamProbePrediction, type OptimStreamPosteriorCache, type OptimStreamSizeLowerBound, type OptimStreamFeasibilityPolicy, type OptimStreamEconomicStop, type OptimStreamEconomicAssessment, type OptimStreamRecommendationPhase, type TerminalAcquisitionBound } from './OptimStreamObjective'
 import { vmafIncludesCambi } from './OptimizationMetricContract.mjs'
 import { isComparableOptimStreamObservation, isOptimizationMetricBasis, sameOptimizationMetricContract, LEGACY_VMAF_MODEL, type OptimizationMetricBasis } from './OptimizationMetricBasis'
 import { isSdrVmafV1Model, type CambiEncoding } from './OptimizationMetricContract.mjs'
@@ -470,7 +470,12 @@ const activeCatalogueRootKey = (candidate: CandidateEncodingParameters) =>
 
 /** Derived once for immutable catalogue hydration; store only contiguous
  * ordinal ranges for each device/preset root. */
-export function indexActiveOptimStreamSearchCatalogue(catalogue: readonly CandidateEncodingParameters[]) {
+type ActiveCatalogueIndex = { catalogue: readonly CandidateEncodingParameters[]; exactPositions: (key: string) => readonly number[] }
+const provenCatalogueIndexes = new WeakMap<readonly CandidateEncodingParameters[], ActiveCatalogueIndex>()
+export function indexActiveOptimStreamSearchCatalogue(catalogue: readonly CandidateEncodingParameters[]): ActiveCatalogueIndex {
+  const verified = hasVerifiedImmutableCatalogueIdentity(catalogue)
+  const previous = verified ? provenCatalogueIndexes.get(catalogue) : undefined
+  if (previous) return previous
   const roots = new Map<string, number[]>()
   for (let i = 0; i < catalogue.length; i++) {
     const point = catalogue[i], key = activeCatalogueRootKey(point)
@@ -499,7 +504,9 @@ export function indexActiveOptimStreamSearchCatalogue(catalogue: readonly Candid
     queried.set(key, positions)
     return positions
   }
-  return { catalogue, exactPositions }
+  const index = { catalogue, exactPositions }
+  if (verified) provenCatalogueIndexes.set(catalogue, index)
+  return index
 }
 
 /** Shared eligibility and ranking for already scoped calibration priors. */
@@ -957,6 +964,16 @@ export async function nextOptimStreamProbeAsync(
   const census = options.feasibilityPolicy ? createOptimStreamCatalogueCensus(catalogue, true) : undefined
   const resolvedEvidence = census ? resolvedOptimizationCoordinateKeys(measurements,
     options.sizeLowerBounds?.filter(row => optimStreamSizeLowerBoundExceedsCap(row, options.maximumOutputBytesPerSecond))) : undefined
+  // The full immutable/unique proof was established by the existing census.
+  // Only the sparse decision state needs exact persisted-key lookup now; keep
+  // the legal catalogue order and the same per-ordinal membership accounting.
+  const sparseKeys = census?.proofReused && !options.candidateKeys ? new Map<number, string>() : undefined
+  const sparseUnsupported = sparseKeys ? new Set<number>() : undefined
+  if (sparseKeys) {
+    const index = indexActiveOptimStreamSearchCatalogue(catalogue)
+    for (const key of attempted) for (const ordinal of index.exactPositions(key)) sparseKeys.set(ordinal, key)
+    for (const key of options.unsupportedKeys ?? []) for (const ordinal of index.exactPositions(key)) sparseUnsupported!.add(ordinal)
+  }
   let resolvedTrajectory = true
   const sliceMs = 8
   let yieldAt = performance.now() + sliceMs
@@ -996,18 +1013,20 @@ export async function nextOptimStreamProbeAsync(
       signal?.throwIfAborted()
       yieldAt = performance.now() + sliceMs
     }
-    const key = census ? census.encodingKeyAt(ordinal, point) : candidateEncodingKey(point)
+    const key = sparseKeys ? sparseKeys.get(ordinal) : census ? census.encodingKeyAt(ordinal, point) : candidateEncodingKey(point)
     includeOptimStreamCatalogueQualityRange(catalogueQualityRange, point)
-    if (options.unsupportedKeys?.has(key)) {
-      census?.mark(ordinal, key, false, false)
+    if (sparseKeys ? sparseUnsupported!.has(ordinal) : options.unsupportedKeys?.has(key!)) {
+      if (sparseKeys) census!.markVerifiedOrdinal(ordinal, false, false)
+      else census?.mark(ordinal, key!, false, false)
       continue
     }
-    const wasAttempted = attempted.has(key)
-    const unresolved = Boolean(census && !(wasAttempted && resolvedEvidence!.has(key)))
+    const wasAttempted = sparseKeys ? key !== undefined : attempted.has(key!)
+    const unresolved = Boolean(census && !(wasAttempted && resolvedEvidence!.has(key!)))
     if (unresolved && wasAttempted) resolvedTrajectory = false
-    const isPending = !wasAttempted || options.feasibilityPolicy?.tuningWindowCosts?.isPending(key)
-    const eligible = Boolean(isPending && (!options.candidateKeys || options.candidateKeys.has(key)))
-    census?.mark(ordinal, key, eligible, unresolved)
+    const isPending = !wasAttempted || options.feasibilityPolicy?.tuningWindowCosts?.isPending(key!)
+    const eligible = Boolean(isPending && (!options.candidateKeys || options.candidateKeys.has(key!)))
+    if (sparseKeys) census!.markVerifiedOrdinal(ordinal, eligible, unresolved)
+    else census?.mark(ordinal, key!, eligible, unresolved)
     if (eligible) {
       pending.push(point)
       if (wasAttempted && point.gpuId !== undefined) pendingAdmittedHardwareLanes.add(candidateDepthLaneKey(point))
@@ -1017,8 +1036,8 @@ export async function nextOptimStreamProbeAsync(
     // keep this coverage while its remaining slots remain eligible.
     explored.push(point)
     if (point.gpuId !== undefined) admittedHardwareLanes.add(candidateDepthLaneKey(point))
-    activeKeys.add(key)
-    const measurement = measureByKey.get(key)
+    activeKeys.add(key!)
+    const measurement = measureByKey.get(key!)
     if (measurement === null) throw new Error('OptimStream encountered duplicate evidence for an attempted coordinate')
     if (measurement) observations.push(measurement)
   }
