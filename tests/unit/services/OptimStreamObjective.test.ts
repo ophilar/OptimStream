@@ -64,13 +64,20 @@ describe('objective-driven OptimStream proposals', () => {
     expect(createOptimStreamCoordinateControlCache()('aq-12')).not.toBe(controls('aq-12'))
   })
 
-  it('preserves the actual posterior whitening for unequal, overlapping, and equivalent control-token sets', () => {
-    const intern = createOptimStreamCoordinateControlCache()
-    const definitions = [undefined, '', 'a', 'b+c', 'a+b+c', 'c+b+a', 'a+a', 'a++c']
-    const coordinates = definitions.map((definition, index) => ({
-      point: point('p1', 20 + index), numeric: index / 8,
-      categorical: [index % 2, 'p1'], controls: intern(definition),
+  it.each([
+    {registry:undefined,definitions:[undefined,'','aq-12','b-frames-3+gop-240','aq-12+gop-240+b-frames-3',
+      'b-frames-3+gop-240+aq-12','aq-12+aq-12','aq-12++legacy','aom-grain-8-no-denoise','legacy+gop-240']},
+    {registry:Array.from({length:70},(_,i)=>'token-'+i),definitions:[undefined,'','token-0','token-31+token-32',
+      'token-31+token-63+token-64+token-69','token-69+token-64+token-63+token-31','token-32+token-32','token-69++legacy','token-0+token-64','legacy+token-31']},
+  ])('preserves exact posterior whitening across known, unknown and multiword control sets (%#)', ({registry,definitions}) => {
+    const intern=createOptimStreamCoordinateControlCache(registry)
+    const another=createOptimStreamCoordinateControlCache(registry)
+    const coordinates = definitions.map((definition,index)=>({
+      point:point('p1',20+index),numeric:index/definitions.length,
+      categorical:[index%2,'p1'],controls:intern(definition),
     }))
+    const crossInvocation=definitions.map((definition,index)=>({...coordinates[index],controls:another(definition)}))
+    const raw=definitions.map((definition,index)=>({...coordinates[index],controls:new Set(definition?.split('+'))}))
     const legacyDistance = (a: typeof coordinates[number], b: typeof coordinates[number]) => {
       let controls = 0, categories = 0
       for (const token of a.controls) if (!b.controls.has(token)) controls++
@@ -81,7 +88,8 @@ describe('objective-driven OptimStream proposals', () => {
     const expected = createCovarianceFactor<typeof coordinates[number]>(
       (a,b) => Math.exp(-legacyDistance(a,b) / 2), (a,b) => legacyDistance(a,b) === 0, 1e-6)
     const actual = createOptimStreamPosteriorCache().full
-    for (const rows of [coordinates, [...coordinates].reverse(), [...coordinates, {...coordinates[4], controls: intern('c+b+a')} ]]) {
+    for(const rows of [coordinates,[...coordinates].reverse(),crossInvocation,
+      [...coordinates,...crossInvocation.slice(0,3),...raw.slice(-3)]]){
       for (const _ of expected.update(rows)) { /* advance the real factor */ }
       for (const _ of actual.update(rows)) { /* advance the real factor */ }
       const values = rows.map((_, i) => Math.sin(i))

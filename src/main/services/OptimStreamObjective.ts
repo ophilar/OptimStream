@@ -4,6 +4,7 @@ import { vmafIncludesCambi, isComparableOptimStreamObservation } from './Optimiz
 import { minimumMeaningfulSavingsBytes, minimumMeaningfulEncodeSeconds, type OptimizationOutcomeResolution } from './OptimizationOutcomeResolution.mjs'
 import { isSourceContentDescriptor, type SourceContentDescriptor, type SelectedPanelPrefixSupport } from './transcoding/MeasuredSamplePlan.ts'
 import type { CandidateEncodingParameters, MeasuredCandidate } from './MeasuredOptimizationPolicy'
+import { OPTIMSTREAM_ENCODER_CONTROLS } from './transcoding/OptimizationEncoderPolicy'
 import { candidateFamilyKey, candidateEncodingKey, validMeasuredRateControl, createOptimStreamLaneKeys } from './transcoding/OptimStreamSourceIdentity.mjs'
 
 export function solveOptimStreamProbe(...args: Parameters<typeof optimStreamObjectiveSteps>) {
@@ -526,32 +527,69 @@ export function constrainedRateDistanceSquared(a?: number, b?: number): number {
   return a === undefined ? 0 : (a - b!) ** 2
 }
 
-/** Intern the immutable set of encoder-control tokens per objective invocation.
- * Retain at most one set per distinct raw control definition, not per candidate. */
-export function createOptimStreamCoordinateControlCache() {
-  const sets = new Map<string | undefined, ReadonlySet<string>>()
-  return (definition: string | undefined): ReadonlySet<string> => {
+const controlTokenGeometry = Symbol('control-token-geometry')
+const controlRegistry = new Map(Object.keys(OPTIMSTREAM_ENCODER_CONTROLS).map((token,index)=>[token,index]))
+type ControlGeometry = {registry: ReadonlyMap<string,number>; words: Uint32Array; unknown?: ReadonlySet<string>}
+type CoordinateControlSet = ReadonlySet<string> & {readonly [controlTokenGeometry]?: ControlGeometry}
+
+/** Intern the raw token set and its exact compiled geometry at the existing
+ * definition boundary, never per encoding coordinate. Registry indices stay
+ * identical across objective invocations and retained posterior rows. */
+export function createOptimStreamCoordinateControlCache(registryTokens?: readonly string[]) {
+  const registry=registryTokens===undefined?controlRegistry:new Map([...new Set(registryTokens)].map((token,index)=>[token,index]))
+  const sets = new Map<string | undefined, CoordinateControlSet>()
+  return (definition: string | undefined): CoordinateControlSet => {
     let controls = sets.get(definition)
     if (controls === undefined) {
-      controls = new Set(definition?.split('+'))
+      const tokens=new Set(definition?.split('+'))
+      const words=new Uint32Array(Math.ceil(registry.size/32))
+      let unknown:Set<string>|undefined
+      for(const token of tokens){
+        const index=registry.get(token)
+        if(index===undefined)(unknown??=new Set()).add(token)
+        else words[index>>>5]|=1<<(index&31)
+      }
+      // Raw sets retain exact iteration/signature semantics, including
+      // historically supplied empty, duplicate and unregistered tokens.
+      Object.defineProperty(tokens,controlTokenGeometry,{value:{registry,words,unknown}})
+      controls=tokens
       sets.set(definition, controls)
     }
     return controls
   }
 }
 
+function popcount32(value:number):number {
+  value-= (value>>>1)&0x55555555
+  value=(value&0x33333333)+((value>>>2)&0x33333333)
+  return Math.imul((value+(value>>>4))&0x0f0f0f0f,0x01010101)>>>24
+}
+
+function setSymmetricDifference(a:ReadonlySet<string>,b:ReadonlySet<string>):number {
+  if(a===b)return 0
+  const aIsSmaller=a.size<=b.size,smaller=aIsSmaller?a:b,larger=aIsSmaller?b:a
+  let distance=smaller.size+larger.size
+  for(const token of smaller)if(larger.has(token))distance-=2
+  return distance
+}
+
+/** Exact disjoint known-token and raw-token differences. Plain externally
+ * supplied Sets and different registry identities compare raw tokens, whose
+ * semantics do not depend on any encoding dictionary. */
+function controlTokenDistance(a:CoordinateControlSet,b:CoordinateControlSet):number {
+  if(a===b)return 0
+  const x=a[controlTokenGeometry],y=b[controlTokenGeometry]
+  if(!x||!y||x.registry!==y.registry)return setSymmetricDifference(a,b)
+  let distance=0
+  for(let i=0;i<x.words.length;i++)distance+=popcount32(x.words[i]^y.words[i])
+  if(x.unknown)distance+=y.unknown?setSymmetricDifference(x.unknown,y.unknown):x.unknown.size
+  else if(y.unknown)distance+=y.unknown.size
+  return distance
+}
+
 function squaredDistance(a: Coordinate, b: Coordinate): number {
   const rateDistance = constrainedRateDistanceSquared(a.logTargetRate, b.logTargetRate)
-  let changedControls = 0
-  // Equal interned definitions have exactly zero symmetric difference.
-  if (a.controls !== b.controls) {
-    // |A △ B| = |A| + |B| - 2|A ∩ B|. Visit only the smaller set.
-    const aIsSmaller = a.controls.size <= b.controls.size
-    const smaller = aIsSmaller ? a.controls : b.controls
-    const larger = aIsSmaller ? b.controls : a.controls
-    changedControls = smaller.size + larger.size
-    for (const control of smaller) if (larger.has(control)) changedControls -= 2
-  }
+  const changedControls=controlTokenDistance(a.controls,b.controls)
   let changedCategories = 0
   for (let i = 0; i < a.categorical.length; i++) changedCategories += Number(a.categorical[i] !== b.categorical[i])
   return (a.numeric - b.numeric) ** 2 + rateDistance + changedControls + changedCategories
