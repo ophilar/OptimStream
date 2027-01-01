@@ -1103,9 +1103,8 @@ function firstWindowChannel(gates:readonly PrimaryQualityGate[],cache:OptimStrea
   }
   // Only an actual lazy fit can yield work. Ready outcomes, already-fitted
   // lane predictions and the cached global prior need no generator object.
-  function predict(key:string,lane:string,coordinate:()=>SourceCoordinate):number|undefined|Generator<void,number|undefined>{
+  function predict(known:boolean|undefined,lane:string,coordinate:()=>SourceCoordinate):number|undefined|Generator<void,number|undefined>{
     if(threshold===undefined)return
-    const known=seen.get(key)
     if(known!==undefined)return known?0:-Infinity
     const group=groups.get(lane)
     if(group){
@@ -2376,13 +2375,14 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
       const screeningCoordinate=()=>x??=current(candidate)
       if(expectedProbeMs!==undefined&&firstWindowEvidence.qualifiedHigh.has(encodingKey)&&
         policy.tuningWindowCosts?.isPending(encodingKey))verifiedHighContinuationPriced=true
+      const slot=expectedProbeMs===undefined?'unpriced':'priced'
       for(const channel of firstWindowEvidence.channels){
         if(channel===firstWindowEvidence.continuation){
           if(!lowerOnly||expectedProbeMs===undefined||!policy.tuningWindowCosts?.isPending(encodingKey))continue
         }else if(channel===firstWindowEvidence.discovery&&lowerOnly)continue
-        const slot=expectedProbeMs===undefined?'unpriced':'priced'
         const prior=channel.ranking[slot]
-        const observed=channel.seen.has(encodingKey)
+        const known=channel.seen.get(encodingKey)
+        const observed=known!==undefined
         // For unseen coordinates min(survival, logP) cannot exceed logP.
         // Only a strict loss in this very channel and price stratum is final;
         // known outcomes and equality must still use the original ranking.
@@ -2391,7 +2391,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
           continue
         }
         screeningPredictionCalls++
-        const predicted=channel.predict(encodingKey,key,screeningCoordinate)
+        const predicted=channel.predict(known,key,screeningCoordinate)
         let survival:number|undefined
         if(typeof predicted==='object'){
           screeningFitGeneratorCalls++
@@ -2400,6 +2400,9 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
         if(survival===undefined||!Number.isFinite(survival))continue
         // Bound unobserved joint survival by the smaller marginal.
         const logSurvivalProbability=observed?survival:Math.min(survival,logP)
+        // A strict posterior loser cannot win on cost, censor exposure or key.
+        // Only winners and exact ties need those secondary comparisons.
+        if(prior&&logSurvivalProbability<prior.logSurvivalProbability)continue
         const priorCost=prior?.nomination.expectedProbeMs
         if(expectedProbeMs===undefined && censorMs===undefined){
           screeningCensorLookups++
