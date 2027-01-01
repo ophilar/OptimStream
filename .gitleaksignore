@@ -10,3 +10,9 @@ d90237427e1159f7c186f061122bc0254ccb3d5cbf1fa95eb4f8595b72ccd739:tests/unit/serv
 
 # JS comparison expression (protectedAnchor===b.key) read as a key value; source code, not a credential. Exact fingerprint only.
 c8e6fba540bdbd3f33d3865389ff3037f467c05ad24e26bbf8b99591311ec196:src/main/services/OptimStreamRecommendationSet.mjs:generic-api-key:181
+
+# Historical measured test sourceSha256 content identity (64-hex file hash), not an API credential. Exact fingerprint only.
+04be2c82724c853f8c47563d4344db5bca305dc8fe2da0e58c39de196a0c6775:tests/unit/services/OptimStreamObservationStore.test.ts:generic-api-key:1857
+
+# Historical synthetic hardwareFixture scope identifier passed only to local calibration evidence. Not an API credential. Exact fingerprint only.
+93f06ba4b21423aa57208b179aeb7ef611fef6e5337dbcc2d196728de780c705:scripts/optimization-research.mjs:generic-api-key:52
