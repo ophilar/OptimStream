@@ -109,31 +109,31 @@ export async function readEbmlDocType(sourcePath,input,signal) {
  * mux allowance, not a deterministic bound on a different output muxer.
  * Video-only sample artifacts already include their own mux overhead; the
  * additional source residual is deliberately a conservative point proxy. */
-export function projectRetainedPacketBudget({sourceBytes,durationMs,videoIndex,retainedIndexes,fixedRetainedBytes=0,streamBytes,incompleteStreamIndexes=[],sameContainer}) {
+export function projectRetainedPacketBudget({sourceBytes,durationMs,videoIndex,retainedIndexes,sourceStreamIndexes=retainedIndexes,fixedRetainedBytes=0,streamBytes,incompleteStreamIndexes=[],sameContainer}) {
   if(!Number.isSafeInteger(sourceBytes)||sourceBytes<=0||!Number.isFinite(durationMs)||durationMs<=0||
     !Number.isSafeInteger(videoIndex)||videoIndex<0||!Array.isArray(retainedIndexes)||
     retainedIndexes.some(i=>!Number.isSafeInteger(i)||i<0||i===videoIndex)||
     new Set(retainedIndexes).size!==retainedIndexes.length||!Number.isSafeInteger(fixedRetainedBytes)||fixedRetainedBytes<0||!streamBytes||typeof streamBytes!=='object'||
-    !Array.isArray(incompleteStreamIndexes))throw new Error('Invalid retained packet budget')
-  const indexes=new Set([videoIndex,...retainedIndexes])
-  if(incompleteStreamIndexes.some(i=>indexes.has(i)))return {status:'insufficient-packet-bytes'}
+    !Array.isArray(incompleteStreamIndexes)||!Array.isArray(sourceStreamIndexes)||sourceStreamIndexes.some(i=>!Number.isSafeInteger(i)||i<0||i===videoIndex)||new Set(sourceStreamIndexes).size!==sourceStreamIndexes.length)throw new Error('Invalid retained packet budget')
+  const sourceIndexes=new Set([videoIndex,...sourceStreamIndexes])
+  if(incompleteStreamIndexes.some(i=>sourceIndexes.has(i)))return {status:'insufficient-packet-bytes'}
   const entries=Object.entries(streamBytes)
-  if(entries.some(([i,n])=>!indexes.has(Number(i))||!Number.isSafeInteger(n)||n<0))
+  if(entries.some(([i,n])=>!sourceIndexes.has(Number(i))||!Number.isSafeInteger(n)||n<0)||retainedIndexes.some(i=>!sourceIndexes.has(i)))
     return {status:'incompatible-packet-stream-domain'}
   const videoBytes=streamBytes[videoIndex]
   if(!Number.isSafeInteger(videoBytes)||videoBytes<=0)return {status:'missing-video-packet-bytes'}
   // A successful scan to EOF can contain an empty subtitle track. Its
   // absence is zero payload only when no size-incomplete packet was seen.
   const retainedPayloadBytes=retainedIndexes.reduce((sum,i)=>sum+(streamBytes[i]??0),fixedRetainedBytes)
-  const payloadBytes=videoBytes+retainedPayloadBytes
-  if(!Number.isSafeInteger(payloadBytes)||retainedPayloadBytes>=sourceBytes)return {status:'incompatible-container-byte-accounting'}
+  const sourcePacketBytes=[...sourceIndexes].reduce((sum,i)=>sum+(streamBytes[i]??0),0)
+  if(!Number.isSafeInteger(sourcePacketBytes))return {status:'incompatible-container-byte-accounting'}
   // Demuxed bytes can exceed physical source size (e.g. Matroska track
   // compression). Do not infer a source mux residual or an admissible
   // retained-rate projection; require independently matched target mux.
-  if(payloadBytes>sourceBytes)return {status:'target-mux-measurement-required',
-    retainedPayloadBytes,sourcePacketBytes:payloadBytes,sourceContainerBytes:sourceBytes,
+  if(sourcePacketBytes+fixedRetainedBytes>sourceBytes)return {status:'target-mux-measurement-required',
+    retainedPayloadBytes,sourcePacketBytes:sourcePacketBytes+fixedRetainedBytes,sourceContainerBytes:sourceBytes,
     muxEvidence:'target-mux-overhead-unmeasured',statisticalCoverage:false}
-  const sourceContainerResidualBytes=sourceBytes-payloadBytes
+  const sourceContainerResidualBytes=sourceBytes-sourcePacketBytes-fixedRetainedBytes
   const additionalMuxAllowanceBytes=sameContainer&&(retainedIndexes.length||fixedRetainedBytes)?sourceContainerResidualBytes:undefined
   const effectiveRetainedBytesPerSecond=(retainedPayloadBytes+(additionalMuxAllowanceBytes??0))*1000/durationMs
   return {status:'observed-packet-budget',retainedPayloadBytes,sourceContainerResidualBytes,
@@ -2639,7 +2639,14 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
   if (session) session.metadata = metadata
   trace?.('preflight', { stage: 'source-metadata-complete', wallMs: Math.round(performance.now() - metadataStartedAt) })
   const {video,analysis,nativeBitDepth,metricBasis,scoringEligibility}=preflight?.admission??inspectSourceAdmission(measurement,modules,sourcePath,metadata,outputExtension)
-  const retainedPlan = retainedStreamAccounting(metadata.streams,outputExtension)
+  const streamSelection=selection?.streamSelection??modules.options.streamSelection
+  const audioConversions=selection?.audioConversions??modules.options.audioConversions
+  if(audioConversions?.length)throw new Error('Audio conversion is not qualified: measured converted-audio packet rates and matched target-mux evidence are unavailable')
+  const streamPlan=modules.verify.buildStreamSelectionPlan(analysis,streamSelection?{streamSelection}:{})
+  const mappedAudio=streamPlan.audioStreamIndexes
+  const mappedSubtitles=streamPlan.subtitleStreamIndexes
+  const retainedPlan=retainedStreamAccounting(metadata.streams,outputExtension)
+  retainedPlan.timed=[...mappedAudio,...mappedSubtitles]
   const artworkIndexes=retainedPlan.artwork??[],retainedPacketIndexes=[...retainedPlan.timed,...artworkIndexes]
   const qualityProfile = modules.options.qualityProfile ?? 'balanced'
   const grainPolicy = modules.grain.grainPolicy(modules.options)
@@ -2924,7 +2931,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
           ? await readEbmlDocType(sourcePath,input,signal) : undefined
         if(ebmlDocType&&!await sourceUnchanged())throw new Error('Source changed during EBML header inspection')
         sourceSizeProjection=projectRetainedPacketBudget({sourceBytes:Number(input.size),durationMs:analysis.durationMs,
-          videoIndex:video.index,retainedIndexes:retainedPacketIndexes,fixedRetainedBytes:retainedPlan.fixedBytes,
+          videoIndex:video.index,retainedIndexes:retainedPacketIndexes,sourceStreamIndexes:retainedStreams.filter(stream=>stream.codec_type!=='attachment').map(stream=>stream.index),fixedRetainedBytes:retainedPlan.fixedBytes,
           ...sourcePacketMetrics,sameContainer:sourceContainerMatchesTarget(formatName,outputExtension,ebmlDocType)})
         if(ebmlDocType)sourceSizeProjection={...sourceSizeProjection,ebmlDocType}
         if(sourceSizeProjection.status==='observed-packet-budget'){
@@ -2948,6 +2955,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       if (legacyCapture && row.measuredBitDepth !== nativeBitDepth) throw new Error('The candidate depth is outside the verified native-depth lane')
       return modules.command.TranscodeCommandFactory.resolveMeasuredCandidateOptions(row, snapshot.gpus, {
         grainPolicy, targetContainer: outputExtension.slice(1), optimizationMode: 'transcode',
+        ...(streamSelection?{streamSelection}:{}),
         encoderPolicy: row.gpuId === undefined ? 'software' : 'hardware',
       })
     }
@@ -3063,9 +3071,10 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       // packet-copy artifacts, with identical video scope, differ only in
       // the retained stream plan. No candidate encoding is duplicated.
       const probabilities=contentSampling?.probabilitySampling?contentSampling.strata.map(s=>s.inclusionProbability):searchWindows.map(()=>1)
-      const remuxTemplate=analysis=>modules.command.TranscodeCommandFactory.buildCommandTemplate(undefined,
-        {optimizationMode:'remux_only'},analysis,outputExtension)
-      const templates=[remuxTemplate({...analysis,audioTracks:[],subtitleTracks:[],embeddedArtwork:undefined}),remuxTemplate(analysis)]
+      const remuxTemplate=(analysis,options={})=>modules.command.TranscodeCommandFactory.buildCommandTemplate(undefined,
+        {optimizationMode:'remux_only',...options},analysis,outputExtension)
+      const templates=[remuxTemplate({...analysis,audioTracks:[],subtitleTracks:[],embeddedArtwork:undefined}),
+        remuxTemplate(analysis,streamSelection?{streamSelection}:{})]
       // Actual source mapping is the authority for retained stream identity.
       const timedStream=(stream,index=stream.index)=>({index,codecType:stream.codec_type,codecName:stream.codec_name})
       const plannedTimedStreams=templates[1].flatMap((arg,index)=>{
@@ -3180,7 +3189,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     const smokeControl = (point, requestSignal) => {
       const options = optionsFor(point)
       const verify = () => service.verifyEncoderFrameProduction(point,
-        modules.command.TranscodeCommandFactory.buildMeasuredAdmissionTemplate(options, analysis),
+        modules.command.TranscodeCommandFactory.buildMeasuredAdmissionTemplate({...options,streamSelection:undefined}, analysis),
         sourcePath, controlWindow, requestSignal)
       return measurementStageScheduler.run(point.gpuId, requestSignal, verify)
     }
@@ -3413,11 +3422,16 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     let warmStarts = []
     let transferHistory = []
     let marginalUtilityScope, marginalUtilityHistory = []
-    const scopeForWindows = (windows, purpose = 'tuning', identity = sourceKey) => optimStreamMeasurementScope({
+    const baseScopeForWindows = (windows, purpose = 'tuning', identity = sourceKey) => optimStreamMeasurementScope({
       sourceSha256: identity, measurementVersion: policy.MEASUREMENT_VERSION,
       capabilityFingerprint: fingerprint, measurementFingerprint, metricBasis, windows,
       outputExtension, grainPolicy, referenceFilter, purpose,
     })
+    const selectionIntent=streamSelection?{streamSelection}:undefined
+    const scopeForWindows=(windows,purpose='tuning',identity=sourceKey)=>{
+      const scope=baseScopeForWindows(windows,purpose,identity)
+      return selectionIntent?optimStreamMeasurementKey(['stream-selection-scope-v1',scope,selectionIntent]):scope
+    }
     const nativeMeasurementScope = scopeForWindows(searchWindows,modules.options.jointPanelCapture?'joint-panel-tuning':'tuning')
     const weightedSampling = contentSampling?.probabilitySampling === true
     const measurementScope = weightedSampling ? weightedTuningMeasurementScope(nativeMeasurementScope,contentSampling) : nativeMeasurementScope
@@ -3831,6 +3845,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         sourceKey,measurementScope,auditScope:approvedAuditScope(auditMeasurementScope,observation,pinsTuning),measurementVersion:policy.MEASUREMENT_VERSION,
         searchVersion:policy.OPTIMIZATION_SEARCH_VERSION,capabilityFingerprint:fingerprint,measurementFingerprint,
         candidateKey:policy.candidateEncodingKey(candidate),commandFingerprint:optimStreamCommandFingerprint(commandFor(candidate)),
+        ...(selectionIntent?selectionIntent:{}),
         tuningResponseFingerprint:tuning?.sampleResponseFingerprint,auditResponseFingerprint:candidate.sampleResponseFingerprint,
         qualityProfile:profile,grainPolicy,outputContainer:outputExtension.slice(1),targetCodec,encoderPolicy,
         ...(encoderPolicy==='hardware'?{gpuId:selectedGpuId}:{}),samplePositions:[...samplePositions],sampleDurationSeconds,auditPlan}
@@ -4137,8 +4152,8 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       const referenceContentSha256=contentSha256??(await hashOptimStreamSourceIdentity(sourcePath,input,referenceSignal)).sha256
       const sourceMetrics=await completeSourcePacketMetrics(referenceSignal)
       const timingAnalysis=modules.packetScanner.applyPacketMetricsToAnalysis(analysis,sourceMetrics)
-      const dispositionSignature=streams=>streams.filter(stream=>['audio','subtitle'].includes(stream.codec_type))
-        .map(stream=>[stream.codec_type,Object.keys(stream.disposition??{}).filter(flag=>stream.disposition[flag]===1).sort()])
+      const dispositionSignature=(streams,source)=>streams.filter(stream=>source?stream.codec_type==='audio'&&mappedAudio.includes(stream.index)||stream.codec_type==='subtitle'&&mappedSubtitles.includes(stream.index):['audio','subtitle'].includes(stream.codec_type))
+        .map(stream=>[stream.codec_type,Object.keys(stream.disposition??{}).filter(flag=>stream.disposition[flag]===1&&(flag!=='default'||stream.codec_type!=='subtitle'||streamPlan.defaultSubtitle==='preserve')).sort()])
       // One private full encode at a time. Do not prune oversized reference
       // coordinates, since their signed savings are part of the truth domain.
       const reference=await captureFullFileReference({catalogue:pilot?.points??catalogue,sourceFrames,scope:fullFileQualificationScope,sourceKey,
@@ -4175,13 +4190,12 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
             const outputMetrics=await completedOutputPacketMetrics(staged,stagedMetadata,referenceSignal)
             const outputAnalysis=modules.packetScanner.applyPacketMetricsToAnalysis(modules.parser.parseFFprobeOutput(staged,stagedMetadata),outputMetrics)
             const {streamPlan}=await modules.verify.verifyCompletedOutputStreams({sourceAnalysis:analysis,timingAnalysis,outputAnalysis,options,
-              params:{encoder:point.encoder,expectedAudioCount:analysis.audioTracks.length,
-                expectedSubtitleCount:analysis.subtitleTracks.length,sourceHdrFormat:analysis.video?.hdrFormat},
+              params:{encoder:point.encoder,expectedAudioCount:mappedAudio.length,expectedSubtitleCount:mappedSubtitles.length,sourceHdrFormat:analysis.video?.hdrFormat},
               runner,binary:modules.ffmpeg,outputPath:staged,signal:referenceSignal})
             if(JSON.stringify(retainedAttachmentSignature(metadata.streams))!==JSON.stringify(retainedAttachmentSignature(stagedMetadata.streams)))
               throw new Error('Retained attachment evidence differs in full-file reference')
             if(retainedPacketIndexes.length){
-              if(JSON.stringify(dispositionSignature(metadata.streams))!==JSON.stringify(dispositionSignature(stagedMetadata.streams)))
+              if(JSON.stringify(dispositionSignature(metadata.streams,true))!==JSON.stringify(dispositionSignature(stagedMetadata.streams,false)))
                 throw new Error('Retained stream dispositions differ in full-file reference')
               await modules.verify.verifyRetainedPacketPayloads(streamPlan,{metadata,metrics:sourceMetrics},
                 {metadata:stagedMetadata,metrics:outputMetrics},(index,identity)=>sourceAc3Proof(index,identity,referenceSignal))
@@ -6798,18 +6812,17 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
               const completeOutputAnalysis=modules.packetScanner.applyPacketMetricsToAnalysis(outputAnalysis,outputMetrics)
               const {streamPlan}=await exportStage('stream-and-decode-verification', () => modules.verify.verifyCompletedOutputStreams({
                 sourceAnalysis: analysis, timingAnalysis, outputAnalysis: completeOutputAnalysis, options,
-                params: { encoder: selected.encoder, expectedAudioCount: analysis.audioTracks.length,
-                  expectedSubtitleCount: analysis.subtitleTracks.length, sourceHdrFormat: analysis.video?.hdrFormat },
+                params: { encoder: selected.encoder, expectedAudioCount: mappedAudio.length, expectedSubtitleCount: mappedSubtitles.length, sourceHdrFormat: analysis.video?.hdrFormat },
                 runner, binary: modules.ffmpeg, outputPath: staged, signal,
               }))
               if (JSON.stringify(retainedAttachmentSignature(metadata.streams)) !== JSON.stringify(retainedAttachmentSignature(stagedMetadata.streams))) {
                 throw new modules.verify.RetainedStreamVerificationError('Retained attachment payload or metadata changed')
               }
               if (retainedPacketIndexes.length) {
-                const dispositionSignature = streams => streams
-                  .filter(stream => stream.codec_type === 'audio' || stream.codec_type === 'subtitle')
-                  .map(stream => [stream.codec_type, Object.keys(stream.disposition ?? {}).filter(flag => stream.disposition[flag] === 1).sort()])
-                if (JSON.stringify(dispositionSignature(metadata.streams)) !== JSON.stringify(dispositionSignature(stagedMetadata.streams))) {
+                const dispositionSignature = (streams, source) => streams
+                  .filter(stream => source ? stream.codec_type === 'audio' && mappedAudio.includes(stream.index) || stream.codec_type === 'subtitle' && mappedSubtitles.includes(stream.index) : stream.codec_type === 'audio' || stream.codec_type === 'subtitle')
+                  .map(stream => [stream.codec_type, Object.keys(stream.disposition ?? {}).filter(flag => stream.disposition[flag] === 1 && (flag !== 'default' || stream.codec_type !== 'subtitle' || streamPlan.defaultSubtitle === 'preserve')).sort()])
+                if (JSON.stringify(dispositionSignature(metadata.streams, true)) !== JSON.stringify(dispositionSignature(stagedMetadata.streams, false))) {
                   throw new modules.verify.RetainedStreamVerificationError('Retained audio or subtitle dispositions changed')
                 }
                 await exportStage('retained-packet-verification', async () => {

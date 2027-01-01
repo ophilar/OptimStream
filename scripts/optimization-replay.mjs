@@ -227,7 +227,15 @@ export async function readEvidence(filePath, maximumBytes = 1024 * 1024) {
 export async function discoverCapabilities(options) {
   return withPolicy(async (_policy, _measurement, _encoderPolicy, modules) => {
     const { snapshot, fingerprint } = await modules.capabilities()
-    return { fingerprint, detectedAt: snapshot.detectedAt, deviceEncoders: snapshot.deviceEncoders }
+    return {
+      fingerprint,
+      detectedAt: snapshot.detectedAt,
+      ffmpeg: snapshot.ffmpeg,
+      engines: snapshot.engines,
+      gpus: snapshot.gpus,
+      deviceEncoders: snapshot.deviceEncoders,
+      encodingMatrix: snapshot.encodingMatrix,
+    }
   }, false, { ...options, operation: 'capabilities' })
 }
 
@@ -312,6 +320,8 @@ async function main() {
           targetCodec:selection.targetCodec, encoderPolicy:selection.encoderPolicy, gpuId:selection.gpuId,
           grainPolicy:selection.grainPolicy, outputContainer:selection.outputContainer, qualityProfile:selection.qualityProfile,
           samplePositions:selection.samplePositions, sampleDurationSeconds:selection.sampleDurationSeconds,
+          ...(selection.streamSelection!==undefined?{streamSelection:selection.streamSelection}:{}),
+          ...(selection.audioConversions!==undefined?{audioConversions:selection.audioConversions}:{}),
           selectedExecution:selection,
           ...(preview?{previewSampleIndex:request.sampleIndex}:{}),
           encodeTimeoutSeconds:request.encodeTimeoutSeconds, verificationTimeoutSeconds:request.verificationTimeoutSeconds,

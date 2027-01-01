@@ -202,6 +202,19 @@ export function approvedTuningScope(measurementScope,auditScope){
 
 export function selectionApprovalBinding(receipt,{executionOnly=false}={}){
   if(Object.hasOwn(receipt,'grainRemoval'))throw new Error('Retired GPU grain transform is not supported')
+  const streamSelection=receipt.streamSelection===undefined?undefined:{
+    audio:receipt.streamSelection.audio,
+    ...(receipt.streamSelection.originalLanguage!==undefined?{originalLanguage:receipt.streamSelection.originalLanguage}:{}),
+    ...(receipt.streamSelection.audioIndexes!==undefined?{audioIndexes:receipt.streamSelection.audioIndexes}:{}),
+    subtitle:receipt.streamSelection.subtitle,
+    ...(receipt.streamSelection.subtitleLanguageWhitelist!==undefined?
+      {subtitleLanguageWhitelist:receipt.streamSelection.subtitleLanguageWhitelist}:{}),
+    ...(receipt.streamSelection.defaultSubtitle!==undefined?{defaultSubtitle:typeof receipt.streamSelection.defaultSubtitle==='object'?
+      {language:receipt.streamSelection.defaultSubtitle.language,forced:receipt.streamSelection.defaultSubtitle.forced,
+        hearingImpaired:receipt.streamSelection.defaultSubtitle.hearingImpaired,title:receipt.streamSelection.defaultSubtitle.title}:
+      receipt.streamSelection.defaultSubtitle}:{}),
+  }
+  const audioConversions=receipt.audioConversions?.length?receipt.audioConversions.map(({sourceIndex,codec,bitrateKbps})=>({sourceIndex,codec,bitrateKbps})):undefined
   return ['optimstream-selected-approval-v1',...['version','sourceKey','measurementScope','auditScope',
     'measurementVersion','searchVersion','capabilityFingerprint','measurementFingerprint','commandFingerprint',
     'candidateKey','tuningResponseFingerprint','auditResponseFingerprint','qualityProfile','grainPolicy','outputContainer',
@@ -211,7 +224,8 @@ export function selectionApprovalBinding(receipt,{executionOnly=false}={}){
     receipt.auditPlan.independent,receipt.auditPlan.overlaps,
     ...(receipt.samplingPlanKey!==undefined?[receipt.samplingPlanKey]:[]),
     ...(receipt.qualificationTimingMode!==undefined?[receipt.qualificationTimingMode]:[]),
-    ...(receipt.recommendationTier!==undefined?[receipt.recommendationTier,receipt.minimumSavingsFraction]:[])]
+    ...(receipt.recommendationTier!==undefined?[receipt.recommendationTier,receipt.minimumSavingsFraction]:[]),
+    ...(streamSelection!==undefined||audioConversions!==undefined?[streamSelection??null,audioConversions??null]:[])]
 }
 
 /** Translate measured evidence using the same acceptance policy as search. */

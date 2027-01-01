@@ -12,6 +12,38 @@ const exportBudgetSeconds = z.number().int().min(1).max(86400).optional()
 const digest = z.string().regex(/^[a-f0-9]{64}$/)
 const ffmpegTool = z.union([absoluteLocalPath, z.literal('ffmpeg')])
 const ffprobeTool = z.union([absoluteLocalPath, z.literal('ffprobe')])
+const subtitleSelectionPolicy = z.strictObject({
+  language: z.string().optional(), forced: z.boolean().optional(),
+  hearingImpaired: z.boolean().optional(), title: z.string().optional(),
+})
+const streamSelectionPolicy = z.union([
+  z.strictObject({
+    audio: z.literal('all'), subtitle: z.literal('all'), subtitleLanguageWhitelist: z.array(z.string()).optional(),
+    defaultSubtitle: z.union([z.enum(['preserve', 'none']), subtitleSelectionPolicy]).optional(),
+  }),
+  z.strictObject({
+    audio: z.literal('original-and-protected'), originalLanguage: z.string(), subtitle: z.literal('all'),
+    subtitleLanguageWhitelist: z.array(z.string()).optional(),
+    defaultSubtitle: z.union([z.enum(['preserve', 'none']), subtitleSelectionPolicy]).optional(),
+  }),
+  z.strictObject({
+    audio: z.literal('explicit'), audioIndexes: z.array(z.number().int().nonnegative()), subtitle: z.literal('all'),
+    subtitleLanguageWhitelist: z.array(z.string()).optional(),
+    defaultSubtitle: z.union([z.enum(['preserve', 'none']), subtitleSelectionPolicy]).optional(),
+  }),
+])
+const audioConversion = z.strictObject({
+  sourceIndex: z.number().int().nonnegative(), codec: z.enum(['aac', 'ac3', 'eac3']),
+  bitrateKbps: z.number().finite().int().positive(),
+})
+const audioConversions = z.array(audioConversion).superRefine((conversions, ctx) => {
+  const sourceIndexes = new Set()
+  conversions.forEach((conversion, index) => {
+    if (sourceIndexes.has(conversion.sourceIndex))
+      ctx.addIssue({ code: 'custom', path: [index, 'sourceIndex'], message: 'Audio conversion source indexes must be unique' })
+    sourceIndexes.add(conversion.sourceIndex)
+  })
+})
 const mediaToolsPaired = (request, ctx) => {
   if (Boolean(request.ffmpegPath) !== Boolean(request.ffprobePath))
     ctx.addIssue({ code: 'custom', message: 'FFmpeg and FFprobe paths must be supplied together' })
@@ -40,6 +72,8 @@ export const optimizeRequest = z.strictObject({
   expectedMeasurementFingerprint: digest.optional(),
   samplePositions: z.array(z.number().min(0).max(1)).min(1).optional(),
   sampleDurationSeconds: z.number().positive().optional(),
+  streamSelection: streamSelectionPolicy.optional(),
+  audioConversions: audioConversions.optional(),
   targetCodec: codec.optional(),
   encoderPolicy: z.enum(['automatic', 'hardware', 'software']).optional(),
   gpuId: z.string().min(1).optional(),
@@ -56,6 +90,8 @@ export const optimizeRequest = z.strictObject({
     ctx.addIssue({ code: 'custom', message: 'Resume evidence requires a review workspace' })
   if (request.gpuId && request.encoderPolicy !== 'hardware')
     ctx.addIssue({ code: 'custom', message: 'A GPU ID requires hardware encoder policy' })
+  if (request.audioConversions?.length)
+    ctx.addIssue({ code: 'custom', path: ['audioConversions'], message: 'Discovery audio conversions require measured producer proof' })
   mediaToolsPaired(request, ctx)
 })
 export const verifyOutputRequest = z.strictObject({
@@ -128,6 +164,8 @@ export const selectionReceipt = z.strictObject({
   qualificationScope: digest.optional(), calibrationFingerprint: digest.optional(), qualificationObservationFingerprint:digest.optional(),
   samplingPlanKey: digest.optional(),
   qualificationTimingMode: z.enum(['parallel-source-adaptive-score-v2','parallel-source-adaptive-pipeline-v1','parallel-stages-v1','parallel-stages-score2-v1','desktop-review']).optional(),
+  streamSelection: streamSelectionPolicy.optional(),
+  audioConversions: audioConversions.optional(),
 }).superRefine((receipt,ctx)=>{
   const calibrated=receipt.qualification==='calibrated-full-file-recommendation'
   const staged=receipt.qualification==='audited-staging-recommendation'

@@ -3313,6 +3313,15 @@ test('complete packet accounting resolves missing retained metadata and distingu
   assert.equal(compressed.muxEvidence,'target-mux-overhead-unmeasured')
   assert.equal(compressed.sourcePacketBytes,1100)
   assert.equal(projectRetainedPacketBudget({...args,streamBytes:{0:700,1:200,3:1}}).status,'incompatible-packet-stream-domain')
+  const selected=projectRetainedPacketBudget({...args,retainedIndexes:[1,2],sourceStreamIndexes:[1,2,3],
+    streamBytes:{0:600,1:200,3:150},sameContainer:true})
+  assert.equal(selected.retainedPayloadBytes,200)
+  assert.equal(selected.sourceContainerResidualBytes,50)
+  assert.equal(selected.effectiveRetainedBytesPerSecond,25)
+  assert.equal(projectRetainedPacketBudget({...args,retainedIndexes:[1],sourceStreamIndexes:[1,2,3],
+    streamBytes:{0:600,1:200,3:150},incompleteStreamIndexes:[3]}).status,'insufficient-packet-bytes')
+  assert.equal(projectRetainedPacketBudget({...args,retainedIndexes:[1,4],sourceStreamIndexes:[1,2,3],
+    streamBytes:{0:600,1:200,3:150}}).status,'incompatible-packet-stream-domain')
 })
 
 
