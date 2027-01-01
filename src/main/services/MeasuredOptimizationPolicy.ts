@@ -945,9 +945,11 @@ export async function nextOptimStreamProbeAsync(
   }
   const explored: CandidateEncodingParameters[] = []
   const pending: CandidateEncodingParameters[] = []
-  const pendingAdmitted: CandidateEncodingParameters[] = []
   const observations: MeasuredCandidate[] = []
   const activeKeys = new Set<string>()
+  const candidateDepthLaneKey = createOptimStreamLaneKeys().depth
+  const admittedHardwareLanes = new Set<string>()
+  const pendingAdmittedHardwareLanes = new Set<string>()
   const catalogueQualityRange = new Map<string, [number, number]>()
   // The existing census owns proposal and forecast membership. Keep one
   // compact ordinal per immutable catalogue row; duplicate command keys
@@ -1008,12 +1010,13 @@ export async function nextOptimStreamProbeAsync(
     census?.mark(ordinal, key, eligible, unresolved)
     if (eligible) {
       pending.push(point)
-      if (wasAttempted) pendingAdmitted.push(point)
+      if (wasAttempted && point.gpuId !== undefined) pendingAdmittedHardwareLanes.add(candidateDepthLaneKey(point))
     }
     if (!wasAttempted) continue
     // A partial coordinate has already established its admitted lane/family;
     // keep this coverage while its remaining slots remain eligible.
     explored.push(point)
+    if (point.gpuId !== undefined) admittedHardwareLanes.add(candidateDepthLaneKey(point))
     activeKeys.add(key)
     const measurement = measureByKey.get(key)
     if (measurement === null) throw new Error('OptimStream encountered duplicate evidence for an attempted coordinate')
@@ -1025,7 +1028,13 @@ export async function nextOptimStreamProbeAsync(
   if (!pending.length && !options.feasibilityPolicy?.jointActionAcquisition) return choose('no-eligible-coordinate')
   // Keep measurement arrival order so appended live evidence extends the GP factor.
   const observed = new Set(observations)
-  const comparable = measurements.filter(point => observed.has(point) && isComparableOptimStreamObservation(point))
+  const comparable: MeasuredCandidate[] = []
+  const observedHardwareLanes = new Set<string>()
+  for (const point of measurements) {
+    if (!observed.has(point) || !isComparableOptimStreamObservation(point)) continue
+    comparable.push(point)
+    if (point.gpuId !== undefined) observedHardwareLanes.add(candidateDepthLaneKey(point))
+  }
   // The proposal basis is diagnostic even before the metric is calibrated.
   // Output eligibility remains exclusively in the final selection contract.
   const eligible = comparable.filter(point => options.maximumOutputBytesPerSecond === undefined ||
@@ -1039,15 +1048,12 @@ export async function nextOptimStreamProbeAsync(
   })
   const sizeLowerBounds = options.sizeLowerBounds?.filter(row => activeKeys.has(candidateEncodingKey(row)))
   const budget = options.timeBudget && { ...options.timeBudget, remainingMs: Math.max(0, deadline - performance.now()) }
-  const candidateDepthLaneKey = createOptimStreamLaneKeys().depth
-  const admittedHardwareLanes = new Set(explored.filter(point => point.gpuId !== undefined).map(candidateDepthLaneKey))
   const screenedHardwareLanes = new Set((options.feasibilityPolicy?.tuningWindowCosts?.screening?.observations() ?? [])
     .filter(row => row.point.gpuId !== undefined).map(row => candidateDepthLaneKey(row.point)))
-  const observedHardwareLanes = new Set(comparable.filter(point => point.gpuId !== undefined).map(candidateDepthLaneKey))
+  let pendingUnobservedLanes = 0
+  for (const lane of pendingAdmittedHardwareLanes) if (!observedHardwareLanes.has(lane)) pendingUnobservedLanes++
   const observationalCoverage = { admittedHardwareLanes: admittedHardwareLanes.size, screenedHardwareLanes: screenedHardwareLanes.size,
-    observedHardwareLanes: observedHardwareLanes.size,
-    pendingUnobservedLanes: new Set(pendingAdmitted.filter(point => point.gpuId !== undefined &&
-      !observedHardwareLanes.has(candidateDepthLaneKey(point))).map(candidateDepthLaneKey)).size }
+    observedHardwareLanes: observedHardwareLanes.size, pendingUnobservedLanes }
   // The objective queries this only after its exact pending-domain membership
   // guard, so lane coverage needs neither a per-coordinate key nor a scan of
   // every pending coordinate. The two lane sets are fixed for this decision.

@@ -578,6 +578,8 @@ function setSymmetricDifference(a:ReadonlySet<string>,b:ReadonlySet<string>):num
  * semantics do not depend on any encoding dictionary. */
 function controlTokenDistance(a:CoordinateControlSet,b:CoordinateControlSet):number {
   if(a===b)return 0
+  if (!a.size) return b.size
+  if (!b.size) return a.size
   const x=a[controlTokenGeometry],y=b[controlTokenGeometry]
   if(!x||!y||x.registry!==y.registry)return setSymmetricDifference(a,b)
   let distance=0
@@ -602,7 +604,7 @@ function dot(a: number[], b: number[]): number {
 
 type PosteriorFactor = CovarianceFactor<Coordinate>
 
-export function createOptimStreamPosteriorCache(options: { evaluateIrrelevantTerminalReplacement?: true } = {}) {
+export function createOptimStreamPosteriorCache(options: { usePackedOrdinalPredictions?: boolean; evaluateIrrelevantTerminalReplacement?: true } = {}) {
   const factor = () => createCovarianceFactor<Coordinate>(
     (a, b) => Math.exp(-squaredDistance(a, b) / 2), (a, b) => squaredDistance(a, b) === 0, 1e-6,
   )
@@ -618,6 +620,7 @@ export function createOptimStreamPosteriorCache(options: { evaluateIrrelevantTer
     // prediction map for canonical strings alongside ordinal identities.
     ordinalCatalogue: undefined as readonly CandidateEncodingParameters[] | undefined,
     packedOrdinalPredictions: undefined as ReturnType<typeof createPackedOrdinalPredictions> | undefined,
+    usePackedOrdinalPredictions: options.usePackedOrdinalPredictions ?? true,
     // Reference-only opt-out for exact phase-short-circuit regression.
     evaluateIrrelevantTerminalReplacement: options.evaluateIrrelevantTerminalReplacement===true,
   }
@@ -1696,6 +1699,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
   let cachedFits = 0, freshFits = 0
   let discoveryUtilityMs = 0, replacementUtilityMs = 0, candidatesVisited = 0
   let replacementPayoffEvaluations=0,replacementSkippedAfterQualityWinner=0
+  let candidateTraversalMs = 0, screeningMs = 0
   let timingFamilyLookups = 0, screeningCensorLookups = 0
   let screeningPredictionCalls = 0, screeningRateBoundOmissions = 0, screeningFitGeneratorCalls = 0
   // Count priced anchored probes, not the unrelated legacy economic branch.
@@ -1729,7 +1733,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
   // The existing complete census already deduplicates canonical encoding
   // identities. Use that proof once, only for a deeply immutable full domain.
   // No extra catalogue-sized key set or parallel cache is introduced.
-  const ordinalCatalogue = fullForecastDomain && Object.isFrozen(ordinalDomain) &&
+  const ordinalCatalogue = cache.usePackedOrdinalPredictions && fullForecastDomain && Object.isFrozen(ordinalDomain) &&
     (cache.ordinalCatalogue === ordinalDomain ||
      catalogueCensus.uniqueCatalogue &&
      ordinalDomain.every(Object.isFrozen)) ? ordinalDomain : undefined
@@ -1777,6 +1781,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
   // not during the already awaited selection. Freeze its sparse price view
   // once, alongside the other invocation-local observed timing evidence.
   const priceSnapshot = policy.tuningWindowCosts?.snapshotPricing?.()
+  const candidateLoopStartedAt = performance.now()
   for (const candidate of nominationForecasts()) {
     yield
     candidatesVisited++
@@ -1870,24 +1875,40 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
         prediction.revisions = cached.revisions
       }
     }
-    let missing: (keyof HierarchicalChannels)[] | undefined
-    for (const channel of requiredChannels) if (!Object.hasOwn(channels, channel)) (missing ??= []).push(channel)
-    cachedChannels += requiredChannels.length - (missing?.length ?? 0)
-    freshChannels += missing?.length ?? 0
-    if (missing) {
-      freshPredictions++
-      const fit = yield* fitFor(key)
-      const predictStart = performance.now()
-      // Undefined is itself a cached prediction for unavailable channels.
-      const models = { rate: fit.rate, q: fit.quality, cost: fit.time, mean: fit.mean, banding: fit.banding, encode: fit.encode, primaryMean:fit.primaryMean,primaryP5:fit.primaryP5 }
-      const x = current(candidate)
-      for (const channel of missing) {
-        const value = models[channel]?.predict(x)
-        channels[channel] = value
-        packed?.write(forecastOrdinal, channel, cached.revisions[channel], value)
+    let missingChannels = 0
+    let fit: Fit | undefined
+    let predictionStartedAt: number | undefined
+    let visitCoordinate: SourceCoordinate | undefined
+    for (const channel of requiredChannels) {
+      if (Object.hasOwn(channels, channel)) {
+        cachedChannels++
+        continue
       }
+      missingChannels++
+      freshChannels++
+      if (!fit) {
+        freshPredictions++
+        fit = yield* fitFor(key)
+        predictionStartedAt = performance.now()
+      }
+      let model: HierarchicalFit | undefined
+      switch (channel) {
+        case 'rate': model = fit.rate; break
+        case 'q': model = fit.quality; break
+        case 'cost': model = fit.time; break
+        case 'mean': model = fit.mean; break
+        case 'banding': model = fit.banding; break
+        case 'encode': model = fit.encode; break
+        case 'primaryMean': model = fit.primaryMean; break
+        case 'primaryP5': model = fit.primaryP5; break
+      }
+      const value = model?.predict(visitCoordinate ??= current(candidate))
+      channels[channel] = value
+      packed?.write(forecastOrdinal, channel, cached.revisions[channel], value)
+    }
+    if (missingChannels > 0) {
       if (prediction) cached.predictions.set(predictionKey, prediction)
-      predictionMs += performance.now() - predictStart
+      predictionMs += performance.now() - predictionStartedAt!
     } else cachedPredictions++
     const { rate, q, mean } = channels as HierarchicalChannels
     // A still-valid optional cached channel may belong to a different
@@ -2085,7 +2106,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
           // Most forecasts never enter a shortlist. Allocate their full
           // model coordinate and retained action only if selected.
           let retained: LookaheadCandidate | undefined
-          const entry = () => retained ??= { point: candidate, key, x: current(candidate), axes, cost: probeCost, net: net!, seconds: expectedSeconds }
+          const entry = () => retained ??= { point: candidate, key, x: visitCoordinate ??= current(candidate), axes, cost: probeCost, net: net!, seconds: expectedSeconds }
           const bin = JSON.stringify([key, Math.min(2, Math.floor(numeric * 3))])
           const entries = lookaheadBins.get(bin) ?? []
           if (entries.length < binLimit || net > entries[entries.length - 1].net) {
@@ -2371,8 +2392,9 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
       ? nextActionSeconds*1000 : undefined
     if(firstWindowEvidence && scope &&
       (!pricedWinner||policy.allowBoundedUnknownObservation===true&&expectedProbeMs===undefined)){
-      let x:SourceCoordinate|undefined, censorMs:number|undefined
-      const screeningCoordinate=()=>x??=current(candidate)
+      const screeningStartedAt = performance.now()
+      let censorMs:number|undefined
+      const screeningCoordinate=()=>visitCoordinate??=current(candidate)
       if(expectedProbeMs!==undefined&&firstWindowEvidence.qualifiedHigh.has(encodingKey)&&
         policy.tuningWindowCosts?.isPending(encodingKey))verifiedHighContinuationPriced=true
       const slot=expectedProbeMs===undefined?'unpriced':'priced'
@@ -2426,6 +2448,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
           channel.ranking[slot]={nomination,logSurvivalProbability,candidateKey:encodingKey,censorMs}
         }
       }
+      screeningMs += performance.now() - screeningStartedAt
     }
     if (lookaheadEntry) lookaheadEntry.proposal = proposal
     if (boundedAxes && boundedCost !== undefined && net !== undefined && economicProbeSeconds !== undefined &&
@@ -2435,7 +2458,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
       const leading = immediateActions.length < 2 || net > immediateActions[immediateActions.length - 1].net
       const laneLeader = encodingEffort && (!boundedLaneLeaders.has(key) || net > boundedLaneLeaders.get(key)!.net)
       if (nominated || leading || laneLeader) {
-        const entry = { point: candidate, key, x: current(candidate), axes: boundedAxes, cost: boundedCost,
+        const entry = { point: candidate, key, x: visitCoordinate ??= current(candidate), axes: boundedAxes, cost: boundedCost,
           net, seconds: economicProbeSeconds, proposal }
         if (nominated) nominatedLookahead.push(entry)
         if (laneLeader) boundedLaneLeaders.set(key, entry)
@@ -2483,6 +2506,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
     bestSeconds = seconds; bestCompression = numeric
     best = { ...proposal(), ...(hasIncumbent && probeSeconds !== undefined ? { gainPerSecond: Math.exp(logGain) } : {}) }
   }
+  candidateTraversalMs = performance.now() - candidateLoopStartedAt
   if (policy.calibration && calibrationEligible && !filtered && hasIncumbent &&
     forecasts.length === forecastCount) {
     const gap = calibratedAdaptiveParetoGap(measuredFrontier.map(row => ({ quality: row.x, savings: row.y })), forecasts, policy.calibration.residual)
@@ -2931,7 +2955,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
       objectiveTiming: { wallMs, fittingMs, predictionMs, utilityMs: measuredUtilityMs,
         economicUtilityMs: utilityMs, discoveryUtilityMs, replacementUtilityMs,
         unattributedMs: Math.max(0, wallMs - fittingMs - predictionMs - measuredUtilityMs),
-        replacementPayoffEvaluations,replacementSkippedAfterQualityWinner,
+        candidateTraversalMs, screeningMs, replacementPayoffEvaluations,replacementSkippedAfterQualityWinner,
         candidatesVisited, freshPredictions, cachedPredictions, freshChannels, cachedChannels, freshFits, cachedFits,
         timingFamilyLookups, screeningCensorLookups, screeningPredictionCalls, screeningRateBoundOmissions, screeningFitGeneratorCalls,
         jointPayoffScopeRequests, jointPayoffScopePreparations:preparedPayoffs.size,

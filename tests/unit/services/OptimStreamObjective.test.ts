@@ -237,6 +237,8 @@ describe('objective-driven OptimStream proposals', () => {
     const before=run(original,cache,true)
     const resumed=createOptimStreamPosteriorCache()
     expect(run(original,resumed,true)).toEqual(before)
+    const canonicalKeyCache=createOptimStreamPosteriorCache({usePackedOrdinalPredictions:false})
+    expect(run(original,canonicalKeyCache,true)).toEqual(before)
     expect(resumed.ordinalCatalogue).toBe(original)
     expect(resumed.packedOrdinalPredictions?.allocatedBytes).toBeGreaterThan(0)
     expect(run(original,resumed,true)).toEqual(before)
