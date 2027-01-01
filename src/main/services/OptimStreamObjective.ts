@@ -617,7 +617,7 @@ function dot(a: number[], b: number[]): number {
 type PosteriorFactor = CovarianceFactor<Coordinate>
 
 export function createOptimStreamPosteriorCache(options: { forecastModel?: OptimStreamForecastModel; usePackedOrdinalPredictions?: boolean; evaluateIrrelevantTerminalReplacement?: true } = {}) {
-  const forecastModel = options.forecastModel ?? 'gp'
+  const forecastModel = options.forecastModel ?? DEFAULT_OPTIMSTREAM_FORECAST_MODEL
   const factor = () => createCovarianceFactor<Coordinate>(
     (a, b) => Math.exp(-squaredDistance(a, b) / 2), (a, b) => squaredDistance(a, b) === 0, 1e-6,
   )
@@ -815,6 +815,7 @@ export function sourceContentSimilarity(a: SourceContentDescriptor, b: SourceCon
 }
 
 export type OptimStreamForecastModel = 'gp' | 'linear-cq'
+export const DEFAULT_OPTIMSTREAM_FORECAST_MODEL: OptimStreamForecastModel = 'linear-cq'
 
 /** One linear spline segment on the existing normalized CQ axis. Endpoint
  * covariance is the existing unit-length RBF evaluated at q=0 and q=1.
@@ -824,7 +825,7 @@ export function linearCqBasisCovariance(q: number, r: number): number {
   return (1-q)*(1-r) + q*r + rho*((1-q)*r + q*(1-r))
 }
 
-function hierarchicalCovariance(a: SourceCoordinate, b: SourceCoordinate, p: TransferKernel, model: OptimStreamForecastModel = 'gp'): number {
+function hierarchicalCovariance(a: SourceCoordinate, b: SourceCoordinate, p: TransferKernel, model: OptimStreamForecastModel): number {
   const similarity = p.contentScales && p.contentBandwidth && a.sourceContent && b.sourceContent
     ? sourceContentSimilarity(a.sourceContent,b.sourceContent,p.contentScales,p.contentBandwidth) : 1
   const capSimilarity = a.logCapRatio === b.logCapRatio ? 1 :
@@ -924,7 +925,7 @@ function compileLinearCqFit(fit: { predict(point: SourceCoordinate): Gaussian; p
  * use one conditional factor; censoring uses sequential assumed-density
  * filtering (Gaussian moment projection), not fabricated measurements. */
 export function* fitHierarchicalChannel(rows: HierarchicalRow[], channel: 'rate' | 'quality' | 'mean' | 'banding' | 'time' | 'encode' | 'primaryMean' | 'primaryP5',
-  parameters: TransferKernel, prior?: Gaussian, model: OptimStreamForecastModel = 'gp', contextIndex?: ReturnType<typeof createLinearCqContextIndex>) {
+  parameters: TransferKernel, prior?: Gaussian, model: OptimStreamForecastModel = DEFAULT_OPTIMSTREAM_FORECAST_MODEL, contextIndex?: ReturnType<typeof createLinearCqContextIndex>) {
   const hasUpperSupport = rows.some(row => row.upperCensored)
   if (hasUpperSupport && rows.some(row => row.censored && !row.upperCensored))
     throw new Error('Mixed lower- and upper-censored sites are unsupported in one hierarchical channel')
@@ -2782,7 +2783,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
         // A missing channel has the existing weak prior kernel. Residual
         // widening is independent discrepancy, not extra cross-covariance.
         const scale = objectives[axis] === 'banding' ? 1 : 1 / Math.sqrt(12)
-        return scale ** 2 * hierarchicalCovariance(a.x,b.x,{ shared: .5, bandwidth: 1 })
+        return scale ** 2 * hierarchicalCovariance(a.x,b.x,{ shared: .5, bandwidth: 1 }, cache.forecastModel)
       }
       const previousSelectionMs = economic.previousSelectionMs
       const continuationDecisionCostBytes = encodingEffort && previousSelectionMs !== undefined &&

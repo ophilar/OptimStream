@@ -462,12 +462,13 @@ describe('objective-driven OptimStream proposals', () => {
     const a=point('p5',20), b=point('p5',25), c=point('p5',30)
     const rows=[measured(a,{outputBytes:40,vmafMean:97,vmafP5:94}),measured(b,{outputBytes:60,vmafMean:96,vmafP5:92})]
     const rates=[.10025719774810815/8.665918800000014,.007069806118083236]
-    const run = (rate: number, historical: boolean) => {
+    const run = (rate: number, historical: boolean, forecastModel: 'gp'|'linear-cq' = 'gp') => {
       let phase:import('@main/services/OptimStreamObjective').OptimStreamRecommendationPhase|undefined
       const receipts=[{phase:'quality-discovery' as const,before:.5674095646467406,
         after:.5674095646467406+rate*8.665918800000014,costSeconds:8.665918800000014,gain:rate*8.665918800000014,gainPerSecond:rate}]
-      const result=solveOptimStreamProbe([a,b,c],[c],rows,rows.map(point=>({point,probeMs:1000})),100,
-        {remainingMs:567000,enforceDispatchFit:true},false,createOptimStreamPosteriorCache(),[],{
+      const evidence = forecastModel==='linear-cq' ? rows.slice(0,1) : rows
+      const result=solveOptimStreamProbe([a,b,c],[c],evidence,evidence.map(point=>({point,probeMs:1000})),100,
+        {remainingMs:567000,enforceDispatchFit:true},false,createOptimStreamPosteriorCache({forecastModel}),[],{
           history:[],metricModel:'vmaf_v1.0.16_3d0h',recommendationQualityBasis:'primary-reference',
           recommendationAcquisition:true,recommendationSource:{sourceRate:100,retainedRate:0},
           economics:{sourceDurationSeconds:10},activateStopping:true,
@@ -476,13 +477,17 @@ describe('objective-driven OptimStream proposals', () => {
           onEconomicStop:()=>{throw new Error('empirical receipts must not stop the anchored objective')},
         })
       expect(result?.point).toEqual(c)
-      expect(result!.gainPerSecond).toBeGreaterThan(0)
+      if(forecastModel==='gp')expect(result!.gainPerSecond).toBeGreaterThan(0)
+      else expect(result!.gainPerSecond).toBeGreaterThanOrEqual(0)
       expect(phase?.marginalValuation?.rate).toBeCloseTo(rate,12)
       return result
     }
     const warm=run(rates[0],true), local=run(rates[1],false)
     expect(warm?.point).toEqual(local?.point)
     expect(warm?.gainPerSecond).toEqual(local?.gainPerSecond)
+    const linearWarm=run(rates[0],true,'linear-cq'),linearLocal=run(rates[1],false,'linear-cq')
+    expect(linearWarm?.point).toEqual(linearLocal?.point)
+    expect(linearWarm?.gainPerSecond).toEqual(linearLocal?.gainPerSecond)
   })
 
   it('permits bounded economic stopping on the whole remaining utility cost bound', () => {
@@ -1457,11 +1462,24 @@ it('uses the explicit joint-payoff acquisition mode without changing the default
     recommendationSource: { sourceRate: 100, retainedRate: 0 },
     economics: { sourceDurationSeconds: 10 },
   }
-  const run = (mode?: 'shadow' | 'acquisition', seed?: string) => solveOptimStreamProbe(
+  const run = (mode?: 'shadow' | 'acquisition', seed?: string, forecastModel:'gp'|'linear-cq'='gp') => solveOptimStreamProbe(
     [a, b, c], [c], rows,
     rows.map(point => ({ point, probeMs: 1000 })), 100, undefined, false,
-    createOptimStreamPosteriorCache(), [],
+    createOptimStreamPosteriorCache({forecastModel}), [],
     { ...base, ...(mode ? { jointPayoffIntegration: { method: 'monte-carlo' as const, mode, sampleCount: 64, ...(seed===undefined?{}:{seed}) } } : {}) })
+  // The rank-two linear model may assign zero gain to this endpoint.
+  // The explicit mode and seeded numerical replay still have to agree.
+  const linearShadow=run('shadow',undefined,'linear-cq')
+  const linearActive=run('acquisition','explicit-prepared-replay-seed','linear-cq')
+  expect(linearShadow?.prediction?.qualityDiscoveryAcquisition?.jointPayoffShadow?.replayInputs?.mode).toBe('shadow')
+  const linearReceipt=linearActive?.prediction?.qualityDiscoveryAcquisition?.jointPayoffShadow
+  expect(linearReceipt?.replayInputs?.mode).toBe('acquisition')
+  expect(linearReceipt?.replayInputs?.objective).toBe('quality-discovery')
+  expect(linearReceipt?.replayInputs?.randomSeed).toBe('explicit-prepared-replay-seed')
+  const linearReplay=linearReceipt?.replayInputs&&recommendations.evaluateJointPosteriorHypervolumePayoff(linearReceipt.replayInputs)
+  expect(linearReplay).toBeDefined()
+  expect(linearReceipt?.expectedRawGain).toBe(linearReplay?.expectedRawGain)
+  expect(linearReceipt?.feasibleProbability).toBe(linearReplay?.feasibleProbability)
   const shadow = run('shadow')
   const active = run('acquisition')
   expect(shadow?.prediction?.qualityDiscoveryAcquisition?.jointPayoffShadow?.replayInputs?.mode).toBe('shadow')
@@ -1590,7 +1608,7 @@ it('prices first admissible discovery on the actual BSG v98 prefix with a common
   const run=(eligible:CandidateEncodingParameters[],shadow=false,direct=false)=>{
     let phase:import('@main/services/OptimStreamObjective').OptimStreamRecommendationPhase|undefined
     const result=solveOptimStreamProbe(catalogue,eligible,rows,rows.map((point,i)=>({point,probeMs:data[i][11]})),
-      cap,{remainingMs:300000,enforceDispatchFit:true},false,createOptimStreamPosteriorCache(),[],{
+      cap,{remainingMs:300000,enforceDispatchFit:true},false,createOptimStreamPosteriorCache({forecastModel:'gp'}),[],{
         history:[],metricModel:'vmaf_v1.0.16_3d0h',recommendationQualityBasis:'symmetric-filtered',
         recommendationAcquisition:true,primaryQualityGate:{vmafMean:95,vmafP5:92},
         recommendationSource:{sourceRate:cap,retainedRate:0},economics:{sourceDurationSeconds:245.2},
@@ -1966,7 +1984,7 @@ it('keeps retained BSG optimistic coverage misses out of first-admission probabi
     let phase:import('@main/services/OptimStreamObjective').OptimStreamRecommendationPhase|undefined
     let target:import('@main/services/OptimStreamObjective').OptimStreamAdaptiveForecast|undefined
     const result=solveOptimStreamProbe(catalogue,eligible,measuredPoints,rows,cap,{remainingMs:300000,enforceDispatchFit:true},false,
-      createOptimStreamPosteriorCache(),[],{
+      createOptimStreamPosteriorCache({forecastModel:'gp'}),[],{
         history:[],metricModel:'vmaf_v1.0.16_3d0h',recommendationQualityBasis:'symmetric-filtered',recommendationAcquisition:true,
         primaryQualityGate:{vmafMean:95,vmafP5:92},recommendationSource:{sourceRate,retainedRate:sourceRate-cap},
         economics:{sourceDurationSeconds:245.2,observedResiduals},deferRestrictedForecasts:true,
@@ -2045,7 +2063,7 @@ it('uses actual matched adjacent BSG size brackets as unresolved coverage withou
     }
     return progression
   }
-  const retainedPosterior=createOptimStreamPosteriorCache()
+  const retainedPosterior=createOptimStreamPosteriorCache({forecastModel:'gp'})
   const immutableCatalogue=Object.freeze(catalogue.map(point=>Object.freeze({...point})))
   for(const prefix of [24,39]){
     const rows=allRows.slice(0,prefix),measuredPoints=rows.map(r=>r.point)
@@ -2066,7 +2084,7 @@ it('uses actual matched adjacent BSG size brackets as unresolved coverage withou
     expect(brackets).toHaveLength(prefix===24?4:5)
     expect(brackets.every(b=>b.fit.rate<cap&&b.over.rate>=cap&&b.over.mean>b.fit.mean&&b.over.p5>b.fit.p5&&
       b.slots.every((slot,i)=>slot===slots[i]))).toBe(true)
-    const run=(enable:boolean,pending=eligible,remainingMs=300000,posteriorCache=createOptimStreamPosteriorCache())=>{
+    const run=(enable:boolean,pending=eligible,remainingMs=300000,posteriorCache=createOptimStreamPosteriorCache({forecastModel:'gp'}))=>{
       let phase:import('@main/services/OptimStreamObjective').OptimStreamRecommendationPhase|undefined
       const domain=posteriorCache===retainedPosterior?immutableCatalogue:catalogue
       const result=solveOptimStreamProbe(domain,pending,measuredPoints,rows,cap,{remainingMs,enforceDispatchFit:true},false,posteriorCache,[],
@@ -2954,11 +2972,11 @@ it('ranks first-window nominations by the active phase even with a high anchor',
     {point:saver,upperMean:97.83,upperP5:89.32,elapsedMs:1000,durationSeconds:1},
     {point:high,upperMean:98.46,upperP5:92.21,elapsedMs:1000,durationSeconds:1},
   ]
-  const run=(priced:boolean,remainingMs:number,eligible=[saver,high],prefix=windows,allowBounded=false)=>{
+  const run=(priced:boolean,remainingMs:number,eligible=[saver,high],prefix=windows,allowBounded=false,forecastModel:'gp'|'linear-cq'='gp')=>{
     let phase:string|undefined
     const coverageQueries: string[] = []
     const result=solveOptimStreamProbe([...seeds,saver,high],eligible,[...rows,...prefix.map(row=>row.point)],rows.map(point=>({point,probeMs:1000})),
-      80,{remainingMs,enforceDispatchFit:true},false,createOptimStreamPosteriorCache(),[],{
+      80,{remainingMs,enforceDispatchFit:true},false,createOptimStreamPosteriorCache({forecastModel}),[],{
         history:[],metricModel:'vmaf_v1.0.16_3d0h',recommendationQualityBasis:'primary-reference',
         recommendationAcquisition:true,recommendationTier,primaryQualityGate,spaceSaverAdmission,
         recommendationSource:{sourceRate:100,retainedRate:20,sourceBytes:1000},economics:{sourceDurationSeconds:10},
@@ -2976,6 +2994,18 @@ it('ranks first-window nominations by the active phase even with a high anchor',
     return {phase,point:result?.point,cost:result?.expectedProbeMs,coverage:result?.coverageBootstrap,result,coverageQueries,
       gain:result?.prediction?.qualityDiscoveryAcquisition?.qualityGainPerSecond}
   }
+  // The linear timing/quality predictions may choose either qualified
+  // recommendation continuation; a lower-tier-only result must not enter
+  // high-tier discovery or override a rejected lower continuation.
+  const linearAll=run(true,3000,[saver,high],windows,false,'linear-cq')
+  expect(linearAll.phase).toBe('recommendation-search')
+  expect([saver,high]).toContainEqual(linearAll.point)
+  const linearRejected=run(true,3000,[saver,high],[{...windows[0],upperP5:87},windows[1]],false,'linear-cq')
+  expect(linearRejected.point).toEqual(high)
+  const linearUnpriced=run(false,3000,[saver,high],windows,false,'linear-cq')
+  expect(linearUnpriced.phase).toBe('quality-discovery')
+  expect(linearUnpriced.point).toEqual(high)
+  expect(linearUnpriced.cost).toBeUndefined()
   const all=run(true,3000)
   expect(all).toMatchObject({phase:'recommendation-search',point:saver,coverage:true})
   expect(all.coverageQueries).toEqual([candidateEncodingKey(high)])

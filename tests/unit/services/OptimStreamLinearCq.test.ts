@@ -17,6 +17,7 @@ const fit = (rows: Parameters<typeof fitHierarchicalChannel>[0], shared = 0, mod
 it('uses the existing RBF endpoint covariance and exact linear Bayesian posterior moments', () => {
   expect(linearCqBasisCovariance(0, 0)).toBe(1)
   expect(linearCqBasisCovariance(0, 1)).toBe(Math.exp(-.5))
+  expect(linearCqBasisCovariance(.5, 1)).toBeCloseTo(.5 * (1 + Math.exp(-.5)), 14)
   const model = fit([{ ...point(0), value: -.3 }, { ...point(1), value: .7 }])
   const left = model.predict(point(0)), right = model.predict(point(1))
   const cross = model.posteriorCovariance(point(0), point(1))
@@ -41,7 +42,8 @@ it('uses actual censor likelihoods and retains source-conditioned transfer uncer
   const history = [{ ...point(0, 'prior-title'), value: 0 }, { ...point(1, 'prior-title'), value: 2 }]
   expect(fit(history, .5).predict(point(1)).mean).toBeGreaterThan(fit(history, 0).predict(point(1)).mean)
   expect(fit(history, .5).predict(point(.5)).sd).toBeGreaterThan(0)
-  expect(createOptimStreamPosteriorCache().forecastModel).toBe('gp')
+  expect(createOptimStreamPosteriorCache().forecastModel).toBe('linear-cq')
+  expect(createOptimStreamPosteriorCache({ forecastModel: 'gp' }).forecastModel).toBe('gp')
   expect(createOptimStreamPosteriorCache({ forecastModel: 'linear-cq' }).forecastModel).toBe('linear-cq')
 })
 
@@ -78,7 +80,7 @@ it('compiles once per interleaved actual context and preserves direct covariance
 })
 
 it('retains one existing forecast cache and invalidates linear channels on actual evidence revisions', () => {
-  const cache = createOptimStreamPosteriorCache({ forecastModel: 'linear-cq' })
+  const cache = createOptimStreamPosteriorCache()
   const domain = Object.freeze([20,21,22].flatMap(quality => ['medium','slow'].map(preset=>Object.freeze({encoder:'x265',preset,quality}))))
   const measured = (i: number, outputBytes: number) => ({ ...domain[i], outputBytes, sampledDurationSeconds: 1, encodingDurationMs: 100,
     vmafMean: 97, vmafP5: 96, cambiMean: 1, incompleteMeasurement: false })

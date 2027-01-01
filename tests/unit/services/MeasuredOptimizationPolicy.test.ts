@@ -6,6 +6,7 @@ import { applyMeasuredEncoderControl, isPresetCoverageSeed, verifiedOptimization
 import { optimStreamGrainRankingBasis, rankAlternativeMeasuredFinalists, summarizeMeasuredOptimizationQualityChoices, matchesCurrentMeasurementCacheScope, MEASUREMENT_VERSION, OPTIMIZATION_SEARCH_VERSION } from '@main/services/MeasuredOptimizationPolicy'
 import { isComparableOptimStreamObservation } from '@main/services/OptimizationMetricBasis'
 import { selectedPanelPrimaryUpperBound } from '@main/services/transcoding/MeasuredSamplePlan'
+import { createOptimStreamPosteriorCache } from '@main/services/OptimStreamObjective'
 import { createOptimizationEngine, recordCompatibleConcurrentProbeTiming } from '@main/services/OptimizationEngine'
 import { createOptimizationSolver, optimizationSolverKinds, LexicographicOptimizationSolver, CurrentAdaptiveOptimizationSolver, ConstrainedParetoOptimizationSolver, HierarchicalFamilyOptimizationSolver } from '@main/services/OptimizationSolver'
 import { indexActiveOptimStreamSearchCatalogue, buildOptimStreamControlCatalogue, createOptimStreamControlVerification, bestInBudgetOptimStreamObservation, inBudgetOptimStreamTradeoffs, inBudgetOptimStreamChoices, buildMeasuredSearchCatalogue, nextOptimStreamProbeAsync, buildJointComparisonLadder, eligibleCalibrationSeeds, buildAvailableCandidateLadder, buildCandidateLadder, isCompleteCalibrationObservation, calibrationInventoryKey, candidateDeviceKey, candidateFamilyKey, candidateEncodingKey, buildValidatedCalibrationEntries, summarizeCalibrationCoverage, findLongestContinuousLowVmafRun, getImpossibleQualityReason, getNonDominatedMeasuredCandidates, isMeasuredCandidateValidForCalibration, meetsConfiguredQualityGate, isEligibleOptimStreamRecommendation, createOptimStreamRecommendationAdmission, optimStreamRecommendationTier, spaceSaverOutputLimit, SPACE_SAVER_MINIMUM_SAVINGS_FRACTION, isValidOptimizationCalibrationEntry, nextCandidateSearch, scopedCalibrationEntries, selectCalibrationRepresentatives, selectMeasuredCandidate, type CalibrationCandidateEvidence, type CandidateEncodingParameters, type MeasuredCandidate, type OptimizationCalibrationEntry, type OptimStreamProbeDecision } from '@main/services/MeasuredOptimizationPolicy'
@@ -510,20 +511,26 @@ describe('OptimStream search catalogue', () => {
     const rejected:MeasuredCandidate[]=seeds.map(point=>({...point,outputBytes:50,sampledDurationSeconds:1,encodingDurationMs:1000,
       vmafMean:85,vmafP5:78,cambiMean:0,incompleteMeasurement:true,qualityRejectedReason:'weighted panel impossible'}))
     const gates=[{vmafMean:95,vmafP5:92},{vmafMean:93,vmafP5:88}]
-    const run=async(preferred:string,bounded:boolean)=>{
+    const run=async(preferred:string,bounded:boolean,forecastModel:'gp'|'linear-cq'='gp')=>{
       let decision:Parameters<NonNullable<NonNullable<Parameters<typeof nextOptimStreamProbeAsync>[4]>['onDecision']>>[0]|undefined
       const point=await nextOptimStreamProbeAsync(undefined,[...seeds,...candidates],rejected,attempted,{
-        maximumOutputBytesPerSecond:100,...(bounded?{timeBudget:{remainingMs:300000,enforceDispatchFit:true}}:{}),onDecision:x=>{decision=x},
+        posteriorCache:createOptimStreamPosteriorCache({forecastModel}),maximumOutputBytesPerSecond:100,...(bounded?{timeBudget:{remainingMs:300000,enforceDispatchFit:true}}:{}),onDecision:x=>{decision=x},
         feasibilityPolicy:{history:[],metricModel:'vmaf_v1.0.16_3d0h',recommendationQualityBasis:'primary-reference',primaryQualityGate:{vmafMean:95,vmafP5:92},recommendationAcquisition:true,recommendationSource:{sourceRate:100,retainedRate:0},
           recommendationTier:()=>undefined,economics:{sourceDurationSeconds:180},tuningWindowCosts:{observations:()=>seeds.map(point=>({point,elapsedMs:1000,durationSeconds:1})),
             remainingSeconds:()=>3,isPending:()=>false,screening:{gates,windowSeconds:()=>1,observations:()=>seeds.map(point=>({point,
               upperMean:point.gpuId===preferred?92:82,upperP5:(point.gpuId===preferred?86:72)-(point.quality-20)/10,elapsedMs:1000,durationSeconds:1}))}}}})
-      expect(decision?.terminalAcquisitionBound?.gainPerSecondUpper).toBeGreaterThan(0)
+      if(forecastModel==='gp')expect(decision?.terminalAcquisitionBound?.gainPerSecondUpper).toBeGreaterThan(0)
+      else {
+        const quote=decision?.terminalAcquisitionBound
+        expect(Number.isFinite(quote?.logSurvivalProbability)).toBe(true)
+        expect(quote?.gainPerSecondUpper).toBe(Math.exp(quote!.logGainPerSecondUpper))
+      }
       expect(decision?.priority).toBeUndefined()
       expect(decision?.prediction?.recommendationAcquisition).toBeUndefined();expect(decision?.economicStop).toBeUndefined()
       return point
     }
     for(const bounded of [true,false]){expect(await run('gpu-a',bounded)).toEqual(candidates[0]);expect(await run('gpu-b',bounded)).toEqual(candidates[1])}
+    for(const bounded of [true,false]){expect(await run('gpu-a',bounded,'linear-cq')).toEqual(candidates[0]);expect(await run('gpu-b',bounded,'linear-cq')).toEqual(candidates[1])}
   })
 
   it('retains terminal acquisition and the next pending window after a sealed Space Saver', async () => {
@@ -672,7 +679,7 @@ describe('OptimStream search catalogue', () => {
       const partial=complete?next:hevc
       const point=await nextOptimStreamProbeAsync(undefined,complete?[...seeds,next]:catalogue,seeds,
         complete?new Set([...seeds,next].map(candidateEncodingKey)):attempted,{
-        maximumOutputBytesPerSecond:cap,timeBudget:{remainingMs:300000,enforceDispatchFit:true},
+        posteriorCache:createOptimStreamPosteriorCache({forecastModel:'gp'}),maximumOutputBytesPerSecond:cap,timeBudget:{remainingMs:300000,enforceDispatchFit:true},
         onDecision:value=>{decision=value},
         feasibilityPolicy:{history:[],metricModel:'vmaf_v1.0.16_3d0h',recommendationQualityBasis:'symmetric-filtered',
           primaryQualityGate:{vmafMean:93,vmafP5:88},recommendationAcquisition:true,
