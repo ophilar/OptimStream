@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { createHash } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
-import { mkdir, readFile, readdir, stat, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, readdir, stat, writeFile, rm, lstat } from 'node:fs/promises'
 import { builtinModules } from 'node:module'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -18,13 +18,17 @@ const option = name => {
   return value
 }
 for (let index = 0; index < args.length; index++) {
-  if (!['--source-root', '--out-dir'].includes(args[index])) throw new Error('Unknown build option: ' + args[index])
+  if (!['--source-root', '--out-dir', '--archive'].includes(args[index])) throw new Error('Unknown build option: ' + args[index])
   index++
 }
 if (Number(process.versions.node.split('.')[0]) < 24) throw new Error('OptimStream runtime packaging requires Node.js >=24')
 
 const sourceRoot = path.resolve(option('--source-root') ?? process.env.OPTIMSTREAM_SOURCE_ROOT ?? stagedProject)
 const outputDirectory = path.resolve(option('--out-dir') ?? process.env.OPTIMSTREAM_PACKAGE_OUT ?? path.join(stagedProject, 'release'))
+const archiveOption = option('--archive')
+const archivePath = archiveOption ? path.resolve(archiveOption) : undefined
+if (archivePath && (archivePath === outputDirectory || archivePath.startsWith(outputDirectory + path.sep))) throw new Error('Distribution archive must be outside the payload directory')
+if (archivePath && path.basename(archivePath) !== `optimstream-runtime-${process.platform}-${process.arch}.zip`) throw new Error('Archive filename must identify the current platform and architecture')
 const { buildAliases } = await import(pathToFileURL(path.join(sourceRoot, 'buildAliases.mts')))
 const sourceEntry = path.join(sourceRoot, 'scripts', 'optimization-replay.mjs')
 const sourcePackage = JSON.parse(await readFile(path.join(sourceRoot, 'package.json'), 'utf8'))
@@ -187,6 +191,7 @@ while (pending.length) {
   lockPackages[key] = record
   for (const dependency of Object.keys({ ...record.dependencies, ...record.optionalDependencies })) pending.push(dependency)
 }
+const runtimeDependencies = [...visited].sort()
 const receipt = {
   name: 'OptimStream', version: sourcePackage.version, commit, protocolVersion, fluxCommonRevision,
 }
@@ -197,10 +202,42 @@ await writeFile(path.join(outputDirectory, 'package.json'), JSON.stringify({
 }, null, 2) + '\n')
 await writeFile(path.join(outputDirectory, 'package-lock.json'), JSON.stringify({ name: 'optimstream-runtime', version: sourcePackage.version,
   lockfileVersion: 3, requires: true, packages: lockPackages }, null, 2) + '\n')
+async function copyInstalledPackage(name) {
+  const source = path.join(sourceRoot, 'node_modules', name)
+  const destination = path.join(outputDirectory, 'node_modules', name)
+  const installedManifest = JSON.parse(await readFile(path.join(source, 'package.json'), 'utf8'))
+  if (installedManifest.version !== lockPackages[`node_modules/${name}`].version) throw new Error('Installed runtime package differs from lock: ' + name)
+  await mkdir(destination, { recursive: true })
+  async function copyTree(from, to) {
+    for (const entry of await readdir(from, { withFileTypes: true })) {
+      const input = path.join(from, entry.name)
+      const output = path.join(to, entry.name)
+      const info = await lstat(input)
+      if (info.isSymbolicLink()) throw new Error('Symlink in installed runtime dependency: ' + input)
+      if (info.isDirectory()) { await mkdir(output); await copyTree(input, output) }
+      else if (info.isFile()) await writeFile(output, await readFile(input), { flag: 'wx' })
+      else throw new Error('Unexpected installed dependency entry: ' + input)
+    }
+  }
+  await copyTree(source, destination)
+}
+for (const name of runtimeDependencies) await copyInstalledPackage(name)
+execFileSync(process.execPath, ['-e', "const {createRequire}=require('node:module');const fs=require('node:fs');const path=require('node:path');const root=fs.realpathSync(path.dirname(process.argv[1]));const localRequire=createRequire(process.argv[1]);const inside=p=>{const rel=path.relative(root,fs.realpathSync(p));return !path.isAbsolute(rel)&&!rel.startsWith('..'+path.sep)&&rel!=='..'};if(!inside(localRequire.resolve('better-sqlite3')))throw new Error('Native package resolved outside payload');const Database=localRequire('better-sqlite3');const db=new Database(':memory:');if(!db.prepare('select sqlite_version() as v').get().v)throw new Error('SQLite native probe failed');db.close();const natives=Object.keys(require.cache).filter(p=>p.endsWith('.node'));if(natives.length!==1||!inside(natives[0]))throw new Error('Native module resolved outside payload')", path.join(outputDirectory, 'package.json')], {
+  cwd: outputDirectory, stdio: 'inherit',
+})
 const fluxCommonLicense = await readFile(path.join(sourceRoot, 'vendor', 'fluxcommon', 'packages', 'optimization', 'LICENSE'))
 await mkdir(path.join(outputDirectory, 'licenses'))
 await writeFile(path.join(outputDirectory, 'licenses', 'OptimStream-LICENSE'), await readFile(path.join(sourceRoot, 'LICENSE')))
 await writeFile(path.join(outputDirectory, 'licenses', 'FluxCommon-optimization-LICENSE'), fluxCommonLicense)
+// Native packages already carry their own license files; bundled JS libraries
+// do not, so preserve the licenses of the bundled dependencies explicitly.
+for (const name of runtimeDependencies) {
+  const installed = await readdir(path.join(outputDirectory, 'node_modules', name))
+  if (!installed.some(file => /^licen[sc]e(?:\.|$)/i.test(file))) throw new Error('Installed runtime dependency has no license file: ' + name)
+}
+for (const name of ['zod', 'yaml']) {
+  await writeFile(path.join(outputDirectory, 'licenses', `${name}-LICENSE`), await readFile(path.join(sourceRoot, 'node_modules', name, 'LICENSE')))
+}
 await collectFiles(outputDirectory)
 const packageFiles = [...new Set(emittedFiles)].sort()
 const fileDigests = []
@@ -213,4 +250,37 @@ for (const file of packageFiles) {
 }
 const packageReceipt = { ...receipt, packageSha256: packageDigest.digest('hex'), files: fileDigests }
 await writeFile(path.join(outputDirectory, 'optimstream-runtime-receipt.json'), JSON.stringify(packageReceipt, null, 2) + '\n')
-console.log(JSON.stringify({ ...packageReceipt, moduleLoads: moduleMatches.length, uniqueModules: modulePaths.length, outputDirectory }))
+if (archivePath) {
+  const distributionFiles = [...fileDigests, {
+    path: 'optimstream-runtime-receipt.json',
+    sha256: createHash('sha256').update(await readFile(path.join(outputDirectory, 'optimstream-runtime-receipt.json'))).digest('hex'),
+  }]
+  const distributionReceipt = {
+    schemaVersion: 1,
+    platform: process.platform,
+    arch: process.arch,
+    node: { version: process.version, minimumMajor: 24, requiredAbi: process.versions.modules },
+    packageSha256: packageReceipt.packageSha256,
+    files: distributionFiles.sort((left, right) => left.path.localeCompare(right.path)),
+  }
+  await writeFile(path.join(outputDirectory, 'optimstream-distribution-receipt.json'), JSON.stringify(distributionReceipt, null, 2) + '\n')
+  try {
+    await stat(archivePath)
+    throw new Error('Distribution archive already exists; choose a new archive path')
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error
+  }
+  try {
+    execFileSync('tar', ['-a', '-c', '-f', archivePath, '-C', outputDirectory, '.'], { stdio: 'inherit' })
+    const listedFiles = execFileSync('tar', ['-t', '-f', archivePath], { encoding: 'utf8' }).split(/\r?\n/)
+      .filter(name => name && !name.endsWith('/')).map(name => name.replace(/^\.\//, '')).sort()
+    const expectedFiles = [...distributionFiles.map(file => file.path), 'optimstream-distribution-receipt.json'].sort()
+    if (JSON.stringify(listedFiles) !== JSON.stringify(expectedFiles)) throw new Error('ZIP entries differ from the distribution receipt')
+  } catch (error) {
+    await rm(archivePath, { force: true })
+    throw new Error('Could not create the native runtime ZIP with the system tar tool', { cause: error })
+  }
+  console.log(JSON.stringify({ ...packageReceipt, distributionReceipt, moduleLoads: moduleMatches.length, uniqueModules: modulePaths.length, outputDirectory, archivePath }))
+} else {
+  console.log(JSON.stringify({ ...packageReceipt, moduleLoads: moduleMatches.length, uniqueModules: modulePaths.length, outputDirectory }))
+}
