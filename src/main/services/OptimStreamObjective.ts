@@ -1342,9 +1342,10 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
   const channelsWithoutCost=channelNames.filter(channel=>channel!=='cost')
   const candidateIdentityCount = hardwareOnly ? catalogueCensus.pendingHardwareIdentityCount : catalogueCensus.pendingIdentityCount
   const forecastCount = fullForecastDomain ? catalogueCensus.unresolvedCount : candidates.length
+  const reportedForecastCount = policy.coverageOnly ? Math.max(forecastCount, catalogueCensus.unresolvedCount) : forecastCount
   // Equal cardinality alone does not prove that the candidate domain
   // contains every forecast coordinate (including duplicate commands).
-  let fullProbeDomain = candidateIdentityCount === forecastCount
+  let fullProbeDomain = !policy.coverageOnly && candidateIdentityCount === forecastCount
   const measuredCoordinates = measured.map(row => coordinate(row.point))
   const forecasts: OptimStreamAdaptiveForecast[] = []
   let economicForecastCount = 0
@@ -1723,7 +1724,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
   // When no blocker was found, still evaluate the entire forecast domain.
   const deferRestricted=policy.deferRestrictedForecasts&&policy.recommendationAcquisition&&
     !policy.calibration&&!policy.onForecast&&forecastCount>candidateIdentityCount
-  let deferredForecasts=0
+  let deferredForecasts=policy.coverageOnly ? Math.max(0, reportedForecastCount-forecastCount) : 0
   // Each branch assigns the encoding key before yielding its point; the sole
   // consumer reads it before advancing this generator, without per-point tuples.
   let forecastEncodingKey!: string
@@ -2768,7 +2769,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
       bytesPerComputeSecond: economicValue,
       valuationBasis: economic.bytesPerComputeSecond === undefined ? 'observed-opportunity-cost' : 'configured',
       observedForecasts: economic.observedForecasts, observedResiduals: economic.observedResiduals,
-      forecastCoverage: { resolvedTrajectory, priced: economicForecastCount, total: forecastCount },
+      forecastCoverage: { resolvedTrajectory, priced: economicForecastCount, total: reportedForecastCount },
       boundedContinuation,
       maximumQualityUpper, maximumQualityCoordinate, maximumQualityForecast,
       qualityBlockingCount, qualityBlockingCoordinate, qualityBlockingBounds,
@@ -2934,7 +2935,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
       ...(measuredSubsetGap===undefined ? {} : { measuredSubsetGap }),
       ...(measuredSubsetGap===undefined ? {} : { posteriorRegretUpper: measuredSubsetGap }),
       posteriorRegretScope: measuredSubsetGap === undefined ? 'unavailable' as const : 'measured-subset' as const,
-      unresolvedCandidates: Math.max(0, forecastCount-candidateIdentityCount),
+      unresolvedCandidates: Math.max(0, policy.coverageOnly ? reportedForecastCount-candidatesVisited : forecastCount-candidateIdentityCount),
       qualityBlockers,
       fullDomain: fullProbeDomain,
       jointOutcomeModel: {
@@ -2967,8 +2968,8 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
       qualityCompletion,
       ...(firstAdmissibleDiscovery?{firstAdmissibleDiscovery:firstAdmissionPricing}:{}),
       ...(selectedBoundary?{boundaryCoverage:selectedBoundary}:{}),
-      forecasts: qualityForecasts, blocking: qualityBlockers, total: forecastCount, missingMeasuredQuality,
-      probePricing: { priced: pricedRecommendationForecasts, total: forecastCount,
+      forecasts: qualityForecasts, blocking: qualityBlockers, total: reportedForecastCount, missingMeasuredQuality,
+      probePricing: { priced: pricedRecommendationForecasts, total: reportedForecastCount,
         ...(Number.isFinite(minimumRecommendationProbeSeconds)?{minimumCostSeconds:minimumRecommendationProbeSeconds}:{}),
         ...(policy.concurrentAcquisition ? { devices: [...concurrentDevicePrices.values()] } : {}) },
       optimalityCertified: false,

@@ -6,7 +6,7 @@ import { vmafIncludesCambi } from './OptimizationMetricContract.mjs'
 import { isComparableOptimStreamObservation, isOptimizationMetricBasis, sameOptimizationMetricContract, LEGACY_VMAF_MODEL, type OptimizationMetricBasis } from './OptimizationMetricBasis'
 import { isSdrVmafV1Model, type CambiEncoding } from './OptimizationMetricContract.mjs'
 import type { OptimizationEncoderPolicy } from '../../shared/optimizationEncoderPolicies'
-import { isNativeGrainControl, isMeasuredSoftwareEncoder, candidateControlApplies, parseMeasuredEncoderControl, enumerateMeasuredEncoderControlCombinations, measuredEncoderControlNeedsProbe, optimStreamQualityStep, optimStreamUsesNvenc, measuredOptimizationEncoderSpec, NVENC_HEVC_CONSTQP, type MeasuredRateControlMode, type MeasuredEncoderControl, type OptimizationDevice } from './transcoding/OptimizationEncoderPolicy'
+import { isNativeGrainControl, isMeasuredSoftwareEncoder, candidateControlApplies, parseMeasuredEncoderControl, enumerateMeasuredEncoderControlCombinations, measuredEncoderControlNeedsProbe, optimStreamQualityStep, optimStreamUsesNvenc, isPresetCoverageSeed, measuredOptimizationEncoderSpec, NVENC_HEVC_CONSTQP, type MeasuredRateControlMode, type MeasuredEncoderControl, type OptimizationDevice } from './transcoding/OptimizationEncoderPolicy'
 
 import { APP_CONFIG } from '@main/config'
 import type { GrainPolicy } from './transcoding/GrainPolicy'
@@ -1063,9 +1063,76 @@ export async function nextOptimStreamProbeAsync(
     return !screenedHardwareLanes.has(lane) && !observedHardwareLanes.has(lane)
   }
   const timeAllowed = (point: CandidateEncodingParameters) => availableOptimStreamProbeMs(point, budget) > 0
-  const choices = pending
-  acquisitionScope = { stage: 'unrestricted', eligible: choices.length, pending: pending.length, retriedUnrestricted: false,
-    observationalCoverage }
+  // Restore the previously implemented staged nomination funnel without shrinking
+  // the authoritative legal catalogue/census or changing the posterior. A
+  // restricted pass cannot certify quality coverage or economic stopping.
+  const stagedNomination = Boolean(options.feasibilityPolicy?.recommendationAcquisition &&
+    options.feasibilityPolicy.economics && !options.feasibilityPolicy.calibration &&
+    !options.feasibilityPolicy.onForecast && !options.candidateKeys?.size)
+  const baselineHardware = (point: CandidateEncodingParameters) => point.gpuId !== undefined &&
+    !point.measuredEncoderControl && !point.measuredRateControlMode
+  const eligibleSeedCoordinates = stagedNomination ? pending.filter(point =>
+    baselineHardware(point) && timeAllowed(point)) : []
+  const virginLanes = eligibleSeedCoordinates.filter(point => !admittedHardwareLanes.has(candidateDepthLaneKey(point)))
+  // A rejected first window supplies evidence for the lane but is not an
+  // eligible full-panel observation. Keep its other baseline coordinates.
+  const unseededLanes = !virginLanes.length && options.feasibilityPolicy?.tuningWindowCosts &&
+    !comparable.length && !pendingUnobservedLanes && observations.some(row => row.qualityRejectedReason)
+    ? eligibleSeedCoordinates.filter(point => !attempted.has(candidateEncodingKey(point))) : virginLanes
+  const attemptedHardwareFamilies = new Set(explored.filter(baselineHardware).map(candidateFamilyKey))
+  const unseededPresets = !unseededLanes.length && stagedNomination ? eligibleSeedCoordinates.filter(point =>
+    isPresetCoverageSeed(point.encoder, point.preset) && !attemptedHardwareFamilies.has(candidateFamilyKey(point))) : []
+  const unseeded = unseededLanes.length ? unseededLanes : unseededPresets
+  const seedStage = unseededLanes.length ? 'hardware-seed' as const : 'hardware-preset' as const
+  const historicalLanes = new Set(options.feasibilityPolicy?.history.map(row => candidateDepthLaneKey(row.point)))
+  let seedChoices = [...groupMeasurementsBy(unseeded, candidateFamilyKey).values()].flatMap(family => {
+    const lane = candidateDepthLaneKey(family[0])
+    // Compatible history or an actual screening observation already supplies
+    // information; let the current objective rank all its seed coordinates.
+    return historicalLanes.has(lane) || screenedHardwareLanes.has(lane) ? family :
+      [middleQuality([...family].sort((left, right) => left.quality - right.quality))]
+  })
+  // Preserve the existing cold two-distinct-unpriced-alternative protocol.
+  // A single midpoint cannot establish it: widen to the remaining legal
+  // seed coordinates, or the unrestricted domain if those are insufficient.
+  if (!comparable.length && seedChoices.length === 1) {
+    const key = candidateEncodingKey(seedChoices[0])
+    if (unseeded.some(point => candidateEncodingKey(point) !== key)) seedChoices = unseeded
+    else if (pending.some(point => candidateEncodingKey(point) !== key)) seedChoices = pending
+  }
+  let retrySeedDomain = seedChoices.length > 0 && seedChoices.length < unseeded.length
+  // Reuse the former control-contrast eligibility: two distinct comparable
+  // baseline qualities, and individual observations before their interaction.
+  const baselineContrasts = new Map<string, Set<number>>()
+  const measuredFamilies = new Set<string>()
+  if (stagedNomination && !seedChoices.length) for (const row of comparable) {
+    const family = candidateFamilyKey(row)
+    measuredFamilies.add(family)
+    if (!row.measuredEncoderControl) {
+      const qualities = baselineContrasts.get(family) ?? new Set<number>()
+      qualities.add(row.quality)
+      baselineContrasts.set(family, qualities)
+    }
+  }
+  const controlReady = new Map<string, boolean>()
+  const staged = stagedNomination && !seedChoices.length ? pending.filter(point => {
+    if (!point.measuredEncoderControl) return true
+    const family = candidateFamilyKey(point)
+    let ready = controlReady.get(family)
+    if (ready === undefined) {
+      const baseline = candidateFamilyKey({ ...point, measuredEncoderControl: undefined })
+      const controls = parseMeasuredEncoderControl(point.measuredEncoderControl, point.encoder)
+      ready = (baselineContrasts.get(baseline)?.size ?? 0) >= 2 &&
+        (controls.length === 1 || controls.every(control => measuredFamilies.has(
+          candidateFamilyKey({ ...point, measuredEncoderControl: control }))))
+      controlReady.set(family, ready)
+    }
+    return ready
+  }) : pending
+  const choices = seedChoices.length ? seedChoices : staged.length ? staged : pending
+  let restricted = choices.length !== pending.length
+  acquisitionScope = { stage: restricted ? seedChoices.length ? seedStage : 'control-contrast' : 'unrestricted',
+    eligible: choices.length, pending: pending.length, retriedUnrestricted: false, observationalCoverage }
   const feasibilityPolicy = options.feasibilityPolicy && {
     ...options.feasibilityPolicy, resolvedCoordinateKeys: resolvedOptimizationCoordinateKeys(observations), unsupportedKeys: options.unsupportedKeys,
     pendingLaneCoverage, acquisitionNominations: options.acquisitionNominations, onConvergenceBound: (gap: number) => {
@@ -1087,20 +1154,40 @@ export async function nextOptimStreamProbeAsync(
   }
   const catalogueCensus = census?.finish(resolvedTrajectory)
   resolvedEvidence?.clear()
-  const objective = (choices: CandidateEncodingParameters[], firstProbe = options.firstProbe) => {
+  const objective = (choices: CandidateEncodingParameters[], coverageOnly: boolean) => {
     predictedNoFit = 0
+    calibratedGap = undefined; economicStop = undefined; economicAssessment = undefined; recommendationPhase = undefined
     return optimStreamObjectiveSteps(catalogue, choices, explored, evidence, options.maximumOutputBytesPerSecond,
       budget && { ...budget, remainingMs: Math.max(0, deadline - performance.now()),
         onPredictedNoFit: () => { predictedNoFit++; budget.onPredictedNoFit?.() } },
-      firstProbe, options.posteriorCache, sizeLowerBounds, feasibilityPolicy, catalogueQualityRange, catalogueCensus)
+      options.firstProbe, options.posteriorCache, sizeLowerBounds,
+      feasibilityPolicy && { ...feasibilityPolicy, ...(coverageOnly ? {coverageOnly:true,activateStopping:false} : {}) },
+      catalogueQualityRange, catalogueCensus)
   }
   objectiveStartedAt = performance.now()
-  let steps = objective(choices)
+  let steps = objective(choices, restricted)
   for (let step = steps.next(); ; step = steps.next()) {
     const now = performance.now()
     if (now >= deadline) return choose('objective-no-time-fit')
     if (step.done) {
       const model = step.value
+      // Explicitly expand the same legal nomination domain when its restricted
+      // pass cannot nominate a probe. No restricted pass may stop globally.
+      if (!model && retrySeedDomain) {
+        retrySeedDomain = false
+        restricted = unseeded.length !== pending.length
+        acquisitionScope = { ...acquisitionScope!, stage: restricted ? seedStage : 'unrestricted', eligible: unseeded.length,
+          pending: pending.length, retriedSeedDomain:true }
+        steps = objective(unseeded, restricted)
+        continue
+      }
+      if (!model && restricted) {
+        restricted = false
+        acquisitionScope = { ...acquisitionScope!, stage:'unrestricted', eligible:pending.length,
+          pending:pending.length,retriedUnrestricted:true }
+        steps = objective(pending, false)
+        continue
+      }
       if (!model && feasibilityPolicy?.activateStopping === true && calibratedGap !== undefined && feasibilityPolicy?.calibration &&
         calibratedGap <= feasibilityPolicy.calibration.toleranceParetoPercent) return choose('objective-certified-gap')
       if (!model && feasibilityPolicy?.activateStopping === true && economicStop) return choose('objective-economic-stop')

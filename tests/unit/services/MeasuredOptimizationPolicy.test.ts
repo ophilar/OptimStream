@@ -128,6 +128,28 @@ describe('measurement cache scope', () => {
 })
 
 describe('OptimStream search catalogue', () => {
+  it('nominates hardware seeds before evaluating the unrestricted control catalogue', async()=>{
+    const point=(gpuId:string,quality:number):CandidateEncodingParameters=>({encoder:'nvenc_h265',gpuId,preset:'p4',quality,measuredBitDepth:10})
+    const base=['gpu-a','gpu-b'].flatMap(gpuId=>[point(gpuId,16),point(gpuId,20),point(gpuId,24)])
+    const controls=base.map(p=>({...p,measuredEncoderControl:'spatial-aq-on' as const}))
+    const catalogue=[...base,...controls]
+    let receipt:OptimStreamProbeDecision|undefined
+    const result = await nextOptimStreamProbeAsync(undefined,catalogue,[],new Set(),{
+      maximumOutputBytesPerSecond:100,onDecision:d=>{receipt=d},
+      feasibilityPolicy:{history:[],metricModel:'vmaf_v1.0.16_3d0h',recommendationQualityBasis:'primary-reference',
+        primaryQualityGate:{vmafMean:95,vmafP5:92},recommendationAcquisition:true,
+        recommendationSource:{sourceRate:100,retainedRate:0},recommendationTier:()=>undefined,
+        economics:{sourceDurationSeconds:180},tuningWindowCosts:{observations:()=>[],remainingSeconds:()=>3,isPending:()=>false,
+          screening:{gates:[{vmafMean:95,vmafP5:92}],windowSeconds:()=>1,observations:()=>[]}}}
+    })
+    expect(result).toBeDefined()
+    expect(receipt?.acquisitionScope).toMatchObject({stage:'hardware-seed',eligible:2,pending:catalogue.length,retriedUnrestricted:false})
+    expect(result?.measuredEncoderControl).toBeUndefined()
+    expect(receipt?.recommendationPhase?.objectiveTiming?.candidatesVisited).toBe(2)
+    expect(receipt?.recommendationPhase?.coverage).not.toBe('model-covered')
+    expect(receipt?.economicStop).toBeUndefined()
+  })
+
   it('offers each legal depth, device, preset and control coordinate without activation history',async()=>{
     const native:CandidateEncodingParameters={encoder:'nvenc_h265',gpuId:'gpu-a',preset:'p7',quality:18,measuredBitDepth:8}
     const catalogue=[native,{...native,measuredBitDepth:10 as const},{...native,measuredEncoderControl:'spatial-aq-on'},
