@@ -3238,3 +3238,45 @@ it('does not let an unselected speculative high price veto a verified priced sav
   expect(positivePriced?.point).toEqual(pricedHigh)
   expect(positivePriced?.expectedProbeMs).toBeGreaterThan(0)
 })
+
+it('omits only the inaccessible strict timing channel and predicts it on first qualified family evidence',()=>{
+  // Retained E13 physical one-window receipts from bb05a2d; the two
+  // controls share the conditional lane but belong to distinct families.
+  const a:CandidateEncodingParameters={encoder:'nvenc_h265',gpuId:'win-d3d11-10de-2c05',preset:'p3',quality:15.5,
+    measuredBitDepth:8,measuredEncoderControl:'lookahead-32+gop-240'}
+  const b={...a,measuredEncoderControl:'lookahead-16+gop-240'}
+  const catalogue=Object.freeze([Object.freeze(a),Object.freeze(b)])
+  const rows=[{point:a,elapsedMs:1157.9720999999845,durationSeconds:1.001},
+    {point:b,elapsedMs:1175.5603999999876,durationSeconds:1.001}]
+  const cap=1937610.9047613277,cache=createOptimStreamPosteriorCache()
+  const run=(count:number,posteriorCache=cache)=>{
+    const forecasts:import('@main/services/OptimStreamObjective').OptimStreamAdaptiveForecast[]=[]
+    let phase:OptimStreamRecommendationPhase|undefined,supportCalls=0
+    const result=solveOptimStreamProbe(catalogue,[b],[a],[],cap,{remainingMs:60000,enforceDispatchFit:true},false,posteriorCache,[],{
+      history:[],metricModel:'vmaf_v1.0.16_3d0h',recommendationQualityBasis:'primary-reference',recommendationAcquisition:true,
+      recommendationSource:{sourceRate:cap,retainedRate:0},economics:{sourceDurationSeconds:2640.608},
+      traceDispatchedForecasts:true,collectForecastMarginals:true,onForecast:row=>forecasts.push(row),onRecommendationPhase:row=>{phase=row},
+      tuningWindowCosts:{observations:()=>rows.slice(0,count),remainingSeconds:()=>2.002,nextWindowSeconds:()=>1.001,isPending:()=>true,
+        qualifiedTimingSupport:()=>{supportCalls++;return undefined}}
+    })
+    const {objectiveTiming,...receipt}=phase!
+    return {result,forecasts,receipt,timing:objectiveTiming!,supportCalls}
+  }
+  const absent=run(1),warmAbsent=run(1)
+  expect(absent.result?.point).toEqual(b)
+  expect(absent.result?.expectedProbeMs).toBeUndefined()
+  expect(absent.result?.timingTrace).toBeUndefined()
+  expect(absent.forecasts.find(row=>candidateEncodingKey(row.point)===candidateEncodingKey(b))?.jointMarginals?.logProbeEffort).toBeUndefined()
+  expect(warmAbsent.timing.freshChannels).toBe(0)
+  // Exactly one candidate has no physical timing bracket. The existing
+  // bracket still prices its own coordinate; the absent one has no cost
+  // cache entry, not an 'unavailable' cached prediction.
+  expect(absent.timing.freshChannels+absent.timing.cachedChannels).toBe(9)
+  const supported=run(2),coldSupported=run(2,createOptimStreamPosteriorCache())
+  const {timing:_,...warmResult}=supported,{timing:__,...coldResult}=coldSupported
+  expect(warmResult).toEqual(coldResult)
+  expect(supported.result?.expectedProbeMs).toBeGreaterThan(0)
+  expect(supported.result?.timingTrace).toMatchObject({predictionClass:'bracket-supported',cqBracketDistance:0})
+  expect(supported.forecasts.find(row=>candidateEncodingKey(row.point)===candidateEncodingKey(b))?.jointMarginals?.logProbeEffort).toBeDefined()
+  expect(supported.timing.freshChannels+supported.timing.cachedChannels).toBe(10)
+})

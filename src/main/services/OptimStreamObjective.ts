@@ -1299,6 +1299,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
   if (includeBanding) channelNames.push('banding')
   if (encodingEffort) channelNames.push('encode')
   if (separatePrimary) channelNames.push('primaryMean','primaryP5')
+  const channelsWithoutCost=channelNames.filter(channel=>channel!=='cost')
   const candidateIdentityCount = hardwareOnly ? catalogueCensus.pendingHardwareIdentityCount : catalogueCensus.pendingIdentityCount
   const forecastCount = fullForecastDomain ? catalogueCensus.unresolvedCount : candidates.length
   // Equal cardinality alone does not prove that the candidate domain
@@ -1748,6 +1749,18 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
     const windowPrice = priceSnapshot && (priceSnapshot.byKey.get(encodingKey) ?? priceSnapshot.untouched)
     const sampleSeconds = (windowPrice ? windowPrice.remainingSeconds : policy.tuningWindowCosts?.remainingSeconds(encodingKey)) ?? meanSampleSeconds
     const numeric = numericCoordinate(candidate)
+    // An exact family belongs to one conditional lane/preset/depth bucket.
+    // Absent measured buckets cannot have a bracket; avoid serializing the
+    // candidate family in that case, but keep exact matching inside a bucket.
+    const laneTiming = policy.tuningWindowCosts
+      ? timingSupport.get(key)?.get(candidate.preset)?.get(candidate.measuredBitDepth) : undefined
+    const timingBracket = laneTiming ? (timingFamilyLookups++, laneTiming.get(candidateFamilyKey(candidate))) : undefined
+    const bracketDistance=timingBracket?Math.max(timingBracket[0]-candidate.quality,0,candidate.quality-timingBracket[1]):undefined
+    // Without a physical family bracket neither dispatch pricing nor the
+    // extrapolation timing receipt can consume this latent prediction.
+    // Do not publish an unavailable cache entry: later evidence can create
+    // the bracket and must request the channel under its normal revision.
+    const requiredChannels=policy.tuningWindowCosts&&!timingBracket?channelsWithoutCost:channelNames
     let cached = laneCache.get(key)
     if (!cached) {
       const g = group(key), priors = priorsFor(key)
@@ -1808,7 +1821,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
     let prediction: ReturnType<typeof cached.predictions.get> = undefined
     let channels: Partial<HierarchicalChannels>
     if (packed) {
-      channels = packed.read(forecastOrdinal, numeric, cached.predictionGeneration, cached.revisions, channelNames)
+      channels = packed.read(forecastOrdinal, numeric, cached.predictionGeneration, cached.revisions, requiredChannels)
     } else {
       const cachedPrediction = cached.predictions.get(predictionKey)
       prediction = cachedPrediction && cachedPrediction.numeric === numeric
@@ -1821,8 +1834,8 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
       }
     }
     let missing: (keyof HierarchicalChannels)[] | undefined
-    for (const channel of channelNames) if (!Object.hasOwn(channels, channel)) (missing ??= []).push(channel)
-    cachedChannels += channelNames.length - (missing?.length ?? 0)
+    for (const channel of requiredChannels) if (!Object.hasOwn(channels, channel)) (missing ??= []).push(channel)
+    cachedChannels += requiredChannels.length - (missing?.length ?? 0)
     freshChannels += missing?.length ?? 0
     if (missing) {
       freshPredictions++
@@ -1846,13 +1859,6 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
     const encode = encodingEffort ? channels.encode : undefined
     const primaryMean = separatePrimary ? channels.primaryMean : undefined
     const primaryP5 = separatePrimary ? channels.primaryP5 : undefined
-    // An exact family belongs to one conditional lane/preset/depth bucket.
-    // Absent measured buckets cannot have a bracket; avoid serializing the
-    // candidate family in that case, but keep exact matching inside a bucket.
-    const laneTiming = policy.tuningWindowCosts
-      ? timingSupport.get(key)?.get(candidate.preset)?.get(candidate.measuredBitDepth) : undefined
-    const timingBracket = laneTiming ? (timingFamilyLookups++, laneTiming.get(candidateFamilyKey(candidate))) : undefined
-    const bracketDistance=timingBracket?Math.max(timingBracket[0]-candidate.quality,0,candidate.quality-timingBracket[1]):undefined
     const proposedTimingSupport=bracketDistance!==undefined&&channels.cost?policy.tuningWindowCosts?.qualifiedTimingSupport?.(
       candidate,bracketDistance===0?'bracket-supported':'extrapolation-shadow',bracketDistance):undefined
     const qualifiedTimingSupport=proposedTimingSupport&&Number.isFinite(proposedTimingSupport.upperMultiplier)&&proposedTimingSupport.upperMultiplier>=1&&
