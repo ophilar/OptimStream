@@ -15,3 +15,4 @@ c8e6fba540bdbd3f33d3865389ff3037f467c05ad24e26bbf8b99591311ec196:src/main/servic
 04be2c82724c853f8c47563d4344db5bca305dc8fe2da0e58c39de196a0c6775:tests/unit/services/OptimStreamObservationStore.test.ts:generic-api-key:1857
 
 # Historical synthetic hardwareFixture scope identifier passed only to local calibration evidence. Not an API credential. Exact fingerprint only.
+93f06ba4b21423aa57208b179aeb7ef611fef6e5337dbcc2d196728de780c705:scripts/optimization-research.mjs:generic-api-key:52
