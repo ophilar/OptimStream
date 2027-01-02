@@ -22,7 +22,7 @@ npm test
 
 For a reproducible clean checkout install, run `npm run setup` from the repository
 root. It verifies the clean pinned FluxCommon checkout at revision
-`c13a38fea67d6b93511d32d9c13f53e6f0217d09`, then installs the committed
+`4663837809ae58ef7f144096d4a272e5e02824d1`, then installs the committed
 `package-lock.json` with `npm ci`. The private CLI distribution is the checkout
 itself; `npm link` is only a local convenience and does not publish or fetch a
 different package. To smoke-test the installed command without media, run

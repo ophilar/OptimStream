@@ -207,7 +207,7 @@ export function estimateIncrementalMuxOverhead(pairs,durationSeconds,onInvalid,e
   }
   if(!Array.isArray(pairs)||!pairs.length||!Number.isFinite(durationSeconds)||durationSeconds<=0)
     return reject('invalid-paired-mux-panel')
-  let weightedBytes=0,weightedSeconds=0
+  let weightedBytes=0,weightedSeconds=0,weightedConvertedAudioBytes=0
   const videoOriginOffsets=[]
   const validPacketIdentity=identity=>identity?.version===1&&Number.isSafeInteger(identity.packetCount)&&identity.packetCount>0&&
     Number.isSafeInteger(identity.firstPtsTicks)&&Number.isSafeInteger(identity.knownDtsCount)&&identity.knownDtsCount>0&&
@@ -278,11 +278,15 @@ export function estimateIncrementalMuxOverhead(pairs,durationSeconds,onInvalid,e
     // weight that rate by the declared sample window and its design weight.
     const designWeight=pair.durationSeconds/pair.inclusionProbability
     weightedBytes+=Math.max(0,b.residual-a.residual)/spanSeconds*designWeight
+    const convertedIndexes=planned.filter(stream=>stream.codecType==='audio'&&stream.convertedAudio).map(stream=>stream.index)
+    weightedConvertedAudioBytes+=convertedIndexes.reduce((sum,index)=>sum+withRetained.streamBytes[index],0)/pair.durationSeconds*designWeight
     weightedSeconds+=designWeight
   }
   const additionalMuxAllowanceBytes=Math.ceil(weightedBytes/weightedSeconds*durationSeconds)
   if(!Number.isSafeInteger(additionalMuxAllowanceBytes)||additionalMuxAllowanceBytes<0)return reject('invalid-projected-mux-allowance')
-  return {additionalMuxAllowanceBytes,muxEvidence:'matched-target-mux-packet-sample',samplePairs:pairs.length,
+  const convertedAudioBytesPerSecond=weightedConvertedAudioBytes/weightedSeconds
+  if(!Number.isFinite(convertedAudioBytesPerSecond)||convertedAudioBytesPerSecond<0)return reject('invalid-converted-audio-packet-rate')
+  return {additionalMuxAllowanceBytes,convertedAudioBytesPerSecond,muxEvidence:'matched-target-mux-packet-sample',samplePairs:pairs.length,
     weightedSampleSeconds:weightedSeconds,videoOriginOffsets,statisticalCoverage:false}
 }
 
@@ -2657,8 +2661,9 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
   const {video,analysis,nativeBitDepth,metricBasis,scoringEligibility}=preflight?.admission??inspectSourceAdmission(measurement,modules,sourcePath,metadata,outputExtension)
   const streamSelection=selection?.streamSelection??modules.options.streamSelection
   const audioConversions=selection?.audioConversions??modules.options.audioConversions
-  if(audioConversions?.length)throw new Error('Audio conversion is not qualified: measured converted-audio packet rates and matched target-mux evidence are unavailable')
   const streamPlan=modules.verify.buildStreamSelectionPlan(analysis,streamSelection?{streamSelection}:{})
+  if(audioConversions?.some(conversion=>!streamPlan.audioStreamIndexes.includes(conversion.sourceIndex)))
+    throw new Error('Audio conversion plan references an unselected source stream')
   const mappedAudio=streamPlan.audioStreamIndexes
   const mappedSubtitles=streamPlan.subtitleStreamIndexes
   const retainedPlan=retainedStreamAccounting(metadata.streams,outputExtension)
@@ -2971,7 +2976,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       if (legacyCapture && row.measuredBitDepth !== nativeBitDepth) throw new Error('The candidate depth is outside the verified native-depth lane')
       return modules.command.TranscodeCommandFactory.resolveMeasuredCandidateOptions(row, snapshot.gpus, {
         grainPolicy, targetContainer: outputExtension.slice(1), optimizationMode: 'transcode',
-        ...(streamSelection?{streamSelection}:{}),
+        ...(streamSelection?{streamSelection}:{}), ...(audioConversions?.length?{audioConversions}:{}),
         encoderPolicy: row.gpuId === undefined ? 'software' : 'hardware',
       })
     }
@@ -3082,7 +3087,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       if (session&&!contentSampling?.probabilitySampling) session.sourceContent = sourceContent
     }
     const samplingPlanWallMs = performance.now() - planningStarted
-    if(sourceSizeProjection?.muxEvidence==='target-mux-overhead-unmeasured'){
+    if(sourceSizeProjection?.muxEvidence==='target-mux-overhead-unmeasured'||audioConversions?.length){
       // Reuse the canonical stream mapping builder: two target-container
       // packet-copy artifacts, with identical video scope, differ only in
       // the retained stream plan. No candidate encoding is duplicated.
@@ -3090,15 +3095,17 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       const remuxTemplate=(analysis,options={})=>modules.command.TranscodeCommandFactory.buildCommandTemplate(undefined,
         {optimizationMode:'remux_only',...options},analysis,outputExtension)
       const templates=[remuxTemplate({...analysis,audioTracks:[],subtitleTracks:[],embeddedArtwork:undefined}),
-        remuxTemplate(analysis,streamSelection?{streamSelection}:{})]
+        remuxTemplate(analysis,{...(streamSelection?{streamSelection}:{}),...(audioConversions?.length?{audioConversions}:{})})]
       // Actual source mapping is the authority for retained stream identity.
-      const timedStream=(stream,index=stream.index)=>({index,codecType:stream.codec_type,codecName:stream.codec_name})
+      const timedStream=(stream,index=stream.index)=>({index,codecType:stream.codec_type,codecName:stream.codec_name,
+        ...(stream.convertedAudio?{convertedAudio:true}:{})})
       const plannedTimedStreams=templates[1].flatMap((arg,index)=>{
         const mapped=arg==='-map'&&/^0:(\d+)$/.exec(templates[1][index+1]??'')
         if(!mapped)return []
         const stream=metadata.streams.find(row=>row.index===Number(mapped[1]))
         if(!stream)throw new Error('Target mux template has no mapped source stream')
-        return [stream]
+        const conversion=audioConversions?.find(row=>row.sourceIndex===stream.index)
+        return [{...stream,...(conversion?{codec_name:conversion.codec,convertedAudio:true}:{})}]
       }).map((stream,index)=>timedStream(stream,index))
       const artworkSignature=(stream,metrics,index=stream.index)=>{
         const identity=metrics.orderedRetainedPacketIdentities?.[stream.index]
@@ -3140,7 +3147,8 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
               clips.push({bytes:Number((await stat(file,{bigint:true})).size),streamBytes:metrics.streamBytes,
                 incompleteStreamIndexes:metrics.incompleteStreamIndexes??[],videoDurationTicks:metrics.streamDurationTicks?.[video?.index],
                 videoStartTicks:video?.start_pts,videoTimeBase:video?.time_base,orderedVideoPacketIdentity:metrics.orderedVideoPacketIdentity,
-                timedStreams:timing.streams?.filter(row=>['video','audio','subtitle'].includes(row.codec_type)&&!(row.codec_type==='video'&&row.disposition?.attached_pic===1)).map(row=>timedStream(row)),
+                timedStreams:timing.streams?.filter(row=>['video','audio','subtitle'].includes(row.codec_type)&&!(row.codec_type==='video'&&row.disposition?.attached_pic===1))
+                  .map((row,index)=>timedStream({...row,...(plannedTimedStreams[index]?.convertedAudio?{convertedAudio:true}:{})})),
                 ...(artworkIndexes.length?{artworkStreams:artwork.map(row=>artworkSignature(row,metrics))}:{})})
             }
             pairs.push({durationSeconds:window.durationSeconds,inclusionProbability:probabilities[index],plannedTimedStreams,
@@ -3149,6 +3157,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
           }
         }catch(error){
           terminationUnconfirmed ||= error instanceof measurement.OptimStreamTerminationError
+          if(audioConversions?.length)throw error
           if(terminationUnconfirmed||signal.aborted||!(error instanceof measurement.MediaProcessExitError)||error.code===null||
             /no space left|disk quota|permission denied|input\/output error|failed to allocate|out of memory/i.test(error.stderr)||
             !/codec.*not (?:currently )?supported|could not find tag for codec|tag .* incompatible|unsupported codec|subtitle codec.*not supported/i.test(error.stderr))throw error
@@ -3174,6 +3183,13 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       if(comparisonMux) session.mux ??= freezeComparisonEvidence(comparisonKey, { reused, ...(failed ? { failed } : {}), ...(pairs ? { pairs } : {}) })
       if(reused&&!projection)throw new Error('Invalid stored target mux projection')
       sourceSizeProjection = resolveTargetMuxPacketBudget(sourceSizeProjection, projection, analysis.durationMs, failed, comparisonFailure)
+      if(projection&&audioConversions?.length){
+        const sourceConvertedBytes=audioConversions.reduce((sum,conversion)=>sum+(sourcePacketMetrics.streamBytes[conversion.sourceIndex]??0),0)
+        sourceSizeProjection.retainedPayloadBytes+=Math.ceil(projection.convertedAudioBytesPerSecond*analysis.durationMs/1000)-sourceConvertedBytes
+        if(sourceSizeProjection.retainedPayloadBytes<0)throw new Error('Converted audio packet accounting is negative')
+        sourceSizeProjection.convertedAudioBytesPerSecond=projection.convertedAudioBytesPerSecond
+        sourceSizeProjection.effectiveRetainedBytesPerSecond=(sourceSizeProjection.retainedPayloadBytes+projection.additionalMuxAllowanceBytes)*1000/analysis.durationMs
+      }
       progress?.('target-mux-projection',{...sourceSizeProjection,reused,wallMs:performance.now()-started})
       retainedBytesPerSecond = sourceSizeProjection.effectiveRetainedBytesPerSecond
       retainedRateEvidence = sourceSizeProjection.retainedRateEvidence ?? sourceSizeProjection.status
@@ -3443,7 +3459,8 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       capabilityFingerprint: fingerprint, measurementFingerprint, metricBasis, windows,
       outputExtension, grainPolicy, referenceFilter, purpose,
     })
-    const selectionIntent=streamSelection?{streamSelection}:undefined
+    const selectionIntent=streamSelection||audioConversions?.length?{
+      ...(streamSelection?{streamSelection}:{}),...(audioConversions?.length?{audioConversions}:{})}:undefined
     const scopeForWindows=(windows,purpose='tuning',identity=sourceKey)=>{
       const scope=baseScopeForWindows(windows,purpose,identity)
       return selectionIntent?optimStreamMeasurementKey(['stream-selection-scope-v1',scope,selectionIntent]):scope
@@ -4214,7 +4231,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
               if(JSON.stringify(dispositionSignature(metadata.streams,true))!==JSON.stringify(dispositionSignature(stagedMetadata.streams,false)))
                 throw new Error('Retained stream dispositions differ in full-file reference')
               await modules.verify.verifyRetainedPacketPayloads(streamPlan,{metadata,metrics:sourceMetrics},
-                {metadata:stagedMetadata,metrics:outputMetrics},(index,identity)=>sourceAc3Proof(index,identity,referenceSignal))
+                {metadata:stagedMetadata,metrics:outputMetrics},(index,identity)=>sourceAc3Proof(index,identity,referenceSignal),audioConversions??[])
             }
             if(!await sourceUnchanged())throw new Error('Source changed during full-file reference')
             const row={...point,metricBasis:quality.metricBasis,actualOutputBytes,actualEncodeWallMs,
@@ -6844,7 +6861,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
                 await exportStage('retained-packet-verification', async () => {
                   if(!await sourceUnchanged())throw new Error('Source changed before retained packet verification')
                   await modules.verify.verifyRetainedPacketPayloads(streamPlan,{metadata,metrics:sourceRetainedMetrics},
-                    {metadata:stagedMetadata,metrics:outputMetrics},(index,identity)=>sourceAc3Proof(index,identity,signal))
+                    {metadata:stagedMetadata,metrics:outputMetrics},(index,identity)=>sourceAc3Proof(index,identity,signal),audioConversions??[])
                 })
               }
               const finalSource = await lstat(sourcePath, { bigint: true })

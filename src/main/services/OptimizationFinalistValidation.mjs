@@ -214,7 +214,7 @@ export function selectionApprovalBinding(receipt,{executionOnly=false}={}){
         hearingImpaired:receipt.streamSelection.defaultSubtitle.hearingImpaired,title:receipt.streamSelection.defaultSubtitle.title}:
       receipt.streamSelection.defaultSubtitle}:{}),
   }
-  const audioConversions=receipt.audioConversions?.length?receipt.audioConversions.map(({sourceIndex,codec,bitrateKbps})=>({sourceIndex,codec,bitrateKbps})):undefined
+  const audioConversions=receipt.audioConversions?.length?receipt.audioConversions.map(({sourceIndex,codec,bitrateKbps,channels})=>({sourceIndex,codec,bitrateKbps,channels})):undefined
   return ['optimstream-selected-approval-v1',...['version','sourceKey','measurementScope','auditScope',
     'measurementVersion','searchVersion','capabilityFingerprint','measurementFingerprint','commandFingerprint',
     'candidateKey','tuningResponseFingerprint','auditResponseFingerprint','qualityProfile','grainPolicy','outputContainer',

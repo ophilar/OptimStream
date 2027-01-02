@@ -3489,6 +3489,10 @@ test('matched target mux overhead charges only the additional packet-container r
   assert.equal(shifted.videoDurationTicks,3203)
   const projection=estimateIncrementalMuxOverhead([observedPair],157.257)
   assert.equal(projection.additionalMuxAllowanceBytes,Math.ceil(828/3.203*157.257))
+  const convertedStreams=[plannedTimedStreams[0],{...plannedTimedStreams[1],codecName:'aac',convertedAudio:true}]
+  const convertedProjection=estimateIncrementalMuxOverhead([{...observedPair,plannedTimedStreams:convertedStreams,
+    withRetained:{...shifted,timedStreams:convertedStreams}}],157.257,undefined,convertedStreams)
+  assert.equal(convertedProjection.convertedAudioBytesPerSecond,89600)
   assert.deepEqual(projection.videoOriginOffsets,[{pairIndex:0,ticks:'80',timeBase:'1/1000'}])
   const rejectArm=(arm,reason)=>{
     let error

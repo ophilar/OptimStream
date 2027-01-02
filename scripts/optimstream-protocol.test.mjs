@@ -41,13 +41,14 @@ test('production discovery retains supported Totality constraint inputs', () => 
   assert.deepEqual(productionRequest.parse(request), request)
 })
 
-test('discovery stream policy is preserved and unmeasured conversions are rejected',()=>{
+test('discovery accepts conversion plans that can be bound to measured producer evidence',()=>{
   const streamSelection={audio:'explicit',audioIndexes:[2],subtitle:'all',defaultSubtitle:'preserve'}
   const request={...minimal,streamSelection,audioConversions:[]}
   const parsed=productionRequest.parse(request)
   assert.deepEqual(parsed,request)
   assert.deepEqual(productionRequest.parse(minimal),minimal)
-  assert.equal(productionRequest.safeParse({...request,audioConversions:[{sourceIndex:2,codec:'aac',bitrateKbps:192}]}).success,false)
+  const conversions=[{sourceIndex:2,codec:'aac',bitrateKbps:192,channels:2}]
+  assert.deepEqual(productionRequest.parse({...request,audioConversions:conversions}),{...request,audioConversions:conversions})
   assert.equal(productionRequest.safeParse({...request,streamSelection:{...streamSelection,extra:true}}).success,false)
 })
 
@@ -131,7 +132,7 @@ test('selected execution has a strict producer receipt and rejects incompatible 
   const selectedStreams={...staged,
     streamSelection:{audio:'explicit',audioIndexes:[3],subtitle:'all',subtitleLanguageWhitelist:['eng'],
       defaultSubtitle:{language:'eng',forced:false,hearingImpaired:false,title:'Main'}},
-    audioConversions:[{sourceIndex:3,codec:'aac',bitrateKbps:192}]}
+    audioConversions:[{sourceIndex:3,codec:'aac',bitrateKbps:192,channels:2}]}
   const parsedSelectedStreams=productionRequest.parse({...request,selection:selectedStreams}).selection
   assert.deepEqual(parsedSelectedStreams.streamSelection,selectedStreams.streamSelection)
   assert.deepEqual(parsedSelectedStreams.audioConversions,selectedStreams.audioConversions)
@@ -140,6 +141,8 @@ test('selected execution has a strict producer receipt and rejects incompatible 
     streamSelection:{...parsedSelectedStreams.streamSelection,audioIndexes:[4]}}))
   assert.notDeepEqual(selectionApprovalBinding(parsedSelectedStreams),selectionApprovalBinding({...parsedSelectedStreams,
     audioConversions:[{...parsedSelectedStreams.audioConversions[0],bitrateKbps:256}]}))
+  assert.notDeepEqual(selectionApprovalBinding(parsedSelectedStreams),selectionApprovalBinding({...parsedSelectedStreams,
+    audioConversions:[{...parsedSelectedStreams.audioConversions[0],channels:1}]}))
   const reorderedPolicy={defaultSubtitle:{title:'Main',hearingImpaired:false,forced:false,language:'eng'},
     subtitleLanguageWhitelist:['eng'],subtitle:'all',audioIndexes:[3],audio:'explicit'}
   assert.deepEqual(selectionApprovalBinding(parsedSelectedStreams),selectionApprovalBinding({...staged,
@@ -147,10 +150,11 @@ test('selected execution has a strict producer receipt and rejects incompatible 
   assert.deepEqual(selectionApprovalBinding(staged),selectionApprovalBinding({...staged,
     streamSelection:undefined,audioConversions:[]}))
   for(const invalidReceipt of [
-    {...selectedStreams,audioConversions:[...selectedStreams.audioConversions,{sourceIndex:3,codec:'ac3',bitrateKbps:256}]},
-    {...selectedStreams,audioConversions:[{sourceIndex:-1,codec:'aac',bitrateKbps:192}]},
-    {...selectedStreams,audioConversions:[{sourceIndex:3,codec:'opus',bitrateKbps:192}]},
-    {...selectedStreams,audioConversions:[{sourceIndex:3,codec:'aac',bitrateKbps:0}]},
+    {...selectedStreams,audioConversions:[...selectedStreams.audioConversions,{sourceIndex:3,codec:'ac3',bitrateKbps:256,channels:2}]},
+    {...selectedStreams,audioConversions:[{sourceIndex:-1,codec:'aac',bitrateKbps:192,channels:2}]},
+    {...selectedStreams,audioConversions:[{sourceIndex:3,codec:'opus',bitrateKbps:192,channels:2}]},
+    {...selectedStreams,audioConversions:[{sourceIndex:3,codec:'aac',bitrateKbps:0,channels:2}]},
+    {...selectedStreams,audioConversions:[{sourceIndex:3,codec:'aac',bitrateKbps:192,channels:0}]},
     {...selectedStreams,streamSelection:{...selectedStreams.streamSelection,unexpected:true}},
     {...selectedStreams,streamSelection:{audio:'explicit',audioIndexes:[-1],subtitle:'all'}},
   ]) assert.equal(productionRequest.safeParse({...request,selection:invalidReceipt}).success,false)
