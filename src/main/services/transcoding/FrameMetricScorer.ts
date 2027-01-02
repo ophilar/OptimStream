@@ -124,7 +124,7 @@ export class FfmpegFrameMetricScorer implements FrameMetricScorer {
     const labels = (prefix: string) => requests.map((_, i) => '[' + prefix + i + ']').join('')
     const splits = shared ? ['[0:v]split=' + requests.length + labels('di'), '[1:v]split=' + requests.length + labels('ri')] : []
     const graphs = requests.map(({ frameLimit, referenceFilter, distortedFilter, metric }, i) => {
-      const escapedPath = path.basename(metricLogPaths[i]).replace(/\\/g, '/').replace(/:/g, '\\:').replace(/'/g, "'\\\\''")
+      const escapedPath = path.basename(metricLogPaths[i]).replace(/\\/g, '\\\\').replace(/:/g, '\\:').replace(/'/g, "'\\\\''")
       const prefix = 'trim=duration=' + window.durationSeconds + ',setpts=PTS-STARTPTS,'
       const limit = frameLimit === undefined ? '' : 'trim=end_frame=' + frameLimit + ','
       const normalize = metric.preprocessing ? metric.preprocessing + ',' : ''
