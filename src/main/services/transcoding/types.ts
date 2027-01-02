@@ -28,7 +28,7 @@ export interface TranscodeOptions {
   qualityProfile?: 'transparent' | 'balanced' | 'maximum_savings'
   encoderPolicy?: OptimizationEncoderPolicy
   targetContainer?: 'mkv' | 'mp4'
-  audioConversions?: Array<{ sourceIndex: number; codec: string; bitrateKbps: number }>
+  audioConversions?: Array<{ sourceIndex: number; codec: string; bitrateKbps: number; channels: number }>
   /** Internal: the measurement candidate decodes an FFV1 lossless reference. */
   measurementReferenceInput?: boolean
   /** Internal isolated QSV diagnosis: true selects stock decode/QSV upload; false selects direct QSV hardware decode. Never an automatic production fallback. */

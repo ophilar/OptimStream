@@ -6,6 +6,7 @@ import { resolve } from 'node:path'
 import { MediaProcessExitError, OptimStreamTerminationError, createMediaProcessDeadlineSignal, createFfmpegProgressReader, runOptimStreamMediaProcess } from '@main/services/transcoding/OptimStreamMediaProcess'
 import { createOptimizationDeviceScheduler, runOptimizationProbeBatch } from '@main/services/OptimizationEngine'
 import { FfmpegMeasuredSampleEncoder } from '@main/services/transcoding/MeasuredSampleEncoder'
+import { SoftwareCommandBuilder } from '@main/services/transcoding/SoftwareCommandBuilder'
 import { FfmpegFrameMetricScorer, VmafxFrameMetricScorer } from '@main/services/transcoding/FrameMetricScorer'
 import { SDR_VMAF_V1_MODEL } from '@main/services/OptimizationMetricBasis'
 import { parseContentWindowFeatures, selectContentRepresentatives, stratifyContentPanel, summarizeStratifiedPanel, selectedPanelPrimaryUpperBound, isFinitePanelBounds, EqualGapTuningWindowPlanner, planMeasuredSampleWindows, planTuningWindows, planNextRefinedTuningWindows, planExpandedTuningWindows, resolveMeasuredSampleWindows } from '@main/services/transcoding/MeasuredSamplePlan'
@@ -130,6 +131,31 @@ it.skipIf(process.env.TOTALITY_FFMPEG_SMOKE !== '1')('runs real sample encoding 
     await rm(directory, { recursive: true, force: true })
   }
 }, 60_000)
+
+it.skipIf(process.env.TOTALITY_FFMPEG_SMOKE !== '1')('encodes video and converts audio in one shared planned FFmpeg command', async () => {
+  const directory = await mkdtemp(resolve(tmpdir(), 'optimstream-audio-conversion-'))
+  try {
+    const source=resolve(directory,'source.mkv'),output=resolve(directory,'output.mkv')
+    const runner=new ChildProcessMeasurementRunner()
+    await runner.run('ffmpeg',['-v','error','-f','lavfi','-i','testsrc2=size=96x64:rate=4:duration=1',
+      '-f','lavfi','-i','sine=frequency=440:sample_rate=48000:duration=1','-map','0:v:0','-map','1:a:0',
+      '-c:v','ffv1','-c:a','pcm_s16le','-threads','1',source])
+    const analysis={success:true,filePath:source,video:{index:0,codec:'h264',width:96,height:64,bitDepth:8},
+      audioTracks:[{index:1,codec:'pcm_s16le',channels:2,isDefault:true,hasObjectAudio:false}],subtitleTracks:[]}
+    const template=new SoftwareCommandBuilder().buildFFmpegArgs('<input>','<output>',{
+      encoder:'x265',targetCodec:'hevc',crf:32,preset:'ultrafast',optimizationMode:'transcode',
+      audioConversions:[{sourceIndex:1,codec:'aac',bitrateKbps:64,channels:1}],
+    },analysis)
+    await runner.run('ffmpeg',template.map(arg=>arg==='<input>'?source:arg==='<output>'?output:arg))
+    const probe=await runner.run('ffprobe',['-v','error','-show_entries','stream=codec_type,codec_name,channels','-of','json',output])
+    expect(JSON.parse(probe).streams).toEqual(expect.arrayContaining([
+      expect.objectContaining({codec_type:'video',codec_name:'hevc'}),
+      expect.objectContaining({codec_type:'audio',codec_name:'aac',channels:1}),
+    ]))
+    expect(template.filter(arg=>arg==='-c:v')).toHaveLength(1)
+    expect(template).toContain('-ac:a:0')
+  } finally { await rm(directory,{recursive:true,force:true}) }
+},60_000)
 
 it.skipIf(process.env.TOTALITY_FFMPEG_SMOKE !== '1')('keeps the metric contract and independent fingerprint when injecting a real frame scorer', async () => {
   const directory = await mkdtemp(resolve(tmpdir(), 'optimstream-frame-scorer-'))

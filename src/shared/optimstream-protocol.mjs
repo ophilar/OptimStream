@@ -34,7 +34,7 @@ const streamSelectionPolicy = z.union([
 ])
 const audioConversion = z.strictObject({
   sourceIndex: z.number().int().nonnegative(), codec: z.enum(['aac', 'ac3', 'eac3']),
-  bitrateKbps: z.number().finite().int().positive(),
+  bitrateKbps: z.number().finite().int().positive(), channels: z.number().int().positive(),
 })
 const audioConversions = z.array(audioConversion).superRefine((conversions, ctx) => {
   const sourceIndexes = new Set()
@@ -90,8 +90,6 @@ export const optimizeRequest = z.strictObject({
     ctx.addIssue({ code: 'custom', message: 'Resume evidence requires a review workspace' })
   if (request.gpuId && request.encoderPolicy !== 'hardware')
     ctx.addIssue({ code: 'custom', message: 'A GPU ID requires hardware encoder policy' })
-  if (request.audioConversions?.length)
-    ctx.addIssue({ code: 'custom', path: ['audioConversions'], message: 'Discovery audio conversions require measured producer proof' })
   mediaToolsPaired(request, ctx)
 })
 export const verifyOutputRequest = z.strictObject({

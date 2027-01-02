@@ -88,7 +88,7 @@ export function verifyPlannedStreams(sourceAnalysis: FileAnalysisResult, outputA
       const source = sourceAnalysis.audioTracks.find(track => track.index === sourceIndex)!
       const output = outputAnalysis.audioTracks[index]
       const conversion = options.targetConversion?.audio.find(track => track.sourceIndex === sourceIndex) ?? options.audioConversions?.find(track => track.sourceIndex === sourceIndex)
-      if (output.codec !== (conversion?.codec ?? source.codec) || output.channels !== source.channels || retainedLanguageIdentity(output.language) !== retainedLanguageIdentity(source.language) || output.title !== source.title || output.hasObjectAudio !== source.hasObjectAudio ||
+      if (output.codec !== (conversion?.codec ?? source.codec) || output.channels !== (conversion?.channels ?? source.channels) || retainedLanguageIdentity(output.language) !== retainedLanguageIdentity(source.language) || output.title !== source.title || output.hasObjectAudio !== source.hasObjectAudio ||
           source.isCommentary !== undefined && output.isCommentary !== source.isCommentary ||
           source.isAudioDescription !== undefined && output.isAudioDescription !== source.isAudioDescription ||
           source.isAccessibility !== undefined && output.isAccessibility !== source.isAccessibility) {
@@ -122,7 +122,8 @@ const canonicalSideData = (stream:RetainedStream, omitService=false) => (stream.
 export async function verifyRetainedPacketPayloads(plan: StreamSelectionPlan,
   source: {metadata:FFprobeOutput;metrics:RetainedPacketMetrics},
   output: {metadata:FFprobeOutput;metrics:RetainedPacketMetrics},
-  readAc3Proof?: (index:number,identity:OrderedRetainedPacketIdentity)=>Promise<OrderedRetainedPacketIdentity|undefined>): Promise<void> {
+  readAc3Proof?: (index:number,identity:OrderedRetainedPacketIdentity)=>Promise<OrderedRetainedPacketIdentity|undefined>,
+  audioConversions: readonly {sourceIndex:number;codec:string;bitrateKbps:number;channels:number}[]=[]): Promise<void> {
   const attached=(stream:RetainedStream)=>stream.codec_type==='video'&&stream.disposition?.attached_pic===1
   if(output.metadata.streams.filter(stream=>stream.codec_type==='video'&&!attached(stream)).length!==1)
     throw new RetainedStreamVerificationError('Output playable video stream count changed')
@@ -145,6 +146,7 @@ export async function verifyRetainedPacketPayloads(plan: StreamSelectionPlan,
       throw new Error(`Retained stream ${input.index} lacks complete ordered packet identity`)
     if(a.unsupportedSideData.length||b.unsupportedSideData.length)
       throw new Error(`Retained stream ${input.index} has unsupported packet side data: ${[...new Set([...a.unsupportedSideData,...b.unsupportedSideData])].join(', ')}`)
+    if(type==='audio'&&audioConversions.some(conversion=>conversion.sourceIndex===input.index))continue
     const differences:RetainedMismatch[]=[]
     const compare=(field:string,source:unknown,output:unknown)=>{
       if(source!==output)differences.push({field,source:source??null,output:output??null})
