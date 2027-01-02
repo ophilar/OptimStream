@@ -14,20 +14,3 @@ export function getErrorMessage(error: unknown): string {
   }
   return String(error)
 }
-
-/**
- * Type guard for Node.js system errors (with code property)
- */
-export function isNodeError(error: unknown): error is NodeJS.ErrnoException {
-  return error instanceof Error && 'code' in error
-}
-
-/**
- * Get error code for Node.js errors (ENOENT, ECONNREFUSED, etc.)
- */
-export function getErrorCode(error: unknown): string | undefined {
-  if (isNodeError(error)) {
-    return error.code
-  }
-  return undefined
-}

@@ -999,7 +999,7 @@ export async function auditProgressiveRecommendationSet({tuningCandidates,nomina
   const admitted=new Set(frozen.map(entry=>entry.key))
   // New nominees must catch up on the same prefix before competing.
   // Adaptive selection is not independent-title calibration.
-  for(const [index,window] of windows.entries()){
+  for(const index of windows.keys()){
     for(;;){
     for(;;){
       const pending=frozen.filter(entry=>!entry.rejected&&entry.blocks.length<=index)

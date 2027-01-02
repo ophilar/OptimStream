@@ -2,11 +2,6 @@
 import type { TranscodeOptions } from './types'
 import type { FileAnalysisResult } from '../MediaFileAnalyzer'
 
-export function hdrLabel(analysis: FileAnalysisResult): string {
-  const format = analysis.video?.hdrFormat || 'SDR'
-  return format
-}
-
 /** Profile 5 may only be kept or stream-copied. Unknown profiles cannot encode. */
 export function assertDolbyVisionVideoEncodingAllowed(analysis: FileAnalysisResult): void {
   if (analysis.video?.hdrFormat?.toLowerCase() !== 'dolby vision') return

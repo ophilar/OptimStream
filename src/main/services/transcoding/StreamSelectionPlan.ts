@@ -12,27 +12,6 @@ export interface StreamSelectionPlan {
   defaultSubtitle: DefaultSubtitleSelection
 }
 
-/** Read-only review projection of the stream mappings used by FFmpeg. */
-export interface PlannedAudioStream {
-  index: number
-  action: 'keep' | 'remove' | 'convert'
-  targetCodec?: string
-}
-
-export function getPlannedAudioStreams(
-  analysis: Pick<FileAnalysisResult, 'audioTracks'>,
-  plan: Pick<StreamSelectionPlan, 'audioStreamIndexes'>,
-  conversions: readonly { sourceIndex: number; codec: string }[] = [],
-): PlannedAudioStream[] {
-  const retained = new Set(plan.audioStreamIndexes)
-  const converted = new Map(conversions.map(({ sourceIndex, codec }) => [sourceIndex, codec]))
-  return analysis.audioTracks.map(({ index }) => {
-    if (!retained.has(index)) return { index, action: 'remove' }
-    const targetCodec = converted.get(index)
-    return targetCodec ? { index, action: 'convert', targetCodec } : { index, action: 'keep' }
-  })
-}
-
 export interface SubtitleSelectionPolicy {
   language?: string
   forced?: boolean

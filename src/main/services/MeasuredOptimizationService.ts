@@ -20,7 +20,7 @@ export { resolveOptimizationMetricBasis, type OptimizationMetricBasis } from './
 import { fullRangePlanar420Filter, nativeOptimizationBitDepth, normalizeFfmpegPixelEvidence, normalizeFfmpegColorTag } from './utils/ffprobeMetadata'
 export { nativeOptimizationBitDepth } from './utils/ffprobeMetadata'
 
-import { samplePanelResponseFingerprint, summarizeFrameScores, summarizePooledStructuralScores, poolMeasuredStructuralVmaf, poolProgressiveAuditCandidate, poolSourceControlMetrics, sameTuningWindowBinding, reindexMeasuredWindowSample, type TuningWindowBinding, type TuningWindowReceipt } from './transcoding/SamplePanelResponse'
+import { samplePanelResponseFingerprint, summarizeFrameScores, summarizePooledStructuralScores, poolMeasuredStructuralVmaf, poolSourceControlMetrics, sameTuningWindowBinding, reindexMeasuredWindowSample, type TuningWindowBinding, type TuningWindowReceipt } from './transcoding/SamplePanelResponse'
 export { summarizeFrameScores, poolMeasuredStructuralVmaf, poolProgressiveAuditCandidate, poolSourceControlMetrics, sameTuningWindowBinding, samplePanelResponseFingerprint, reindexMeasuredWindowSample, sameFrozenPanelBase } from './transcoding/SamplePanelResponse'
 import { CandidateMeasurementError } from './transcoding/CandidateMeasurementError'
 import { ENCODER_PROBES } from './TranscodingCapabilities'

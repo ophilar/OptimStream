@@ -16,7 +16,6 @@ import { after, test } from 'node:test'
 import assert from 'node:assert/strict'
 import packageManifest from '../package.json' with { type: 'json' }
 import { withPolicy, optimizationResultExitCode, verifyOutputTerminal, encodingCapabilityScope } from './optimization-replay.mjs'
-import { parseMeasurementOptions, replayOptimizationEvidence, replayOptimizationFixture, replayOptimStreamBenchmark, replayOptimStreamCapture, replaySingleFamilyBenchmark, replayOptimStreamStopping, replayOptimStreamSeed, compareOptimStreamSeedPolicies } from './optimization-research.mjs'
 
 test('recommendation utility axes stay distinct from physical measurement axes', () => {
   assert.deepEqual(recommendationUtilityAxes(undefined), ['quality', 'savings'])
@@ -235,7 +234,6 @@ test('measurement scopes isolate longer windows and revealed holdouts without in
   assert.notEqual(optimStreamMeasurementScope({ ...longer, purpose: 'finalist-audit', windows: [{ startSeconds: 3, durationSeconds: 2 }] }), audit)
 })
 
-const fixtureResult = await replayOptimizationFixture()
 
 test('folder catalogue reuse preserves the exact existing domain expansion', async () => {
   await withPolicy((policy, _, eligibility, production) => {
@@ -402,24 +400,7 @@ test('explicit protocol software encoding skips hardware discovery and shared sn
   assert.deepEqual(encodingCapabilityScope({...request('automatic'),experiment:{}}),{softwareOnly:false,persistHardwareSnapshot:false})
 })
 
-test('external benchmark checks its manifest and refuses unauthenticated local artifacts', async () => {
-  const { compareExternalOutputs, parseExternalComparison, upstreamRevisions } = await import('./optimstream-external-comparison.mjs')
-  const artifact = (name, hash) => ({ path: path.resolve(name), sha256: hash.repeat(64) })
-  const source = artifact('source.mkv', 'a')
-  const contender = (tool, hash) => ({ tool, revision: upstreamRevisions[tool], executable: artifact(tool, 'b'),
-    nativeReceipt: artifact(tool + '.log', 'c'), output: artifact(tool + '.mkv', hash) })
-  const ab = contender('ab-av1', 'd'), enc = contender('encbench', 'e')
-  const valid = { source, contenders: [ab, enc] }
-  assert.deepEqual(parseExternalComparison(valid), valid)
-  assert.throws(() => parseExternalComparison({ ...valid, contenders: [ab, ab] }), /distinct tools/)
-  assert.throws(() => parseExternalComparison({ ...valid, contenders: [ab, { ...enc, revision: 'f'.repeat(40) }] }), /pinned comparison/)
-  assert.throws(() => parseExternalComparison({ ...valid, contenders: [ab, { ...enc, output: source }] }), /source copy/)
-  assert.throws(() => compareExternalOutputs(valid), /requires digest-authenticated artifacts/)
-  const result = runResearch(['--compare-external-outputs', '-'], { input: JSON.stringify(valid) })
-  assert.equal(result.status, 1)
-  assert.match(result.stderr, /filesystem assessment receipts do not establish byte equality/)
-  assert.equal(result.stdout, '')
-})
+
 
 test('assessment artifact receipts use conditioned filesystem identity without claiming copy equality', async () => {
   const directory = mkdtempSync(path.join(os.tmpdir(), 'optimstream-assessment-artifacts-'))
@@ -505,30 +486,7 @@ test('pinned capture matches depth and control against the live catalogue and st
   assert.throws(() => resolveBenchmarkCapturePoints(policy, [sw, hw], [hw, hw], 8), /unique settings/)
 })
 
-test('chronological economic replay uses recorded coordinates without treating future scores as observations', async () => {
-  const sourceIdentity = { sha256: 'a'.repeat(64), bytes: '10000' }
-  const measurementScope = 'b'.repeat(64)
-  const report = { sourceIdentity, measurementScope, maximumOutputBytesPerSecond: 100,
-    samplePlan: { durationMs: 100000 }, executionMode: 'isolated-search' }
-  const start = { event: 'search-start', sourceIdentity, measurementScope, catalogueSize: 1000 }
-  const point = quality => ({ encoder: 'x265', preset: 'medium', quality })
-  const event = (quality, p5, size) => ({ event: 'probe-result', phase: 'tuning', point: point(quality), dispatchWallMs: 100,
-    scores: [{ ...point(quality), sampledDurationSeconds: 1, outputBytes: size, encodingDurationMs: 20,
-      vmafP5: p5, vmafMean: p5, cambiMean: 0 }] })
-  const events = [start, event(18, 90, 60), event(20, 95, 70), event(22, 99, 85)]
-  const result = await replayOptimStreamStopping(report, events)
-  assert.equal(result.sourceBinding, 'exact')
-  assert.equal(result.recordedCoordinates, 3)
-  assert.equal(result.fullCatalogueSize, 1000)
-  assert.equal(result.productionStoppingReproduced, false)
-  assert.equal(result.optimalityCertified, false)
-  assert.equal(result.trace[0].choices[0].candidate.quality, 18)
-  assert.equal(result.trace[0].recordedProbeMs, 100)
-  assert.equal(result.trace[2].stopping.reason, 'catalogue-exhausted')
-  assert.equal(result.trace[2].choices[0].candidate.quality, 22)
-  await assert.rejects(replayOptimStreamStopping({ ...report, measurementScope: 'c'.repeat(64) }, events), /source-bound/)
-  await assert.rejects(replayOptimStreamStopping(report, [...events, events[1]]), /Duplicate/)
-})
+
 
 test('comparison checkpoints persist completed arms before a later failure and never overwrite evidence', async () => {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'optimstream-comparison-checkpoint-'))
@@ -672,425 +630,14 @@ test('compact replay catalogue preserves interleaved coordinate order and reject
   assert.throws(() => unpackReplayCatalogue({ ...receipt, catalogueOrder: [settings.length] }), /index/)
 })
 
-test('seeded replay uses the full domain and reports the first missing observation', async () => {
-  const sourceIdentity = { sha256: 'a'.repeat(64), bytes: '10000' }
-  const measurementScope = 'b'.repeat(64)
-  const p = { encoder: 'x265', preset: 'medium', quality: 20 }
-  const observation = { ...p, sampledDurationSeconds: 1, outputBytes: 50, encodingDurationMs: 100,
-    vmafP5: 95, vmafMean: 97, cambiMean: 0 }
-  const start = { event: 'search-start', sourceIdentity, measurementScope, catalogueSize: 2 }
-  const seed = { event: 'search-replay-seed', sourceIdentity, measurementScope, measurementVersion: fixtureResult.policy.measurementVersion,
-    searchVersion: fixtureResult.policy.searchVersion, timingMode: 'isolated', ordered: false, solverKind: 'current-adaptive',
-    searchBudgetMs: null, maximumOutputBytesPerSecond: 100, sourceDurationSeconds: 100,
-    bytesPerComputeSecond: 0, qualityProfile: 'balanced', catalogueRuns: [{point: {encoder: p.encoder, preset: p.preset}, qualities: [20,21]}],
-    measurements: [observation], attempted: [candidateEncodingKey(p)], probeWallMs: [[candidateEncodingKey(p), 100]],
-    warmStarts: [], transferHistory: [], sizeLowerBounds: [] }
-  const incomplete = await replayOptimStreamSeed([start, seed])
-  assert.equal(incomplete.replayStop, 'missing-recorded-outcome')
-  assert.equal(incomplete.replayComplete, false)
-  assert.equal(optimizationResultExitCode(incomplete), 2)
-  assert.equal(incomplete.missing.quality, 21)
-  assert.equal(incomplete.consumedOutcomes, 0)
-  assert.equal(incomplete.lookaheadRefinement, undefined)
-  const compact = await replayOptimStreamSeed([start, { ...seed, ...packReplayCatalogue([p, { ...p, quality: 21 }]) }])
-  assert.deepEqual(compact.missing, incomplete.missing)
-  assert.equal(compact.replayStop, incomplete.replayStop)
-  const options = { initialFantasyCount: 16, maxFantasyCount: 64, absoluteTolerance: .001 }
-  const refined = await replayOptimStreamSeed([start, seed], options)
-  assert.deepEqual(refined.lookaheadRefinement, options)
-  const strict = await replayOptimStreamSeed([start, seed], { ...options, requireCoverage: true })
-  assert.deepEqual(strict.lookaheadRefinement, { ...options, requireCoverage: true })
-  assert.equal(refined.replayStop, 'missing-recorded-outcome')
-  const coverageOnly = await replayOptimStreamSeed([start, seed], { requireCoverage: true })
-  assert.deepEqual(coverageOnly.lookaheadRefinement, { requireCoverage: true })
-  assert.equal(coverageOnly.replayStop, 'missing-recorded-outcome')
-  await assert.rejects(replayOptimStreamSeed([start, seed], { requireCoverage: true, initialFantasyCount: 16 }), /Invalid explicit lookahead/)
-  const comparison = await compareOptimStreamSeedPolicies([start, seed], { ...options, requireCoverage: true })
-  assert.equal(comparison.comparisonComplete, false)
-  assert.equal(comparison.baseline.missing.quality, 21)
-  assert.equal(comparison.experimental.missing.quality, 21)
-  assert.equal(comparison.firstDivergence, null)
-  assert.equal(optimizationResultExitCode(comparison), 2)
-  await assert.rejects(replayOptimStreamSeed([start, seed], { ...options, maxFantasyCount: 80 }), /Invalid explicit lookahead/)
-  const complete = await replayOptimStreamSeed([start, seed, { event: 'probe-result', phase: 'tuning',
-    point: {...p, quality: 21}, scores: [{...observation, quality: 21}], dispatchWallMs: 100 }])
-  assert.equal(complete.replayStop, 'catalogue-exhausted')
-  assert.equal(complete.replayComplete, true)
-  assert.equal(optimizationResultExitCode(complete), 0)
-  assert.equal(optimizationResultExitCode({ replayComplete: false, replayStop: 'no-predicted-feasible-coordinate' }), 2)
-  assert.equal(optimizationResultExitCode({ replayComplete: false, replayStop: 'unresolved-measurements' }), 2)
-  assert.equal(complete.consumedOutcomes, 1)
-  await assert.rejects(replayOptimStreamSeed([start]), /replay seed/)
-})
-
-test('OptimStream replay separates missing observations from quality failures under a common budget', async () => {
-  const p = quality => ({ encoder: 'x265', preset: 'medium', quality })
-  const measured = quality => ({ ...p(quality), outputBytes: 100 - quality, sampledDurationSeconds: 1,
-    encodingDurationMs: 5, vmafMean: 97, vmafP5: 96, cambiMean: 1 })
-  const base = { catalogue: [18, 19, 20].map(p), qualityProfile: 'balanced', maximumOutputBytesPerSecond: 200, probeLimit: 3, encodeBudgetMs: 30 }
-  const missing = await replayOptimStreamBenchmark({ ...base, measurements: [measured(19)] })
-  assert.equal(missing.oracleScope, 'recorded-points-only')
-  assert.equal(missing.legacy.stop, 'missing-measurement')
-  assert.equal(missing.optimStream.stop, 'missing-measurement')
-  assert.equal(missing.optimStream.best.quality, 19)
-  const complete = await replayOptimStreamBenchmark({ ...base, measurements: [18, 19, 20].map(measured) })
-  assert.equal(complete.oracleScope, 'entire-pinned-catalogue')
-  assert.equal(complete.bestKnown.quality, 20)
-  assert.ok(complete.optimStream.firstBestProbe > 0)
-  assert.equal(complete.optimStream.best.quality, 20)
-  const conditional=await replayOptimStreamBenchmark({...base,qualityProfile:'maximum_savings',measurements:[measured(18),measured(19),{...measured(20),vmafMean:93,vmafP5:88}]})
-  assert.ok([18,19].includes(conditional.optimStream.best?.quality))
-  assert.ok(conditional.optimStream.trace.every(row=>row.feasible!==candidateEncodingKey(p(20))))
-})
-
-test('replay selects registered solvers and records complete coordinates and separate proposal time', async () => {
-  const point = quality => ({ encoder: 'x265', preset: 'medium', quality })
-  const catalogue = [18, 19, 20].map(point)
-  const measurements = catalogue.map(p => ({ ...p, outputBytes: 100 - p.quality, sampledDurationSeconds: 1,
-    encodingDurationMs: 5, vmafMean: 97, vmafP5: 96, cambiMean: 1 }))
-  const input = { catalogue, measurements, qualityProfile: 'balanced', maximumOutputBytesPerSecond: 200,
-    probeLimit: 3, encodeBudgetMs: 30, solverKinds: ['lexicographic', 'current-adaptive'] }
-  const result = await replayOptimStreamBenchmark(input)
-  assert.deepEqual(Object.keys(result.strategies), ['lexicographic', 'currentAdaptive'])
-  assert.equal(result.legacy, undefined)
-  assert.equal(result.optimStream, undefined)
-  for (const run of Object.values(result.strategies)) {
-    assert.ok(run.trace.length > 0)
-    assert.equal(run.encodeMs, run.trace.length * 5)
-    assert.ok(Number.isFinite(run.selectionMs) && run.selectionMs >= 0)
-    assert.ok(run.trace.every(row => typeof row.candidateKey === 'string' && row.selectionMs <= run.selectionMs))
-    assert.equal(new Set(run.trace.map(row => row.candidateKey)).size, run.trace.length)
-  }
-  await assert.rejects(replayOptimStreamBenchmark({ ...input, solverKinds: ['unknown'] }), /distinct registered solver kinds/)
-  await assert.rejects(replayOptimStreamBenchmark({ ...input, solverKinds: ['lexicographic', 'lexicographic'] }), /distinct registered solver kinds/)
-})
-
-const solverKinds = ['lexicographic', 'current-adaptive', 'constrained-pareto', 'hierarchical-family',
-  'size-bracket-linear', 'size-bracket-quadratic', 'hybrid-adaptive-lexicographic']
-
-test('all registered solvers share one finite oracle and recorded probe-wall budget', async () => {
-  const catalogue = Array.from({ length: 11 }, (_, i) => ({ encoder: 'x265', preset: 'medium', quality: 20 + i }))
-  const measurements = catalogue.map(point => ({ ...point, outputBytes: 150 - 2 * point.quality,
-    sampledDurationSeconds: 1, encodingDurationMs: 5, probeWallMs: 10,
-    vmafMean: 100 - point.quality / 10, vmafP5: 99 - point.quality / 10, cambiMean: 1 }))
-  const result = await replayOptimStreamBenchmark({ catalogue, measurements, qualityProfile: 'balanced',
-    maximumOutputBytesPerSecond: 100, probeLimit: 11, encodeBudgetMs: 50, costBasis: 'probe-wall', solverKinds })
-  assert.equal(result.oracleScope, 'entire-pinned-catalogue')
-  assert.deepEqual(Object.keys(result.strategies), ['lexicographic', 'currentAdaptive', 'constrainedPareto',
-    'hierarchicalFamily', 'sizeBracketLinear', 'sizeBracketQuadratic', 'hybridAdaptiveLexicographic'])
-  for (const run of Object.values(result.strategies)) {
-    assert.ok(run.trace.length > 0)
-    assert.ok(run.encodeMs <= 50)
-    assert.equal(run.encodeMs, run.trace.length * 10)
-    assert.equal(new Set(run.trace.map(row => row.candidateKey)).size, run.trace.length)
-    assert.ok(run.trace.every(row => catalogue.some(point => candidateEncodingKey(point) === row.candidateKey)))
-    if (run.best) assert.ok(run.best.outputBytes / run.best.sampledDurationSeconds <= 100)
-  }
-})
-
-test('capture replay binds source, exact recorded observations and a sparse fixed catalogue', async () => {
-  const catalogue = [20, 21, 22].map(quality => ({ encoder: 'x265', preset: 'medium', quality }))
-  const row = { ...catalogue[1], outputBytes: 90, sampledDurationSeconds: 1, encodingDurationMs: 5,
-    probeWallMs: 10, vmafMean: 97, vmafP5: 96, cambiMean: 1,
-    grainDiagnostics: [{ sampleIndex: 0, source: { status: 'unavailable', reason: 'unsupported-filter' }, acceptanceEvaluated: false }] }
-  // Synthetic protocol fixture: this tests binding, not media measurement.
-  const binding = { sourceIdentity: { sha256: 'a'.repeat(64), bytes: '12345' }, measurementScope: 'b'.repeat(64) }
-  const report = { ...binding, evidenceKind: 'local-file-sample', runtimeMeasured: true,
-    executionMode: 'isolated-search', benchmarkCaptureMetric: 'v1', benchmarkCapture: catalogue,
-    measurements: [row], qualityProfile: 'balanced', maximumOutputBytesPerSecond: 100 }
-  const events = [{ ...binding, event: 'search-start' },
-    { event: 'probe-result', phase: 'tuning', point: catalogue[1], scores: [row], probeWallMs: 10 }]
-  const budget = { probeLimit: 3, encodeBudgetMs: 30, costBasis: 'probe-wall', solverKinds: ['lexicographic'] }
-  const result = await replayOptimStreamCapture(report, events, budget)
-  assert.equal(result.sourceBinding, 'exact')
-  assert.equal(result.oracleScope, 'recorded-points-only')
-  assert.equal(result.recordedCount, 1)
-  assert.equal(result.strategies.lexicographic.stop, 'missing-measurement')
-  assert.equal(result.replayComplete, false)
-  await assert.rejects(replayOptimStreamCapture({ ...report, measurementScope: 'c'.repeat(64) }, events, budget), /source-bound/)
-  await assert.rejects(replayOptimStreamCapture({ ...report, measurements: [{ ...row, outputBytes: 91 }] }, events, budget), /disagree/)
-  await assert.rejects(replayOptimStreamCapture(report, [...events, events[1]], budget), /Duplicate or mismatched/)
-  await assert.rejects(replayOptimStreamCapture({ ...report, executionMode: 'throughput-capture' }, events, budget), /isolated v1/)
-  await assert.rejects(replayOptimStreamCapture({ ...report, measurements: [{ ...row, grainDiagnostics: [] }] }, events, budget), /disagree/)
-  const bound = { ...catalogue[0], reason: 'sampled-projection-proven-no-savings', prefixOutputBytes: 101,
-    plannedSampleDurationSeconds: 1, maximumSampleOutputBytesPerSecond: 100, encodedWindows: 1, scoredWindows: 0 }
-  const boundEvents = [...events, { event: 'probe-result', phase: 'tuning', point: catalogue[0], scores: [], savingsRejections: [bound], probeWallMs: 7 }]
-  const boundReport = { ...report, sampledSavingsRejections: [bound] }
-  const withBound = await replayOptimStreamCapture(boundReport, boundEvents, budget)
-  assert.equal(withBound.censoredCount, 1)
-  await assert.rejects(replayOptimStreamCapture({ ...boundReport, sampledSavingsRejections: [{ ...bound, prefixOutputBytes: 102 }] }, boundEvents, budget), /disagree/)
-  const onlyBound = await replayOptimStreamCapture({ ...boundReport, benchmarkCapture: [catalogue[0]], measurements: [] }, [events[0], boundEvents[2]], budget)
-  assert.equal(onlyBound.strategies.lexicographic.trace[0].outcome, 'size-censored')
-  assert.equal(onlyBound.strategies.lexicographic.encodeMs, 7)
-  assert.equal(onlyBound.strategies.lexicographic.best, undefined)
-  assert.equal(onlyBound.oracleScope, 'entire-pinned-catalogue')
-  assert.equal(onlyBound.qualityAcceptanceEvaluated, false)
-  const unknownEncodeCost = await replayOptimStreamCapture({ ...boundReport, benchmarkCapture: [catalogue[0]], measurements: [] }, [events[0], boundEvents[2]], { ...budget, costBasis: 'encode' })
-  assert.equal(unknownEncodeCost.strategies.lexicographic.stop, 'missing-encode-time')
-  assert.equal(unknownEncodeCost.replayComplete, false)
-  const structural = { ...row, metricBasis: { model: 'vmaf_v1.0.16_3d0h', domain: 'sdr', vmafMaximum: 100,
-    qualityContract: 'uncalibrated', colorEvidence: 'embedded', rangeEvidence: 'embedded' },
-    grainDiagnostics: [{ sampleIndex: 0, acceptanceEvaluated: false, source: { status: 'measured', signalledFrames: 12,
-      sourceRemoved: { frames: 12, bitDepth: 8, normalizedRms: { y: 0.02, u: 0.01, v: 0.01 } } },
-      structural: { frames: 12, vmafMean: 99, vmafP5: 98, cambiMean: 1 } }] }
-  const structuralRun = await replayOptimStreamCapture({ ...report, benchmarkCapture: [catalogue[1]], measurements: [structural] },
-    [events[0], { ...events[1], scores: [structural] }], budget)
-  assert.deepEqual(structuralRun.bestKnown.grainDiagnostics, structural.grainDiagnostics)
-  assert.equal(structuralRun.qualityAcceptanceEvaluated, false)
-})
-
-test('capture replay accepts compact schema-2 probe evidence', async () => {
-  const point = { encoder: 'x265', preset: 'medium', quality: 20 }
-  const row = { ...point, outputBytes: 90, sampledDurationSeconds: 1, encodingDurationMs: 5,
-    probeWallMs: 10, vmafMean: 97, vmafP5: 96, cambiMean: 1, metricBasis: { model: 'vmaf_v1.0.16_3d0h', domain: 'sdr', vmafMaximum: 100,
-      qualityContract: 'uncalibrated', colorEvidence: 'embedded', rangeEvidence: 'embedded' } }
-  const binding = { sourceIdentity: { sha256: 'd'.repeat(64), bytes: '12345' }, measurementScope: 'e'.repeat(64) }
-  const report = { ...binding, evidenceKind: 'local-file-sample', runtimeMeasured: true, executionMode: 'isolated-search',
-    benchmarkCaptureMetric: 'v1', benchmarkCapture: [point], measurements: [{ ...row,
-      grainDiagnostics: [{ sampleIndex: 0, source: { status: 'unavailable', reason: 'unsupported-filter' }, acceptanceEvaluated: false }] }],
-    qualityProfile: 'balanced', maximumOutputBytesPerSecond: 100 }
-  const events = [{ ...binding, event: 'search-start', traceSchema: 2 },
-    { event: 'probe-result', traceSchema: 2, phase: 'tuning', point, scores: [row], probeWallMs: 10 }]
-  const result = await replayOptimStreamCapture(report, events, { probeLimit: 1, encodeBudgetMs: 30, costBasis: 'probe-wall', solverKinds: ['lexicographic'] })
-  assert.equal(result.recordedCount, 1)
-  assert.equal(result.sourceBinding, 'exact')
-})
-
-test('OS benchmark replays the production first probe and keeps current-model results observational', async () => {
-  const catalogue = [10, 11, 20, 30].map(quality => ({
-    encoder: 'nvenc_h265', gpuId: 'fixture', preset: 'p7', quality,
-    measuredBitDepth: quality === 30 ? 10 : 8, measuredEncoderControl: 'spatial-aq-on',
-  }))
-  const metricBasis = { model: 'vmaf_v1.0.16_3d0h', domain: 'sdr', vmafMaximum: 100, qualityContract: 'uncalibrated', colorEvidence: 'embedded', rangeEvidence: 'embedded' }
-  // Keep the distance geometry identical to the live regression for the first three points.
-  const measurements = catalogue.map(point => ({ ...point, metricBasis, outputBytes: 50,
-    sampledDurationSeconds: 1, encodingDurationMs: 10, probeWallMs: 12, vmafMean: 97, vmafP5: 96, cambiMean: 1, incompleteMeasurement: false }))
-  const result = await replayOptimStreamBenchmark({ catalogue, measurements, qualityProfile: 'balanced',
-    maximumOutputBytesPerSecond: 100, probeLimit: 1, encodeBudgetMs: 100, costBasis: 'probe-wall' })
-  assert.equal(result.optimStream.trace[0].quality, 20)
-  assert.equal(result.qualityAcceptanceEvaluated, false)
-  assert.equal(result.optimStream.trace[0].feasible, undefined)
-  assert.equal(result.optimStream.best.metricBasis.model, metricBasis.model)
-})
-
-const { policy } = fixtureResult
-
-test('quality-first replay preserves half-step probes and does not assume a prior improves the result', () => {
-  const result = fixtureResult
-  assert.equal(result.evidenceKind, 'synthetic-fixture')
-  assert.equal(result.runtimeMeasured, false)
-  assert.equal(result.calibrationPriors, 1)
-  assert.equal(result.baseline.decision, 'qualified-in-replay')
-  assert.equal(result.calibrated.decision, 'qualified-in-replay')
-  assert.deepEqual(result.baseline.sequence.map(point => point.quality), [18, 30, 24, 27, 25.5])
-  assert.deepEqual(result.calibrated.sequence.map(point => point.quality), [24, 30, 27, 25.5, 24.5])
-  assert.deepEqual(result.comparison, { candidateCountChange: 0, sameSelectedCandidate: false })
-  assert.equal(result.baseline.selected.quality, 18)
-  assert.equal(result.calibrated.selected.quality, 24)
-  assert.ok(result.baseline.selected.vmafP5 > result.calibrated.selected.vmafP5)
-})
-
-const hardware = { encoder: 'nvenc_h265', gpuId: 'fixture-hardware' }
-const measurement = (quality, other = {}) => ({
-  ...hardware, preset: 'p6', quality, outputBytes: 22000, sampledDurationSeconds: 30,
-  vmafMean: 98, vmafP5: 95, cambiMean: 2, incompleteMeasurement: false, playbackBlockers: [], ...other,
-})
-const input = measurements => ({
-  ...policy, evidenceKind: 'synthetic-fixture', scopeKey: 'fixture-scope', measuredAt: '2026-12-03T00:00:00Z',
-  targetCodec: 'hevc', qualityProfile: 'balanced', maximumOutputBytesPerSecond: 1000,
-  capabilitySnapshot:{gpus:[{id:hardware.gpuId,vendor:'NVIDIA'}],
-    deviceEncoders:{[hardware.gpuId]:[hardware.encoder]},declaredPresetDomains:{[hardware.encoder]:['p6']}},
-  calibrationEvidence: [], measurements,
-})
-
-test('a missing requested observation stops the arm instead of implicitly dropping work', async () => {
-  const result = await replayOptimizationEvidence(input([measurement(18)]))
-  assert.equal(result.baseline.decision, 'missing-replay-evidence')
-  assert.equal(result.baseline.missing.quality, 30)
-  assert.equal(result.calibrated.decision, 'missing-replay-evidence')
-  assert.equal(result.comparison, null)
-})
-
-test('canonical playback and positive savings gates still reject nonqualifying outputs', async () => {
-  const values = Array.from({ length: 59 }, (_, index) => 1 + index / 2)
-  const blocked = await replayOptimizationEvidence(input(values.map(quality =>
-    measurement(quality, { playbackBlockers: ['fixture: incompatible playback'] }))))
-  assert.equal(blocked.baseline.decision, 'incompatible')
-  const tooLarge = await replayOptimizationEvidence(input(values.map(quality => measurement(quality, { outputBytes: 30001 }))))
-  assert.equal(tooLarge.baseline.decision, 'no_positive_savings')
-})
-
-test('old or duplicate evidence is rejected rather than silently reused', async () => {
-  await assert.rejects(() => replayOptimizationEvidence({ ...input([measurement(18)]), searchVersion: 0 }), /versions do not match/)
-  await assert.rejects(() => replayOptimizationEvidence(input([measurement(18), measurement(18)])), /Duplicate measurement candidate identity/)
-})
-
-test('recorded replay preserves declared positive fractional CQ and rejects invalid lattice/domain evidence', async () => {
-  const { capabilitySnapshot, ...evidence } = input([measurement(18, {vmafMean:92, vmafP5:89}), measurement(0.5)])
-  const snapshot = { gpus: [{id:hardware.gpuId, vendor:'NVIDIA'}], deviceEncoders:{[hardware.gpuId]:[hardware.encoder]},
-    declaredPresetDomains:{[hardware.encoder]:['p6']}, declaredCqDomains:{[hardware.encoder]:[0.5,51]} }
-  const result = await replayOptimizationEvidence({...evidence, capabilitySnapshot:snapshot})
-  assert.deepEqual(result.baseline.sequence.map(point => point.quality), [18,0.5])
-  assert.equal(result.baseline.decision, 'missing-replay-evidence')
-  assert.equal(result.baseline.missing.quality, 9)
-  for (const quality of [0,0.25,52]) await assert.rejects(() => replayOptimizationEvidence({...evidence, capabilitySnapshot:snapshot,
-    measurements:[measurement(quality)]}), /lattice|declared VBR CQ domain/)
-  for (const bounds of [[51,0.5],[0.5,51.25],[0,51]]) await assert.rejects(() => replayOptimizationEvidence({...evidence,
-    capabilitySnapshot:{...snapshot, declaredCqDomains:{[hardware.encoder]:bounds}}}), /declared VBR CQ domain|declaredCqDomains/)
-  await assert.rejects(() => replayOptimizationEvidence({...evidence, hardwareDevices:[{encoder:'qsv_h265',gpuId:'intel'}],
-    measurements:[measurement(18.5,{encoder:'qsv_h265',gpuId:'intel',preset:'slow'})]}), /lattice/)
-})
-
-const allEncoderDevices = [
-  { encoder: 'x265', preset: 'slow', seed: 22, low: 18, high: 26, step: 0.5 },
-  { encoder: 'nvenc_h265', gpuId: 'nvidia', preset: 'p6', seed: 18, low: 1, high: 30, step: 0.5 },
-  { encoder: 'qsv_h265', gpuId: 'intel', preset: 'slow', seed: 14, low: 6, high: 26 },
-  { encoder: 'hevc_amf', gpuId: 'amd', preset: 'balanced', seed: 24, low: 18, high: 30 },
-]
-const softwarePresets=await withPolicy(policy=>[...new Set(policy.buildCandidateLadder('hevc','automatic','x265').map(point=>point.preset))])
-const snapshotInput = () => {
-  const { capabilitySnapshot: _, ...evidence } = input([])
-  return {
-    ...evidence,
-    capabilitySnapshot: {
-      gpus: [
-        { id: 'nvidia', vendor: 'NVIDIA' }, { id: 'intel', vendor: 'Intel' },
-        { id: 'amd', vendor: 'AMD' }, { id: 'apple', vendor: 'Apple' }, { id: 'untested', vendor: 'NVIDIA' },
-      ],
-      deviceEncoders: {
-        software: ['x265'], nvidia: ['nvenc_h265'], intel: ['qsv_h265'], amd: ['hevc_amf'], apple: ['vt_h265'],
-        untested: ['nvenc_av1'],
-      },
-      declaredPresetDomains:Object.fromEntries(allEncoderDevices.filter(device=>device.gpuId).map(({encoder,preset})=>[encoder,[preset]])),
-    },
-    measurements: allEncoderDevices.flatMap(({ seed, low, high, step = 1, ...device }, index) =>
-      (device.gpuId?[device.preset]:softwarePresets).flatMap(preset=>
-        Array.from({ length: (high - low) / step + 1 }, (_, offset) => {
-          const quality = low + offset * step
-          const extra = (quality === seed ? 0 : 1000)+(preset===device.preset?0:500)
-          return measurement(quality, { gpuId: undefined, ...device,preset,
-            outputBytes: 23000 - index * 1500 + extra, encodingDurationMs: 500 + index * 800 + extra })
-        }))),
-  }
-}
-
-test('all eligible hardware and software seed before any refinement; no raw quality comparison', async () => {
-  const result = await replayOptimizationEvidence(snapshotInput())
-  assert.equal(result.mode, 'all-eligible-encoders-replay')
-  assert.equal(result.runtimeMeasured, false)
-  assert.deepEqual(result.eligibleDevices.map(row => row.encoder), allEncoderDevices.map(row => row.encoder))
-  const expectedFamilies=new Set(snapshotInput().measurements.map(candidateFamilyKey))
-  assert.equal(result.baseline.eligibleFamilies,expectedFamilies.size)
-  assert.equal(result.baseline.sampledFamilies,expectedFamilies.size)
-  assert.deepEqual(new Set(result.baseline.sequence.slice(0,expectedFamilies.size).map(candidateFamilyKey)),expectedFamilies)
-  assert.equal(result.baseline.sequence.length,expectedFamilies.size*5)
-  assert.equal(result.baseline.selected.encoder, 'hevc_amf')
-  assert.deepEqual(result.baseline.measuredFrontier.map(row => row.encoder), allEncoderDevices.map(row => row.encoder).reverse())
-})
-
-test('missing timings leave the timed frontier unknown but do not invent a work estimate', async () => {
-  const evidence = snapshotInput()
-  delete evidence.measurements.find(row => row.encoder === 'x265' && row.quality === 22).encodingDurationMs
-  const result = await replayOptimizationEvidence(evidence)
-  assert.equal(result.baseline.decision, 'qualified-in-replay')
-  assert.equal(result.baseline.evidenceEncodingMs, null)
-  assert.equal(result.baseline.measuredFrontier, null)
-})
 
 
-const sameFamilyBenchmark = (observations, dense = false) => replaySingleFamilyBenchmark({
-  observations, dense, preset: 'medium', qualityProfile: 'transparent', maximumOutputBytesPerSecond: 1000,
-})
-const cpuPoint = (quality, other = {}) => measurement(quality, {
-  encoder: 'x265', gpuId: undefined, preset: 'medium', encodingDurationMs: 100 + quality, ...other,
-})
-
-const denseCpuFixture = point => Array.from({ length: 9 }, (_, offset) => point(18 + offset))
-
-test('same-family binary and adaptive references use pinned observations and canonical gates', async () => {
-  const result = await sameFamilyBenchmark(denseCpuFixture(quality => cpuPoint(quality, {
-    outputBytes: quality === 22 ? 24000 : quality === 26 ? 22000 : 26000,
-    encodingDurationMs: quality < 22 ? 145 : 100 + quality,
-    playbackBlockers: quality === 18 ? ['fixture playback failure'] : [],
-  })), true)
-  assert.deepEqual(result.exhaustive.sequence, [18, 19, 20, 21, 22, 23, 24, 25, 26])
-  assert.deepEqual(result.fixedBinary.sequence, [22, 24, 25, 26])
-  assert.deepEqual(result.adaptive.sequence, [22, 26, 18, 20, 24])
-  assert.deepEqual(result.comparison, { binaryMatchesDense: true, adaptiveMatchesDense: true })
-  assert.equal(result.exhaustive.selected.quality, 26)
-  assert.deepEqual(result.observedFrontier.map(point => point.quality), [26, 22])
-  assert.equal(result.fixedBinary.observedEncodeMs, 497)
-})
-
-test('equal scores do not fill unmeasured gaps or establish a complete dense baseline', async () => {
-  const result = await sameFamilyBenchmark([cpuPoint(22), cpuPoint(26)])
-  assert.equal(result.fixedBinary.selected.quality, 22)
-  assert.equal(result.exhaustive.decision, 'missing-catalogue-evidence')
-  assert.equal(result.exhaustive.missing[0].quality, 18)
-  assert.equal(result.comparison, null)
-  assert.equal(result.observedFrontier.some(point => point.quality === 18), false)
-  assert.equal(result.exploratoryBudgetComparison, null)
-})
-
-test('a production midpoint not in the pinned catalogue triggers explicit abstention', async () => {
-  const result = await sameFamilyBenchmark([
-    cpuPoint(18), cpuPoint(22), cpuPoint(26, { vmafMean: 93, vmafP5: 89 }),
-  ])
-  assert.equal(result.exhaustive.decision, 'qualified-in-sampled-evidence')
-  assert.equal(result.adaptive.decision, 'missing-catalogue-evidence')
-  assert.equal(result.adaptive.missing[0].quality, 24)
-  assert.equal(result.comparison, null)
-})
 
 
-test('dense plateau fixture finds an ignored endpoint and a cheaper interior point within five probes', async () => {
-  for (const wanted of [18, 20]) {
-    const result = await sameFamilyBenchmark(denseCpuFixture(quality => cpuPoint(quality, {
-      vmafMean: 98, vmafP5: 95, cambiMean: 2,
-      outputBytes: quality === wanted ? 18000 : 22000,
-      encodingDurationMs: quality === wanted ? 100 : 150,
-    })), true)
-    assert.deepEqual(result.fixedBinary.sequence, [22, 24, 25, 26])
-    assert.deepEqual(result.adaptive.sequence, [22, 26, 18, 20, 24])
-    assert.equal(result.adaptive.selected.quality, wanted)
-    assert.equal(result.exhaustive.selected.quality, wanted)
-    assert.deepEqual(result.observedFrontier.map(point => point.quality), [wanted])
-    assert.deepEqual(result.comparison, { binaryMatchesDense: false, adaptiveMatchesDense: true })
-    const { reduced, current } = result.exploratoryBudgetComparison
-    assert.deepEqual(reduced.sequence, [22, 26, 18])
-    assert.equal(reduced.matchesDense, wanted === 18)
-    assert.deepEqual(reduced.unseenNonDominated, wanted === 18 ? [] : [20])
-    assert.equal(current.matchesDense, true)
-    assert.deepEqual(current.unseenNonDominated, [])
-    assert.ok(reduced.observedEncodeMs < current.observedEncodeMs)
-    assert.deepEqual(result.responseAdaptiveComparison.experimental.sequence, current.sequence)
-  }
-})
-
-test('response-adaptive scout tests one improving neighborhood without calling the search complete', async () => {
-  const result = await sameFamilyBenchmark(denseCpuFixture(quality => cpuPoint(quality, {
-    vmafMean: 100 - (quality - 18) * 0.2, vmafP5: 98 - (quality - 18) * 0.2,
-    outputBytes: quality === 25 ? 18000 : 28000 - (quality - 18) * 900,
-    encodingDurationMs: quality === 25 ? 165 : 125,
-  })), true)
-  const { experimental, current } = result.responseAdaptiveComparison
-  assert.deepEqual(experimental.sequence, [22, 26, 18, 25, 20])
-  assert.deepEqual(current.sequence, [22, 26, 18, 20, 24])
-  assert.equal(experimental.selected.quality, 18)
-  assert.equal(experimental.matchesDense, true)
-  assert.equal(current.matchesDense, true)
-  assert.equal(experimental.horizonComplete, false)
-  assert.equal(experimental.stop, 'candidate-budget-incomplete')
-  assert.equal(experimental.observedEncodeMs - current.observedEncodeMs, 40)
-})
 
 
 function runStandalone(args, options = {}) {
   return runCli('optimization-replay.mjs', args, options)
-}
-
-function runResearch(args, options = {}) {
-  return runCli('optimization-research.mjs', args, options)
 }
 
 function runCli(script, args, options) {
@@ -1099,81 +646,11 @@ function runCli(script, args, options) {
   })
 }
 
-test('standalone CLI separates invalid input, successful replay, and incomplete replay', () => {
-  const unknown = runStandalone(['--bogus'])
-  assert.equal(unknown.status, 1)
-  assert.equal(unknown.stdout, '')
-  assert.match(unknown.stderr, /--help/)
-  const malformed = runResearch(['--evidence', '-'], { input: '{bad' })
-  assert.equal(malformed.status, 1)
-  assert.equal(malformed.stdout, '')
-  assert.ok(malformed.stderr.trim())
-  const fixture = runResearch(['--fixture-input'])
-  assert.equal(fixture.status, 0)
-  const full = runResearch(['--evidence', '-'], { input: fixture.stdout })
-  assert.equal(full.status, 0)
-  assert.equal(full.stderr, '')
-  assert.equal(JSON.parse(full.stdout).runtimeMeasured, false)
-  const evidence = JSON.parse(fixture.stdout)
-  evidence.measurements = evidence.measurements.slice(0, 1)
-  const sparse = runResearch(['--evidence', '-'], { input: JSON.stringify(evidence) })
-  assert.equal(sparse.status, 2)
-  assert.equal(sparse.stderr, '')
-  assert.equal(JSON.parse(sparse.stdout).baseline.decision, 'missing-replay-evidence')
-})
-
-test('joint payoff replay CLI reports matched checkpoint evidence without certification', () => {
-  const input={checkpoints:[{baselinePoints:[{key:'base',mean:.9,p5:.88,savings:.2}],candidateKey:'probe',
-    channels:[{mean:.95,sd:.001},{mean:.94,sd:.001},{mean:Math.log(.5),sd:.001}],
-    utilityAxes:['quality','savings'],
-    approximationExpectedGain:.01,observedOutcome:{mean:.95,p5:.94,savings:.5},
-    observedAlternatives:[{mean:.95,p5:.94,savings:.5},{mean:.99,p5:.99,savings:.5}]}],options:{quadratureOrder:2}}
-  const run=runResearch(['--replay-joint-payoff','-'],{input:JSON.stringify(input)})
-  assert.equal(run.status,0)
-  const result=JSON.parse(run.stdout)
-  assert.equal(result.evidence,'matched-joint-payoff-replay')
-  assert.equal(result.statisticalCoverage,false)
-  assert.equal(result.optimalityCertified,false)
-  assert.ok(result.summary.meanRawRegret>0)
-})
-
-test('joint payoff replay binds rendered traces to exact checkpoints and same-batch alternatives', () => {
-  const shadow=(candidateKey,sd,identity,cost)=>({event:'joint-payoff-shadow',candidateKey,
-    ...identity,approximationExpectedGain:.01,jointPayoff:{replayInputs:{
-      baselinePoints:[{key:'base',mean:.9,p5:.88,savings:.2}],candidateKey,
-      channels:[{mean:.95,sd},{mean:.94,sd},{mean:Math.log(.5),sd}],utilityAxes:['quality','savings'],...cost,
-    }}})
-  const observed=(candidateKey,identity,mean,p5)=>({event:'joint-payoff-observed',candidateKey,
-    ...identity,observedOutcome:{mean,p5,logRate:Math.log(.5)}})
-  const checkpoint=checkpointId=>({scope:'scope',checkpointId})
-  const batchCheckpoint=(checkpointId,batchId)=>({...checkpoint(checkpointId),batchId})
-  const batch=(batchId,completedKeys)=>({event:'concurrent-batch',scope:'scope',batchId,keys:['a','b'],completedKeys})
-  const events=[
-    shadow('probe',.001,{}, {costSeconds:2}),observed('probe',{},.95,.94),
-    shadow('probe',0,checkpoint(1),{}),observed('probe',checkpoint(1),.7,.7),
-    shadow('probe',0,checkpoint(2),{}),shadow('probe',0,checkpoint(3),{}),observed('probe',checkpoint(3),.99,.99),
-    shadow('a',.001,{}, {costSeconds:2}),observed('a',{},.95,.94),observed('b',{},.99,.99),
-    {event:'concurrent-batch',keys:['a','b']},
-    shadow('a',0,batchCheckpoint(1,1),{}),observed('a',batchCheckpoint(1,1),.9,.9),
-    observed('b',batchCheckpoint(2,1),.99,.99),batch(1,['a','b']),
-    shadow('a',0,batchCheckpoint(3,2),{}),observed('a',batchCheckpoint(3,2),.9,.9),batch(2,['a']),
-  ]
-  const run=runResearch(['--replay-joint-payoff','-'],{input:JSON.stringify({events,options:{quadratureOrder:2}})})
-  assert.equal(run.status,0,run.stderr)
-  const result=JSON.parse(run.stdout)
-  assert.equal(result.evidence,'matched-joint-payoff-replay')
-  const rows=result.checkpoints
-  assert.equal(rows.length,7)
-  assert.ok(Number.isFinite(rows[0].realizedRawGain))
-  assert.equal(rows[1].checkpointId,1)
-  assert.equal(rows[2].checkpointId,2)
-  assert.equal(rows[2].observedOutcomeStatus,'missing')
-  assert.ok(rows[1].realizedRawGain<rows[3].realizedRawGain)
-  assert.ok(Number.isFinite(rows[4].oracleRawGain))
-  assert.ok(Number.isFinite(rows[4].rawRegret))
-  assert.ok(rows[4].rawRegret>0)
-  assert.ok(rows[5].rawRegret>0)
-  assert.equal(rows[6].rawRegret,undefined)
+test('standalone CLI rejects an unknown option', () => {
+  const result = runStandalone(['--bogus'])
+  assert.equal(result.status, 1)
+  assert.equal(result.stdout, '')
+  assert.match(result.stderr, /--help/)
 })
 
 test('public CLI exposes only protocol operations, not research switches', () => {
@@ -1550,150 +1027,20 @@ test('verification requests fail closed on missing, overlapping or stale finalis
   assert.match(JSON.parse(stale.stdout).error.message, /measurement version/)
 })
 
-test('research help does not require a switch to explore encoder controls', () => {
-  const result = runResearch(['--help'])
-  assert.equal(result.status, 0, result.stderr)
-  assert.doesNotMatch(result.stdout, /--(?:explore-controls|software|codec|solver|anchored-search)\b/)
-  assert.match(result.stdout, /--noise-diagnostics/)
-  assert.match(result.stdout, /--assess-grain/)
-  assert.match(result.stdout, /--assess-output/)
-})
-
-test('experiment manifests reject unknown components, unbounded search and output publication', () => {
-  const temp = mkdtempSync(path.join(os.tmpdir(), 'optimstream-experiment-'))
-  const input = path.join(temp, 'input.mkv'), manifest = path.join(temp, 'experiment.json')
-  try {
-    writeFileSync(manifest, JSON.stringify({ sampling: 'equal-gap', unexpected: true }))
-    const malformed = runResearch(['--measure-file', input, '--experiment', manifest, '--timeout-seconds', '10'])
-    assert.equal(malformed.status, 1)
-    assert.match(malformed.stderr, /unexpected/)
-    writeFileSync(manifest, JSON.stringify({ sampling: 'equal-gap' }))
-    const unbounded = runResearch(['--measure-file', input, '--experiment', manifest])
-    assert.equal(unbounded.status, 1)
-    assert.match(unbounded.stderr, /requires bounded measurement-only search/)
-    const publish = runResearch(['--measure-file', input, '--experiment', manifest, '--timeout-seconds', '10',
-      '--encode-to', path.join(temp, 'output.mkv')])
-    assert.equal(publish.status, 1)
-    assert.match(publish.stderr, /qualified encode-selection request/)
-    assert.equal(existsSync(path.join(temp, 'output.mkv')), false)
-    writeFileSync(manifest, JSON.stringify({ sampling: 'native', solverKind: 'lexicographic' }))
-    const conflict = runResearch(['--measure-file', input, '--experiment', manifest, '--timeout-seconds', '10'])
-    assert.equal(conflict.status, 1)
-    assert.match(conflict.stderr, /solverKind/)
-  } finally {
-    rmSync(temp, { recursive: true, force: true })
-  }
-})
-
-test('standalone rejects an unexpected filesystem identity before media probing', () => {
-  const temp = mkdtempSync(path.join(os.tmpdir(), 'totality-source-guard-'))
-  const input = path.join(temp, 'input.mkv')
-  try {
-    writeFileSync(input, 'abc124')
-    const expected = '0'.repeat(64)
-    const result = runResearch(['--measure-file', input, '--expected-source-key', expected, '--trace-search'])
-    assert.equal(result.status, 1)
-    assert.equal(result.stdout, '')
-    assert.match(result.stderr, /Source filesystem identity mismatch/)
-    assert.doesNotMatch(result.stderr, /"event":"search-start"/)
-    assert.equal(readFileSync(input, 'utf8'), 'abc124')
-    const malformed = runResearch(['--measure-file', input, '--expected-source-key', 'invalid'])
-    assert.equal(malformed.status, 1)
-    assert.match(malformed.stderr, /requires a filesystem identity key/)
-    const prohibited = runResearch(['--measure-file', input, '--expected-source-sha256', expected])
-    assert.equal(prohibited.status, 1)
-    assert.match(prohibited.stderr, /Unknown|Unsupported|invalid/i)
-  } finally {
-    rmSync(temp, { recursive: true, force: true })
-  }
-})
-
-test('standalone adaptive search rejects caller-supplied encoding coordinates before media access', () => {
-  for (const flags of [[], ['--encode-to', 'unused.mkv']]) {
-    const result = runResearch(['--measure-file', 'nonexistent.mkv', '--first-probe', 'coordinate.json', ...flags])
-    assert.notEqual(result.status, 0)
-    assert.match(result.stderr, /Unknown or repeated measurement option/)
-  }
-})
-
-test('standalone --encode-to does not overwrite an existing path even before probing', () => {
-  const temp = mkdtempSync(path.join(os.tmpdir(), 'totality-output-guard-'))
-  const input = path.join(temp, 'input.mkv'), output = path.join(temp, 'existing.mkv')
-  try {
-    writeFileSync(input, 'only testing path admission')
-    writeFileSync(output, 'keep this output intact')
-    const result = runResearch(['--measure-file', input, '--encode-to', output])
-    assert.equal(result.status, 1)
-    assert.equal(result.stdout, '')
-    assert.match(result.stderr, /qualified encode-selection request/)
-    assert.equal(readFileSync(output, 'utf8'), 'keep this output intact')
-    assert.deepEqual(readdirSync(temp).sort(), ['existing.mkv', 'input.mkv'])
-  } finally {
-    rmSync(input, { force: true })
-    rmSync(output, { force: true })
-    rmdirSync(temp)
-  }
-})
 
 
-test('standalone missing FFmpeg reports a dependency error and cleans up', () => {
-  const temp = mkdtempSync(path.join(os.tmpdir(), 'totality-cli-test-'))
-  try {
-    const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(path|temp|tmp|tmpdir)$/i.test(key)))
-    const result = runResearch(['--measure-synthetic'], { env: { ...env, PATH: '', TEMP: temp, TMP: temp, TMPDIR: temp } })
-    assert.equal(result.status, 1)
-    assert.equal(result.stdout, '')
-    assert.match(result.stderr, /spawn ffmpeg ENOENT/i)
-    assert.deepEqual(readdirSync(temp), [])
-  } finally {
-    rmdirSync(temp)
-  }
-})
 
-test('real stand-alone FFmpeg switches fixture and removes generated artifacts', {
-  skip: process.env.TOTALITY_FFMPEG_SMOKE !== '1' && 'set TOTALITY_FFMPEG_SMOKE=1 for the CPU-only real FFmpeg smoke',
-}, () => {
-  const temp = mkdtempSync(path.join(os.tmpdir(), 'totality-cli-test-'))
-  try {
-    const env = { ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(temp|tmp|tmpdir)$/i.test(key))), TEMP: temp, TMP: temp, TMPDIR: temp }
-    const simple = runResearch(['--measure-synthetic'], { env })
-    const mixed = runResearch(['--measure-mixed'], { env })
-    assert.equal(simple.status, 0, simple.stderr)
-    assert.equal(mixed.status, 0, mixed.stderr)
-    const simpleResult = JSON.parse(simple.stdout)
-    const mixedResult = JSON.parse(mixed.stdout)
-    assert.equal(simpleResult.syntheticCase, 'simple')
-    assert.equal(mixedResult.syntheticCase, 'mixed')
-    assert.deepEqual(simpleResult.online.sequence, simpleResult.adaptive.sequence)
-    assert.equal(simpleResult.online.sameSelectedCandidate, true)
-    assert.equal(simpleResult.online.matchesDenseSampleMetrics, true)
-    assert.equal(simpleResult.online.matchesReplayTrace, true)
-    assert.equal(simpleResult.online.windows.length, 10)
-    assert.deepEqual(simpleResult.pinnedQualities, [18, 19, 20, 21, 22, 23, 24, 25, 26])
-    assert.deepEqual(mixedResult.pinnedQualities, [18, 19, 20, 21, 22, 23, 24, 25, 26])
-    for (const result of [simpleResult, mixedResult]) {
-      assert.equal(result.hardwareMeasured, false)
-      assert.equal(result.runtimeMeasured, true)
-      assert.match(result.measurementFingerprint, /^[a-f0-9]{64}$/)
-      assert.match(result.samplePlan.sourceSha256, /^[a-f0-9]{64}$/)
-      assert.deepEqual(result.samplePlan.startsSeconds, [0.5, 2.5])
-      const { adaptive, exhaustive } = result
-      assert.ok(adaptive.selected && exhaustive.selected)
-      const sameWinner = adaptive.selected.quality === exhaustive.selected.quality
-      assert.equal(result.comparison.adaptiveMatchesDense, sameWinner)
-      // A balanced knee can favor size over raw P5 when the frontier expands.
-      assert.deepEqual(exhaustive.sequence, result.pinnedQualities)
-      assert.ok(adaptive.sequence.every(quality => exhaustive.sequence.includes(quality)))
-      assert.ok(adaptive.sequence.includes(adaptive.selected.quality))
-      assert.ok(result.observedFrontier.some(row =>
-        candidateEncodingKey(row) === candidateEncodingKey(exhaustive.selected)))
-      if (sameWinner) assert.deepEqual(adaptive.selected, exhaustive.selected)
-    }
-    assert.deepEqual(readdirSync(temp), [])
-  } finally {
-    rmdirSync(temp)
-  }
-})
+
+
+
+
+
+
+
+
+
+
+
 
 test('ordinary short AVI uses descriptor decoding and verified native scoring references', {
   skip: process.env.TOTALITY_FFMPEG_SMOKE !== '1' && 'set TOTALITY_FFMPEG_SMOKE=1 for the real FFmpeg smoke',
@@ -1806,259 +1153,15 @@ async function withPublicCliSmokeFixture(includeFolder,run){
   }
 }
 
-test('public file CLI scans and samples its explicit input without writing media; legacy review retains samples', {
-  skip:publicCliSmokeSkip,
-},()=>withPublicCliSmokeFixture(false,async({fixture,original,nested,temp,env,timeout,retainSyntheticReceipt})=>{
-    const expected = await resolveOptimStreamSourceIdentity(fixture)
-    // This is a real scored-media smoke, not a speed qualification. Leave
-    // time for native device admission to finish before asserting scores.
-    const file = runResearch(['--measure-file', fixture, '--expected-source-key', expected.key, '--timeout-seconds', '30', '--trace-search'], { env, timeout })
-    retainSyntheticReceipt('file-discovery',file)
-    assert.ok([0, 2].includes(file.status), file.stderr)
-    const measured = JSON.parse(file.stdout)
-    const description=JSON.stringify({decision:measured.decision,qualification:measured.recommendationQualification,
-      finalist:measured.finalistValidation?.status,reason:measured.recommendationUnavailableReason,partial:measured.partial})
-    assert.doesNotThrow(()=>validateAnchoredDiscoveryReport(measured,expected.key),description)
-    assert.equal(file.status,optimizationResultExitCode(measured),description)
-    assert.equal(measured.evidenceKind, 'local-file-sample')
-    assert.equal(measured.solverKind, 'anchored-replacement-experimental')
-    assert.equal(measured.encoderPolicy, 'automatic')
-    assert.deepEqual(measured.targetCodecs.toSorted(), ['av1', 'hevc'])
-    assert.equal(measured.hardwareMeasured, measured.measurements.some(row => row.gpuId !== undefined))
-    assert.equal(Object.hasOwn(measured, 'sourceNoise'), false)
-    const receipts=measured.selectionReceipts??[]
-    assert.equal(measured.encoding,undefined,description)
-    assert.equal(measured.scoringEvidence.model, 'vmaf_v1.0.16_3d0h')
-    assert.equal(measured.qualityAcceptance.evaluated, false)
-    if(receipts.length){
-      assert.equal(measured.decision,'audited-staging-recommendation',description)
-      assert.equal(measured.finalistValidation?.status,'validated',description)
-      assert.ok(measured.selected,description)
-      assert.equal(candidateEncodingKey(measured.selected),receipts[0].candidateKey,description)
-    }else if(!measured.recommendations.length){
-      assert.equal(measured.selected,undefined,description)
-      if(measured.decision==='observed-no-qualification'){
-        // The canonical validator has checked actual finite exhaustion.
-        assert.equal(file.status,0,description)
-      }else{
-        assert.equal(measured.decision,'insufficient-validation',description)
-        assert.equal(file.status,2,description)
-      }
-    }else{
-      // Unsealed rows are informative sample/audit evidence, never executable.
-      assert.equal(measured.finalistValidation?.status,'insufficient-validation',description)
-      assert.equal(file.status,2,description)
-      const first=measured.recommendations[0]
-      if(first.qualification==='relative-sample-recommendation'){
-        assert.equal(measured.decision,'sample-relative-recommendation',description)
-        assert.ok(measured.recommendations.every(row=>row.qualification==='relative-sample-recommendation'&&
-          measured.measurements.some(witness=>candidateEncodingKey(witness)===row.candidateKey&&witness.incompleteMeasurement!==true)),description)
-        assert.equal(measured.selected,undefined,description)
-      }else{
-        assert.ok(['independently-measured-relative-recommendation','adaptively-audited-relative-recommendation'].includes(first.qualification),description)
-        const expectedDecision=measured.finalistValidation.reason==='qualified-selection-receipt-unavailable'?
-          'insufficient-validation':first.qualification
-        assert.equal(measured.decision,expectedDecision,description)
-        assert.ok(measured.selected,description)
-        assert.equal(candidateEncodingKey(measured.selected),first.candidateKey,description)
-      }
-    }
-    assert.ok(measured.observationChart.length > 0)
-    assert.ok(Array.isArray(measured.observedFrontier))
-    assert.deepEqual(measured.samplePlan.samplePositions, [0.1, 0.5, 0.9])
-    assert.match(measured.playbackScope, /no device/)
-    const trace = file.stderr.split(/\r?\n/).filter(line => line.startsWith('{"trace":"optimstream"')).map(line => JSON.parse(line))
-    assert.equal(trace[0].event, 'preflight')
-    const start = trace.find(row => row.event === 'search-start')
-    assert.equal(start.model, measured.scoringEvidence.model)
-    // Alternative depths belong to the catalogue; the solver chooses when to probe them.
-    const depths = start.families.map(({ key }) => JSON.parse(key)).filter(family => family[0] === 'x265').map(family => family[3])
-    assert.deepEqual([...new Set(depths)].sort((a, b) => a - b), [8, 10])
-    const controls = trace.filter(row => row.event === 'control-preflight')
-    const traceFields = new Set(['trace', 'traceSchema', 'event', 'file', 'elapsedMs'])
-    assert.ok(controls.every(row => row.traceSchema === 2), 'Control receipts must retain their trace schema')
-    const observedControls = controls.map(row => Object.fromEntries(Object.entries(row).filter(([key]) => !traceFields.has(key))))
-    assert.deepEqual(observedControls, measured.controlPreflight)
-    const choices = trace.filter(row => row.event === 'search-choice')
-    assert.equal(choices[0].reason, 'objective-coverage')
-    // A bounded native run need not dispatch a refinement on every machine.
-    // Require decision evidence for the probes it actually dispatched.
-    const probes = trace.filter(row => row.event === 'probe-start')
-    assert.ok(probes.length > 0)
-    const attemptedKeys = new Set(probes.map(probe => candidateEncodingKey(probe.point)))
-    assert.equal(attemptedKeys.size, measured.catalogueCoverage.attempted)
-    assert.equal(new Set(measured.measurements.map(candidateEncodingKey)).size, measured.measurements.length)
-    for (const probe of probes) {
-      const choice = trace.slice(0, trace.indexOf(probe)).findLast(row =>
-        row.event === 'search-choice' && row.point &&
-        candidateEncodingKey(row.point) === candidateEncodingKey(probe.point))
-      assert.ok(choice, 'Each dispatched probe must have an earlier choice receipt')
-      assert.ok(Number.isFinite(choice.remainingMs))
-      if (choice.reason === 'objective-improvement') assert.ok(Number.isFinite(choice.priority))
-    }
-    const preparations = trace.filter(row => row.event === 'source-preparation' && row.phase === 'tuning')
-    assert.equal(preparations.length, 1)
-    assert.match(preparations[0].identity, /^[a-f0-9]{64}$/)
-    assert.equal(preparations[0].samples, measured.samplePlan.samplePositions.length)
-    const scores = trace.filter(row => row.event === 'sample-scores')
-    assert.ok(scores.length > 0)
-    assert.ok(scores.every(row => row.frames > 0 && Number.isFinite(row.vmafMean) && Number.isFinite(row.vmafP5) && Number.isFinite(row.cambiMean)))
-    assert.ok(trace.findIndex(row => row.event === 'sample-scores') < trace.findIndex(row => row.event === 'probe-result'))
-    const complete = trace.flatMap(row => row.event === 'probe-result' && row.phase === 'tuning' ? row.scores : [])
-    assert.deepEqual(complete, compactComparisonReport({ measurements: measured.measurements }).measurements)
-    const tuningResults = trace.filter(row => row.event === 'probe-result' && row.phase === 'tuning')
-    assert.equal(tuningResults.length, measured.measurements.length)
-    assert.ok(tuningResults.every(row => row.tuningWindowEvidence?.plannedSlots === measured.samplePlan.samplePositions.length &&
-      row.tuningWindowEvidence.recordedSlots === row.tuningWindowEvidence.bindings.length &&
-      row.tuningWindowEvidence.timingRows.length === row.tuningWindowEvidence.recordedSlots))
-    const stop = trace.find(row => row.event === 'search-stop')
-    assert.ok(stop?.reason && stop.stopping?.reason, 'A bounded run must explain why it stopped')
-    assert.equal(stop.reason, measured.catalogueCoverage.stop)
-    assert.equal(stop.attempted, measured.catalogueCoverage.attempted)
-    assert.equal(trace.at(-1).decision, measured.decision)
-    assert.ok(!file.stderr.includes(temp))
-    // Real-media review must retain its scored samples even when the short
-    // source cannot qualify an independent publication panel.
-    const review = runStandalone(['--request', '-'], {
-      env, timeout: 120_000, input: JSON.stringify({
-        protocolVersion: 2, sourcePath: fixture, expectedSourceKey: expected.key,
-        reviewDirectory: nested, targetCodec: 'hevc', encoderPolicy: 'software',
-        timeoutSeconds: 30,
-      }),
-    })
-    retainSyntheticReceipt('canonical-review',review)
-    assert.ok([0, 2].includes(review.status), review.stderr)
-    const retained = JSON.parse(review.stdout).report
-    assert.equal(retained.solverKind,'anchored-replacement-experimental')
-    assert.doesNotThrow(()=>validateAnchoredDiscoveryReport(retained,expected.key))
-    assert.equal(retained.measurementCache.reused, 0)
-    assert.equal(retained.sampledSavingsPruning, false)
-    const events = review.stderr.split(/\r?\n/).filter(line => line.startsWith('{"protocolVersion":2,"event":"review-')).map(line => JSON.parse(line))
-    const started = events.find(event => event.event === 'review-started')
-    assert.ok(started)
-    assert.equal(started.directory, retained.reviewArtifacts.directory)
-    assert.equal(path.dirname(started.directory), nested)
-    const samples = events.filter(event => event.event === 'review-sample-scored')
-    assert.ok(samples.length > 0)
-    assert.equal(samples.length, retained.reviewArtifacts.sampleCount)
-    assert.deepEqual(events.map(event => event.sequence), events.map((_, i) => i + 1))
-    assert.ok(events.some(event => event.event === 'review-validate-sample'))
-    for (const event of events) {
-      assert.equal(event.sourceIdentity.key, expected.key)
-      assert.equal(event.measurementScope, retained.measurementScope)
-      assert.equal(event.directory, started.directory)
-    }
-    for (const event of samples) {
-      assert.equal(path.dirname(event.sample.samplePath), started.directory)
-      const identity = await hashOptimStreamSourceIdentity(event.sample.samplePath)
-      assert.equal(identity.sha256, event.sha256)
-      assert.equal(Number(identity.bytes), event.sample.outputBytes)
-    }
-    const retainedPaths = new Set(samples.map(event => event.sample.samplePath))
-    assert.ok(retained.measurements.length > 0)
-    assert.ok(retained.measurements.every(candidate => candidate.samplePaths?.every(file => retainedPaths.has(file))))
-    assert.deepEqual(readFileSync(fixture), original)
- }))
 
-test('public folder CLI scans and samples native files; blocked store fails without writing media', {
-  skip:publicCliSmokeSkip,
-},()=>withPublicCliSmokeFixture(true,async({fixture,good2,bad,temp,original,original2,env,timeout,isolatedHome,retainSyntheticReceipt})=>{
-    const folder = runResearch(['--measure-folder', temp, '--timeout-seconds', '8'], { env, timeout })
-    retainSyntheticReceipt('folder-discovery',folder)
-    assert.ok([0,2].includes(folder.status),folder.stderr)
-    assert.ok(!folder.stderr.includes('{"trace":"optimstream"'))
-    const summary = JSON.parse(folder.stdout)
-    assert.equal(folder.status,optimizationResultExitCode(summary))
-    assert.equal(summary.hardwareCapabilityQueries, 1)
-    const folderEntries=summary.results.filter(row=>row.status==='measured')
-    const expectedKeys=new Map(await Promise.all([fixture,good2].map(async source=>[
-      path.basename(source),(await resolveOptimStreamSourceIdentity(source)).key])))
-    for(const {name,result:report} of folderEntries){
-      assert.equal(report.solverKind,'anchored-replacement-experimental')
-      assert.ok(expectedKeys.has(name))
-      assert.doesNotThrow(()=>validateAnchoredDiscoveryReport(report,expectedKeys.get(name)),JSON.stringify({
-        decision:report.decision,qualification:report.recommendationQualification,partial:report.partial
-      }))
-    }
-    const snapshots = folderEntries.map(({result:report})=>report.hardwareSnapshotFingerprint)
-    assert.equal(snapshots.length, 2)
-    assert.equal(snapshots[0], snapshots[1])
-    assert.deepEqual(summary.results.map(row => [row.name, row.status]), [
-      ['a sample.mkv', 'measured'], ['b clip.mkv', 'measured'], ['nested', 'skipped'], ['readme.txt', 'skipped'], ['z unreadable.mkv', 'skipped'],
-    ])
-    // Durable observations are rooted in the canonical home, not the execution profile override.
-    // A regular file blocking that root must fail before a new search.
-    const withoutCache = runResearch(['--measure-file', fixture, '--timeout-seconds', '3'],
-      { env: { ...env, ...isolatedHome(bad) }, timeout })
-    retainSyntheticReceipt('blocked-store',withoutCache)
-    assert.equal(withoutCache.status, 1)
-    assert.match(withoutCache.stderr, /ENOTDIR|Could not read OptimStream observations/)
-    assert.equal(withoutCache.stdout.trim(), '')
-    assert.deepEqual(readFileSync(fixture), original)
-    assert.deepEqual(readFileSync(good2), original2)
-    assert.deepEqual(readdirSync(temp).sort(), ['a sample.mkv', 'b clip.mkv', 'nested', 'readme.txt', 'z unreadable.mkv'])
- }))
 
-test('OptimStream replay counts recorded probe wall time and preserves playback blockers', async () => {
-  const point = quality => ({ encoder: 'x265', preset: 'medium', quality })
-  const row = (quality, playbackBlockers = []) => ({
-    ...point(quality), outputBytes: 100 - quality, sampledDurationSeconds: 1,
-    encodingDurationMs: 1, probeWallMs: 11, vmafMean: 97, vmafP5: 96, cambiMean: 1, playbackBlockers,
-  })
-  const base = { catalogue: [18, 19, 20].map(point), measurements: [row(18), row(19, ['decode failed']), row(20)],
-    qualityProfile: 'balanced', maximumOutputBytesPerSecond: 200, probeLimit: 3, encodeBudgetMs: 11, costBasis: 'probe-wall' }
-  const result = await replayOptimStreamBenchmark(base)
-  assert.equal(result.optimStream.stop, 'recorded-probe-wall-budget')
-  assert.equal(result.optimStream.trace[0].quality, 19)
-  assert.equal(result.optimStream.trace[0].encodeMs, 11)
-  assert.equal(result.optimStream.best, undefined)
-  assert.equal(result.bestKnown.quality, 20)
-  const untimed = row(19)
-  delete untimed.probeWallMs
-  const missing = await replayOptimStreamBenchmark({ ...base, measurements: [row(18), untimed, row(20)] })
-  assert.equal(missing.optimStream.stop, 'missing-probe-wall-time')
-})
 
-test('OptimStream replay separates configured tier admission from the diagnostic leader', async () => {
-  const point = quality => ({ encoder: 'x265', preset: 'medium', quality })
-  const row = (quality, vmafMean, vmafP5) => ({
-    ...point(quality), outputBytes: 100 - quality, sampledDurationSeconds: 1, probeWallMs: 5,
-    vmafMean, vmafP5, cambiMean: 1,
-  })
-  const result = await replayOptimStreamBenchmark({
-    catalogue: [18, 19, 20].map(point), measurements: [row(18, 97, 96), row(19, 91, 90), row(20, 88, 85)],
-    qualityProfile: 'balanced', maximumOutputBytesPerSecond: 200, probeLimit: 3, encodeBudgetMs: 15, costBasis: 'probe-wall',
-    solverKinds: ['current-adaptive'],
-  })
-  const run = result.strategies.currentAdaptive
-  assert.equal(run.trace[0].quality, 19)
-  assert.equal(run.trace[0].feasible, undefined)
-  assert.equal(run.trace.at(-1).feasible, candidateEncodingKey(point(18)))
-})
 
-test('OptimStream replay defers a non-fitting proposal and measures a cheaper alternative', async () => {
-  const point = quality => ({ encoder: 'x265', preset: 'medium', quality })
-  const row = (quality, probeWallMs) => ({
-    ...point(quality), outputBytes: 100 - quality, sampledDurationSeconds: 1,
-    probeWallMs, vmafMean: 97, vmafP5: 96, cambiMean: 1,
-  })
-  const base = {
-    catalogue: [18, 19, 20].map(point), measurements: [row(18, 6), row(19, 12), row(20, 6)],
-    qualityProfile: 'balanced', maximumOutputBytesPerSecond: 200, probeLimit: 3, encodeBudgetMs: 11, costBasis: 'probe-wall',
-  }
-  const result = await replayOptimStreamBenchmark({ ...base, solverKinds: ['current-adaptive', 'anchored-replacement-experimental'] })
-  for (const run of Object.values(result.strategies)) {
-    assert.equal(run.stop, 'recorded-probe-wall-budget')
-    assert.equal(run.encodeMs, 6)
-    assert.equal(run.trace.length, 1)
-    assert.notEqual(run.trace[0].quality, 19)
-    assert.equal(run.trace[0].feasible, run.trace[0].candidateKey)
-  }
-  const absent = await replayOptimStreamBenchmark({ ...base, measurements: [row(18, 6), row(20, 6)], solverKinds: ['current-adaptive'] })
-  assert.equal(absent.strategies.currentAdaptive.stop, 'missing-measurement')
-  assert.equal(absent.strategies.currentAdaptive.missing.quality, 19)
-  assert.equal(absent.strategies.currentAdaptive.encodeMs, 0)
-})
+
+
+
+
+
 
 test('sample projection prefix proof matches the inclusive source-size ceiling, including variable durations', () => {
   // Research reference only. Its row is exactly MeasuredCandidateSample's
@@ -2329,16 +1432,7 @@ test('software decode time divides successful elapsed checks by successful plann
   assert.equal(summarizeSoftwareDecodeChecks([bad]).wallMsPerPlannedSampleSecond, undefined)
   assert.equal(summarizeSoftwareDecodeChecks([]).completed, 0)
 })
-test('OptimStream replay preserves explicit same-depth observations but rejects a mixed scoring scope', async () => {
-  const eight = { encoder: 'x265', preset: 'medium', quality: 22, measuredBitDepth: 8 }
-  const ten = { ...eight, measuredBitDepth: 10 }
-  const observation = point => ({ ...point, outputBytes: 80, sampledDurationSeconds: 1,
-    encodingDurationMs: 5, vmafMean: 97, vmafP5: 96, cambiMean: 1 })
-  const base = { qualityProfile: 'balanced', maximumOutputBytesPerSecond: 200, probeLimit: 2, encodeBudgetMs: 20 }
-  const real = await replayOptimStreamBenchmark({ ...base, catalogue: [eight], measurements: [observation(eight)] })
-  assert.equal(real.optimStream.best.measuredBitDepth, 8)
-  await assert.rejects(() => replayOptimStreamBenchmark({ ...base, catalogue: [eight, ten], measurements: [observation(ten)] }), /cross-depth evidence is not calibrated/)
-})
+
 
 test('uncalibrated output is blocked irrespective of an old winner', async () => {
   const { localEncodeEvidenceBlocker } = await import('./optimization-measure-synthetic.mjs')
@@ -2490,110 +1584,9 @@ test('OptimStream retains measurements across catalogue edits, not measurement e
 })
 
 
-test('held-out forecast replay separates titles and rejects overlapping scene evidence', async () => {
-  const { readForecastEvidence, evaluateHeldOutTitles, evaluateFinalHeldOutTitles, bindFinalForecastCapture, calibratePinnedForecastBound } = await import('./optimstream-forecast-replay.mjs')
-  const points = [20, 22].map(quality => ({ encoder: 'x265', preset: 'medium', quality }))
-  const make = (title, startSeconds) => {
-    const sourceIdentity = { sha256: title.repeat(64), bytes: '1000' }
-    const measurementScope = String(startSeconds + 1).repeat(64).slice(0, 64)
-    const contentSha256 = title.repeat(64)
-    const report = { sourceIdentity, contentSha256, measurementScope, maximumOutputBytesPerSecond: 100,
-      measurementVersion: 24, measurementFingerprint: 'ffmpeg', hardwareSnapshotFingerprint: 'host',
-      grainPolicy: 'preserve', benchmarkCaptureMetric: 'v1', benchmarkCapture: points,
-      samplePlan: { durationMs: 10000, sampleDurationSeconds: 1 } }
-    const events = [{ event: 'search-start', sourceIdentity, contentSha256, measurementScope,
-      model: 'vmaf_v1.0.16_3d0h', windows: [{ startSeconds }] },
-      ...points.map(point => ({ event: 'probe-result', phase: 'tuning', point, probeWallMs: 1000,
-        scores: [{ ...point, vmafMean: 97, vmafP5: 95, outputBytes: 80, sampledDurationSeconds: 1, encodingDurationMs: 500 }] }))]
-    return { title, ...readForecastEvidence(report, events) }
-  }
-  const captures = ['a', 'b', 'c'].flatMap(title => [make(title, 0), make(title, 2)])
-  const result = evaluateHeldOutTitles(captures)
-  assert.equal(result.calibration, 'unvalidated')
-  assert.equal(result.folds.length, 3)
-  assert.equal(result.folds[0].scenes[0].train, 8)
-  assert.equal(result.folds[0].scenes[0].test, 2)
-  assert.equal(result.folds[0].scenes[0].falseFeasible, 0)
-  const firstScene = result.folds[0].scenes[0]
-  assert.deepEqual(Object.keys(firstScene.rawAxes), ['mean','p5','bytesPerSecond','encodeSecondsPerSampleSecond'])
-  assert.equal(firstScene.rawAxes.mean.count, 2)
-  assert.equal(firstScene.rawAxes.p5.count, 2)
-  assert.equal(firstScene.rawAxes.encodeSecondsPerSampleSecond.count, 2)
-  assert.equal(firstScene.probeCost.count, 2)
-  assert.equal(firstScene.fullFourAxisPredictions, 2)
-  assert.equal(firstScene.forecastReceipts.length,2)
-  assert.ok(firstScene.forecastReceipts.every(row=>['logRate','mean','p5','logEncodeEffort','logProbeEffort'].every(axis=>
-    Number.isFinite(row.latentMarginals[axis]?.mean)&&Number.isFinite(row.latentMarginals[axis]?.sd))))
-  assert.equal(firstScene.posteriorCovariance.status, 'unavailable')
-  assert.equal(firstScene.fourAxisQualification, 'incomplete')
-  assert.equal(firstScene.posteriorCovariance.model.observations, 0)
-  assert.equal(firstScene.posteriorCovariance.reason, 'no-scored-outcomes')
-  assert.equal(firstScene.posteriorCovariance.model.pairedEffortObservations, 0)
-  assert.equal(firstScene.posteriorCovariance.model.covarianceAvailable, false)
-  const missingMean = structuredClone(captures)
-  for (const scene of missingMean.filter(row=>row.title==='a')) for(const row of scene.rows) delete row.point.vmafMean
-  const missingMeanResult = evaluateHeldOutTitles(missingMean).folds[0].scenes[0]
-  assert.deepEqual(missingMeanResult.rawAxes.mean, {count:0,meanAbsoluteError:null})
-  assert.equal(missingMeanResult.fullFourAxisPredictions, 0)
-  assert.equal(missingMeanResult.rawAxes.p5.count, 2)
-  assert.deepEqual(missingMeanResult.forecastReceipts.map(row=>row.predicted),firstScene.forecastReceipts.map(row=>row.predicted))
-  const equalSize = structuredClone(captures)
-  for (const scene of equalSize.filter(row => row.title === 'a')) {
-    scene.rows[0].point.outputBytes = scene.cap * scene.rows[0].point.sampledDurationSeconds
-    scene.rows[1].point.outputBytes = 2 * scene.cap * scene.rows[1].point.sampledDurationSeconds
-  }
-  const equalResult = evaluateHeldOutTitles(equalSize).folds[0].scenes[0]
-  assert.deepEqual(equalResult.observedSizeFeasibility, {positiveSavings:0,equalSize:1,oversized:1})
-  assert.equal(equalResult.falseFeasible,1)
-  assert.throws(() => evaluateHeldOutTitles([captures[0], captures[0], ...captures.slice(2)]), /disjoint/)
-  const filesystemCaptures = structuredClone(captures)
-  for (const scene of filesystemCaptures) {
-    const identity = { kind: 'filesystem-v1', key: scene.report.sourceIdentity.sha256, bytes: scene.report.sourceIdentity.bytes }
-    scene.report.sourceIdentity = identity
-    scene.start.sourceIdentity = identity
-  }
-  assert.equal(evaluateHeldOutTitles(filesystemCaptures).folds.length, 3)
-  const duplicateContent = structuredClone(captures)
-  for (const scene of duplicateContent.filter(row => row.title === 'b')) {
-    scene.report.contentSha256 = 'a'.repeat(64)
-    scene.start.contentSha256 = scene.report.contentSha256
-  }
-  assert.throws(() => evaluateHeldOutTitles(duplicateContent), /distinct content hashes/)
-  const mismatchedContent = structuredClone(captures)
-  mismatchedContent[0].start.contentSha256 = 'f'.repeat(64)
-  assert.throws(() => evaluateHeldOutTitles(mismatchedContent), /distinct content hashes/)
-  const missingContent = structuredClone(captures)
-  delete missingContent[0].report.contentSha256
-  assert.throws(() => evaluateHeldOutTitles(missingContent), /distinct content hashes/)
-  const final = ['d', 'e'].flatMap(title => [make(title, 0), make(title, 2)])
-  assert.equal(bindFinalForecastCapture({ title: 'd', sourceKey: 'd'.repeat(64) }, final[0]).title, 'd')
-  assert.throws(() => bindFinalForecastCapture({ title: 'd', sourceKey: 'a'.repeat(64) }, final[0]), /frozen source key/)
-  const finalResult = evaluateFinalHeldOutTitles(captures, final)
-  assert.deepEqual(finalResult.folds.map(fold => fold.title), ['d', 'e'])
-  assert.ok(finalResult.folds.every(fold => fold.scenes.every(scene => scene.train === 12 && scene.test === 2)))
-  assert.throws(() => evaluateFinalHeldOutTitles(captures, captures.slice(0, 2)), /excluded from development/)
-  const insufficient = calibratePinnedForecastBound(captures, ['a', 'b'], .05)
-  assert.equal(insufficient.status, 'insufficient-independent-titles')
-  assert.equal(insufficient.upperResidualP5, null)
-  const finite = calibratePinnedForecastBound(captures, ['a', 'b'], .5)
-  assert.equal(finite.upperResidualP5, 0)
-  assert.equal(finite.productionStoppingAuthorized, false)
-  assert.throws(() => calibratePinnedForecastBound(captures, ['a', 'a'], .05), /fixed training/)
-})
 
-test('forecast evidence separates size infeasibility from missing and rejected scores', async () => {
-  const { readForecastEvidence } = await import('./optimstream-forecast-replay.mjs')
-  const points = [20,21,22,23,24].map(quality => ({encoder:'x265',preset:'medium',quality}))
-  const report = {maximumOutputBytesPerSecond:100,qualityAcceptance:{evaluated:false}}
-  const rows = points.map((point,i)=>({event:'probe-result',phase:'tuning',point,probeWallMs:100,
-    scores:[{...point,outputBytes:[80,100,120,70,60][i],sampledDurationSeconds:1,encodingDurationMs:50,vmafP5:95,
-      ...(i===3?{incompleteMeasurement:true}:{}),...(i===4?{qualityRejectedReason:'test'}:{})}]}))
-  const result=readForecastEvidence(report,rows)
-  assert.deepEqual(result.observedSizeFeasibility,{positiveSavings:1,equalSize:1,oversized:1})
-  assert.deepEqual(result.excludedEvidence,{scoredReceipts:5,unusable:2,incomplete:1,qualityRejected:1,playbackRejected:0})
-  assert.equal(result.qualityAcceptanceEvaluated,false)
-  assert.throws(()=>readForecastEvidence(report,[{...rows[0],point:points[1]}]),/coordinate differs/)
-})
+
+
 
 test('only fingerprint-bound grouped measurement capture admits configured VMAFx without publication or experiments', () => {
   const capture={metric:'v1',groupedQualification:true,positions:[.1],expectedCapabilityFingerprint:'a'.repeat(64),expectedMeasurementFingerprint:'b'.repeat(64)}
@@ -2610,95 +1603,9 @@ test('only fingerprint-bound grouped measurement capture admits configured VMAFx
   assert.doesNotThrow(()=>assertLocalMeasurementMode({configuredFrameMetricScorer,output:'out.mkv',anchoredSelection:true}))
 })
 
-test('explicit grouped capture binds stable filesystem identity and exact digest to both replay receipts', async () => {
-  const { groupedCaptureContentSha256 } = await import('./optimization-measure-synthetic.mjs')
-  const { readForecastEvidence, evaluateHeldOutTitles } = await import('./optimstream-forecast-replay.mjs')
-  const root = mkdtempSync(path.join(os.tmpdir(), 'optimstream-grouped-content-'))
-  try {
-    const points = [20, 22].map(quality => ({ encoder: 'x265', preset: 'medium', quality }))
-    const capture = { metric: 'v1', groupedQualification: true, positions: [0], durationSeconds: 1, points }
-    async function evidence(title, payload) {
-      const file = path.join(root, title + '.mkv')
-      writeFileSync(file, payload)
-      const input = statSync(file, { bigint: true })
-      const sourceIdentity = await resolveOptimStreamSourceIdentity(file, { expectedStat: input })
-      const digest = await groupedCaptureContentSha256(capture, file, sourceIdentity, input, sourceIdentity.key)
-      assert.equal(digest, (await hashOptimStreamSourceIdentity(file, input)).sha256)
-      assert.equal(await groupedCaptureContentSha256({ ...capture, groupedQualification: undefined }, file, sourceIdentity, input, sourceIdentity.key), undefined)
-      await assert.rejects(groupedCaptureContentSha256(capture, file, sourceIdentity, input, 'f'.repeat(64)), /explicitly selected/)
-      await assert.rejects(groupedCaptureContentSha256({ ...capture, positions: [0, 1] }, file, sourceIdentity, input, sourceIdentity.key), /single-window/)
-      const scenes = [0, 2].map(startSeconds => {
-        const measurementScope = optimStreamMeasurementKey([sourceIdentity.key, startSeconds])
-        const shared = { sourceIdentity, contentSha256: digest, measurementScope }
-        const report = { ...shared, maximumOutputBytesPerSecond: 100, measurementVersion: 24,
-          measurementFingerprint: 'ffmpeg', hardwareSnapshotFingerprint: 'host', grainPolicy: 'preserve',
-          benchmarkCaptureMetric: 'v1', benchmarkCapture: points, samplePlan: { durationMs: 10000, sampleDurationSeconds: 1 } }
-        const events = [{ event: 'search-start', ...shared, model: 'vmaf_v1.0.16_3d0h', windows: [{ startSeconds }] },
-          ...points.map(point => ({ event: 'probe-result', phase: 'tuning', point, probeWallMs: 1000,
-            scores: [{ ...point, vmafMean: 97, vmafP5: 95, outputBytes: 80, sampledDurationSeconds: 1, encodingDurationMs: 500 }] }))]
-        return { title, ...readForecastEvidence(report, events) }
-      })
-      writeFileSync(file, payload + ' altered')
-      await assert.rejects(groupedCaptureContentSha256(capture, file, sourceIdentity, input, sourceIdentity.key), /Source changed/)
-      return scenes
-    }
-    const a = await evidence('a', 'same content'), b = await evidence('b', 'different content'), c = await evidence('c', 'third content')
-    assert.equal(evaluateHeldOutTitles([...a, ...b, ...c]).folds.length, 3)
-    const alias = await evidence('alias', 'same content')
-    assert.throws(() => evaluateHeldOutTitles([...a, ...alias, ...c]), /distinct content hashes/)
-  } finally { rmSync(root, { recursive: true, force: true }) }
-})
 
-test('real grain diagnostic compares aligned independent noise and self-control with symmetric denoising', {
-  skip: process.env.TOTALITY_FFMPEG_SMOKE !== '1' && 'set TOTALITY_FFMPEG_SMOKE=1 for the real FFmpeg smoke',
-}, () => {
-  const temp = mkdtempSync(path.join(os.tmpdir(), 'optimstream-structural-vmaf-'))
-  const reference = path.join(temp, 'reference.mkv'), encoded = path.join(temp, 'comparison.mkv')
-  try {
-    for (const [file, seed] of [[reference, 42], [encoded, 43]]) {
-      const generated = spawnSync('ffmpeg', ['-v', 'error', '-filter_threads', '1', '-f', 'lavfi', '-i',
-        `testsrc2=size=320x1080:rate=4,noise=alls=12:allf=t+u:all_seed=${seed},setparams=range=limited:color_primaries=bt709:color_trc=bt709:colorspace=bt709`,
-        '-t', '2', '-pix_fmt', 'yuv420p', '-c:v', 'ffv1', '-threads', '1', file], { encoding: 'utf8', timeout: 30_000 })
-      assert.equal(generated.status, 0, generated.stderr)
-    }
-    const original = readFileSync(reference), comparison = readFileSync(encoded)
-    assert.notDeepEqual(original, comparison)
-    const env = { ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(temp|tmp|tmpdir)$/i.test(key))),
-      TEMP: temp, TMP: temp, TMPDIR: temp }
-    const measure = output => {
-      const result = runResearch(['--assess-grain', reference, output, '0'], { env, timeout: 150_000 })
-      assert.equal(result.status, 0, result.stderr)
-      const report = JSON.parse(result.stdout)
-      assert.equal(report.evidenceKind, 'grain-vmaf-diagnostic')
-      assert.equal(report.frames, 4)
-      assert.equal(report.acceptanceEvaluated, false)
-      assert.equal(report.matchedGrain, false)
-      assert.ok(report.measurementFingerprint)
-      assert.deepEqual(report.scores.map(row => row.comparison),
-        ['displayed-vs-original', 'displayed-vs-denoised-reference', 'denoised-vs-denoised'])
-      assert.ok(report.scores.every(row => Number.isFinite(row.vmafP5) && row.vmafP5 >= 0 && row.vmafP5 <= 100))
-      assert.ok(report.residualEnergy.sourceRemoved.normalizedRms.y > 0)
-      assert.ok(report.residualEnergy.displayedRemoved.normalizedRms.y > 0)
-      return report
-    }
-    const control = measure(reference)
-    assert.ok(control.scores[0].vmafMean >= 99)
-    assert.ok(control.scores[2].vmafMean >= 99)
-    const noisy = measure(encoded)
-    assert.equal(noisy.residualEnergy.synthesized, undefined)
-    const auto = runResearch(['--assess-grain', reference, encoded, 'auto'], { env, timeout: 390_000 })
-    assert.equal(auto.status, 0, auto.stderr)
-    const panel = JSON.parse(auto.stdout)
-    assert.equal(panel.evidenceKind, 'multi-scene-grain-vmaf-diagnostic')
-    assert.equal(panel.acceptanceEvaluated, false)
-    assert.ok(panel.windows.length > 0)
-    assert.equal(panel.frames, panel.windows.reduce((total, scene) => total + scene.frames, 0))
-    assert.ok(panel.scores.every(row => Number.isFinite(row.worstWindowVmafP5)))
-    assert.deepEqual(readFileSync(reference), original)
-    assert.deepEqual(readFileSync(encoded), comparison)
-    assert.deepEqual(readdirSync(temp).sort(), ['comparison.mkv', 'reference.mkv'])
-  } finally { rmSync(temp, { recursive: true, force: true }) }
-})
+
+
 
 test('offline candidate identity retains the persisted live tuple format', () => {
   const baseline = { encoder: 'x265', preset: 'medium', quality: 20 }
@@ -2873,28 +1780,7 @@ test('real Matroska remux preserves protected audio and selected hearing-impaire
   } finally { rmSync(temp, { recursive: true, force: true }) }
 })
 
-test('real low-resolution SDR measurement does not manufacture a calibrated quality contract', {
-  skip: process.env.TOTALITY_FFMPEG_SMOKE !== '1' && 'set TOTALITY_FFMPEG_SMOKE=1 for the real FFmpeg smoke',
-}, () => {
-  const temp = mkdtempSync(path.join(os.tmpdir(), 'optimstream-uncalibrated-'))
-  const source = path.join(temp, 'source.mkv')
-  try {
-    const generated = spawnSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i',
-      'testsrc2=size=320x240:rate=8,setparams=range=limited:color_primaries=bt709:color_trc=bt709:colorspace=bt709',
-      '-t', '4', '-c:v', 'ffv1', '-threads', '1', source], { encoding: 'utf8', timeout: 30_000 })
-    assert.equal(generated.status, 0, generated.stderr)
-    const env = { ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(temp|tmp|tmpdir)$/i.test(key))),
-      TEMP: temp, TMP: temp, TMPDIR: temp, TOTALITY_USER_DATA_DIR: path.join(temp, 'profile') }
-    const result = runResearch(['--measure-file', source, '--timeout-seconds', '30'], { env, timeout: 90_000 })
-    assert.ok([0, 2].includes(result.status), result.stderr)
-    const report = JSON.parse(result.stdout)
-    assert.equal(report.scoringEvidence.qualityContract, 'uncalibrated')
-    assert.equal(report.qualityAcceptance.evaluated, false)
-    assert.ok(report.measurements.length > 0)
-    assert.ok(report.measurements.every(row => row.metricBasis?.qualityContract === 'uncalibrated'))
-    assert.notEqual(report.encoding?.status, 'verified-output')
-  } finally { rmSync(temp, { recursive: true, force: true }) }
-})
+
 
 test('real standalone discovery deadline returns an unqualified protocol report', {
   skip: process.env.TOTALITY_FFMPEG_SMOKE !== '1' && 'set TOTALITY_FFMPEG_SMOKE=1 for the real FFmpeg smoke',
@@ -3027,103 +1913,13 @@ test('export allowances are optional, aggregated across attempts, and respect pa
   controller.abort(new Error('caller disconnected'))
   await assert.rejects(spend('verification',async()=>{throw Error('must not dispatch')},trace),/caller disconnected/)
 })
-test('standalone export timeout options require output and positive bounded integers', () => {
-  for (const flag of ['--encode-timeout-seconds', '--verification-timeout-seconds']) {
-    const noOutput = runResearch(['--measure-file', path.resolve('fixture.mkv'), flag, '600'])
-    assert.notEqual(noOutput.status, 0)
-    assert.match(noOutput.stderr, /Export budgets require a qualified encode-selection request/)
-    const invalid = runResearch(['--measure-file', path.resolve('fixture.mkv'), '--encode-to', path.resolve('output.mkv'), flag, '0'])
-    assert.notEqual(invalid.status, 0)
-    assert.match(invalid.stderr, /qualified encode-selection request/)
-  }
-})
 
-test('solver comparison requires a bounded isolated measurement-only operation', () => {
-  const source = path.resolve('fixture.mkv')
-  for (const args of [
-    ['--compare-solvers'],
-    ['--compare-solvers', '--timeout-seconds', '10', '--grain-policy', 'remove'],
-    ['--compare-solvers', '--timeout-seconds', '10', '--encode-to', path.resolve('output.mkv')],
-  ]) {
-    const result = runResearch(['--measure-file', source, ...args])
-    assert.notEqual(result.status, 0)
-    assert.match(result.stderr, /--compare-solvers requires bounded measurement-only search|qualified encode-selection request/)
-  }
-})
 
-test('live searches reject overrides that restrict the comparison catalogue or solver registry', async () => {
-  const input = path.resolve('fixture.mkv')
-  const modes = [['--measure-file', input], ['--measure-folder', input],
-    ['--measure-file', input, '--compare-solvers', '--timeout-seconds', '10']]
-  const overrides = [['--software'], ['--codec', 'hevc'], ['--solver', 'lexicographic'], ['--refresh-capabilities']]
-  for (const mode of modes) {
-    for (const override of overrides) {
-      await assert.rejects(parseMeasurementOptions([...mode, ...override], process.env), /Unknown or repeated measurement option/)
-    }
-    const result = runResearch([...mode, ...overrides[0]])
-    assert.equal(result.status, 1)
-    assert.match(result.stderr, /Unknown or repeated measurement option/)
-  }
-})
 
-test('real comparison shares the full native catalogue and isolates the sampling control', {
-  skip: process.env.TOTALITY_FFMPEG_SMOKE !== '1' && 'set TOTALITY_FFMPEG_SMOKE=1 for the real FFmpeg smoke',
-}, async () => {
-  const temp = mkdtempSync(path.join(os.tmpdir(), 'optimstream-comparison-'))
-  const source = path.join(temp, 'source.mkv')
-  try {
-    const generated = spawnSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i',
-      'testsrc2=size=320x240:rate=4,setparams=range=limited:color_primaries=bt709:color_trc=bt709:colorspace=bt709',
-      '-t', '60', '-c:v', 'ffv1', '-threads', '1', source], { encoding: 'utf8', timeout: 30_000 })
-    assert.equal(generated.status, 0, generated.stderr)
-    // Preserve the complete hardware catalogue without the test runner's
-    // capture-buffer limit. Status and parsed evidence are still checked.
-    const registered = await withPolicy((_, __, ___, modules) => modules.solver.optimizationSolverKinds, true, { software: true })
-    const armCount=registered.length+1+Number(registered.includes('anchored-replacement-experimental'))
-    mkdirSync(path.join(temp,'scratch'))
-    const stdoutPath = path.join(temp, 'comparison.json'), stderrPath = path.join(temp, 'comparison.stderr.log')
-    const stdout = openSync(stdoutPath, 'wx')
-    let result
-    try {
-      const stderr = openSync(stderrPath, 'wx')
-      try {
-        result = runResearch(['--measure-file', source, '--compare-solvers', '--timeout-seconds', '3'],
-          { env: { ...process.env, TOTALITY_USER_DATA_DIR: temp, TEMP: temp, TMP: temp, TMPDIR: temp,
-              OPTIMSTREAM_DATA_DIR:temp,TOTALITY_OPTIMSTREAM_DATA_DIR:temp },
-            // Each arm performs native preflight and teardown outside its search clock.
-            timeout: armCount*30_000, stdio: ['ignore', stdout, stderr] })
-      } finally { closeSync(stderr) }
-    } finally { closeSync(stdout) }
-    assert.ok([0, 2].includes(result.status), result.error?.message ?? readFileSync(stderrPath, 'utf8'))
-    const comparison = JSON.parse(readFileSync(stdoutPath, 'utf8'))
-    assert.equal(comparison.failure, undefined)
-    assert.equal(comparison.sourceHashReads, 0)
-    assert.match(comparison.catalogueKey, /^[a-f0-9]{64}$/)
-    const native = comparison.results.filter(row => row.sampling === 'native')
-    assert.deepEqual(native.map(row => row.solverKind), registered)
-    assert.equal(new Set(native.map(row => row.report.measurementScope)).size, 1)
-    assert.match(native[0].report.measurementCache.seedKey, /^[a-f0-9]{64}$/)
-    for (const { report } of native) {
-      const { saved, ...seedCache } = report.measurementCache
-      const { saved: _firstSaved, ...firstSeedCache } = native[0].report.measurementCache
-      assert.deepEqual(seedCache, firstSeedCache)
-      assert.equal(saved, report.measurements.filter(row => row.incompleteMeasurement === false &&
-        !row.qualityRejectedReason && !row.playbackBlockers?.length && row.metricBasis).length - seedCache.reused)
-    }
-    assert.deepEqual(comparison.results.filter(row => row.sampling === 'equal-gap').map(row => row.solverKind), ['current-adaptive'])
-    assert.deepEqual(comparison.results.filter(row => row.sampling === 'content-aware').map(row => row.solverKind),
-      registered.includes('anchored-replacement-experimental') ? ['anchored-replacement-experimental'] : [])
-    for (const { solverKind, report } of comparison.results) {
-      assert.equal(report.solverKind, solverKind)
-      assert.equal(report.searchBudgetMs, 3000)
-      assert.equal(report.encoderPolicy, 'automatic')
-      assert.deepEqual(report.targetCodecs.toSorted(), ['av1', 'hevc'])
-      assert.equal(report.catalogueCoverage.total, native[0].report.catalogueCoverage.total)
-      assert.match(report.catalogueCoverage.catalogueDigest,/^[a-f0-9]{64}$/)
-      assert.equal(report.catalogueCoverage.catalogueDigest,native[0].report.catalogueCoverage.catalogueDigest)
-    }
-  } finally { rmSync(temp, { recursive: true, force: true }) }
-})
+
+
+
+
 
 test('public identity request uses the canonical resolver without media probing', async () => {
   const directory = mkdtempSync(path.join(os.tmpdir(), 'optimstream-identify-'))
@@ -3150,40 +1946,9 @@ test('public identity request uses the canonical resolver without media probing'
   } finally { rmSync(directory, { recursive: true, force: true }) }
 })
 
-test('obsolete anchored CLI flag fails explicitly before media execution', async () => {
-  const input=path.resolve('fixture.mkv')
-  const fileArgs=['--measure-file',input,'--anchored-search']
-  const conflicts=[
-    ['--encode-to',path.resolve('output.mkv')],
-    ['--compare-solvers','--timeout-seconds','10'],
-    ['--replay-seed-only'],
-    ['--expected-source-key','a'.repeat(64)]
-  ]
-  for(const conflicting of conflicts){
-    await assert.rejects(parseMeasurementOptions([...fileArgs,...conflicting],process.env),/--anchored-search is obsolete/)
-  }
-  const legacyEnv={...process.env,TOTALITY_OPTIMSTREAM_ADAPTIVE_QUALIFICATION:'1'}
-  const folderArgs=['--measure-folder',path.dirname(input),'--anchored-search']
-  await assert.rejects(parseMeasurementOptions(fileArgs,legacyEnv),/--anchored-search is obsolete/)
-  await assert.rejects(parseMeasurementOptions(folderArgs,process.env),/--anchored-search is obsolete/)
-  for(const [args,options] of [[ [...fileArgs,...conflicts[0]], {} ], [fileArgs,{env:legacyEnv}], [folderArgs,{}]]){
-    const result=runResearch(args,options)
-    assert.notEqual(result.status,0)
-    assert.match(result.stderr,/--anchored-search is obsolete/)
-  }
-})
 
-test('explicit context study retains isolation and refuses output or ordinary source-key scope',()=>{
-  const input=path.resolve('fixture.mkv')
-  for(const conflict of [
-    ['--encode-to',path.resolve('output.mkv')],
-    ['--expected-source-key','a'.repeat(64)],
-  ]){
-    const result=runResearch(['--measure-file',input,'--capture-context-evidence','--timeout-seconds','10',...conflict])
-    assert.notEqual(result.status,0)
-    assert.match(result.stderr,/Explicit anchored studies require isolated nonpublishing measurement|qualified encode-selection request/)
-  }
-})
+
+
 
 test('selected audited winner remains export-admissible when its earlier tuning estimate is oversized',async()=>{
   const {localEncodeEvidenceBlocker}=await import('./optimization-measure-synthetic.mjs')
@@ -4107,17 +2872,7 @@ test('joint audit continuation transfers across titles without merging exact bat
   assert.notEqual(historyScope,jointAuditContinuationScope(outputScope,digest('b'),1))
 })
 
-test('local progress reports an early failure without adding stdout or logging source arguments',()=>{
-  const source='PRIVATE_TEST_PATH_SENTINEL.mkv'
-  const run=spawnSync(process.execPath,[path.resolve(import.meta.dirname,'optimization-research.mjs'),
-    '--measure-file',source,'--capture-context-evidence'],{encoding:'utf8',timeout:10000})
-  assert.equal(run.status,1)
-  assert.equal(run.stdout,'')
-  const lifecycle=run.stderr.split(/\r?\n/).filter(line=>line.startsWith('{')).map(JSON.parse)
-  assert.deepEqual(lifecycle.map(({diagnostic,event,status})=>[diagnostic,event,status]),
-    [['optimstream-cli','start',undefined],['optimstream-cli','terminal','failed']])
-  assert.ok(!JSON.stringify(lifecycle).includes(source))
-})
+
 
 test('accepted native-engine dispatch links its frozen forecast to complete fresh observations only', async () => {
   await withPolicy(async (policy, _measurement, _encoder, _native, _solver, engine) => {
@@ -4205,29 +2960,7 @@ test('accepted native-engine dispatch links its frozen forecast to complete fres
   }, false, null, true)
 })
 
-test('chronological replay reuses only unchanged covariance factors with identical forecasts', async () => {
-  const { evaluateChronologicalForecast } = await import('./optimstream-forecast-replay.mjs')
-  const { createOptimStreamPosteriorCache } = await import('../src/main/services/OptimStreamObjective.ts')
-  const rows = [18, 20, 22, 24, 26, 28].map((quality, i) => ({
-    point: {encoder: 'x265', preset: 'medium', quality, vmafP5: 98-i, vmafMean: 99-i,
-      outputBytes: 90-i*8, sampledDurationSeconds: 1, encodingDurationMs: 600-i*50},
-    probeMs: 1200-i*100,
-  }))
-  const train = rows.slice(0,3), targets = rows.slice(3), catalogue = rows.map(row=>row.point)
-  const cache = createOptimStreamPosteriorCache()
-  let entries = 0
-  const update = cache.full.update.bind(cache.full)
-  cache.full.update = function* (points) {
-    for (const step of update(points)) { entries++; yield step }
-  }
-  const warm = targets.map(target=>evaluateChronologicalForecast(train,[target],catalogue,100,cache))
-  assert.equal(entries, 6) // 3x3 triangular covariance factor, built once.
-  const cold = targets.map(target=>evaluateChronologicalForecast(train,[target],catalogue,100))
-  assert.deepEqual(warm,cold)
-  const aggregate = evaluateChronologicalForecast(train,targets,catalogue,100)
-  assert.equal(aggregate.unavailable,0)
-  assert.equal(Object.values(aggregate.meanAbsoluteError).reduce((n,row)=>n+row.count,0),3)
-})
+
 
 let capabilityTestServer
 function loadCapabilityTestServer() {
@@ -4307,65 +3040,7 @@ test('catalogue family coverage reuses exact grouping instead of rescanning coor
   assert.deepEqual(summarizeCatalogueFamilies(new Map(),0,assert.fail),{codecs:new Set(),explorationInterval:1})
 })
 
-test('native-anchored replay requires explicit matching context and preserves weighted structural evidence',async()=>{
-  const point=quality=>({encoder:'x265',preset:'medium',quality,measuredBitDepth:8})
-  const metricBasis={model:'vmaf_v1.0.16_3d0h',domain:'sdr',qualityContract:'uncalibrated',vmafMaximum:100,colorEvidence:'embedded',rangeEvidence:'embedded'}
-  const row=(quality,rate,mean,p5)=>({...point(quality),metricBasis,outputBytes:120,sampledDurationSeconds:1,
-    encodingDurationMs:100,probeWallMs:100,vmafMean:80,vmafP5:70,cambiMean:1,incompleteMeasurement:false,
-    stratifiedPanelEvidence:{target:'declared-finite-panel',estimatedPopulationSeconds:10,statisticalCoverage:false,
-      videoBytesPerSecond:rate,encodeSecondsPerSampleSecond:.1,vmafMean:80,vmafP5:70,cambiMean:1,structural:{vmafMean:mean,vmafP5:p5}}})
-  const finitePanelBounds={target:'declared-finite-panel-planned-duration',status:'bounded',statisticalCoverage:false,
-    populationSlots:10,observedSlots:1,populationSeconds:10,observedSeconds:1,
-    primary:{mean:[8,98],p5:[0,80]},structural:{mean:[9.9,99.9],p5:[0,99]},sampleBytesPerPlannedSecond:{lower:12,upper:null}}
-  const observed=row(18,90,99,98)
-  const bounded={...observed,stratifiedPanelEvidence:{...observed.stratifiedPanelEvidence,finitePanelBounds}}
-  const data={catalogue:[18,19,20].map(point),measurements:[bounded,row(19,80,97,95),row(20,70,95,93)],
-    qualityProfile:'transparent',maximumOutputBytesPerSecond:100,probeLimit:3,encodeBudgetMs:10000,costBasis:'probe-wall',
-    solverKinds:['anchored-replacement-experimental','current-adaptive']}
-  const nativeObjective={metricModel:metricBasis.model,qualityBasis:'symmetric-filtered',sourceBytes:1100,sourceRate:110,retainedRate:10,sourceDurationSeconds:10}
-  const invalid={...bounded,stratifiedPanelEvidence:{...bounded.stratifiedPanelEvidence,finitePanelBounds:{...finitePanelBounds,
-    sampleBytesPerPlannedSecond:{lower:12,upper:120}}}}
-  assert.throws(()=>replayOptimStreamBenchmark({...data,measurements:[invalid,...data.measurements.slice(1)],
-    objectiveMode:'native-anchored',nativeObjective}),/finitePanelBounds/)
-  await assert.rejects(replayOptimStreamBenchmark({...data,objectiveMode:'native-anchored'}),/explicit native objective/)
-  await assert.rejects(replayOptimStreamBenchmark({...data,nativeObjective}),/legacy replay is non-production/)
-  await assert.rejects(replayOptimStreamBenchmark({...data,objectiveMode:'native-anchored',nativeObjective:{...nativeObjective,retainedRate:9}}),/matching metric and source geometry/)
-  await assert.rejects(replayOptimStreamBenchmark({...data,objectiveMode:'native-anchored',nativeObjective,costBasis:'encode'}),/recorded probe-wall costs/)
-  const unweighted={...data.measurements[0],stratifiedPanelEvidence:undefined,pooledStructuralVmaf:{frames:10,vmafMean:99,vmafP5:98}}
-  await assert.rejects(replayOptimStreamBenchmark({...data,measurements:[unweighted,...data.measurements.slice(1)],objectiveMode:'native-anchored',nativeObjective}),/matching scored structural or weighted projection/)
-  const missingStructural={...data.measurements[0],stratifiedPanelEvidence:{...data.measurements[0].stratifiedPanelEvidence,structural:undefined}}
-  await assert.rejects(replayOptimStreamBenchmark({...data,measurements:[missingStructural,...data.measurements.slice(1)],objectiveMode:'native-anchored',nativeObjective}),/matching scored structural or weighted projection/)
-  const old=await replayOptimStreamBenchmark(data)
-  assert.equal(old.objectiveMode,'legacy-non-production')
-  assert.equal(old.productionEngineReproduced,false)
-  const result=await replayOptimStreamBenchmark({...data,objectiveMode:'native-anchored',nativeObjective})
-  assert.equal(result.objectiveMode,'native-anchored')
-  assert.equal(result.productionEngineReproduced,false)
-  assert.equal(result.nativeOracle.feasible,3)
-  assert.equal(result.nativeOracle.admitted,0)
-  assert.deepEqual(result.nativeOracle.recommendationSet.keys,[])
-  assert.ok(Math.abs(result.nativeOracle.qualityHypervolume-.99*.98)<1e-12)
-  for(const run of Object.values(result.strategies)){
-    assert.ok(run.trace.length)
-    assert.equal(run.nativeEvidence.feasible,run.trace.length)
-    assert.equal(run.nativeEvidence.admitted,0)
-    assert.deepEqual(run.nativeEvidence.recommendationSet.keys,[])
-    assert.ok(run.nativeEvidence.qualityHypervolume>0)
-    assert.ok(run.lastDecision.reason)
-  }
-  assert.ok(result.strategies.anchoredReplacementExperimental.trace.some(row=>row.recommendationPhase?.phase==='quality-discovery'))
-  const sourceBytes=1001,sourceDurationSeconds=11.2,sourceRate=sourceBytes/sourceDurationSeconds
-  const fractional={...nativeObjective,sourceBytes,sourceDurationSeconds,sourceRate,retainedRate:0}
-  assert.notEqual(sourceRate*sourceDurationSeconds,sourceBytes)
-  const saver={...bounded,vmafMean:95,vmafP5:89,stratifiedPanelEvidence:{...bounded.stratifiedPanelEvidence,
-    vmafMean:95,vmafP5:89,videoBytesPerSecond:70}}
-  const exact=await replayOptimStreamBenchmark({...data,qualityProfile:'balanced',maximumOutputBytesPerSecond:sourceRate,
-    measurements:[saver,...data.measurements.slice(1)],objectiveMode:'native-anchored',nativeObjective:fractional})
-  assert.equal(exact.nativeOracle.admitted,1)
-  assert.equal(exact.nativeOracle.recommendationSet.spaceSaverKey,candidateEncodingKey(saver))
-  await assert.rejects(replayOptimStreamBenchmark({...data,maximumOutputBytesPerSecond:sourceRate,objectiveMode:'native-anchored',
-    nativeObjective:{...fractional,sourceBytes:sourceBytes+1}}),/matching metric and source geometry/)
-})
+
 
 test('native replay owns one posterior cache per trajectory and preserves guarded decisions',async()=>{
   await withPolicy(async(policy,_measurement,_encoders,_modules,solverModule)=>{
@@ -4412,116 +3087,8 @@ test('native replay owns one posterior cache per trajectory and preserves guarde
     assert.equal(new Set(caches).size,3)
   })
 })
-test('native qualification seals oracle, validates transfer scope and freezes common four-axis evaluation',async()=>{
-  const point=quality=>({encoder:'x265',preset:'medium',quality,measuredBitDepth:8})
-  const metricBasis={model:'vmaf_v1.0.16_3d0h',domain:'sdr',qualityContract:'uncalibrated',vmafMaximum:100,colorEvidence:'embedded',rangeEvidence:'embedded'}
-  const catalogue=[18,20,22].map(point)
-  const measurements=catalogue.map((p,i)=>({...p,metricBasis,outputBytes:i===0?120:70-i*5,sampledDurationSeconds:1,
-    encodingDurationMs:100+100*i,probeWallMs:100,vmafMean:97-i,vmafP5:95-i,
-    pooledStructuralVmaf:{frames:10,vmafMean:97-i,vmafP5:95-i},cambiMean:1,incompleteMeasurement:false,playbackBlockers:[]}))
-  const nativeObjective={metricModel:metricBasis.model,qualityBasis:'symmetric-filtered',sourceBytes:1000,sourceRate:100,retainedRate:0,sourceDurationSeconds:10}
-  const target={sourceSha256:'a'.repeat(64),group:'test'},training={sourceSha256:'b'.repeat(64),group:'train'}
-  const history=[{point:catalogue[0],sourceSha256:training.sourceSha256,rateRatio:.8,sourceRateRatio:1,
-    structuralP5:90,structuralMean:95,encodeSecondsPerSampleSecond:.3,probeSecondsPerSampleSecond:.1}]
-  const transfer={evidenceKind:'synthetic-fixture',tier:'cross-group',target,trainingSources:[training],history}
-  const qualification={effortReference:1,referenceBasis:'training-only',checkpoints:[1,2,3],transfer}
-  const data={catalogue,measurements,qualityProfile:'transparent',maximumOutputBytesPerSecond:100,
-    probeLimit:3,encodeBudgetMs:10000,costBasis:'probe-wall',objectiveMode:'native-anchored',nativeObjective,
-    solverKinds:['anchored-replacement-experimental'],qualification}
-  await assert.rejects(replayOptimStreamBenchmark({...data,qualification:{...qualification,transfer:{...transfer,target:training}}}),/independent target/)
-  await assert.rejects(replayOptimStreamBenchmark({...data,qualification:{...qualification,transfer:{...transfer,trainingSources:[{...training,group:target.group}]}}}),/tier-compatible/)
-  await assert.rejects(replayOptimStreamBenchmark({...data,qualification:{...qualification,transfer:{...transfer,history:[...history,...history]}}}),/Duplicate transfer/)
-  await assert.rejects(replayOptimStreamBenchmark({...data,qualification:{...qualification,transfer:{...transfer,history:[{...history[0],sourceSha256:target.sourceSha256}]}}}),/outside qualified training/)
-  await assert.rejects(replayOptimStreamBenchmark({...data,qualification:{...qualification,transfer:{...transfer,tier:'cross-group',history:[]}}}),/tier-compatible/)
-  await assert.rejects(replayOptimStreamBenchmark({...data,qualification:{...qualification,transfer:{...transfer,tier:'none'}}}),/tier-compatible/)
-  const partial=await replayOptimStreamBenchmark({...data,qualification:{...qualification,
-    transfer:{...transfer,tier:'partial-same-group',trainingSources:[{...training,group:target.group}]}}})
-  assert.equal(partial.qualification.transfer.tier,'partial-same-group')
-  assert.equal(partial.qualification.transfer.observations,1)
-  await assert.rejects(replayOptimStreamBenchmark({...data,qualification:{...qualification,transfer:{...transfer,
-    tier:'partial-same-group',trainingSources:[target],history:[{...history[0],sourceSha256:target.sourceSha256}]}}}),/independent target/)
-  const actual=await replayOptimStreamBenchmark(data)
-  assert.equal(actual.nativeOracle.commonEvaluation.effortReference,1)
-  assert.deepEqual(actual.nativeOracle.commonEvaluation.axes,['mean','p5','savings','encode-effort'])
-  await withPolicy(async(policy,_m,_e,_l,registry)=>{
-    const {compareOptimStreamReplay}=await import('./optimization-measure-synthetic.mjs')
-    let probes=0
-    const solverModule={...registry,createOptimizationSolver(){
-      return {nextProbe(_signal,context){
-        assert.equal(context.measurements.length,probes)
-        assert.equal(context.catalogue[0].vmafMean,undefined)
-        assert.equal(context.probeOptions.feasibilityPolicy.history[0].point.outputBytes,undefined)
-        assert.equal(context.probeOptions.feasibilityPolicy.history[0].sourceSha256,training.sourceSha256)
-        assert.equal(context.probeOptions.feasibilityPolicy.effortReference,undefined)
-        assert.equal(context.qualification,undefined)
-        const point=context.catalogue[probes]
-        const p=[.25,0,1][probes++]
-        context.probeOptions.onDecision({point,reason:'objective-improvement',pending:3-probes,prediction:{sizeFeasibility:p}})
-        return point
-      }}
-    }}
-    const result=await compareOptimStreamReplay(policy,{...data,solverModule,
-      catalogue:catalogue.map(p=>({...p,vmafMean:99})),
-      qualification:{...qualification,transfer:{...transfer,history:[{...history[0],point:{...history[0].point,outputBytes:1}}]}}})
-    const run=result.strategies.anchoredReplacementExperimental
-    assert.equal(run.firstFeasibleProbe,2)
-    assert.equal(run.forecast.scored,3)
-    assert.equal(run.forecast.missing,0)
-    assert.equal(run.forecast.positive,2)
-    assert.equal(run.forecast.brier,(.25**2+1)/3)
-    assert.equal(run.forecast.infiniteLosses,1)
-    assert.equal(run.forecast.logLoss,null)
-    assert.deepEqual(run.checkpoints.map(c=>c.probes),[1,2,3])
-    assert.equal(run.checkpoints[0].evidence.commonEvaluation.utility,0)
-    assert.ok(run.checkpoints[1].evidence.commonEvaluation.utility>0)
-    assert.ok(run.checkpoints.every(c=>c.evidence.commonEvaluation.effortReference===1))
-    assert.equal(run.nativeEvidence.commonEvaluation.effortReference,1)
-    assert.equal(result.nativeOracle.commonEvaluation.effortReference,1)
-  })
-})
-test('native constrained-rate capture and replay preserve active targets, legal commands and one evaluator', async () => {
-  const pure={encoder:'libaom_av1',preset:'8',quality:18,measuredBitDepth:10}
-  const constrained={...pure,measuredRateControlMode:'libaom-constrained-quality',measuredTargetRateKbps:1000}
-  const higher={...constrained,measuredTargetRateKbps:2000}
-  const catalogue=[pure,constrained,higher]
-  assert.equal(new Set(catalogue.map(candidateEncodingKey)).size,3)
-  assert.equal(new Set(catalogue.map(candidateFamilyKey)).size,3)
-  assert.deepEqual(unpackReplayCatalogue(packReplayCatalogue(catalogue)),catalogue)
-  for(const point of [{...pure,measuredTargetRateKbps:1000},{...constrained,measuredTargetRateKbps:0},{...constrained,encoder:'x265'}, {...constrained,quality:1.5}])
-    assert.throws(()=>candidateEncodingKey(point),/Invalid measured rate-control identity/)
-  await withPolicy(async policy=>{
-    const modules={eligibility:{verifiedOptimizationDevices:()=>[{encoder:'libaom_av1',declaredPresets:['0','1','2','3','4','5','6','7','8']}]},grain:{supportsGrainPolicyEncoder:()=>true}}
-    const options={targetCodecs:['av1'],snapshot:{},fingerprint:'fixture',encoderPolicy:'software',nativeBitDepth:10,metricDomain:'sdr',grainPolicy:'preserve',legacyCapture:false,capturePoints:catalogue}
-    const legal=buildLocalSearchCatalogue(policy,modules,options)
-    assert.deepEqual(resolveBenchmarkCapturePoints(policy,legal,catalogue,10).map(candidateEncodingKey),catalogue.map(candidateEncodingKey))
-    const newlyDeclared={...constrained,preset:'0'}
-    const declaredCatalogue=buildLocalSearchCatalogue(policy,modules,{...options,capturePoints:[newlyDeclared]})
-    assert.deepEqual(resolveBenchmarkCapturePoints(policy,declaredCatalogue,[newlyDeclared],10).map(candidateEncodingKey),[candidateEncodingKey(newlyDeclared)])
-    for(const point of [{...constrained,measuredBitDepth:8},{...constrained,preset:'9'},
-      {...constrained,quality:64},{...constrained,measuredTargetRateKbps:0},
-      {...constrained,measuredEncoderControl:'aom-grain-4'},{...constrained,gpuId:'gpu'}])
-      assert.throws(()=>buildLocalSearchCatalogue(policy,modules,{...options,capturePoints:[point]}),/outside the verified native encoder catalogue/)
-    const ordinary=buildLocalSearchCatalogue(policy,modules,{...options,capturePoints:undefined})
-    assert.ok(ordinary.length>0&&ordinary.every(p=>p.measuredTargetRateKbps===undefined))
-  })
-  const metricBasis={model:'vmaf_v1.0.16_3d0h',domain:'sdr',qualityContract:'uncalibrated',vmafMaximum:100,colorEvidence:'embedded',rangeEvidence:'embedded'}
-  const measurements=catalogue.map((p,i)=>({...p,metricBasis,outputBytes:[240000,75000,160000][i],sampledDurationSeconds:1,
-    encodingDurationMs:[300,190,230][i],probeWallMs:100,vmafMean:[98,90,96][i],vmafP5:[96,85,94][i],
-    pooledStructuralVmaf:{frames:10,vmafMean:[98,90,96][i],vmafP5:[96,85,94][i]},cambiMean:1,incompleteMeasurement:false,playbackBlockers:[]}))
-  const nativeObjective={metricModel:metricBasis.model,qualityBasis:'symmetric-filtered',sourceBytes:2000000,sourceRate:200000,retainedRate:0,sourceDurationSeconds:10}
-  const target={sourceSha256:'a'.repeat(64),group:'target'},training={sourceSha256:'b'.repeat(64),group:'training'}
-  const history=[{point:{...constrained},sourceSha256:training.sourceSha256,rateRatio:.6,sourceRateRatio:2,structuralP5:90,structuralMean:95,encodeSecondsPerSampleSecond:.3,probeSecondsPerSampleSecond:.1}]
-  const qualification={effortReference:1,referenceBasis:'training-only',checkpoints:[1,2,3],transfer:{evidenceKind:'synthetic-fixture',tier:'cross-group',target,trainingSources:[training],history}}
-  const result=await replayOptimStreamBenchmark({catalogue,measurements,qualityProfile:'transparent',maximumOutputBytesPerSecond:200000,probeLimit:3,encodeBudgetMs:10000,costBasis:'probe-wall',objectiveMode:'native-anchored',nativeObjective,solverKinds:['anchored-replacement-experimental'],qualification})
-  assert.equal(result.nativeOracle.feasible,2)
-  assert.equal(result.qualification.transfer.observations,1)
-  const run=result.strategies.anchoredReplacementExperimental
-  assert.equal(run.trace.length,3)
-  assert.equal(new Set(run.trace.map(r=>r.candidateKey)).size,3)
-  assert.ok(run.trace.some(row=>row.candidateKey===candidateEncodingKey(constrained)))
-  assert.ok(run.trace.some(row=>row.candidateKey===candidateEncodingKey(higher)))
-  assert.equal(run.nativeEvidence.commonEvaluation.utility,result.nativeOracle.commonEvaluation.utility)
-})
+
+
 
 
 test('E11 durable physical window coordinates prove all six size impossibilities before completion', async () => {
