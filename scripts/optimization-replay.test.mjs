@@ -12,7 +12,7 @@ import { nativeOptimStreamCacheDirectory, resolveOptimStreamStorage } from '../s
 import { closeSync, openSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, rmdirSync, writeFileSync, statSync, symlinkSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { test } from 'node:test'
+import { after, test } from 'node:test'
 import assert from 'node:assert/strict'
 import packageManifest from '../package.json' with { type: 'json' }
 import { withPolicy, optimizationResultExitCode, verifyOutputTerminal, encodingCapabilityScope } from './optimization-replay.mjs'
@@ -4196,14 +4196,25 @@ test('chronological replay reuses only unchanged covariance factors with identic
   assert.equal(Object.values(aggregate.meanAbsoluteError).reduce((n,row)=>n+row.count,0),3)
 })
 
+let capabilityTestServer
+function loadCapabilityTestServer() {
+  capabilityTestServer ??= (async () => {
+    const { createServer } = await import('vite')
+    const { buildAliases } = await import('../buildAliases.mts')
+    const root = path.resolve(import.meta.dirname, '..')
+    return createServer({root, configFile: false, resolve: {alias: buildAliases},
+      optimizeDeps: {noDiscovery: true, include: []},
+      server: {middlewareMode: true, hmr: false, ws: false, watch: null}})
+  })()
+  return capabilityTestServer
+}
+after(async () => {
+  if (capabilityTestServer) await (await capabilityTestServer).close()
+})
+
 test('rejected frozen capability preflight cannot replace shared capability snapshot', async () => {
   const { persistMatchingCapabilitySnapshot } = await import('./optimization-replay.mjs')
-  const { createServer } = await import('vite')
-  const { buildAliases } = await import('../buildAliases.mts')
-  const root = path.resolve(import.meta.dirname, '..')
-  const vite = await createServer({root, configFile: false, resolve: {alias: buildAliases},
-    optimizeDeps: {noDiscovery: true, include: []},
-    server: {middlewareMode: true, hmr: false, ws: false, watch: null}})
+  const vite = await loadCapabilityTestServer()
   const directory = mkdtempSync(path.join(os.tmpdir(), 'optimstream-capability-pin-'))
   try {
     const { EncoderCapabilityService } = await vite.ssrLoadModule('/src/main/services/transcoding/EncoderCapabilityService.ts')
@@ -4221,36 +4232,29 @@ test('rejected frozen capability preflight cannot replace shared capability snap
     assert.equal(await persistMatchingCapabilitySnapshot(store, JSON.stringify(rejected), undefined, fingerprintSnapshot), true)
     assert.equal(await store.read(), JSON.stringify(rejected))
   } finally {
-    await vite.close()
     rmSync(path.join(directory, "transcoding.capabilities.snapshot.v2.json"), {force: true})
     rmdirSync(directory)
   }
 })
 
 test('capability durability requires actual registered targets on verified devices', async () => {
-  const {createServer}=await import('vite')
-  const {buildAliases}=await import('../buildAliases.mts')
-  const root=path.resolve(import.meta.dirname,'..')
-  const vite=await createServer({root,configFile:false,resolve:{alias:buildAliases},
-    optimizeDeps:{noDiscovery:true,include:[]},server:{middlewareMode:true,hmr:false,ws:false,watch:null}})
-  try {
-    const {hasDurableEncoderEvidence}=await vite.ssrLoadModule('/src/main/services/transcoding/EncoderCapabilityService.ts')
-    // The no-device empty matrix is the observed scoring-only capability
-    // snapshot shape. H.264-only, unknown or hardware-in-software entries
-    // likewise cannot establish a usable HEVC/AV1 optimization target.
-    for(const software of [[],['libx264'],['wrapped_avframe'],['nvenc_h265']])
-      assert.equal(hasDurableEncoderEvidence([],{software}),false)
-    assert.equal(hasDurableEncoderEvidence([],{}),false)
-    for(const software of [['x265'],['libaom_av1'],['svt_av1']])
-      assert.equal(hasDurableEncoderEvidence([],{software}),true)
-    const gpu={id:'gpu',name:'NVIDIA',vendor:'NVIDIA',encoderDeviceSelector:{kind:'nvenc',index:0}}
-    const {encoderDeviceSelector,...unmapped}=gpu
-    assert.equal(hasDurableEncoderEvidence([gpu],{software:['x265'],gpu:[]}),false)
-    assert.equal(hasDurableEncoderEvidence([gpu],{gpu:['nvenc_h264']}),false)
-    assert.equal(hasDurableEncoderEvidence([unmapped],{gpu:['nvenc_h265']}),false)
-    assert.equal(hasDurableEncoderEvidence([gpu],{gpu:['nvenc_h265']}),true)
-    assert.equal(hasDurableEncoderEvidence([gpu],{gpu:['nvenc_av1']}),true)
-  }finally{await vite.close()}
+  const vite=await loadCapabilityTestServer()
+  const {hasDurableEncoderEvidence}=await vite.ssrLoadModule('/src/main/services/transcoding/EncoderCapabilityService.ts')
+  // The no-device empty matrix is the observed scoring-only capability
+  // snapshot shape. H.264-only, unknown or hardware-in-software entries
+  // likewise cannot establish a usable HEVC/AV1 optimization target.
+  for(const software of [[],['libx264'],['wrapped_avframe'],['nvenc_h265']])
+    assert.equal(hasDurableEncoderEvidence([],{software}),false)
+  assert.equal(hasDurableEncoderEvidence([],{}),false)
+  for(const software of [['x265'],['libaom_av1'],['svt_av1']])
+    assert.equal(hasDurableEncoderEvidence([],{software}),true)
+  const gpu={id:'gpu',name:'NVIDIA',vendor:'NVIDIA',encoderDeviceSelector:{kind:'nvenc',index:0}}
+  const {encoderDeviceSelector,...unmapped}=gpu
+  assert.equal(hasDurableEncoderEvidence([gpu],{software:['x265'],gpu:[]}),false)
+  assert.equal(hasDurableEncoderEvidence([gpu],{gpu:['nvenc_h264']}),false)
+  assert.equal(hasDurableEncoderEvidence([unmapped],{gpu:['nvenc_h265']}),false)
+  assert.equal(hasDurableEncoderEvidence([gpu],{gpu:['nvenc_h265']}),true)
+  assert.equal(hasDurableEncoderEvidence([gpu],{gpu:['nvenc_av1']}),true)
 })
 
 test('catalogue family coverage reuses exact grouping instead of rescanning coordinates', () => {
