@@ -24,3 +24,36 @@ jobs:
           docker run --rm --network none --read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges \
             -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e GIT_CONFIG_VALUE_0=/repo \
             -v "$GITHUB_WORKSPACE:/repo:ro" "$image" git --log-opts="--all" --redact=100 --no-banner /repo
+
+  test:
+    name: OptimStream tests (Windows)
+    if: github.event_name != 'schedule'
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
+        with:
+          node-version: '26.15.1'
+          cache: npm
+      - run: npm run setup
+      - name: Install pinned FFmpeg and FFprobe
+        shell: pwsh
+        run: |
+          $archive = Join-Path $env:RUNNER_TEMP "ffmpeg-9.1-full_build.7z"
+          $root = Join-Path $env:RUNNER_TEMP "optimstream-ffmpeg"
+          Invoke-WebRequest -Uri "https://github.com/GyanD/codexffmpeg/releases/download/9.1/ffmpeg-9.1-full_build.7z" -OutFile $archive
+          if ((Get-FileHash -Algorithm SHA256 -LiteralPath $archive).Hash -ne "1a86f2c8b51b4990ae9a0b0f8bd4f345f5c79389d293ac3fda128a58ec507b16") {
+            throw "FFmpeg archive checksum mismatch"
+          }
+          New-Item -ItemType Directory -Path $root | Out-Null
+          tar -xf $archive -C $root
+          if ($LASTEXITCODE -ne 0) { throw "FFmpeg extraction failed" }
+          $bin = Join-Path $root "ffmpeg-9.1-full_build/bin"
+          foreach ($tool in @("ffmpeg.exe", "ffprobe.exe")) {
+            if (!(Test-Path -LiteralPath (Join-Path $bin $tool))) { throw "Pinned $tool not found" }
+          }
+          $bin | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+      - run: npm test
