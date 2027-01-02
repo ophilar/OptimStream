@@ -2115,12 +2115,13 @@ export function summarizeSolverDomains(policy, encoders, families, measured, rej
     return result
   }
   const observed = group(measured), oversized = group(rejections)
+  const hasUnsupported = unsupportedKeys.size > 0
   return [...families].map(([family, rows]) => {
     const { encoder, gpuId, preset, measuredRateControlMode, measuredTargetRateKbps, measuredBitDepth, measuredEncoderControl } = rows[0]
     const tested = observed.get(family) ?? new Set(), provenOversized = oversized.get(family) ?? new Set()
     const unsupportedQualityCoordinates = [], unmeasuredQualityCoordinates = []
     for (const point of rows) {
-      if (unsupportedKeys.has(policy.candidateEncodingKey(point))) unsupportedQualityCoordinates.push(point.quality)
+      if (hasUnsupported && unsupportedKeys.has(policy.candidateEncodingKey(point))) unsupportedQualityCoordinates.push(point.quality)
       else if (!tested.has(point.quality) && !provenOversized.has(point.quality)) unmeasuredQualityCoordinates.push(point.quality)
     }
     return {
@@ -2567,6 +2568,21 @@ export async function groupedCaptureContentSha256(capture, sourcePath, sourceIde
   return receipt.sha256
 }
 
+/** The scheduler only distinguishes zero, one, or multiple GPU identities.
+ * Stop when the requested decision has enough evidence; never materialize the
+ * hardware coordinate subset or a parallel array of its GPU identifiers. */
+export function catalogueGpuCount(catalogue, distinguishMultiple) {
+  const limit = distinguishMultiple ? 2 : 1
+  const ids = new Set()
+  for (const point of catalogue) {
+    const gpuId = point.gpuId
+    if (gpuId === undefined) continue
+    ids.add(gpuId)
+    if (ids.size >= limit) break
+  }
+  return ids.size
+}
+
 export async function measureLocalVideo(policy, measurement, modules, sourcePath) {
   const parentSignal = modules.options.signal
   if (modules.options.measurementVersion !== undefined && modules.options.measurementVersion !== policy.MEASUREMENT_VERSION)
@@ -2725,15 +2741,15 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
   }
   // A standalone anchored search owns its stage scheduler. Folder workers
   // already share an admission authority; do not create a competing scheduler.
-  const gpuCoordinates=catalogue.filter(row=>row.gpuId!==undefined)
+  const gpuCount=catalogueGpuCount(catalogue,Boolean(modules.options.parallelSearch&&!modules.deviceScheduler))
   const automaticPipeline=Boolean(!selection&&!output&&!reviewRoot&&!capture&&!session&&!modules.deviceScheduler&&
     sourceIdentity.kind==='filesystem-v1'&&modules.options.solverKind==='anchored-replacement-experimental'&&
     !modules.options.anchoredSearch&&!modules.options.experiment&&!modules.measurementExperiment&&
     !modules.options.jointPanelCapture&&!modules.options.jointReference&&!modules.options.jointCalibrationShadow&&
     !modules.options.qsvDiagnostic&&!process.env.TOTALITY_OPTIMSTREAM_ADAPTIVE_QUALIFICATION&&!process.env.TOTALITY_OPTIMSTREAM_ADAPTIVE_CALIBRATION&&
-    gpuCoordinates.length>0&&catalogue.length>1)
+    gpuCount>0&&catalogue.length>1)
   const concurrentProbes=automaticPipeline||Boolean(modules.options.parallelSearch&&!modules.deviceScheduler&&
-    new Set(gpuCoordinates.map(row=>row.gpuId)).size>1)
+    gpuCount>1)
   if(concurrentProbes){
     // Automatic operation begins with one host scorer, not an assumption
     // that available RAM/CPU can support two simultaneous VMAF processes.

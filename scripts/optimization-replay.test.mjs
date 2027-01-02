@@ -1,4 +1,4 @@
-import { jointAuditContinuationScope, sampleProjectionCutoff, sourceContainerMatchesTarget, readEbmlDocType, selectStandalonePrimaryVideo, buildLocalSearchCatalogue, resolveBenchmarkCapturePoints, packReplayCatalogue, unpackReplayCatalogue, summarizeSolverDomains, summarizeCatalogueFamilies, withComparisonCheckpoint, compactComparisonReport, matchedMuxArms, canPersistComparisonTuning, usesMeasurementObservationScope, marginalUtilityHistoryScope, assertLocalMeasurementMode, readFrozenComparisonEvidence, freezeComparisonEvidence, outputQualityPassesConfiguredGate, requireConfiguredOutputQuality } from './optimization-measure-synthetic.mjs'
+import { jointAuditContinuationScope, sampleProjectionCutoff, sourceContainerMatchesTarget, readEbmlDocType, selectStandalonePrimaryVideo, buildLocalSearchCatalogue, catalogueGpuCount, resolveBenchmarkCapturePoints, packReplayCatalogue, unpackReplayCatalogue, summarizeSolverDomains, summarizeCatalogueFamilies, withComparisonCheckpoint, compactComparisonReport, matchedMuxArms, canPersistComparisonTuning, usesMeasurementObservationScope, marginalUtilityHistoryScope, assertLocalMeasurementMode, readFrozenComparisonEvidence, freezeComparisonEvidence, outputQualityPassesConfiguredGate, requireConfiguredOutputQuality } from './optimization-measure-synthetic.mjs'
 import { candidateDeviceKey, candidateFamilyKey, candidateEncodingKey, optimStreamMeasurementKey, optimStreamMeasurementScope, optimStreamCommandFingerprint, optimStreamObservationMatches, hashOptimStreamSourceIdentity, resolveOptimStreamSourceIdentity, optimStreamSourceKey, sameOptimStreamSourceStat } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
 import { summarizeSoftwareDecodeChecks, auditAcquisitionProgress, recommendationDispatchDisposition, controlContrastAuditProgress, comparableQualityDiscoveryProbe, hasPositiveCompletedSavings, acquisitionCoordinateToken, searchDecisionProgress, continuationEconomicsProgress, preflightOptimStreamOutputDelivery, traceDispatchedTuningForecast, settleDispatchedTuningForecast } from './optimization-measure-synthetic.mjs'
 import { auditRankedFinalists, independentComparisonPlan, independentValidationPlan, createProgressiveAuditReceiptCache, finalistValidationReserveMs, finalistPanelMayStart, createOptimizationTimeBudget, estimateFinalistPanelMs, planActionableFinalistReserve, evaluateFinalistMeasurement, validateSelectionBindings, createIndependentFinalistPanel, selectIndependentPanelFinalist } from '../src/main/services/OptimizationFinalistValidation.mjs'
@@ -625,6 +625,35 @@ test('grouped solver domains retain measured, censored, unsupported and unscored
     measuredBitDepth: undefined, measuredEncoderControl: undefined, measuredQualities: [1], sampledSavingsRejectedQualities: [2],
     unsupportedQualityCoordinates: [3], unmeasuredQualityCoordinates: [4], stop: 'unscored-coordinates' }])
   assert.equal(familyKeyCalls, 2) // only actual measured/censored rows
+  let encodingKeyCalls = 0
+  const encodingKey = row => { encodingKeyCalls++; return candidateEncodingKey(row) }
+  const emptyUnsupported = summarizeSolverDomains({ candidateEncodingKey: encodingKey, candidateFamilyKey }, { x265: { codec: 'hevc' } },
+    new Map([[candidateFamilyKey(rows[0]), rows]]), [rows[0]], [rows[1]], new Set())
+  assert.deepEqual(emptyUnsupported, [{ ...result[0], unsupportedQualityCoordinates: [], unmeasuredQualityCoordinates: [3, 4] }])
+  assert.equal(encodingKeyCalls, 0)
+  const explicitUnsupported = summarizeSolverDomains({ candidateEncodingKey: encodingKey, candidateFamilyKey }, { x265: { codec: 'hevc' } },
+    new Map([[candidateFamilyKey(rows[0]), rows]]), [rows[0]], [rows[1]], new Set([candidateEncodingKey(rows[2])]))
+  assert.deepEqual(explicitUnsupported, result)
+  assert.equal(encodingKeyCalls, rows.length)
+})
+
+test('GPU scheduling counts only enough distinct catalogue identities for the decision', () => {
+  const cpu = { encoder: 'x265', preset: 'medium', quality: 20 }
+  const a = { encoder: 'nvenc_h265', gpuId: 'a', preset: 'p6', quality: 20 }
+  const b = { encoder: 'nvenc_h265', gpuId: 'b', preset: 'p6', quality: 20 }
+  const rows = [cpu, a, { ...a, quality: 21 }, b, { ...b, quality: 21 }]
+  let visits = 0
+  function* countedCatalogue() {
+    for (const row of rows) { visits++; yield row }
+  }
+  assert.equal(catalogueGpuCount(countedCatalogue(), false), 1)
+  assert.equal(visits, 2)
+  visits = 0
+  assert.equal(catalogueGpuCount(countedCatalogue(), true), 2)
+  assert.equal(visits, 4)
+  assert.equal(catalogueGpuCount([cpu, { ...cpu, quality: 21 }], false), 0)
+  assert.equal(catalogueGpuCount([cpu, a, { ...a, quality: 22 }], true), 1)
+  assert.equal(catalogueGpuCount([], true), 0)
 })
 
 test('compact replay catalogue preserves interleaved coordinate order and rejects corrupt receipts', () => {
