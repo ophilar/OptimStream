@@ -1612,7 +1612,6 @@ export function createOptimStreamObservationStore(directory: string, options: Op
           }
         }
         const timingReferences=settlement.timingWindowSlots??[]
-        const slotKey=(slot:{scope:string;slot:number})=>`${slot.scope}:${slot.slot}`
         for(const pricedSlot of timing.pricedSlots){
           const reference=timingReferences.find(row=>row.scope===pricedSlot.scope&&row.binding.slot===pricedSlot.slot)
           if(dispatch.preexistingPricedSlots?.some(row=>row.scope===pricedSlot.scope&&row.slot===pricedSlot.slot)){

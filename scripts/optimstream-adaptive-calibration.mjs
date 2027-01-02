@@ -477,140 +477,17 @@ export function prepareAdaptiveCalibration(receipt, { scope, catalogue, sourceSh
     calibration: { residual, toleranceParetoPercent: receipt.toleranceParetoPercent } }
 }
 
-function qualificationEvidence(capture) {
-  const { report, start, sourceBinding, events } = capture
-  const q = report.adaptiveQualification
-  if (sourceBinding !== 'exact' || !q || report.searchVersion !== ADAPTIVE_CALIBRATION_REVISION ||
-      report.executionMode !== 'isolated-search' || report.grainPolicy !== 'preserve' ||
-      report.catalogueCoverage?.stopping?.reason !== 'catalogue-exhausted' ||
-      report.searchBudgetMs !== null || !validHash(q.scope) || !validHash(report.sourceIdentity?.sha256) ||
-      !Array.isArray(q.catalogue) || !q.catalogue.length ||
-      q.catalogueDigest !== adaptiveCatalogueDigest(q.catalogue) ||
-      start?.adaptiveQualification?.scope !== q.scope || start?.adaptiveQualification?.catalogueDigest !== q.catalogueDigest)
-    throw new Error('Require complete, source-bound production-route adaptive qualification: ' + capture.title)
-  const keys = new Set(q.catalogue.map(candidateEncodingKey))
-  if (keys.size !== q.catalogue.length || report.catalogueCoverage.resolved !== keys.size ||
-      report.probeFailures?.length) throw new Error('Incomplete qualification catalogue: ' + capture.title)
-  const outcomes = new Map()
-  for (const event of events.filter(row => row.event === 'probe-result' && row.phase === 'tuning')) {
-    const key = candidateEncodingKey(event.point)
-    if (!keys.has(key) || outcomes.has(key) || !positive(event.dispatchWallMs)) throw new Error('Invalid qualification probe')
-    const [point] = event.scores ?? [], [bound] = event.savingsRejections ?? []
-    if (event.scores?.length === 1 && !event.savingsRejections?.length && point &&
-      candidateEncodingKey(point) === key && !point.incompleteMeasurement && !point.qualityRejectedReason &&
-      !point.playbackBlockers?.length && !point.grainDiagnostics?.some(row => row.structural) &&
-      positive(point.outputBytes) && positive(point.sampledDurationSeconds) &&
-      Number.isFinite(point.vmafP5) && point.vmafP5 >= 0 && point.vmafP5 <= 100) {
-      outcomes.set(key, { point, probeMs: event.dispatchWallMs,
-        rateRatio: point.outputBytes / point.sampledDurationSeconds / capture.cap })
-    } else if (event.savingsRejections?.length === 1 && !event.scores?.length && bound &&
-      candidateEncodingKey(bound) === key && positive(bound.plannedSampleDurationSeconds) &&
-      Number.isSafeInteger(bound.prefixOutputBytes) && bound.prefixOutputBytes / bound.plannedSampleDurationSeconds > capture.cap) {
-      outcomes.set(key, { bound, rateRatio: bound.prefixOutputBytes / bound.plannedSampleDurationSeconds / capture.cap })
-    } else throw new Error('Qualification requires exact scores or a proven censored size bound: ' + key)
-  }
-  if (outcomes.size !== keys.size) throw new Error('Qualification trace lacks full coordinate evidence: ' + capture.title)
-  return { ...capture, scope: q.scope, catalogue: q.catalogue, catalogueDigest: q.catalogueDigest,
-    sourceSha256: report.sourceIdentity.sha256, outcomes }
-}
+
 
 // The replay entry point supplies the shared solver. Receipt validation stays
 // dependency-free so ordinary CLI startup does not import native TypeScript.
-export function calibrateAdaptiveForecastBound(captures, { trainingTitles, alpha, toleranceParetoPercent, historyLimit },
-  { solveOptimStreamProbe, createOptimStreamPosteriorCache }) {
-  if (!Array.isArray(trainingTitles) || new Set(trainingTitles).size !== trainingTitles.length ||
-      trainingTitles.length < 2 || !positive(alpha) || alpha >= 1 ||
-      !Number.isFinite(toleranceParetoPercent) || toleranceParetoPercent < 0 || toleranceParetoPercent > 100 ||
-      !Number.isSafeInteger(historyLimit) || historyLimit < trainingTitles.length || historyLimit > 512)
-    throw new Error('Specify fixed trainingTitles, alpha, toleranceParetoPercent and historyLimit (at most 512)')
-  const rows = captures.map(qualificationEvidence)
-  const first = rows[0], titleSet = new Set(rows.map(row => row.title)), sources = new Set(rows.map(row => row.sourceSha256))
-  if (!first || titleSet.size !== rows.length || sources.size !== rows.length ||
-      trainingTitles.some(title => !titleSet.has(title)) || trainingTitles.length >= rows.length ||
-      rows.some(row => row.scope !== first.scope || row.catalogueDigest !== first.catalogueDigest))
-    throw new Error('Require one complete qualification per independent title under one exact scope')
-  const trainingRows = rows.filter(row => trainingTitles.includes(row.title))
-  // Fixed, deterministic round-robin selection by title; no holdout outcomes
-  // enter the training set or hyperparameter fitting.
-  const queues = trainingRows.map(row => row.catalogue.map(point => {
-    const outcome = row.outcomes.get(candidateEncodingKey(point))
-    return { point, sourceSha256: row.sourceSha256, sourceCap: row.cap, rateRatio: outcome.rateRatio,
-      ...(outcome.bound ? { censored: true } :
-        { p5: outcome.point.vmafP5, probeSecondsPerSampleSecond: outcome.probeMs / 1000 / outcome.point.sampledDurationSeconds }) }
-  }))
-  const training = []
-  for (let i = 0; training.length < historyLimit && queues.some(queue => i < queue.length); i++) {
-    for (const queue of queues) if (i < queue.length && training.length < historyLimit) training.push(queue[i])
-  }
-  const scores = []
-  for (const row of rows.filter(row => !trainingTitles.includes(row.title))) {
-    const attempted = [], measurements = [], bounds = [], seen = new Set(), cache = createOptimStreamPosteriorCache()
-    let residual = 0
-    // Evaluate every unresolved coordinate at every prefix of the exact
-    // unbounded production policy. Stopping can only truncate this trajectory.
-    while (seen.size < row.catalogue.length) {
-      const pending = row.catalogue.filter(point => !seen.has(candidateEncodingKey(point)))
-      let forecasts = 0
-      const proposal = solveOptimStreamProbe(row.catalogue, pending, attempted, measurements, row.cap, undefined,
-        attempted.length === 0, cache, bounds, { history: trainingHistory(training, row.cap),
-          onForecast(forecast) {
-            forecasts++
-            if (![forecast.logRateLower, forecast.logRateUpper, forecast.qualityUpper].every(Number.isFinite))
-              throw new Error('Nonfinite qualification forecast')
-            const actual = row.outcomes.get(candidateEncodingKey(forecast.point))
-            const logRate = Math.log(actual.rateRatio)
-            // For a censored coordinate the actual rate is at least the
-            // recorded bound. This is conservative for lower-rate exclusion
-            // and sufficient to test the sign of upper-rate feasibility.
-            residual = Math.max(residual, forecast.logRateLower - logRate, logRate - forecast.logRateUpper,
-              actual.point ? actual.point.vmafP5 / 100 - forecast.qualityUpper : 0)
-          } })
-      if (forecasts !== pending.length) throw new Error('Adaptive replay failed to cover its full unresolved catalogue')
-      if (!proposal) break
-      const key = candidateEncodingKey(proposal.point), actual = row.outcomes.get(key)
-      seen.add(key); attempted.push(proposal.point)
-      if (actual.bound) bounds.push(actual.bound)
-      else measurements.push({ point: actual.point, probeMs: actual.probeMs })
-    }
-    scores.push({ title: row.title, sourceSha256: row.sourceSha256, residual, replayedProbes: attempted.length })
-  }
-  const { rank, residual } = independentTitleUpperQuantile(scores.map(row=>row.residual),alpha)
-  return { revision: ADAPTIVE_CALIBRATION_REVISION, scope: first.scope, catalogueDigest: first.catalogueDigest,
-    training, scores, alpha, rank, residual, toleranceParetoPercent,
-    status: residual === null ? 'insufficient-independent-titles' : 'finite-adaptive-envelope' }
-}
+
 
 /** Reduce independently supplied complete trajectory residual panels to a
  * simultaneous title-level envelope. Scales must be frozen from separate
  * training titles; the caller owns trace completeness and independence.
  * This is a numerical calibration primitive, not a qualified live receipt. */
-export function jointTitleResidualEnvelope({scope, axes, scales, trainingSources, titles, alpha}) {
-  const expected = ['mean','p5','savings',...(axes?.length===4?['encode-effort']:[])]
-  if (!validHash(scope) || JSON.stringify(axes)!==JSON.stringify(expected) ||
-      !Array.isArray(scales) || scales.length!==axes.length || !scales.every(positive) ||
-      !Array.isArray(trainingSources) || trainingSources.length<2 ||
-      trainingSources.some(id=>!validHash(id)) || new Set(trainingSources).size!==trainingSources.length ||
-      !Array.isArray(titles)) throw new Error('Invalid joint calibration contract')
-  const seen=new Set(trainingSources),scores=[]
-  for(const title of titles){
-    if(!validHash(title.sourceSha256)||seen.has(title.sourceSha256)||title.scope!==scope||
-       title.complete!==true||!Array.isArray(title.residuals)||!title.residuals.length)
-      throw new Error('Invalid or overlapping calibration title')
-    seen.add(title.sourceSha256)
-    let residual=0
-    for(const row of title.residuals){
-      if(!Array.isArray(row)||row.length!==axes.length||row.some(v=>!Number.isFinite(v)||v<0))
-        throw new Error('Incomplete joint axis residual')
-      for(let i=0;i<row.length;i++) residual=Math.max(residual,row[i]/scales[i])
-    }
-    scores.push({sourceSha256:title.sourceSha256,residual})
-  }
-  const {rank,residual}=independentTitleUpperQuantile(scores.map(row=>row.residual),alpha)
-  return {scope,axes:[...axes],alpha,rank,scores,scales:[...scales],residual,
-    widths:residual===null?undefined:scales.map(s=>s*residual),
-    status:residual===null?'insufficient-independent-titles':'finite-title-residual-envelope',
-    liveQualification:false}
-}
+
 
 
 /** Learn axis and utility scales on training titles; calibrate the maximum

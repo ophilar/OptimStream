@@ -80,29 +80,7 @@ test('shadow rejects a reused title, a wrong command, incomplete frames, and inc
   assert.throws(()=>check(incompatible),/Incompatible quality shadow/)
 })
 
-test('offline runner loads relative evidence paths and returns incomplete for a small cohort',()=>{
-  const directory=mkdtempSync(path.join(os.tmpdir(),'optimstream-shadow-contract-'))
-  try {
-    const groups=[[title(1),title(2)],[title(3)],[title(4)]]
-    const manifest={floors}
-    ;['training','calibration','validation'].forEach((role,i)=>{
-      manifest[role]=groups[i].map(({titleGroup,discovery,capture})=>{
-        const a=titleGroup+'-discovery.json',b=titleGroup+'-capture.json'
-        writeFileSync(path.join(directory,a),JSON.stringify({report:discovery}))
-        writeFileSync(path.join(directory,b),JSON.stringify(capture))
-        return {titleGroup,discovery:a,capture:b}
-      })
-    })
-    const input=path.join(directory,'cohort.json')
-    writeFileSync(input,JSON.stringify(manifest))
-    const result=spawnSync(process.execPath,['scripts/optimization-research.mjs','--evaluate-output-quality-shadow',input],
-      {encoding:'utf8',timeout:15_000})
-    assert.equal(result.status,2,result.stderr)
-    assert.equal(JSON.parse(result.stdout).status,'insufficient-independent-titles')
-  } finally {
-    rmSync(directory,{recursive:true,force:true})
-  }
-})
+
 
 test('activation requires genuine evidence on all four axes and enough blind independent titles',()=>{
   const policy={contract:'calibrated-output-quality-v1',binding:h(100),floors:[90,86,91,87]}

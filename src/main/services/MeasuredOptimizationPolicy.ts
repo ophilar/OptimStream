@@ -39,8 +39,6 @@ export const OPTIMSTREAM_DEFAULT_SEARCH_BUDGET_MS = 5 * 60 * 1000
 /** Hard bound on expensive full-sample evaluations in each encoder/preset domain. */
 export const MAX_MEASURED_CANDIDATES_PER_PRESET = 5
 export const VMAF_LOW_PERCENTILE = 0.05
-export const SHOW_PREFLIGHT_SETTING_PREFIX = 'transcoding.preflight.'
-export const MEASUREMENT_SETTING_PREFIX = 'transcoding.measurement.'
 export const OPTIMIZATION_CALIBRATION_VERSION = 4
 export interface OptimizationCalibrationEntry {
   /** Serialized measurement context; exact equality is required before using this search prior. */

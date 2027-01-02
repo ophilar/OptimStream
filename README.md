@@ -181,73 +181,9 @@ every shipped runtime file, the adjacent VMAFx DLL, and the license notice cover
 deliberately identity-based rather than device-based: no adapter ID or host
 specific value is part of the release contract.
 
-## Anchored design research
+## Archived research
 
-Research, replay, measurement and affinity diagnostics are checkout tools, not installed CLI options. Run `node scripts/optimization-research.mjs --help` for their existing commands. Ordinary discovery does not require a research flag.
-
-The temporal-context study is nonpublishing. Capture exact short/extended windows with
-`--capture-context-evidence`, then rerun with `--resume-context-continuous` to compare the
-saved scores with a continuous encode of the same configuration on the same source
-frames. Both use `--measure-file` and an explicit
-`--timeout-seconds` research ceiling. The resume path does not re-encode or rescore the
-samples. A size-capped encode records only a lower bound; a completed encode records
-actual container bytes and the three center scores. Neither result approves publication
-or calibrates production on its own.
-
-An ordinary isolated source-only run can report the compatible title-weighted
-residual and measured-cost corpus after search. This diagnostic does not choose
-actions or certify the current title. Missing or incompatible evidence is unpriced,
-and research-smoke receipts never enter this corpus.
-
-Dec 16 2026, Storos, one Babylon 5 scoring window (24 exact source frames),
-AV1 NVENC P7 CQ32.5 10-bit, center-reset denoised VMAF:
-
-| Arm | Mean | P5 | Measured time |
-| --- | ---: | ---: | ---: |
-| Isolated sample | 98.3940 | 94.0172 | 29.69 s probe |
-| Left-extended sample | 98.6838 | 94.5663 | 45.95 s probe |
-| Continuous full-file encode | 98.6538 | 93.9137 | 266.73 s encode |
-
-Extended minus continuous error: +0.0300 mean / +0.6526 P5, versus
-−0.2598 / +0.1035 for isolated. Extra probe wall time was 16.26 s.
-Preparation 16.40 → 22.57 s and scoring 9.93 → 19.48 s dominated.
-The continuous container was 1,361,641,543 bytes vs 5,073,196,686 source bytes.
-The center P5 fell below the isolated sample; the rejected result is retained,
-not an accepted export or evidence that either sampler is generally superior.
-Whole-file quality and held-out extrapolation remain unqualified.
-
-On a second title (Lower Decks S05E01, QSV HEVC Medium CQ16 8-bit), the
-supported raw Matroska crop preserved all 24 frame hashes, timestamps, and
-unspecified range metadata without widening the scorer allowlist. Six prior
-probes were reused. Center denoised VMAF mean/P5 was 98.9999/96.5408 isolated,
-98.9497/96.7210 extended, and 98.7949/96.4665 continuous. Extending cost
-25.47 s more, with mean error +0.1548 vs +0.2050 and P5 error +0.2545 vs
-+0.0743. The continuous run took 366.68 s and produced 1,660,727,911 bytes vs
-8,242,409,491 source bytes (79.85% smaller). It was retained as rejected.
-These two different title/encoder cases are diagnostic; they do not estimate
-a qualified covariance for action selection.
-
-Run ordinary local discovery with the same anchored solver as protocol 2 (no strategy flag):
-
-```sh
-node scripts/optimization-research.mjs --measure-file /absolute/input.mkv --trace-search
-```
-
-Live search and context studies use the same stat-bound filesystem key. Old SHA-bound checkpoints remain historical and cannot be resumed or counted as independent live titles. Statistical modes requiring independent content identity are offline-only; ordinary audited staging is unchanged. An optional `--timeout-seconds` is an operational resource limit rather than a convergence criterion. Export remains gated; production JSON requests and isolated comparison/experiment arms are unchanged.
-
-Add `--capture-context-evidence --timeout-seconds N` to the local file command to select the isolated context-study operation for a nonpublishing smoke trial. If exact compatible tuning observations exist, a content-bound digest freezes one cold pilot before search or audit; Cold admission is unresolved until compatible timing separates setup, duration-dependent encoding and matched-center verification. A single sample duration cannot price a full rehearsal or prove it infeasible. While unpriced, a frozen cold nomination may record only a resumable matched short/refined pair within the explicit deadline, with setup, encode, decode, scoring, and observed media duration recorded separately. It never starts a continuous encode. Without an eligible cached pilot, a fresh isolated search can supply an observed extension; recorded observations can seed a later study. OptimStream replays one transition, scores the same tuning center from the short clip, extended clip and a private continuous encode, and checks the lossless crops for native frame hashes, timing and video tags. The report keeps incremental child probe time, terminal encode time and extra verification time separate. Only the continuous container is measured for actual bytes or a censored lower bound; clip and crop sizes are not substituted. A center regression is research evidence, not an audit failure or approval. A missing matching transition, unsupported crop or interrupted encode remains incomplete. Smoke receipts are not training or promotion evidence.
-
-Existing private OptimStream research traces record a versioned `probe-forecast` before each admitted tuning measurement and link it to the corresponding `probe-result` using a run-local ID. Only `matched-fresh-tuning` is eligible for residual analysis; audit, resumed samples, incomplete, censored and interrupted observations are not joined. The four recorded model centers and their residuals are diagnostic, not a fitted covariance or a new optimizer decision rule.
-
-Existing VMAF review YAML also labels quality-only neighborhoods in traced research reports. Those labels are descriptive: raw VMAF, projected savings and measured encode effort still define the frontier, and practical size/time materiality and material hypervolume stay unresolved. The separately supplied outcome-topology research file is only for explicit historical sensitivity replay, not a default, admission check, or release policy.
-
-The existing isolated calibration research operation uses `--joint-panel-capture`. It visits the entire applicable catalogue on two disjoint panels, including oversized outputs, and reports missing coordinates explicitly. This can be expensive; use an operational budget when needed. The result supplies matched panel observations, not a calibrated adaptive trajectory or export approval.
-
-The protocol 2 request accepts optional `solverKind`: `current-adaptive`, `hybrid-adaptive-lexicographic`, or `anchored-replacement-experimental`. The latter exposes cardinality-aware discovery using production local filesystem identity and the existing observation store; returned recommendations remain provisional until qualification. It cannot request output publication or retained review artifacts. Ordinary protocol-2 discovery (a source request without output or retained review artifacts) defaults to the anchored solver; callers need not select a solver. This exposes audited staging recommendations, not a statistical full-file certificate. Explicit historical comparison and direct-output requests retain their isolated prior contracts temporarily during cutover; these remaining live research routes are scheduled for retirement. The obsolete `--anchored-search` flag is rejected. Independently admitted native discovery can return a `selectionReceipt` (also listed in `selectionReceipts`). Submit it with protocol 2, `operation: "encode-selection"`, the same `sourcePath` and `expectedSourceKey`, and a new absolute `outputPath`. The engine revalidates the source, tools, command and independent cached observations, then executes only that coordinate through the existing full-output verification path; a missing or stale receipt requires renewed qualification. Incomplete anchored results cannot issue a selection receipt. Ordinary anchored discovery with a complete independent audit can issue an audited-staging receipt without a calibration campaign; the existing encode-selection path still verifies actual savings, matched quality, streams and decode before publication. For uncalibrated SDR VMAF v1 verification, matched differences are labeled separately for mean and P5 using the versioned review-only YAML at [quality-review-policy.yaml](src/main/config/quality-review-policy.yaml). These labels do not alter admissibility, output acceptance, or search stopping. A statistical full-file certificate is optional and requires compatible independently validated calibration evidence. The gate recomputes simultaneous bounds, requires separate validation titles and full-file reference evidence, reserves output windows, and records approval digests in the existing observation store. A reserved-panel calibration cannot authorize full-file output. Real-title evidence collection and qualification remain required.
-
-The existing isolated single-source concurrency study uses `--parallel-search`. On verified distinct physical GPU devices, the solver compares joint probe value per elapsed second against other acquisition actions, learns batch costs from compatible receipts, and drains a frozen pair before reconsidering the decision. It can refine the independent-product posterior quadrature when measured computational cost and the compatible opportunity rate justify it. Quadrature estimates are not numerical certificates. Timing evidence is scoped separately from serial and folder runs.
-
-The existing `content-aware` measurement experiment reserves audit windows, partitions a finite source-feature panel, and randomly selects one window per stratum. Its report records the complete strata, selected slots, inclusion probabilities, duration-weighted quality (including pooled P5), video rate and encode effort in `stratifiedPanelEvidence`. These estimates target the declared finite panel and supply the anchored solver's tuning quality, video rate and encode-effort projection. Independent audit receipts retain their own unweighted measurement projection. Anchored progressive audits freeze a randomized order of the reserved disjoint blocks before live measurements; reference replay reuses that exact order. The weighted estimates do not establish full-file statistical coverage or output acceptance. Raw sample receipts remain unchanged; unweighted early size pruning is disabled for the weighted tuning panel.
+Research tooling is preserved in git tag `research-archive-2027-01-02`.
 
 ## Integration cutover
 
@@ -262,6 +198,5 @@ Cutover acceptance:
 No new algorithm or data store is required for the migration.
 
 
-For explicit, potentially expensive full-file calibration reference collection, run `node scripts/optimization-research.mjs --measure-file <absolute-video-path> --full-file-reference-capture`. This visits the entire frozen catalogue, one private encode at a time, with actual container byte counts, complete aligned frame scores (including pooled denoised VMAF), encode wall time and stream checks. Oversized reference encodes are retained as signed-savings evidence in the report, not published media. Any missing coordinate or frame coverage prevents a complete reference receipt. Collection can be very costly; the source stays read-only and temporary encodes are removed after confirmed termination. This is reference capture, not calibration or release approval.
 
 For Windows paired VMAFx scoring, the optional local one-shot host headroom helper is built from `scripts/optimstream-host-headroom.c` with the MSVC x64 toolchain (`cl /O2 /MT /W4 optimstream-host-headroom.c Psapi.lib`). Place the verified executable `optimstream-host-headroom.exe` in the single resolved OptimStream data directory. The canonical scheduler admits two-reference batches only for an exact, measured parity/demand receipt bound to the current helper and scorer fingerprint, current commit/physical/VRAM headroom and actual scoring device. Without that evidence, both required metrics are evaluated in one-reference partitions of the same scoring pipeline. This is not a new persistent monitoring service or a setting requiring a user-defined threshold.

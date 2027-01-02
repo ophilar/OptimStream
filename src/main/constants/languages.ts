@@ -174,52 +174,6 @@ export const LANGUAGE_ALIASES_TO_2: Record<string, string> = {
   unknown: 'und',
 }
 
-// Canonical 2-letter to ISO 639-2 standard 3-letter code mapping
-export const ISO639_1_TO_3: Record<string, string> = {
-  en: 'eng',
-  he: 'heb',
-  de: 'deu',
-  fr: 'fra',
-  es: 'spa',
-  it: 'ita',
-  ja: 'jpn',
-  ko: 'kor',
-  zh: 'zho',
-  ru: 'rus',
-  pt: 'por',
-  nl: 'nld',
-  pl: 'pol',
-  sv: 'swe',
-  no: 'nor',
-  da: 'dan',
-  fi: 'fin',
-  hi: 'hin',
-  ar: 'ara',
-  cs: 'ces',
-  el: 'ell',
-  tr: 'tur',
-  vi: 'vie',
-  th: 'tha',
-  hu: 'hun',
-  id: 'ind',
-  uk: 'ukr',
-  ro: 'ron',
-  bg: 'bul',
-  hr: 'hrv',
-  sr: 'srp',
-  sk: 'slk',
-  sl: 'slv',
-  fa: 'fas',
-  tl: 'tgl',
-  und: 'und',
-}
-
-export const CANONICAL_LANGUAGE_CODES = [
-  'en', 'he', 'ja', 'es', 'fr', 'de', 'it', 'ko', 'zh', 'ru',
-  'pt', 'nl', 'pl', 'sv', 'no', 'da', 'fi', 'hi', 'ar', 'cs',
-  'el', 'tr', 'vi', 'th', 'hu', 'id', 'uk', 'ro'
-] as const
-
 const languageDisplayNames =
   typeof Intl !== 'undefined' && Intl.DisplayNames
     ? new Intl.DisplayNames(['en'], { type: 'language' })
@@ -284,15 +238,6 @@ export function normalizeLanguage(language?: string | null): string | null {
 }
 
 /**
- * Converts any language code to standard 3-letter ISO 639-2 code (e.g. 'en' -> 'eng', 'he' -> 'heb')
- */
-export function toIso639_2(language?: string | null): string | null {
-  const norm2 = normalizeLanguage(language)
-  if (!norm2) return null
-  return ISO639_1_TO_3[norm2] || norm2
-}
-
-/**
  * Compares two language codes to see if they refer to the exact same language
  */
 export function isSameLanguage(codeA?: string | null, codeB?: string | null): boolean {
@@ -307,9 +252,3 @@ export function isSameLanguage(codeA?: string | null, codeB?: string | null): bo
   }
   return false
 }
-
-export const LANGUAGE_OPTIONS = CANONICAL_LANGUAGE_CODES.map((code) => ({
-  code,
-  code3: ISO639_1_TO_3[code] || code,
-  label: `${formatLanguage(code)} (${code})`,
-}))

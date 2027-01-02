@@ -452,7 +452,7 @@ export function createOptimizationEngine(deadline: number | (() => number), solv
         dispatchDeferred.clear()
       }
       const { catalogue, measurements, attempted, admission, profile, maximumOutputBytesPerSecond,
-        nativeBitDepth, signal, ordered, enforceBudget, maximumCandidates, probeWallMs, warmStarts } = options
+        signal, ordered, enforceBudget, maximumCandidates, probeWallMs, warmStarts } = options
       economicStoppingActivated = options.feasibilityPolicy?.activateStopping === true
       lowInnovationScope = options.lowInnovationScope
       lowInnovationEvidence = options.lowInnovationEvidence
